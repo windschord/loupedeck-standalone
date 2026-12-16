@@ -33,7 +33,6 @@
 #define HEAP_CAP      (256 * 1024)  /* smaller than the firmware default so growth tests finish fast */
 
 static int g_fail;
-static size_t g_leak_allow;   /* heap bytes orphaned by upstream Berry on a hard stop inside an automatic GC */
 static char g_log[8192];
 static char g_calls[2048];
 static const char *g_http_body = "{}";
@@ -347,7 +346,6 @@ static void test_http_gc_abort(void)
     printf("-- net.http result conversion interrupted by a hard stop in a collection\n");
     fresh();
     script_vm_close();
-    size_t u0 = script_alloc_used();
     script_vm_open();
     int track0 = g_track_n, freed0 = g_track_freed;
     size_t cap = script_alloc_limit();
@@ -368,10 +366,33 @@ static void test_http_gc_abort(void)
     expect("every response body was released, including the one whose conversion was interrupted",
            g_track_n - track0 > 0 && g_track_n - track0 == g_track_freed - freed0);
     /* An abort that escapes an automatic collection inside be_newgcobj() orphans the object being created (upstream
-     * Berry): a few bytes of Berry heap that nothing can free. Accounted for here, and suppressed for LSan. */
-    g_leak_allow += script_alloc_used() - u0;
+     * Berry): a few bytes of Berry heap that nothing can free. Reclaim exactly those here (host allocator keeps a list
+     * of live blocks), so the sanitizer sees no suppression at all and any other leak is still reported. */
+    script_vm_close();
+    size_t orphaned = script_alloc_host_reclaim();
+    printf("      (upstream orphan reclaimed: %zu bytes)\n", orphaned);
+    expect("only the one object under construction (a 16KB string at most) was orphaned", orphaned <= SCRIPT_HTTP_MAX_BODY + 1024);
     fresh();
     expect("a fresh VM works afterwards", vm_alive());
+}
+
+/* The deferred-free slot is cleared on the normal path: a later hard stop / close must not free the buffer again
+ * (a double free would be an ASan error; the wrapped free() also counts each tracked body exactly once). */
+static void test_defer_no_double_free(void)
+{
+    printf("-- deferred buffers are freed exactly once\n");
+    fresh();
+    int track0 = g_track_n, freed0 = g_track_freed;
+    int r = run("var r = net.http('GET', 'http://h/')\nld.log(str(r['status']))\n");
+    expect("net.http completes normally", r == 0);
+    expect("its body is already freed on the normal path", g_track_n - track0 == 1 && g_track_freed - freed0 == 1);
+    r = run("def spin2() while true try while true end except .. end end end\nspin2()\n");
+    expect("then a hard stop discards the VM", r == SCRIPT_VM_ABORTED);
+    fresh();
+    script_vm_close();
+    expect("hard stop and close did not free the body again", g_track_freed - freed0 == 1);
+    fresh();
+    expect("VM alive", vm_alive());
 }
 
 static char *nested(char open, char close, int depth)
@@ -779,6 +800,7 @@ static void *runner(void *arg)
     test_gc_halt();
     test_gc_deep_compare();
     test_http_gc_abort();
+    test_defer_no_double_free();
     test_http_full_heap();
     test_json();
     test_memory();
@@ -788,7 +810,7 @@ static void *runner(void *arg)
     test_parser_depth();
     test_long_args();
     script_vm_close();
-    expect("everything released at the end", script_alloc_used() <= used_after_alloc_test + g_leak_allow);
+    expect("everything released at the end", script_alloc_used() <= used_after_alloc_test);
     return NULL;
 }
 

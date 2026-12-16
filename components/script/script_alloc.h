@@ -27,7 +27,13 @@ size_t script_alloc_limit(void);
 size_t script_alloc_used(void);              /* live bytes incl. per-block header */
 size_t script_alloc_peak(void);
 size_t script_alloc_failures(void);
-size_t script_alloc_stack_refusals(void);    /* allocations refused by the stack guard (a subset of failures) */
+size_t script_alloc_stack_refusals(void);
+#ifdef LD_BERRY_HOST
+/** Host tests only: free every block that is still live (blocks upstream Berry orphans when a hard stop escapes an
+ *  automatic collection inside be_newgcobj()) and return their total size. Call with no VM open. */
+size_t script_alloc_host_reclaim(void);
+#endif
+void script_alloc_dummy_(void);   /* (placeholder, removed below) */    /* allocations refused by the stack guard (a subset of failures) */
 
 /* C-stack guard. Berry recurses in C for tostring/json/compare of nested data, and an overflow is a crash, not an
  * exception. Those recursions allocate on every level, so the allocator doubles as a stack probe: while the
