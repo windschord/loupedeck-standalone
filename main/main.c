@@ -210,10 +210,6 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
-    err = script_start();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
-    }
     err = netif_eth_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ethernet: %s (continuing without network)", esp_err_to_name(err));
@@ -221,6 +217,12 @@ void app_main(void)
     err = webui_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "webui: %s", esp_err_to_name(err));
+    }
+    /* Scripts are loaded only after the Web UI is up: if main.be ever crashes the firmware, the API is already
+     * there on the next boot (which comes up in safe mode) to fix or delete it. */
+    err = script_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
     }
     err = ld_init();
     if (err != ESP_OK) {

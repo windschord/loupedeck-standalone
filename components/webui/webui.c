@@ -450,7 +450,16 @@ static esp_err_t h_reload_scripts(httpd_req_t *req)
     return send_cjson(req, j);
 }
 
-/* GET /api/scripts/log?since=<seq> */
+/* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
+static esp_err_t h_clear_safe_mode(httpd_req_t *req)
+{
+    script_safe_mode_clear();
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "ok", true);
+    return send_cjson(req, j);
+}
+
+/* GET /api/scripts/log?since=<seq> : {"next","safe_mode","lines"} */
 static esp_err_t h_script_log(httpd_req_t *req)
 {
     uint32_t since = 0;
@@ -493,6 +502,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/scripts",        .method = HTTP_GET,    .handler = h_list_scripts },
         { .uri = "/api/scripts/reload", .method = HTTP_POST,   .handler = h_reload_scripts },
         { .uri = "/api/scripts/log",    .method = HTTP_GET,    .handler = h_script_log },
+        { .uri = "/api/scripts/safe_mode/clear", .method = HTTP_POST, .handler = h_clear_safe_mode },
         { .uri = "/api/scripts/*",      .method = HTTP_GET,    .handler = h_get_script },
         { .uri = "/api/scripts/*",      .method = HTTP_PUT,    .handler = h_put_script },
         { .uri = "/api/scripts/*",      .method = HTTP_DELETE, .handler = h_delete_script },
