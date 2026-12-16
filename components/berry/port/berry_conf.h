@@ -18,8 +18,10 @@
 #include <assert.h>
 #include <stddef.h>
 
+/* 1 only to make Berry use the be_assert() below (with BE_DEBUG 0, berry.h turns every be_assert into nothing) and the
+ * be_incrtop() function: both are used as a C-stack probe, see be_assert. The asserts themselves are not evaluated. */
 #ifndef BE_DEBUG
-#define BE_DEBUG                        0
+#define BE_DEBUG                        1
 #endif
 
 #define BE_INTGER_TYPE                  2   /* 64-bit integers (ms timestamps do not wrap) */
@@ -36,7 +38,7 @@
 
 /* Berry value stack (heap, 16 bytes per value), bounds plain Berry recursion (raises "stack overflow").
  * It does NOT bound C recursion (tostring/json/== on nested data): that is guarded by the allocator's stack check
- * (components/script/script_alloc.c) and the ld.include nesting cap, proven by test/host_hardening.c on a 32KB stack. */
+ * (components/script/script_alloc.c; plus the be_assert probe below for recursion that does not allocate) and the ld.include nesting cap, proven by test/host_hardening.c on a 32KB stack. */
 #define BE_STACK_TOTAL_MAX              8000
 #define BE_MAX_PARSER_DEPTH             25      /* compiler recursion (nested expressions/blocks) */
 #define BE_BYTES_MAX_SIZE               (16 * 1024)
@@ -77,6 +79,27 @@ void *ld_be_realloc(void *ptr, size_t size);
 #define BE_EXPLICIT_FREE                ld_be_free
 #define BE_EXPLICIT_REALLOC             ld_be_realloc
 
-#define be_assert(expr)                 assert(expr)
+/* C-stack probe for recursion that never allocates (list ==/!= on nested lists; json.dump is bounded in script_mods.c).
+ * Berry's list_equal recurses be_iseq -> be_vm_iseq -> object_eqop -> be_dofunc -> m_equal -> list_equal once per
+ * nesting level, with no allocation, so the allocator's stack check (script_alloc.c) never runs. The only hook the
+ * pinned Berry offers on that path without patching it is the be_assert() at the top of equal_rule() in be_vm.c, so
+ * BE_DEBUG is 1 (berry.h otherwise turns every be_assert into nothing) and be_assert() probes the stack for exactly
+ * that assertion. Throwing is only safe there: it is before any state change, whereas other asserts (e.g. be_incrtop()
+ * inside be_list_new()) sit where object invariants are momentarily broken. The comparison of the assertion text is
+ * folded away at compile time; test/host_hardening.c fails if a Berry update renames it. The asserted expressions
+ * are not evaluated (no assert() aborts in the firmware). Floor = stack_low + reserve (script_alloc_set_stack_guard),
+ * NULL = guard off. */
+extern const char *volatile ld_stack_floor;
+void ld_be_stack_trap(void);
+#define be_assert(expr) \
+    do { \
+        (void)sizeof(expr); \
+        if (__builtin_strcmp(#expr, "!var_isstatic(a)") == 0) { \
+            const char *ld_fl_ = ld_stack_floor; \
+            if (ld_fl_ && (const char *)__builtin_frame_address(0) < ld_fl_) { \
+                ld_be_stack_trap(); \
+            } \
+        } \
+    } while (0)
 
 #endif
