@@ -15,13 +15,58 @@
 #endif
 
 /* 16-byte header keeps the user pointer 16-byte aligned and remembers the block size (free() has no size). */
-typedef union {
-    size_t size;
-    long double align_ld;
-    void *align_p;
-    long long align_ll;
-    uint8_t pad[16];
+typedef struct hdr {
+    union {
+        size_t size;
+        long double align_ld;
+        void *align_p;
+        long long align_ll;
+        uint8_t pad[16];
+    } u;
+#ifdef LD_BERRY_HOST
+    struct hdr *prev, *next;   /* host tests only: every live block, so orphans can be reclaimed (script_alloc_host_reclaim) */
+#endif
 } hdr_t;
+
+#ifdef LD_BERRY_HOST
+static hdr_t *s_live;
+static volatile size_t s_used;   /* (defined below) */
+static void live_link(hdr_t *h)
+{
+    h->prev = NULL;
+    h->next = s_live;
+    if (s_live) {
+        s_live->prev = h;
+    }
+    s_live = h;
+}
+static void live_unlink(hdr_t *h)
+{
+    if (h->prev) {
+        h->prev->next = h->next;
+    } else {
+        s_live = h->next;
+    }
+    if (h->next) {
+        h->next->prev = h->prev;
+    }
+}
+size_t script_alloc_host_reclaim(void)
+{
+    size_t n = 0;
+    while (s_live) {
+        hdr_t *h = s_live;
+        live_unlink(h);
+        n += h->u.size + sizeof(hdr_t);
+        BACKEND_FREE(h);
+    }
+    s_used -= n;
+    return n;
+}
+#else
+#define live_link(h)   ((void)0)
+#define live_unlink(h) ((void)0)
+#endif
 
 static volatile size_t s_limit;
 static volatile size_t s_headroom;   /* kept free for Berry's own garbage collector (see script_alloc_gc) */
@@ -111,7 +156,8 @@ void *ld_be_malloc(size_t size)
         s_fail++;
         return NULL;
     }
-    h->size = size;
+    h->u.size = size;
+    live_link(h);
     account(total, 0);
     return h + 1;
 }
@@ -122,7 +168,8 @@ void ld_be_free(void *ptr)
         return;
     }
     hdr_t *h = (hdr_t *)ptr - 1;
-    size_t total = h->size + sizeof(hdr_t);
+    size_t total = h->u.size + sizeof(hdr_t);
+    live_unlink(h);
     BACKEND_FREE(h);
     account(0, total);
 }
@@ -137,18 +184,21 @@ void *ld_be_realloc(void *ptr, size_t size)
         return NULL;
     }
     hdr_t *h = (hdr_t *)ptr - 1;
-    size_t old = h->size + sizeof(hdr_t);
+    size_t old = h->u.size + sizeof(hdr_t);
     size_t total;
-    if ((size > h->size && !stack_ok()) || !fits(size, old, &total)) {
+    if ((size > h->u.size && !stack_ok()) || !fits(size, old, &total)) {
         s_fail++;
         return NULL;
     }
+    live_unlink(h);
     hdr_t *n = BACKEND_REALLOC(h, total);
     if (!n) {
+        live_link(h);   /* the old block stays valid */
         s_fail++;
         return NULL;
     }
-    n->size = size;
+    n->u.size = size;
+    live_link(n);
     account(total, old);
     return n + 1;
 }

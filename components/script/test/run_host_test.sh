@@ -56,10 +56,6 @@ if [ "${ASAN:-1}" = 1 ]; then
     echo "== AddressSanitizer + UBSan build"
     build_variant asan -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g
     export ASAN_OPTIONS=detect_leaks=1:abort_on_error=0
-    # upstream Berry orphans the object under construction when a hard stop escapes an automatic collection
-    # (be_newgcobj: malloc, then be_gc_auto); that is the only leak suppressed, response bodies are still checked
-    printf 'leak:be_newgcobj\n' > "$out/lsan.supp"
-    export LSAN_OPTIONS="suppressions=$out/lsan.supp"
     "$out/asan/host_smoke"
     HARDENING_STACK_KB=128 "$out/asan/host_hardening"
 fi
