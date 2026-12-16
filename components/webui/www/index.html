@@ -50,7 +50,7 @@
  <div class="panel">
   <h3>選択キー: <span id="selName">-</span></h3>
   <label>背景色 <input id="bg" type="color" value="#000000"></label>
-  <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label" maxlength="47"></label>
+  <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label"> <span id="lbytes" style="opacity:.7"></span></label>
   <div class="row">
    <label>文字色 <input id="lcolor" type="color" value="#ffffff"></label>
    <label>サイズ <select id="lsize"><option value="small">small (14)</option><option value="medium" selected>medium (20)</option><option value="large">large (28)</option></select></label>
@@ -102,7 +102,7 @@ async function drawGrid(){
   d.onclick=()=>{sel=i;fillForm();drawGrid();};g.appendChild(d);}
 }
 function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
- $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';$('icon').value=(k&&k.icon)||'';
+ $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();$('icon').value=(k&&k.icon)||'';
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
@@ -111,13 +111,18 @@ async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
 $('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
+const utf8len=v=>new TextEncoder().encode(v).length;
+const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
+$('label').oninput=lbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
 $('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
 $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
- const k={index:sel,bg:$('bg').value};const l=$('label').value;if(l){k.label=l;
+ const k={index:sel,bg:$('bg').value};const l=$('label').value;
+ if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
+ if(l){k.label=l;
   if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}const ic=$('icon').value;if(ic)k.icon=ic;if(a)k.action=a;
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
@@ -125,9 +130,9 @@ $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||
 $('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
  await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
-async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB)':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
+async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
- try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();}catch(e){msg(e.message,1);}};
+ try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};
 $('fontDel').onclick=async()=>{try{await api('/api/fonts/label.ttf',{method:'DELETE'});msg('フォント削除');fontInfo();}catch(e){msg(e.message,1);}};
 fontInfo();
 // image -> 90x90 RGB565 little-endian

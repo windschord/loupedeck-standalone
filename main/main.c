@@ -29,6 +29,7 @@ static const char *TAG = "main";
 #define MAX_KEYS 15
 static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
 static bool s_sig_valid[MAX_KEYS];
+static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 
 static TaskHandle_t s_ui_task;
 
@@ -145,10 +146,14 @@ static void redraw_all(uint16_t *buf, bool force)
         s_sig_valid[i] = true;
         drawn++;
     }
-    if (drawn == 0) {
+    if (drawn == 0 && !s_draw_pending) {
         return;
     }
-    ld_refresh(); /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    s_draw_pending = ld_refresh() != ESP_OK;
+    if (s_draw_pending) {
+        ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
+    }
 }
 
 static void ui_task(void *arg)

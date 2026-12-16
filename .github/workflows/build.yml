@@ -32,3 +32,8 @@ jobs:
           gcc -Wall -Wextra -Werror -Icomponents/loupedeck/include \
             components/loupedeck/test/test_proto.c components/loupedeck/ld_proto.c -o /tmp/test_proto
           /tmp/test_proto
+      - name: TTF validator tests
+        run: |
+          gcc -Wall -Wextra -Werror -Icomponents/render/include \
+            components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
+          /tmp/test_ttf_check
