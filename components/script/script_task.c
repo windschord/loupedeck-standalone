@@ -7,51 +7,45 @@
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "actions.h"
 #include "config.h"
 #include "loupedeck.h"
 #include "script.h"
+#include "script_alloc.h"
+#include "script_logbuf.h"
 #include "script_priv.h"
+#include "script_safe.h"
 #include "script_vm.h"
 
 static const char *TAG = "script";
 
-/* ------------------------------------------------------------------ log ring buffer (spinlock: safe even if the script task is killed) */
+#define SCRIPT_STACK_RESERVE 8192   /* allocator refuses memory once less than this is left of the task stack */
 
-#define LOG_ENTRIES 64
-#define LOG_LEN     160
+/* ------------------------------------------------------------------ log ring buffer (spinlock; ring logic in script_logbuf.c) */
 
-typedef struct {
-    uint32_t seq;
-    uint32_t t_ms;
-    char msg[LOG_LEN];
-} log_entry_t;
-
-static log_entry_t *s_log;
-static uint32_t s_log_seq;                 /* last used sequence number */
+static script_logbuf_t s_lb;
 static portMUX_TYPE s_log_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void script_log_line(const char *line)
 {
     ESP_LOGI(TAG, "%s", line);
-    if (!s_log) {
+    if (!s_lb.e) {
         return;
     }
     portENTER_CRITICAL(&s_log_mux);
-    uint32_t seq = ++s_log_seq;
-    log_entry_t *e = &s_log[seq % LOG_ENTRIES];
-    e->seq = seq;
-    e->t_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    strlcpy(e->msg, line, sizeof(e->msg));
+    script_logbuf_push(&s_lb, (uint32_t)(esp_timer_get_time() / 1000), line);
     portEXIT_CRITICAL(&s_log_mux);
 }
 
 void script_log(const char *fmt, ...)
 {
-    char b[LOG_LEN];
+    char b[SCRIPT_LOG_LEN];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(b, sizeof(b), fmt, ap);
@@ -63,21 +57,18 @@ cJSON *script_log_json(uint32_t since)
 {
     cJSON *root = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(root, "lines");
-    uint32_t last = since;
-    if (s_log) {
+    uint32_t last = 0;
+    if (s_lb.e) {
         portENTER_CRITICAL(&s_log_mux);
-        uint32_t head = s_log_seq;
+        uint32_t head = s_lb.seq;
+        uint32_t first = script_logbuf_first(&s_lb, since);
         portEXIT_CRITICAL(&s_log_mux);
-        uint32_t first = head > LOG_ENTRIES ? head - LOG_ENTRIES + 1 : 1;
-        if (since + 1 > first) {
-            first = since + 1;
-        }
-        for (uint32_t s = first; s <= head; s++) {
-            log_entry_t e;
+        for (uint32_t q = first; q <= head; q++) {
+            script_log_entry_t e;
             portENTER_CRITICAL(&s_log_mux);
-            e = s_log[s % LOG_ENTRIES];
+            bool ok = script_logbuf_get(&s_lb, q, &e);
             portEXIT_CRITICAL(&s_log_mux);
-            if (e.seq != s) {
+            if (!ok) {
                 continue; /* overwritten meanwhile */
             }
             cJSON *o = cJSON_CreateObject();
@@ -85,13 +76,11 @@ cJSON *script_log_json(uint32_t since)
             cJSON_AddNumberToObject(o, "t", e.t_ms);
             cJSON_AddStringToObject(o, "msg", e.msg);
             cJSON_AddItemToArray(arr, o);
-            last = s;
         }
-        if (head > last) {
-            last = head;
-        }
+        last = head;   /* a client from before a restart (since > head) gets the new head, not its stale value back */
     }
     cJSON_AddNumberToObject(root, "next", last);
+    cJSON_AddBoolToObject(root, "safe_mode", script_safe_mode());
     return root;
 }
 
@@ -118,12 +107,90 @@ static volatile int s_tick_ms = CONFIG_LDP_SCRIPT_TICK_MS;
 static volatile bool s_dirty;
 static volatile uint32_t s_run_start_ms;      /* 0 = idle */
 static volatile int s_native_depth;
-static volatile bool s_autoload_ok = true;    /* cleared if main.be wedged the VM: do not boot-loop */
 static bool s_loading_main;
+static bool s_vm_lost;                        /* the last call had to be stopped hard: VM discarded */
+static int s_abort_streak;                    /* consecutive hard stops without a successful call in between */
 static char s_reload_err[160];
 static uint32_t s_drops;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+/* ------------------------------------------------------------------ safe mode */
+
+#define NVS_NS        "script"
+#define NVS_KEY_SAFE  "safe"
+
+static RTC_NOINIT_ATTR script_safe_rtc_t s_rtc;   /* "script code was running" marker, survives panic/WDT resets */
+static volatile bool s_safe;                       /* this boot: main.be is not auto-loaded */
+
+static bool nvs_safe_get(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, NVS_KEY_SAFE, &v);
+        nvs_close(h);
+    }
+    return v != 0;
+}
+
+static void nvs_safe_set(bool on)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, NVS_KEY_SAFE, on ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static script_boot_kind_t boot_kind(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_PANIC:
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+        return SCRIPT_BOOT_CRASH;
+    case ESP_RST_POWERON:
+    case ESP_RST_UNKNOWN:
+        return SCRIPT_BOOT_COLD;
+    default:
+        return SCRIPT_BOOT_OTHER;
+    }
+}
+
+bool script_safe_mode(void) { return s_safe; }
+
+/* Persistently enter safe mode (also used before a deliberate esp_restart()). */
+static void safe_enter(const char *why)
+{
+    ESP_LOGE(TAG, "SAFE MODE: %s", why);
+    s_safe = true;
+    nvs_safe_set(true);
+}
+
+void script_safe_mode_clear(void)
+{
+    s_safe = false;
+    s_rtc.crashes = 0;
+    nvs_safe_set(false);
+    script_log("safe mode cleared (main.be will load on the next reload / boot)");
+}
+
+/* Brackets every stretch of script code: if the chip panics or a watchdog fires in between, the next boot knows. */
+static void exec_begin(void)
+{
+    s_run_start_ms = now_ms();
+    script_safe_set_running(&s_rtc, true);
+}
+
+static void exec_end(void)
+{
+    script_safe_set_running(&s_rtc, false);
+    s_run_start_ms = 0;
+}
+
 
 void script_mark_dirty(void) { s_dirty = true; }
 void script_clear_dirty(void) { s_dirty = false; }
@@ -197,10 +264,24 @@ static void refresh_handlers(void)
     s_has = m;
 }
 
+static void do_reload(bool autoload_allowed);
+
+/* A script ignored its time budget (swallowed timeout_error) and the VM had to be thrown away. */
+static void vm_lost(const char *what)
+{
+    s_has = 0;
+    s_vm_lost = true;
+    script_log("ERROR: %s did not stop after its time budget; the VM was discarded (script state is lost)", what);
+}
+
 static void report(int r, const char *what, const char *err)
 {
-    if (r < 0) {
+    if (r == SCRIPT_VM_ABORTED) {
+        vm_lost(what);
+    } else if (r < 0) {
         script_log("ERROR in %s: %s", what, err);
+    } else {
+        s_abort_streak = 0;
     }
 }
 
@@ -214,7 +295,29 @@ static void call(const char *fn, const script_arg_t *a, int n, bool required)
     report(r, fn, err);
 }
 
-static void do_reload(void)
+/* After a hard stop: bring the engine back. A hang while loading main.be, or two hard stops in a row, is treated
+ * like a crash (safe mode, persisted) instead of looping reload -> hang -> reload. */
+static void recover_vm(void)
+{
+    s_vm_lost = false;
+    s_abort_streak++;
+    if (s_abort_streak >= 2) {
+        safe_enter("the script hung repeatedly");
+    }
+    if (s_safe) {
+        script_vm_open();
+        script_log("script engine idle (safe mode): fix the script, then POST /api/scripts/reload");
+        return;
+    }
+    do_reload(true);
+    if (s_vm_lost) {   /* the fresh load hung again (e.g. in on_page): give up instead of looping */
+        s_vm_lost = false;
+        safe_enter("the script hung again right after a restart");
+        script_vm_open();
+    }
+}
+
+static void do_reload(bool autoload_allowed)
 {
     s_has = 0;
     s_reload_err[0] = 0;
@@ -226,6 +329,12 @@ static void do_reload(void)
         script_log("ERROR: %s", s_reload_err);
         return;
     }
+    if (!autoload_allowed) {
+        script_log("SAFE MODE: %s/%s was not loaded because the previous run crashed while running scripts. "
+                   "Fix or delete the script, then reload (POST /api/scripts/reload) or POST /api/scripts/safe_mode/clear.",
+                   SCRIPT_DIR, SCRIPT_MAIN);
+        return;
+    }
     char *src = NULL;
     size_t len = 0;
     if (script_store_read(SCRIPT_MAIN, &src, &len) != ESP_OK) {
@@ -234,28 +343,50 @@ static void do_reload(void)
     }
     script_log("loading %s (%u bytes)", SCRIPT_MAIN, (unsigned)len);
     s_loading_main = true;
-    s_run_start_ms = now_ms();
+    exec_begin();
     int r = script_vm_run(SCRIPT_MAIN, src, len, s_reload_err, sizeof(s_reload_err));
-    s_run_start_ms = 0;
+    exec_end();
     s_loading_main = false;
     free(src);
+    if (r == SCRIPT_VM_ABORTED) {
+        script_log("ERROR loading %s: %s", SCRIPT_MAIN, s_reload_err);
+        s_has = 0;
+        safe_enter("main.be did not stop while loading");
+        script_vm_open();
+        script_log("%s hung while loading: it will not be loaded automatically again. Fix it, then reload.", SCRIPT_MAIN);
+        return;
+    }
     if (r != 0) {
         script_log("ERROR loading %s: %s", SCRIPT_MAIN, s_reload_err);
         /* keep what was defined before the error: handlers defined so far stay usable */
     } else {
         script_log("%s loaded", SCRIPT_MAIN);
     }
+    exec_begin();
     refresh_handlers();
+    exec_end();
+    if (!script_vm_is_open()) {
+        vm_lost("handler lookup");
+        return;
+    }
     if (s_has & H_PAGE) {
-        call("on_page", (script_arg_t[]){ { SA_INT, { .i = config_active_page() } } }, 1, false);
+        char name[48];
+        int idx = config_active_page();
+        config_page_name(idx, name, sizeof(name));
+        call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = idx } } }, 2, false);
     }
 }
 
-static void action_args(const cJSON *act, script_arg_t *args, int *n, char strs[][64], int max)
+/*
+ * Converts the "args" array of a script action. Strings (and objects/arrays, as JSON text) are heap copies owned by
+ * `owned`, so nothing is truncated; the caller free()s owned[0..*n_owned). False if memory ran out.
+ */
+static bool action_args(const cJSON *act, script_arg_t *args, int *n, char **owned, int *n_owned, int max)
 {
     const cJSON *arr = cJSON_GetObjectItem(act, "args");
     const cJSON *it;
     *n = 0;
+    *n_owned = 0;
     cJSON_ArrayForEach(it, arr) {
         if (*n >= max) {
             break;
@@ -264,7 +395,7 @@ static void action_args(const cJSON *act, script_arg_t *args, int *n, char strs[
         a->t = SA_NIL;
         if (cJSON_IsNumber(it)) {
             double d = it->valuedouble;
-            if (d == (double)(int64_t)d) {
+            if (d >= -9.0e15 && d <= 9.0e15 && d == (double)(int64_t)d) {
                 a->t = SA_INT;
                 a->v.i = (int64_t)d;
             } else {
@@ -274,66 +405,90 @@ static void action_args(const cJSON *act, script_arg_t *args, int *n, char strs[
         } else if (cJSON_IsBool(it)) {
             a->t = SA_BOOL;
             a->v.b = cJSON_IsTrue(it);
-        } else if (cJSON_IsString(it)) {
+        } else if (cJSON_IsString(it) || cJSON_IsObject(it) || cJSON_IsArray(it)) {
+            /* objects/arrays are passed as JSON text (use json.load) */
+            char *t = cJSON_IsString(it) ? strdup(it->valuestring) : cJSON_PrintUnformatted(it);
+            if (!t) {
+                return false;
+            }
+            owned[(*n_owned)++] = t;
             a->t = SA_STR;
-            strlcpy(strs[*n], it->valuestring, 64);
-            a->v.s = strs[*n];
-        } else if (cJSON_IsObject(it) || cJSON_IsArray(it)) {  /* passed as JSON text (use json.load) */
-            char *t = cJSON_PrintUnformatted(it);
-            a->t = SA_STR;
-            strlcpy(strs[*n], t ? t : "", 64);
-            a->v.s = strs[*n];
-            free(t);
+            a->v.s = t;
         }
         (*n)++;
     }
+    return true;
 }
 
 static void handle(const ev_t *ev)
 {
-    s_run_start_ms = now_ms();
     switch (ev->type) {
     case EV_RELOAD:
-        do_reload();
+        /* a ev->a == 1 reload is requested by the user: it runs main.be even in safe mode and ends safe mode
+         * (if it crashes again, the next boot detects that and re-enters it) */
+        if (ev->a == 1 && s_safe) {
+            script_safe_mode_clear();
+        }
+        do_reload(!s_safe);
         xEventGroupSetBits(s_eg, BIT_RELOAD_DONE);
         break;
     case EV_CALL: {
         const cJSON *fn = cJSON_GetObjectItem(ev->json, "fn");
         script_arg_t args[8];
-        char strs[8][64];
-        int n;
-        action_args(ev->json, args, &n, strs, 8);
-        if (cJSON_IsString(fn)) {
+        char *owned[8];
+        int n, n_owned;
+        bool ok = action_args(ev->json, args, &n, owned, &n_owned, 8);
+        if (!ok) {
+            script_log("ERROR: out of memory preparing script action arguments");
+        } else if (cJSON_IsString(fn)) {
+            exec_begin();
             call(fn->valuestring, args, n, true);
+            exec_end();
+        }
+        for (int i = 0; i < n_owned; i++) {
+            free(owned[i]);
         }
         cJSON_Delete(ev->json);
         break;
     }
     case EV_BUTTON:
+        exec_begin();
         call("on_button", (script_arg_t[]){ { SA_INT, { .i = ev->a } }, { SA_BOOL, { .b = (int)ev->b } } }, 2, false);
+        exec_end();
         break;
     case EV_KNOB:
+        exec_begin();
         call("on_knob", (script_arg_t[]){ { SA_INT, { .i = ev->a } }, { SA_INT, { .i = ev->b } } }, 2, false);
+        exec_end();
         break;
     case EV_KNOB_PRESS:
+        exec_begin();
         call("on_knob_press", (script_arg_t[]){ { SA_INT, { .i = ev->a } }, { SA_BOOL, { .b = (int)ev->b } } }, 2, false);
+        exec_end();
         break;
     case EV_TOUCH: {
         static const char *const kinds[] = { "start", "move", "end" };
+        exec_begin();
         call("on_touch", (script_arg_t[]){ { SA_INT, { .i = ev->a } },
                                            { SA_STR, { .s = kinds[ev->b >= 0 && ev->b <= 2 ? ev->b : 0] } } }, 2, false);
+        exec_end();
         break;
     }
     case EV_PAGE: {
+        /* on_page(name, index): the page name (string, as in the config) and its index */
         char name[48];
         config_page_name((int)ev->a, name, sizeof(name));
-        call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } } }, 1, false);
+        exec_begin();
+        call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = ev->a } } }, 2, false);
+        exec_end();
         break;
     }
     default:
         break;
     }
-    s_run_start_ms = 0;
+    if (s_vm_lost) {
+        recover_vm();
+    }
     if (s_dirty) {   /* overlays changed by label/bg/button_color/brightness: redraw once per handler */
         s_dirty = false;
         config_request_redraw();
@@ -343,6 +498,9 @@ static void handle(const ev_t *ev)
 static void script_task(void *arg)
 {
     (void)arg;
+    /* Berry recurses in C for some operations; the allocator refuses memory when this task's stack is nearly used up
+     * (see script_alloc.h), so that becomes a Berry memory_error instead of a stack overflow. */
+    script_alloc_set_stack_guard(pxTaskGetStackStart(NULL), SCRIPT_STACK_RESERVE);
     uint32_t next_tick = now_ms() + (uint32_t)(s_tick_ms ? s_tick_ms : 1000);
     for (;;) {
         TickType_t wait = portMAX_DELAY;
@@ -355,9 +513,12 @@ static void script_task(void *arg)
         if (xQueueReceive(s_q, &ev, wait) == pdTRUE) {
             handle(&ev);
         } else if (tick_on) {
-            s_run_start_ms = now_ms();
+            exec_begin();
             call("on_tick", NULL, 0, false);
-            s_run_start_ms = 0;
+            exec_end();
+            if (s_vm_lost) {
+                recover_vm();
+            }
             if (s_dirty) {
                 s_dirty = false;
                 config_request_redraw();
@@ -375,46 +536,31 @@ static esp_err_t spawn_task(void)
 }
 
 /*
- * Supervisor. The VM heartbeat raises "timeout_error" in runaway scripts; this timer is the last resort for
- * the pathological case where a script swallows that exception forever (try/except inside a loop) or a
- * handler otherwise never returns. It kills the script task, abandons the (leaked) VM and starts a fresh task.
- * Only done while the task is not inside a native call, to avoid orphaning a mutex.
+ * Supervisor (esp_timer task). It never touches the VM and never kills anything. Normal runaway scripts are stopped
+ * cooperatively by the VM heartbeat (timeout_error, then a hard longjmp out of the VM; see script_vm.c). This timer
+ * only covers what that cannot reach: a handler that is still running long after its deadline although the heartbeat
+ * should have stopped it (stuck inside a native call, a Berry builtin that never returns, ...). The only remedy that
+ * cannot orphan a lock or corrupt the heap is a clean restart; the next boot starts in safe mode so a script that
+ * does this cannot boot-loop.
  */
+#define SUP_GRACE_MS         3000       /* beyond the VM's own soft grace */
+#define SUP_GRACE_NATIVE_MS  60000      /* blocking network calls are allowed to take longer */
+
 static void supervisor_cb(void *arg)
 {
     (void)arg;
-    uint32_t st = s_run_start_ms;
-    if (!st || s_native_depth > 0 || !s_task) {
+    if (!s_run_start_ms) {
         return;
     }
-    /* The VM heartbeat has already raised timeout_error many times and the script keeps running: it swallows
-     * the exception. (A healthy script that merely exceeds its budget once unwinds after the first raise.) */
-    if (script_vm_timeouts() < 50 || (int32_t)(now_ms() - st) < (int32_t)CONFIG_LDP_SCRIPT_BUDGET_MS) {
+    uint32_t limit = SCRIPT_VM_SOFT_GRACE_MS + (s_native_depth > 0 ? SUP_GRACE_NATIVE_MS : SUP_GRACE_MS);
+    uint32_t over = script_vm_overrun_ms();
+    if (over <= limit) {
         return;
     }
-    script_log("ERROR: script did not stop (%u heartbeat timeouts); killing the script task and resetting the VM",
-               (unsigned)script_vm_timeouts());
-    TaskHandle_t t = s_task;
-    s_task = NULL;
-    vTaskDelete(t);
-    script_vm_abandon();
-    s_run_start_ms = 0;
-    s_has = 0;
-    if (s_loading_main) {
-        s_autoload_ok = false;
-        s_loading_main = false;
-    }
-    if (spawn_task() != ESP_OK) {
-        ESP_LOGE(TAG, "cannot restart script task");
-        return;
-    }
-    if (s_autoload_ok) {
-        ev_t e = { .type = EV_RELOAD };
-        post(&e);
-    } else {
-        script_log("main.be hung while loading: not auto-loading it again. Fix it and press reload.");
-        script_vm_open();
-    }
+    script_log("ERROR: script handler is stuck %u ms past its budget; restarting the device (safe mode on next boot)",
+               (unsigned)over);
+    safe_enter("script handler stuck beyond the hard deadline");
+    esp_restart();
 }
 
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
@@ -422,9 +568,8 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
     if (!s_q) {
         return ESP_ERR_INVALID_STATE;
     }
-    s_autoload_ok = true;
     xEventGroupClearBits(s_eg, BIT_RELOAD_DONE);
-    ev_t e = { .type = EV_RELOAD };
+    ev_t e = { .type = EV_RELOAD, .a = 1 };
     if (xQueueSend(s_q, &e, pdMS_TO_TICKS(200)) != pdTRUE) {
         return ESP_ERR_NO_MEM;
     }
@@ -442,7 +587,7 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
 
 esp_err_t script_start(void)
 {
-    ev_t e = { .type = EV_RELOAD };
+    ev_t e = { .type = EV_RELOAD, .a = 0 };   /* autoload: skipped in safe mode */
     return xQueueSend(s_q, &e, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
@@ -497,9 +642,20 @@ esp_err_t script_init(void)
     if (s_q) {
         return ESP_ERR_INVALID_STATE;
     }
-    s_log = heap_caps_calloc(LOG_ENTRIES, sizeof(log_entry_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_log) {
-        s_log = calloc(LOG_ENTRIES, sizeof(log_entry_t));
+    s_lb.e = heap_caps_calloc(SCRIPT_LOG_ENTRIES, sizeof(script_log_entry_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_lb.e) {
+        s_lb.e = calloc(SCRIPT_LOG_ENTRIES, sizeof(script_log_entry_t));
+    }
+    script_alloc_set_limit((size_t)CONFIG_LDP_SCRIPT_HEAP_MAX_KB * 1024);
+    /* Was the previous run killed (panic / watchdog) while script code was running? */
+    script_boot_kind_t kind = boot_kind();
+    bool crashed = script_safe_on_boot(&s_rtc, kind);
+    s_safe = nvs_safe_get();
+    if (crashed) {
+        safe_enter("the previous run crashed while executing script code");
+    }
+    if (s_safe) {
+        ESP_LOGW(TAG, "safe mode: main.be will not be loaded automatically");
     }
     s_q = xQueueCreate(QUEUE_LEN, sizeof(ev_t));
     s_eg = xEventGroupCreate();

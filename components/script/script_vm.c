@@ -1,14 +1,24 @@
+#include <setjmp.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "berry.h"
+#include "be_vm.h"      /* vm->gc.status: see vm_delete_quiet() */
+#include "script_alloc.h"
 #include "script_vm.h"
 
 static const script_host_t *s_host;
 static bvm *s_vm;
 static uint32_t s_budget_ms = 3000;
-static uint32_t s_deadline;      /* absolute now_ms() value; 0 = no deadline armed */
+static volatile uint32_t s_deadline;   /* absolute now_ms() value; 0 = no deadline armed (read by the supervisor) */
 static uint32_t s_timeouts;      /* heartbeats that raised during the current call */
+static jmp_buf s_abort_jmp;      /* the top-level protected call: hard stop lands here */
+static volatile bool s_abort_armed;
+static int s_reentry;            /* native -> Berry re-entry depth (ld.include) */
+static jmp_buf s_abort_jmp;      /* top-level protected call (script_vm_run / script_vm_call) */
+static int s_reentry;            /* native -> Berry re-entry depth (ld.include) */
+static volatile uint32_t s_deadline_pub;   /* copy of s_deadline readable from the supervisor timer */
 
 void script_vm_set_host(const script_host_t *h) { s_host = h; }
 const script_host_t *script_vm_host(void) { return s_host; }
@@ -19,6 +29,32 @@ void script_vm_extend_deadline(uint32_t ms)
 {
     if (s_deadline) {
         s_deadline += ms;
+    }
+}
+
+uint32_t script_vm_overrun_ms(void)
+{
+    uint32_t d = s_deadline;
+    if (!d || !s_host) {
+        return 0;
+    }
+    int32_t over = (int32_t)(s_host->now_ms() - d);
+    return over > 0 ? (uint32_t)over : 0;
+}
+
+bool script_vm_reenter(void)
+{
+    if (s_reentry >= SCRIPT_MAX_REENTRY) {
+        return false;
+    }
+    s_reentry++;
+    return true;
+}
+
+void script_vm_reenter_done(void)
+{
+    if (s_reentry > 0) {
+        s_reentry--;
     }
 }
 
@@ -66,7 +102,6 @@ long int be_fflush(void *hfile) { (void)hfile; return -1; }
 size_t be_fsize(void *hfile) { (void)hfile; return 0; }
 
 be_extern_native_module(string);
-be_extern_native_module(json);
 be_extern_native_module(math);
 be_extern_native_module(time);
 be_extern_native_module(global);
@@ -75,9 +110,9 @@ be_extern_native_module(introspect);
 be_extern_native_module(strict);
 be_extern_native_module(undefined);
 
-BERRY_LOCAL const bntvmodule *const be_module_table[] = {
+BERRY_LOCAL const bntvmodule_t *const be_module_table[] = {
     &be_native_module(string),
-    &be_native_module(json),
+    &be_native_module_json_front,
     &be_native_module(math),
     &be_native_module(time),
     &be_native_module(global),
@@ -87,6 +122,7 @@ BERRY_LOCAL const bntvmodule *const be_module_table[] = {
     &be_native_module(undefined),
     &be_native_module_ld,
     &be_native_module_net,
+    &be_native_module_json_stock,
     NULL
 };
 
@@ -94,40 +130,69 @@ BERRY_LOCAL bclass_array be_class_table = { NULL };
 
 /* ------------------------------------------------------------------ VM lifecycle + runaway guard */
 
-/* Heartbeat (every ~16k VM instructions): abort scripts that exceed the wall-clock budget.
- * The exception is raised again on every later heartbeat, so a script that catches it with try/except
- * still cannot loop forever without the supervisor (script_task.c) noticing. */
+/*
+ * Cooperative stop, in two steps. The heartbeat (every ~16k VM instructions) runs between two VM instructions, never
+ * inside a native function, so it is a safe place to stop.
+ *  1. Past the budget it raises "timeout_error" in the running script, on EVERY heartbeat: a script that catches the
+ *     exception with try/except and keeps looping is interrupted again and again.
+ *  2. If the script still runs SCRIPT_VM_SOFT_GRACE_MS after the budget (i.e. it swallows the exception), the VM
+ *     longjmps back to the top-level protected call and the VM is discarded (state lost, reload main.be). No task
+ *     is ever killed, so no lock/heap can be orphaned.
+ */
 static void obs_hook(bvm *vm, int event, ...)
 {
-    if (event == BE_OBS_VM_HEARTBEAT && s_deadline && s_host && (int32_t)(s_host->now_ms() - s_deadline) > 0) {
-        s_timeouts++;
-        be_raise(vm, "timeout_error", "script exceeded its time budget");
+    if (event == BE_OBS_GC_START) {
+        script_alloc_gc(1);
+        return;
     }
+    if (event == BE_OBS_GC_END) {
+        script_alloc_gc(0);
+        return;
+    }
+    if (event != BE_OBS_VM_HEARTBEAT || !s_deadline || !s_host) {
+        return;
+    }
+    int32_t over = (int32_t)(s_host->now_ms() - s_deadline);
+    if (over <= 0) {
+        return;
+    }
+    s_timeouts++;
+    if (over > (int32_t)SCRIPT_VM_SOFT_GRACE_MS && s_abort_armed) {
+        s_abort_armed = false;
+        longjmp(s_abort_jmp, 1);
+    }
+    be_raise(vm, "timeout_error", "script exceeded its time budget");
 }
 
 uint32_t script_vm_timeouts(void) { return s_timeouts; }
 
-/* Forget the VM without freeing it (used when the owning task was killed mid-execution: the heap state is unknown). */
-void script_vm_abandon(void)
+/* Berry runs `deinit` destructors of every live instance while the VM is deleted. A script-defined deinit could
+ * loop or raise (an exception with no handler aborts the firmware), so teardown must not run script code: setting
+ * the GC "in alloc" flag (bit 2 of gc.status in the pinned Berry, GC_ALLOC in be_gc.c) makes destruct_object() a no-op. */
+#define LD_BERRY_GC_ALLOC (1 << 2)
+
+static void vm_delete_quiet(bvm *vm)
 {
-    s_vm = NULL;
-    s_deadline = 0;
-    s_line_len = 0;
+    vm->gc.status |= LD_BERRY_GC_ALLOC;
+    be_vm_delete(vm);
 }
 
 void script_vm_close(void)
 {
     if (s_vm) {
-        be_vm_delete(s_vm);
+        vm_delete_quiet(s_vm);
         s_vm = NULL;
     }
     s_deadline = 0;
+    s_abort_armed = false;
+    s_reentry = 0;
     flush_line();
 }
 
 bool script_vm_open(void)
 {
     script_vm_close();
+    script_mods_init();
     s_vm = be_vm_new();
     if (!s_vm) {
         return false;
@@ -146,17 +211,23 @@ bool script_vm_open(void)
 
 static void arm(void)
 {
+    script_alloc_gc(0);   /* a collection that raised midway never reached BE_OBS_GC_END */
     s_timeouts = 0;
-    s_deadline = s_host->now_ms() + s_budget_ms;
-    if (!s_deadline) {
-        s_deadline = 1;
-    }
+    s_reentry = 0;
+    uint32_t d = s_host->now_ms() + s_budget_ms;
+    s_deadline = d ? d : 1;
 }
 
 /* Failed be_loadbuffer / be_pcall leave (exception, message) on the stack. Capture, log, clean up. */
-static void take_error(int top, char *err, size_t err_len)
+static void take_error(int r, int top, char *err, size_t err_len)
 {
-    if (be_top(s_vm) - top >= 2) {
+    if (r == BE_MALLOC_FAIL) {
+        /* no Berry exception object exists for this one (Berry cannot allocate one): synthesize the text */
+        if (err && err_len) {
+            snprintf(err, err_len, "memory_error: script heap limit reached");
+        }
+        script_vm_write("memory_error: script heap limit reached\n", 40);
+    } else if (be_top(s_vm) - top >= 2) {
         const char *a = be_tostring(s_vm, -2);
         const char *b = be_tostring(s_vm, -1);
         if (err && err_len) {
@@ -170,24 +241,104 @@ static void take_error(int top, char *err, size_t err_len)
     be_pop(s_vm, be_top(s_vm) - top);
 }
 
+/* Runs fn(ctx) with the hard-stop landing pad armed. Returns fn's result or SCRIPT_VM_ABORTED (VM already discarded). */
+static int guarded(int (*fn)(void *), void *ctx)
+{
+    volatile int r;
+    s_abort_armed = true;
+    if (setjmp(s_abort_jmp) == 0) {
+        r = fn(ctx);
+        s_abort_armed = false;
+    } else {
+        /* longjmp out of vm_exec: the C frames (and Berry's errjmp chain) are gone, the VM is not reusable. */
+        s_abort_armed = false;
+        bvm *dead = s_vm;
+        s_vm = NULL;
+        s_deadline = 0;
+        s_reentry = 0;
+        if (dead) {
+            vm_delete_quiet(dead);
+        }
+        s_line_len = 0;
+        r = SCRIPT_VM_ABORTED;
+    }
+    return r;
+}
+
+typedef struct { const char *name, *src; size_t len; int top; } run_ctx_t;
+
+static int run_body(void *c)
+{
+    run_ctx_t *x = c;
+    int r = be_loadbuffer(s_vm, x->name, x->src, x->len);
+    if (r == 0) {
+        r = be_pcall(s_vm, 0);
+    }
+    return r;
+}
+
 int script_vm_run(const char *name, const char *src, size_t len, char *err, size_t err_len)
 {
     if (!s_vm) {
         return -1;
     }
-    int top = be_top(s_vm);
+    run_ctx_t x = { name, src, len, be_top(s_vm) };
     arm();
-    int r = be_loadbuffer(s_vm, name, src, len);
-    if (r == 0) {
-        r = be_pcall(s_vm, 0);
+    int r = guarded(run_body, &x);
+    if (r == SCRIPT_VM_ABORTED) {
+        if (err && err_len) {
+            snprintf(err, err_len, "timeout_error: script did not stop after its time budget; VM discarded");
+        }
+        return SCRIPT_VM_ABORTED;
     }
     s_deadline = 0;
     if (r != 0) {
-        take_error(top, err, err_len);
+        take_error(r, x.top, err, err_len);
         return -1;
     }
-    be_pop(s_vm, be_top(s_vm) - top);
+    be_pop(s_vm, be_top(s_vm) - x.top);
     return 0;
+}
+
+/* Berry API calls that allocate (be_getglobal interns the name, be_pushstring copies) raise memory_error through
+ * the active error handler, and abort() the whole firmware when there is none. Everything therefore runs inside
+ * a protected call of a small native trampoline, so hitting the heap cap only fails this one call. */
+static const char *s_t_fn;
+static const script_arg_t *s_t_args;
+static int s_t_nargs;
+static int s_t_state;       /* 0 = called, 1 = function missing / not callable */
+
+static int has_tramp(bvm *vm)
+{
+    s_t_state = (be_getglobal(vm, s_t_fn) && be_isfunction(vm, -1)) ? 0 : 1;
+    be_return_nil(vm);
+}
+
+static int call_tramp(bvm *vm)
+{
+    be_stack_require(vm, s_t_nargs + 4 + BE_STACK_FREE_MIN);
+    if (!(be_getglobal(vm, s_t_fn) && be_isfunction(vm, -1))) {
+        s_t_state = 1;
+        be_return_nil(vm);
+    }
+    for (int i = 0; i < s_t_nargs; i++) {
+        const script_arg_t *a = &s_t_args[i];
+        switch (a->t) {
+        case SA_BOOL: be_pushbool(vm, a->v.b); break;
+        case SA_INT:  be_pushint(vm, (bint)a->v.i); break;
+        case SA_REAL: be_pushreal(vm, (breal)a->v.r); break;
+        case SA_STR:  be_pushstring(vm, a->v.s ? a->v.s : ""); break;
+        default:      be_pushnil(vm); break;
+        }
+    }
+    be_call(vm, s_t_nargs);
+    be_return_nil(vm);
+}
+
+static int tramp_body(void *c)
+{
+    be_pushntvfunction(s_vm, (bntvfunc)c);
+    return be_pcall(s_vm, 0);
 }
 
 bool script_vm_has(const char *fn)
@@ -196,9 +347,16 @@ bool script_vm_has(const char *fn)
         return false;
     }
     int top = be_top(s_vm);
-    bool ok = be_getglobal(s_vm, fn) && be_isfunction(s_vm, -1);
+    s_t_fn = fn;
+    s_t_state = 1;
+    arm();
+    int r = guarded(tramp_body, (void *)has_tramp);
+    if (r == SCRIPT_VM_ABORTED) {
+        return false;
+    }
+    s_deadline = 0;
     be_pop(s_vm, be_top(s_vm) - top);
-    return ok;
+    return r == 0 && s_t_state == 0;
 }
 
 int script_vm_call(const char *fn, const script_arg_t *args, int nargs, char *err, size_t err_len)
@@ -207,26 +365,23 @@ int script_vm_call(const char *fn, const script_arg_t *args, int nargs, char *er
         return -1;
     }
     int top = be_top(s_vm);
-    if (!(be_getglobal(s_vm, fn) && be_isfunction(s_vm, -1))) {
-        be_pop(s_vm, be_top(s_vm) - top);
-        return 1;
-    }
-    for (int i = 0; i < nargs; i++) {
-        switch (args[i].t) {
-        case SA_BOOL: be_pushbool(s_vm, args[i].v.b); break;
-        case SA_INT:  be_pushint(s_vm, (bint)args[i].v.i); break;
-        case SA_REAL: be_pushreal(s_vm, (breal)args[i].v.r); break;
-        case SA_STR:  be_pushstring(s_vm, args[i].v.s ? args[i].v.s : ""); break;
-        default:      be_pushnil(s_vm); break;
-        }
-    }
+    s_t_fn = fn;
+    s_t_args = args;
+    s_t_nargs = nargs;
+    s_t_state = 0;
     arm();
-    int r = be_pcall(s_vm, nargs);
+    int r = guarded(tramp_body, (void *)call_tramp);
+    if (r == SCRIPT_VM_ABORTED) {
+        if (err && err_len) {
+            snprintf(err, err_len, "timeout_error: script did not stop after its time budget; VM discarded");
+        }
+        return SCRIPT_VM_ABORTED;
+    }
     s_deadline = 0;
     if (r != 0) {
-        take_error(top, err, err_len);
+        take_error(r, top, err, err_len);
         return -1;
     }
     be_pop(s_vm, be_top(s_vm) - top);
-    return 0;
+    return s_t_state == 1 ? 1 : 0;
 }

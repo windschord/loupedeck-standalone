@@ -1,4 +1,4 @@
-/* Host tests for webui_util.c: bounded body reader, CSRF guard, TTF structural check. */
+/* Host tests for webui_util.c: bounded body reader, CSRF guard. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,94 +162,11 @@ static void test_csrf(void)
     CHECK(webui_origin_matches_host("HTTP://H", "h"), "scheme case-insensitive");
 }
 
-/* ------------------------------------------------------------------ TTF */
-static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
-
-/* Build "magic, numTables, tables..." with 4-char tags, each table 16 bytes long placed after the directory. */
-static size_t make_ttf(uint8_t *out, uint32_t magic, const char *const *tags, unsigned n, size_t *file_size, uint32_t off_adjust)
-{
-    memset(out, 0, 12 + n * 16);
-    put32(out, magic);
-    out[4] = n >> 8; out[5] = (uint8_t)n;
-    size_t dir_end = 12 + (size_t)n * 16;
-    for (unsigned i = 0; i < n; i++) {
-        uint8_t *e = out + 12 + (size_t)i * 16;
-        memcpy(e, tags[i], 4);
-        put32(e + 8, (uint32_t)(dir_end + (size_t)i * 16) + off_adjust);
-        put32(e + 12, 16);
-    }
-    *file_size = dir_end + (size_t)n * 16;
-    return dir_end;
-}
-
-static void test_ttf(void)
-{
-    static const char *const tt[] = { "cmap", "head", "hhea", "hmtx", "maxp", "glyf", "loca", "name" };
-    static const char *const cff[] = { "cmap", "head", "hhea", "hmtx", "maxp", "CFF " };
-    static const char *const nogly[] = { "cmap", "head", "hhea", "hmtx", "maxp", "name" };
-    static const char *const nocmap[] = { "head", "hhea", "hmtx", "maxp", "glyf", "loca" };
-    static const char *const glyf_only[] = { "cmap", "head", "hhea", "hmtx", "maxp", "glyf" };
-    uint8_t buf[12 + 80 * 16];
-    size_t fs, need = 0;
-    const char *why = "";
-
-    size_t de = make_ttf(buf, 0x00010000, tt, 8, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == 0, "valid TrueType: %s", why);
-    CHECK(webui_ttf_check(buf, 4, fs, &need, &why) == 1 && need == 12, "needs the 12 byte header first (need=%zu)", need);
-    CHECK(webui_ttf_check(buf, 12, fs, &need, &why) == 1 && need == de, "then the directory (need=%zu, dir=%zu)", need, de);
-    CHECK(webui_ttf_check(buf, de - 1, fs, &need, &why) == 1 && need == de, "short directory");
-    CHECK(webui_ttf_check(buf, 0, fs, NULL, NULL) == 1, "NULL out params are fine");
-
-    de = make_ttf(buf, 0x74727565, tt, 8, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == 0, "'true' magic");
-    de = make_ttf(buf, 0x4F54544F, cff, 6, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == 0, "OpenType-CFF: %s", why);
-    de = make_ttf(buf, 0x4F54544F, tt, 8, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1, "OTTO without CFF table");
-    de = make_ttf(buf, 0x00010000, cff, 6, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == 0, "sfnt 1.0 with a CFF table");
-    de = make_ttf(buf, 0x00010000, nogly, 6, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1 && strstr(why, "outlines"), "no glyph outlines: %s", why);
-    de = make_ttf(buf, 0x00010000, glyf_only, 6, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1, "glyf without loca");
-    de = make_ttf(buf, 0x00010000, nocmap, 6, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1 && strstr(why, "required"), "cmap missing: %s", why);
-
-    de = make_ttf(buf, 0x00010000, tt, 8, &fs, 1000000);
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1 && strstr(why, "outside"), "table beyond file: %s", why);
-    de = make_ttf(buf, 0x00010000, tt, 8, &fs, 0);
-    put32(buf + 12 + 8, 0xFFFFFFF8u);               /* offset near 2^32: off + len must not wrap around */
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1, "offset+length overflow");
-    de = make_ttf(buf, 0x00010000, tt, 8, &fs, 0);
-    put32(buf + 12 + 8, 4);                          /* table inside the directory itself */
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1 && strstr(why, "overlaps"), "overlap: %s", why);
-    de = make_ttf(buf, 0x00010000, tt, 8, &fs, 0);
-    put32(buf + 12 + 12, 0xFFFFFFFFu);               /* absurd length */
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1, "huge length");
-
-    de = make_ttf(buf, 0x00010000, tt, 8, &fs, 0);
-    CHECK(webui_ttf_check(buf, de, de - 1, &need, &why) == -1 && strstr(why, "directory"), "directory beyond file: %s", why);
-
-    static const struct { uint32_t magic; } bad[] = { { 0 }, { 0x504B0304 }, { 0x89504E47 }, { 0x7F454C46 }, { 0x774F4646 /* wOFF */ }, { 0x00020000 }, { 0x74746366 /* ttcf */ } };
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        de = make_ttf(buf, bad[i].magic, tt, 8, &fs, 0);
-        CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1 && strstr(why, "magic"), "bad magic %08x: %s", (unsigned)bad[i].magic, why);
-    }
-    de = make_ttf(buf, 0x00010000, tt, 8, &fs, 0);
-    buf[4] = 0; buf[5] = 4;
-    CHECK(webui_ttf_check(buf, de, fs, &need, &why) == -1, "too few tables");
-    buf[4] = 0; buf[5] = WEBUI_TTF_MAX_TABLES + 1;
-    CHECK(webui_ttf_check(buf, de, 1 << 20, &need, &why) == -1, "too many tables");
-    buf[4] = 0xff; buf[5] = 0xff;
-    CHECK(webui_ttf_check(buf, de, 1 << 20, &need, &why) == -1, "65535 tables does not request a huge read");
-}
-
 int main(void)
 {
     test_read();
     test_overdelivery();
     test_csrf();
-    test_ttf();
     printf("test_webui_util: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

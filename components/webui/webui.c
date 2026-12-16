@@ -15,6 +15,7 @@
 #include "loupedeck.h"
 #include "netif_eth.h"
 #include "esp_event.h"
+#include "esp_littlefs.h"
 #include "render.h"
 #include "script.h"
 #include "webui.h"
@@ -344,31 +345,8 @@ static bool font_sink(void *ctx, const char *data, size_t len)
     return fwrite(data, 1, len, (FILE *)ctx) == len;
 }
 
-/* Structural check of the stored file (sfnt directory); 0 = ok. */
-static int font_file_check(const char *path, size_t file_size, const char **why)
-{
-    uint8_t hdr[12 + WEBUI_TTF_MAX_TABLES * 16];
-    size_t need = 12;
-    for (int pass = 0; pass < 3; pass++) {
-        FILE *f = fopen(path, "rb");
-        if (!f) {
-            *why = "cannot reopen file";
-            return -1;
-        }
-        size_t have = fread(hdr, 1, need < sizeof(hdr) ? need : sizeof(hdr), f);
-        fclose(f);
-        int r = webui_ttf_check(hdr, have, file_size, &need, why);
-        if (r <= 0) {
-            return r;
-        }
-        if (need > sizeof(hdr)) {
-            *why = "bad table count";
-            return -1;
-        }
-    }
-    *why = "font header too large";
-    return -1;
-}
+/* Keep this much LittleFS free after a font upload so config saves (tmp file + rename) still fit. */
+#define FONT_FREE_RESERVE (64 * 1024)
 
 static esp_err_t h_post_font(httpd_req_t *req)
 {
@@ -376,6 +354,11 @@ static esp_err_t h_post_font(httpd_req_t *req)
     size_t total = req->content_len;
     if (total < 1024 || total > CONFIG_FONT_MAX_BYTES) {
         return send_error(req, "400 Bad Request", "body must be a TTF file of 1KB..3MB");
+    }
+    size_t fs_total = 0, fs_used = 0;
+    if (esp_littlefs_info("littlefs", &fs_total, &fs_used) == ESP_OK && fs_used <= fs_total &&
+        total + FONT_FREE_RESERVE > fs_total - fs_used) { /* old font is only freed after the rename */
+        return send_error(req, "507 Insufficient Storage", "not enough free flash (64KB must stay free for settings)");
     }
     mkdir(CONFIG_FONT_DIR, 0755);
     const char *tmp = CONFIG_FONT_PATH ".tmp";
@@ -398,15 +381,12 @@ static esp_err_t h_post_font(httpd_req_t *req)
         unlink(tmp);
         return send_error(req, "500 Internal Server Error", "upload failed (connection lost or flash full?)");
     }
-    /* Reject obviously broken fonts, then let the real parser (LVGL tiny_ttf / stb_truetype) try the file once. */
+    /* Bounds-check every table stb_truetype will index (render_ttf_check), then let the real parser
+     * (LVGL tiny_ttf / stb_truetype) try the file once. */
     const char *why = "";
-    if (font_file_check(tmp, total, &why) != 0) {
+    if (render_font_probe(tmp, &why) != ESP_OK) {
         unlink(tmp);
-        return send_error(req, "400 Bad Request", why[0] ? why : "not a TrueType font");
-    }
-    if (render_font_probe(tmp) != ESP_OK) {
-        unlink(tmp);
-        return send_error(req, "400 Bad Request", "font rejected by the TrueType parser (unsupported or corrupt)");
+        return send_error(req, "400 Bad Request", why && why[0] ? why : "font rejected by the TrueType parser (unsupported or corrupt)");
     }
     if (rename(tmp, CONFIG_FONT_PATH) != 0) {
         unlink(tmp);
@@ -430,9 +410,19 @@ static esp_err_t h_get_font_info(httpd_req_t *req)
 {
     struct stat st;
     bool have = stat(CONFIG_FONT_PATH, &st) == 0;
-    char b[64];
-    snprintf(b, sizeof(b), "{\"present\":%s,\"size\":%ld}", have ? "true" : "false", have ? (long)st.st_size : 0L);
-    return send_json(req, "200 OK", b);
+    const char *reason = NULL;
+    render_font_state_t fs = render_font_status(&reason);
+    static const char *const names[] = { "none", "pending", "loaded", "failed" };
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "present", have);
+    cJSON_AddNumberToObject(j, "size", have ? (double)st.st_size : 0.0);
+    cJSON_AddStringToObject(j, "state", names[fs]); /* adoption result of the last redraw */
+    cJSON_AddStringToObject(j, "reason", reason ? reason : "");
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
+    free(t);
+    cJSON_Delete(j);
+    return r;
 }
 
 /* POST /api/actions/test   body: {"action":{...}} or the action object itself.
@@ -598,7 +588,16 @@ static esp_err_t h_reload_scripts(httpd_req_t *req)
     return send_cjson(req, j);
 }
 
-/* GET /api/scripts/log?since=<seq> */
+/* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
+static esp_err_t h_clear_safe_mode(httpd_req_t *req)
+{
+    script_safe_mode_clear();
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "ok", true);
+    return send_cjson(req, j);
+}
+
+/* GET /api/scripts/log?since=<seq> : {"next","safe_mode","lines"} */
 static esp_err_t h_script_log(httpd_req_t *req)
 {
     uint32_t since = 0;
@@ -642,6 +641,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/scripts",        .method = HTTP_GET,    .handler = h_list_scripts },
         { .uri = "/api/scripts/reload", .method = HTTP_POST,   .handler = h_reload_scripts },
         { .uri = "/api/scripts/log",    .method = HTTP_GET,    .handler = h_script_log },
+        { .uri = "/api/scripts/safe_mode/clear", .method = HTTP_POST, .handler = h_clear_safe_mode },
         { .uri = "/api/scripts/*",      .method = HTTP_GET,    .handler = h_get_script },
         { .uri = "/api/scripts/*",      .method = HTTP_PUT,    .handler = h_put_script },
         { .uri = "/api/scripts/*",      .method = HTTP_DELETE, .handler = h_delete_script },

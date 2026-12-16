@@ -50,19 +50,6 @@ bool webui_csrf_ok(const char *ld_header, const char *origin, const char *host);
 /** Origin ("http://host:port") designates the same authority as the Host header value. */
 bool webui_origin_matches_host(const char *origin, const char *host);
 
-/* ---- TrueType upload check ---- */
-
-#define WEBUI_TTF_MAX_TABLES 64
-
-/**
- * Structural sanity check of an sfnt (TrueType) file from its first bytes: magic, table count, directory
- * entries inside the file, required tables for stb_truetype (cmap head hhea hmtx maxp + glyf/loca).
- * `have` bytes are available in `p`, the whole file is `file_size` bytes. Returns 0 = OK, 1 = need more
- * bytes (*need set to the minimum length), -1 = rejected (*why set to a short reason).
- * This does NOT make an untrusted font safe for stb_truetype; it only rejects obviously broken files.
- */
-int webui_ttf_check(const uint8_t *p, size_t have, size_t file_size, size_t *need, const char **why);
-
 #ifdef __cplusplus
 }
 #endif

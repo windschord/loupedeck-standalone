@@ -1,6 +1,6 @@
 #!/bin/sh
 # Host tests for config validation / name rules / JSON depth guard and the web UI request guards (CSRF, bounded
-# body reader, TTF check). Usage: host_tests_hardening.sh [outdir]; env: SANITIZE=1 (ASan+UBSan), COVERAGE=1.
+# body reader). Usage: host_tests_hardening.sh [outdir]; env: SANITIZE=1 (ASan+UBSan), COVERAGE=1.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$(mktemp -d)}

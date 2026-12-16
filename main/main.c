@@ -30,6 +30,7 @@ static const char *TAG = "main";
 #define MAX_KEYS 15
 static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
 static bool s_sig_valid[MAX_KEYS];
+static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 
 static TaskHandle_t s_ui_task;
 
@@ -157,10 +158,14 @@ static void redraw_all(uint16_t *buf, bool force)
         s_sig_valid[i] = true;
         drawn++;
     }
-    if (drawn == 0) {
+    if (drawn == 0 && !s_draw_pending) {
         return;
     }
-    ld_refresh(); /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    s_draw_pending = ld_refresh() != ESP_OK;
+    if (s_draw_pending) {
+        ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
+    }
 }
 
 static void ui_task(void *arg)
@@ -211,10 +216,6 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
-    err = script_start();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
-    }
     err = netif_eth_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ethernet: %s (continuing without network)", esp_err_to_name(err));
@@ -222,6 +223,12 @@ void app_main(void)
     err = webui_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "webui: %s", esp_err_to_name(err));
+    }
+    /* Scripts are loaded only after the Web UI is up: if main.be ever crashes the firmware, the API is already
+     * there on the next boot (which comes up in safe mode) to fix or delete it. */
+    err = script_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
     }
     err = ld_init();
     if (err != ESP_OK) {

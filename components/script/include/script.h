@@ -33,7 +33,13 @@ void script_on_knob_press(uint8_t knob_id, bool pressed);
 void script_on_touch(int key, int phase /* ld_touch_phase_t */);
 void script_on_page(int page_index);
 
-/** Recent script output / errors as {"next":N,"lines":[{"seq":..,"t":ms,"msg":".."}]} with seq > since. Caller cJSON_Delete()s. */
+/** Safe mode: the previous run crashed (panic/watchdog) or hung while script code was running, so main.be is not
+ *  auto-loaded. Persistent (NVS) until cleared by script_safe_mode_clear() or by a user-requested script_reload(). */
+bool script_safe_mode(void);
+void script_safe_mode_clear(void);
+
+/** Recent script output / errors as {"next":N,"safe_mode":bool,"lines":[{"seq":..,"t":ms,"msg":".."}]} with seq > since.
+ *  A `since` newer than the newest line (the device restarted since the client last asked) restarts from the oldest line. Caller cJSON_Delete()s. */
 cJSON *script_log_json(uint32_t since);
 
 /* script file store: /data/scripts/<name>.be, name = [A-Za-z0-9_-]{1,32}.be */

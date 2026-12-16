@@ -1,2 +1,2 @@
 dependencies:
-  espressif/mdns: "^1.4.0"   # VERIFY: pin to the version you test with
+  espressif/mdns: "~1.16.0"   # CI resolved 1.16.0 (see docs/TESTING.md, dependency pinning)

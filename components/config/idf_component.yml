@@ -1,2 +1,2 @@
 dependencies:
-  joltwallet/littlefs: "^1.14.0"   # VERIFY: pin to the version you test with
+  joltwallet/littlefs: "~1.23.4"   # CI resolved 1.23.4 (see docs/TESTING.md, dependency pinning)

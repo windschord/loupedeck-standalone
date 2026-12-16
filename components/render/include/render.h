@@ -29,16 +29,27 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out);
 esp_err_t render_init(void);
 
 /**
- * Parse the TTF file at `path` with the renderer's own parser to verify it is loadable (used by the font upload
- * before the file replaces label.ttf). ESP_OK = parsed. Not a security boundary: see README (untrusted TTF).
+ * Verify the TTF file at `path` before it replaces label.ttf: render_ttf_check() (bounds validation of everything
+ * stb_truetype indexes) followed by a trial parse with the renderer's own loader. ESP_OK = acceptable; otherwise
+ * *why (may be NULL) is set to a static reason when one is known. Residual risk for hostile fonts: see README.
  */
-esp_err_t render_font_probe(const char *path);
+esp_err_t render_font_probe(const char *path, const char **why);
 
 /** Signature of everything that influences the rendered image (key fields + render generation). */
 uint32_t render_key_sig(const config_key_t *k);
 
 /** Icons or the label font changed on flash: forget cached fonts and change every signature. */
 void render_invalidate(void);
+
+typedef enum {
+    RENDER_FONT_NONE,     /* no label.ttf on flash: built-in fonts */
+    RENDER_FONT_PENDING,  /* file changed, not adopted yet (next redraw) */
+    RENDER_FONT_LOADED,   /* label.ttf in use */
+    RENDER_FONT_FAILED,   /* label.ttf present but unusable; built-in fonts used, retried on next invalidate */
+} render_font_state_t;
+
+/** Result of the last font adoption. *reason (static string, may be NULL arg) explains FAILED. */
+render_font_state_t render_font_status(const char **reason);
 
 #ifdef __cplusplus
 }

@@ -55,7 +55,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
-| `components/berry/` | Berry 言語 (git submodule, v1.1.0) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
+| `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
 | `components/script/` | スクリプト実行: 専用タスク、`ld`/`net` モジュール、`script` アクション、スクリプト保存 |
 | `components/render/` | 90x90 RGB565 キー画像の合成 (背景色 + アイコン + LVGL v9 によるラベル) |
 | `components/webui/` | REST API と埋め込み Web エディタ |
@@ -101,15 +101,22 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 
 ## スクリプト (Berry)
 
-[Berry](https://github.com/berry-lang/berry) (v1.1.0, git submodule `components/berry/berry`) を組み込み、ノブ・ボタン・タッチ・HTTP の結果に応じた処理やキー表示の更新を書ける。
+[Berry](https://github.com/berry-lang/berry) (upstream master `9f6fbc9`, git submodule `components/berry/berry`。v1.1.0 は `json.load` のスタック確保バグ (深いネストでヒープ破壊) を含み、修正を含む tag がまだ無いため master の特定コミットに固定) を組み込み、ノブ・ボタン・タッチ・HTTP の結果に応じた処理やキー表示の更新を書ける。
 Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で編集し、`POST /api/scripts/reload` (UI の「保存して再読込」) で反映する。起動時に `/data/scripts/main.be` があれば自動で読み込む。
 
 ### 仕組みと制約
 
 * Berry VM は**専用タスク `script` だけ**が触る。USB/イベントループ側は `xQueueSend(…, 0)` でイベントを積むだけでブロックしない (キュー満杯時は破棄しログに警告)。スクリプト側に該当ハンドラが無いイベントは積みもしない。
-* VM のヒープは **PSRAM** (`ld_be_malloc` → `MALLOC_CAP_SPIRAM`、確保できなければ内部 RAM)。
+* VM のヒープは **PSRAM のみ** (`script_alloc.c`: 内部 RAM へのフォールバックなし) で、上限付きカウントアロケータ経由。上限は menuconfig `LDP_SCRIPT_HEAP_MAX_KB` (既定 2048KB)。超えると Berry が `memory_error` を投げる (スクリプトが `var` でグローバルに溜め込んだ分は reload まで解放されない)。上限の手前に GC 用の余裕 (上限/32) を残す。
 * ファイル/OS/`sys`/共有ライブラリ/バイトコード読み書きは**無効** (`berry_conf.h`)。ファイルは `ld.include("name")` (= `/data/scripts/name.be`) だけ。使えるモジュール: `string json math time global gc introspect strict` と `ld` `net` (`import` 不要でグローバルとしても見える)。
-* **暴走対策**: VM のハートビート (約 16k 命令ごと) で実時間を見て、1 ハンドラあたり `LDP_SCRIPT_BUDGET_MS` (既定 3000ms, menuconfig `Loupedeck-Standalone Script`) を超えると `timeout_error` を投げる (`net.http` 等の待ち時間は数えない)。`try/except` で握り潰して回り続ける悪質なスクリプトは、1 秒周期の監視タイマーが検知して `script` タスクを kill し、VM を作り直して `main.be` を再読込する (VM のメモリはリーク。`main.be` の読み込み中に固まった場合は自動再読込せず、修正後に手動 reload)。
+* **暴走対策 (協調停止。タスクの kill はしない)**:
+  1. VM のハートビート (約 16k 命令ごと、命令の境界でのみ実行) が実時間を見て、1 ハンドラあたり `LDP_SCRIPT_BUDGET_MS` (既定 3000ms) を超えると `timeout_error` を投げる (`net.http` 等の待ち時間は数えない)。期限を過ぎている間は**ハートビートのたびに**再度投げる。
+  2. `try/except` で握り潰して回り続けても、期限から 500ms 後には VM が最上位の保護呼び出しへ `longjmp` で強制的に戻り、**VM を破棄**する (スクリプトの状態は失われ、`main.be` を自動で再読込。2 回連続、または `main.be` の読み込み中に起きた場合は再読込せずセーフモードへ)。ネイティブ関数の途中では止まらない (命令境界のみ) ので、ロック保持中に止まることはない。
+  3. それでもハンドラが戻らない場合 (ネイティブ呼び出しで固まる等) のみ、監視タイマーが `esp_restart()` する (ログに理由を残し、次の起動はセーフモード)。`net.http` 中は猶予を 60 秒に延ばす。
+  VM を触るのは `script` タスクだけ (監視タイマーは VM に触らない)。
+* **スタック/再帰対策**: `script` タスクのスタックは 32KB 以上 (menuconfig `LDP_SCRIPT_TASK_STACK`, 既定/下限 32768)。Berry は `tostring`/JSON/比較などで C 再帰するため、(a) `ld.include` のネストは 4 段まで (`include_error`)、(b) アロケータがタスクスタックの残りを見張り、残り 8KB を切ると確保に失敗させて Berry の `memory_error` に変換する (巨大にネストしたデータの `str()`/`json.dump`、`tostring()` の自己再帰など。再帰の各段で確保が起きることを利用)、(c) Berry の値スタックは `BE_STACK_TOTAL_MAX`、構文解析は `BE_MAX_PARSER_DEPTH`=25 で制限。`json.load` は文字列を事前走査して **ネスト 32 段超を `value_error` で拒否**する (HTTP 応答など外部入力の保護。Berry 本体側の修正も取り込み済み)。
+* **セーフモード**: 前回の起動が **panic / ウォッチドッグ (`esp_reset_reason`) でスクリプト実行中に落ちた**場合、または上記の強制停止が繰り返された場合、`main.be` は自動では読み込まれない (RTC_NOINIT の実行中フラグ + NVS に永続化)。Web UI/API は先に起動するので、`main.be` を直すか消して `POST /api/scripts/reload` (ユーザー操作の reload はセーフモードを解除して実行する。再び落ちれば次の起動で再度セーフモード) するか、`POST /api/scripts/safe_mode/clear` で解除する。状態は `GET /api/scripts/log` の `safe_mode` で見える。起動順は Web UI → スクリプト読み込み。
+* **ヒープ破棄時のデストラクタ**: VM の破棄 (reload/強制停止) では、スクリプトが定義した `deinit` は**呼ばない** (呼ぶと、そこで無限ループ/例外されたときにファームが止まるため)。
 * `net.http` は `script` タスク上で同期実行 (タイムアウト既定 5s, 最大 15s)。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで。
 * **ラベル/背景色/ボタン色/明るさの上書きはオーバーレイ**: 設定 (`config.json`) の上に実行時だけ重ね、フラッシュには**書かない**。再起動、`reload` (オーバーレイ全消去) で消える。Web UI で設定を保存しても維持される。キーの上書きはページ番号ごと (省略時は呼んだ時点のアクティブページ)、ボタン色と明るさは全ページ共通。設定にないキーにも表示できる。
 * `ld.label` 等で変更すると、**ハンドラ終了時に 1 回**自動で再描画を要求する (描画は既存の署名方式: 変化したキーだけ)。`ld.redraw()` はその場で要求する。
@@ -121,7 +128,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 
 | 関数 | 説明 |
 |---|---|
-| `ld.label(key, text [, page])` | キーのラベルを上書き (UTF-8, 47 バイト)。`nil`/`""` で空表示 |
+| `ld.label(key, text [, page])` | キーのラベルを上書き (UTF-8, 47 バイト)。`text` は文字列/数値/bool、`nil`/`""` で空表示 |
 | `ld.bg(key, "#RRGGBB" [, page])` | キーの背景色を上書き |
 | `ld.redraw([key])` | 再描画を要求 (変化したキーのみ描画される) |
 | `ld.button_color(id, "#RRGGBB")` | 丸ボタン (0..7) の LED 色 |
@@ -141,7 +148,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | `net.mqtt(topic, payload [, qos [, retain]])` | 共有 MQTT クライアントへ送信 (ブローカーは設定の `mqtt.uri`) |
 | `net.wol(mac [, broadcast])` | Wake-on-LAN |
 
-引数エラーは Berry の例外 (ログに出る)。戻り値の `bool` は成功/失敗。
+引数は呼び出しごとに検証される: **個数が合わない・型が違うと `type_error`** (使い方がメッセージに入る。以前のように古いスタック値を読むことはない)、値の範囲外 (色が `#RRGGBB` でない、`qos` が 0..2 でない、整数が 32bit 外) は `value_error`。例外はログに出る。戻り値の `bool` は成功/失敗。
 
 イベントハンドラ (定義した関数だけ呼ばれる)
 
@@ -151,10 +158,10 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | `on_knob(id, delta)` | ノブ回転 (`id` 1..6 = ハードウェア ID, `delta` は符号付き) |
 | `on_knob_press(id, pressed)` | ノブ押し込み |
 | `on_touch(key, kind)` | `kind` = `"start"`/`"move"`/`"end"`、`key` はキー番号 (キー外は -1) |
-| `on_page(name)` | ページ切替後 (リロード直後にも 1 回呼ばれる)。`on_page` 内でページを切り替えるとループするので注意 |
+| `on_page(name, index)` | ページ切替後 (リロード直後にも 1 回呼ばれる)。`name` = ページ名 (文字列、設定の `pages[].name`)、`index` = ページ番号 (整数)。`on_page` 内でページを切り替えるとループするので注意 |
 | `on_tick()` | 周期呼び出し |
 
-アクション: `{"type":"script","fn":"toggle_light","args":[1,"on",true]}` — グローバル関数 `toggle_light(1,"on",true)` を呼ぶ (`args` は数値/文字列/bool/null、オブジェクトと配列は JSON 文字列で渡る。各 63 バイトまで)。結果は待たず、エラーはログに出る。
+アクション: `{"type":"script","fn":"toggle_light","args":[1,"on",true]}` — グローバル関数 `toggle_light(1,"on",true)` を呼ぶ (`args` は最大 8 個の数値/文字列/bool/null、オブジェクトと配列は JSON 文字列で渡る。**長さの制限なく切り詰めない** (メモリ不足時はエラーをログに出して呼ばない))。結果は待たず、エラーはログに出る。
 
 ### 例 1: ノブで Home Assistant の音量 (HTTP) + ラベルに現在値
 
@@ -211,12 +218,17 @@ paint()
 
 ### Berry の生成物 (ビルド)
 
-Berry は定数テーブル (`be_const_strtab*.h`, `be_fixed_*.h`) を `tools/coc` (純 Python) で生成する必要がある。このリポジトリは**ビルド時生成**を採用: `components/berry/CMakeLists.txt` が `berry/src` をビルドディレクトリへコピーし、IDF の Python で `coc` を実行してからコンパイルする (Berry のソースや `berry_conf.h` が変われば自動再生成)。生成物をコミットしないので submodule は無改変のまま。ホスト側 (CI) も同じ手順を `components/script/test/run_host_test.sh` で再現する。submodule が無いと CMake が明示的なエラーを出す。Berry のバージョン更新は submodule を別タグへ進めるだけ。
+Berry は定数テーブル (`be_const_strtab*.h`, `be_fixed_*.h`) を `tools/coc` (純 Python) で生成する必要がある。このリポジトリは**ビルド時生成**を採用: `components/berry/CMakeLists.txt` が `berry/src` をビルドディレクトリへコピーし、IDF の Python で `coc` を実行してからコンパイルする (Berry のソースや `berry_conf.h` が変われば自動再生成)。生成物をコミットしないので submodule は無改変のまま。ホスト側 (CI) も同じ手順を `components/script/test/run_host_test.sh` で再現する。submodule が無いと CMake が明示的なエラーを出す。Berry のバージョン更新は submodule を進めるだけ (その際は `berry_conf.h` の新しい設定項目と `components/script/test/run_host_test.sh` を確認。`script_vm.c` は GC フラグ値 (`GC_ALLOC`) など Berry 内部に依存している)。
 
 ### スクリプトのテスト
 
 ```sh
-components/script/test/run_host_test.sh   # Berry をホストでビルドし、スタブの ld/net に対してスニペットを実行 (CI の host-tests でも実行)
+components/script/test/run_host_test.sh   # Berry をホストでビルドして実行 (CI の host-tests でも実行):
+                                          #   host_smoke     スタブの ld/net に対するスニペット (README の例を含む)
+                                          #   host_hardening 悪性スクリプト集 (include/tostring 再帰, 深い json, メモリ増加上限, 引数不足,
+                                          #                  握り潰しループの強制停止, deinit) + アロケータ/ログ/セーフモードの単体テスト。
+                                          #                  firmware と同じ 32KB の pthread スタックで実行し、スタック使用量の最大値も検査。
+                                          #                  通常ビルドと ASan+UBSan (リークも検出) の両方で実行 (ASAN=0 で後者を省略)
 ```
 
 ## ラベル描画と日本語フォント
@@ -237,10 +249,10 @@ curl -X DELETE -H 'X-LD-Request: 1' http://loupedeck-standalone.local/api/fonts/
 Web UI のキー編集パネルからもアップロード/削除できる。`/data/fonts/label.ttf` が存在すればそれを (LVGL tiny_ttf で、14/20/28px の 3 サイズとして) 使い、無ければ内蔵フォントを使う。TTF に無い文字は内蔵 Montserrat にフォールバックする。
 
 * **メモリ**: TTF ファイル全体を PSRAM に読み込んで保持する (tiny_ttf はデータポインタを直接参照する)。さらにグリフキャッシュが 3 サイズ分 PSRAM に確保される。フル版の Noto Sans JP (数MB) は上限 (3MB) を超えるので、使う文字のサブセットを作ること (数十〜数百KB が目安)。サブセットは LittleFS (4MB) も消費する。
-* OpenType-CFF (`OTTO`) は tiny_ttf (stb_truetype) の対応が限定的なので、TrueType アウトライン (`.ttf`) を推奨。
+* **対応フォーマット**: TrueType アウトライン (`glyf`+`loca`) の `.ttf` のみ。OpenType-CFF (`OTTO` / `CFF ` / `CFF2`) は拒否される。cmap は Unicode サブテーブル (format 0/4/6/12) が必要。カーニングは無効化している。
+* **アップロード時の検証** (サイズ 1KB〜3MB → `render_ttf_check` → 描画と同じローダ (LVGL tiny_ttf) での試行パース。通らなければ 400): stb_truetype が参照するオフセット (sfnt テーブルディレクトリ、cmap の全エンコードレコードと選択サブテーブルの内部カウント・glyphIdArray の到達範囲・参照グリフ ID < numGlyphs、maxp、head の indexToLocFormat、loca の長さ・単調性・glyf 長以内、hhea/hmtx の長さ) がすべて範囲内かを確認し、不正なら拒否する。
+* **残存リスク**: 検証は `glyf` 内の個々のグリフデータ (輪郭点数・フラグ・座標) までは解析しない。stb_truetype は悪意あるフォントを想定した設計ではないため、描画時の範囲外読み出しを完全には防げない。**信頼できるフォントだけをアップロードすること** (Web UI/API は認証なしの LAN 内利用前提)。
 * フォントのアップロード/削除後は自動で全キーを再描画する。
-* **アップロード時の検証**: サイズ (1KB〜3MB)、sfnt ヘッダ/テーブルディレクトリの整合 (マジック、テーブル数、各テーブルがファイル内、cmap/head/hhea/hmtx/maxp と glyf+loca または CFF の存在)、さらに描画に使うのと同じパーサ (LVGL tiny_ttf = stb_truetype) で一度パースできることを確認し、通らなければ保存せず 400 を返す。受信は 1 回あたりの無通信を最大 3 回 (10 秒 x 3) まで、全体 120 秒で打ち切り、`408 Request Timeout` を返す。
-* **残存リスク (信頼できないフォントは使わないこと)**: stb_truetype は悪意あるフォントに対して堅牢化されていない (公式にも「信頼できないフォントには使うな」とされている)。アップロード時の検証はヘッダ/テーブルの破損を弾くだけで、グリフごとの細工 (描画時に初めて読まれる領域) までは防げない。細工された TTF による描画時のクラッシュ/メモリ破壊の可能性は残るため、フォントは自分で作成/入手元を確認したものだけをアップロードする。再起動後も同じ TTF を再度読み込むためクラッシュを繰り返す可能性があり、その場合は起動直後に `DELETE /api/fonts/label.ttf` を送るか、間に合わなければ `idf.py erase-flash` が必要になる。
 
 ## REST API
 
@@ -255,7 +267,8 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | GET | `/api/scripts` | スクリプト一覧 `[{name,size}]` |
 | GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |
 | POST | `/api/scripts/reload` | VM を作り直して `main.be` を再実行。`{"ok":true}` または `{"ok":false,"error":"..."}` |
-| GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"lines":[{seq,t,msg}]}` |
+| POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
+| GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行) |
 | POST | `/api/storage/format` | フラッシュ (LittleFS) を全消去して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える |
 
@@ -304,7 +317,7 @@ ld_vibrate(0x01);
 ## ステータス / 未検証事項
 
 * **実機未検証**。プロトコルは上流ソースとテストベクタから実装 (`docs/PROTOCOL.md`)。ソース中の `// VERIFY:` を参照。
-* スクリプト (Berry): ビルドとホストの煙テスト (スタブ `ld`/`net`) のみ。実機での動作、PSRAM 使用量、`net.http` の実通信、暴走スクリプトの kill/復帰は未検証。
+* スクリプト (Berry): ビルドとホストの煙テスト (スタブ `ld`/`net`) のみ。実機での動作、PSRAM 使用量、`net.http` の実通信、協調停止/強制停止・セーフモード (RTC_NOINIT + NVS)・`esp_restart` フォールバック・スタックガード (32KB で十分か、RISC-V での実使用量) は**ホストでのみ検証** (実機未検証)。
 * ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
 * 堅牢化 (`fix/hardening`) の実機未検証項目: USB 切断/`CDC_ACM_HOST_ERROR`/ack 連続失敗時の自動再接続、遅延 ack の誤マッチ防止、`/api/actions/test` のワーカー待ち、LittleFS マウント失敗時のデグレード動作と `.bad` 退避、TTF アップロード時のパーサ検証 (PSRAM/スタック消費) はホストでは検証できず、実機で確認が必要。
 * 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS) と VBUS、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。

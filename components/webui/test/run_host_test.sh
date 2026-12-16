@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host tests for components/webui/webui_util.c (body reader, CSRF guard, TTF check). No ESP-IDF needed.
+# Host tests for components/webui/webui_util.c (body reader, CSRF guard). No ESP-IDF needed.
 # Usage: run_host_test.sh [outdir]; COVERAGE=1 adds --coverage; SANITIZE=1 adds ASan+UBSan.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

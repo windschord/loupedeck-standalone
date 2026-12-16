@@ -28,6 +28,14 @@ jobs:
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi
+      - name: Collect dependency lock (resolved versions)
+        if: always()
+        run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependencies-lock
+          path: dependencies.lock.txt
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
@@ -46,10 +54,22 @@ jobs:
         run: components/loupedeck/test/run_host_test.sh /tmp/proto
       - name: Berry script smoke test (host build of the VM + stubbed ld/net modules, -Wall -Wextra -Werror)
         run: components/script/test/run_host_test.sh /tmp/script
+      - name: TTF validator tests (-Wall -Wextra -Werror)
+        run: |
+          gcc -Wall -Wextra -Werror -Icomponents/render/include \
+            components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
+          /tmp/test_ttf_check
+      - name: Config / web UI hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
+          SANITIZE=1 scripts/host_tests_hardening.sh /tmp/hardening
       - name: Coverage report (gcovr)
         run: |
           pip install gcovr
-          scripts/host_coverage.sh coverage > coverage-run.log
+          # Gate: scripts/host_coverage.sh fails (exit 2) if total line coverage < LD_COV_MIN_LINE (default 88%).
+          # Run it without aborting so the summary and the HTML artifact are published even when the gate fails.
+          rc=0
+          scripts/host_coverage.sh coverage > coverage-run.log 2>&1 || rc=$?
           {
             echo '## Host test coverage'
             echo '### Line coverage'
@@ -61,11 +81,10 @@ jobs:
             sed -n '/^File .*Branches/,/^TOTAL/p' coverage-run.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Config / web UI hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
-          SANITIZE=1 scripts/host_tests_hardening.sh /tmp/hardening
+          tail -n 3 coverage-run.log
+          exit $rc
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: coverage-html
           path: coverage/

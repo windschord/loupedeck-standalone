@@ -3,7 +3,6 @@
 #include <string.h>
 #include <strings.h>
 #include "esp_crt_bundle.h"
-#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -13,29 +12,7 @@
 #include "script.h"
 #include "script_priv.h"
 
-/* Berry VM heap: PSRAM first (internal RAM is scarce), internal as a fallback. */
-void *ld_be_malloc(size_t size)
-{
-    void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : heap_caps_malloc(size, MALLOC_CAP_8BIT);
-}
-
-void ld_be_free(void *ptr)
-{
-    heap_caps_free(ptr);
-}
-
-void *ld_be_realloc(void *ptr, size_t size)
-{
-    if (size == 0) {
-        heap_caps_free(ptr);
-        return NULL;
-    }
-    void *p = heap_caps_realloc(ptr, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : heap_caps_realloc(ptr, size, MALLOC_CAP_8BIT);
-}
-
-/* The script task must not be killed by the supervisor while inside any of these. */
+/* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
 #define NATIVE(expr) ({ script_native_enter(); __typeof__(expr) _r = (expr); script_native_leave(); _r; })
 
 static int h_label(int page, int key, const char *text)
@@ -90,7 +67,7 @@ static int h_brightness(int level)
     return e == ESP_OK ? 0 : -1;
 }
 
-static void h_log(const char *line) { script_log_line(line); }
+static void h_log(const char *line) { script_native_enter(); script_log_line(line); script_native_leave(); }
 
 static esp_http_client_method_t method_of(const char *m)
 {
