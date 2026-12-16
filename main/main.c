@@ -1,5 +1,5 @@
 /*
- * Loupedeck-P4: standalone network-attached Loupedeck Live controller.
+ * Loupedeck-Standalone: standalone network-attached Loupedeck Live controller.
  *
  * Wiring:  Loupedeck (USB) -> ld_* events -> actions (worker task)
  *          config/webui   -> CONFIG_EVENT  -> ui task (redraw)

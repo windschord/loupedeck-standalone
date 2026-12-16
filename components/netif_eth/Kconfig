@@ -1,8 +1,8 @@
-menu "Loupedeck-P4 Ethernet"
+menu "Loupedeck-Standalone Ethernet"
 
     config LDP_HOSTNAME
         string "mDNS / DHCP hostname"
-        default "loupedeck-p4"
+        default "loupedeck-standalone"
 
     config LDP_ETH_MDC_GPIO
         int "EMAC SMI MDC GPIO"
