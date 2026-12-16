@@ -328,11 +328,16 @@ static int m_http(bvm *vm)
     /* Building the result allocates on the Berry heap and raises (non-locally) when that fails. res.body is a plain
      * malloc block that Berry's GC does not know, so the conversion runs in a protected call and the block is freed
      * whatever happens; the original error is raised again afterwards. */
+    if (res.body && !script_vm_defer_free(res.body)) {
+        free(res.body);   /* no slot to register it in: cannot be kept safely */
+        res.body = NULL;
+        be_raise(vm, "memory_error", "net.http: out of memory");
+    }
     s_http_res = &res;
     be_pushntvfunction(vm, http_build);
-    int pr = be_pcall(vm, 0);
+    int pr = be_pcall(vm, 0);   /* a hard stop (deinit run by a collection) skips the rest: the VM frees the body */
     s_http_res = NULL;
-    free(res.body);
+    script_vm_defer_release(res.body);
     if (pr != 0) {
         if (pr == BE_EXCEPTION && be_top(vm) >= 2 && be_isstring(vm, -2) && be_isstring(vm, -1)) {
             be_raise(vm, be_tostring(vm, -2), be_tostring(vm, -1));

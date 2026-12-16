@@ -1,6 +1,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "berry.h"
 #include "be_vm.h"      /* vm->gc.status: see vm_delete_quiet() */
@@ -17,6 +18,39 @@ static jmp_buf s_abort_jmp;      /* the top-level protected call: hard stop land
 static volatile bool s_abort_armed;
 static int s_reentry;            /* native -> Berry re-entry depth (ld.include) */
 static volatile uint32_t s_deadline_pub;   /* copy of s_deadline readable from the supervisor timer */
+
+#define MAX_DEFER 8
+static void *s_defer[MAX_DEFER];
+
+bool script_vm_defer_free(void *p)
+{
+    for (int i = 0; p && i < MAX_DEFER; i++) {
+        if (!s_defer[i]) {
+            s_defer[i] = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+void script_vm_defer_release(void *p)
+{
+    for (int i = 0; p && i < MAX_DEFER; i++) {
+        if (s_defer[i] == p) {
+            s_defer[i] = NULL;
+            break;
+        }
+    }
+    free(p);
+}
+
+static void defer_flush(void)
+{
+    for (int i = 0; i < MAX_DEFER; i++) {
+        free(s_defer[i]);
+        s_defer[i] = NULL;
+    }
+}
 
 void script_vm_set_host(const script_host_t *h) { s_host = h; }
 const script_host_t *script_vm_host(void) { return s_host; }
@@ -182,6 +216,7 @@ void script_vm_close(void)
         vm_delete_quiet(s_vm);
         s_vm = NULL;
     }
+    defer_flush();
     s_deadline = 0;
     s_abort_armed = false;
     s_reentry = 0;
@@ -269,6 +304,7 @@ static bool discard_if_gc_halted(void)
         s_deadline = 0;
         s_reentry = 0;
         vm_delete_quiet(dead);
+        defer_flush();
         s_line_len = 0;
         return true;
     }
@@ -294,6 +330,7 @@ static int guarded(int (*fn)(void *), void *ctx)
         if (dead) {
             vm_delete_quiet(dead);
         }
+        defer_flush();   /* buffers whose owner frame was skipped by the longjmp */
         s_line_len = 0;
         r = SCRIPT_VM_ABORTED;
     }
