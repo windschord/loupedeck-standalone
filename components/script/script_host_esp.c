@@ -37,7 +37,9 @@ static int h_redraw(int key)
 {
     (void)key; /* redraw_all() only touches keys whose render signature changed, so one request covers any key */
     script_clear_dirty();
-    config_request_redraw();
+    if (config_request_redraw() != ESP_OK) {
+        script_mark_dirty();   /* event queue full: the script task retries shortly (script_task.c flush_dirty) */
+    }
     return 0;
 }
 
@@ -80,16 +82,30 @@ static esp_http_client_method_t method_of(const char *m)
     return HTTP_METHOD_MAX;
 }
 
-/* Blocking, on the script task (never on the actions worker, so no cross-task deadlock is possible). */
+/* Milliseconds left of the whole request (never < 1), or 0 when the deadline has passed. */
+static int remaining_ms(int64_t deadline_us)
+{
+    int64_t left = (deadline_us - esp_timer_get_time()) / 1000;
+    return left <= 0 ? 0 : (left > 0x7fffffff ? 0x7fffffff : (int)left);
+}
+
+/* Blocking, on the script task (never on the actions worker, so no cross-task deadlock is possible).
+ * rq->timeout_ms bounds the WHOLE request (connect, send, headers and every body read; only the DNS lookup is outside
+ * it): before each phase the socket timeout is set to what is left of it. Any transport failure -- connect, send,
+ * header or body read error, a body cut short of its Content-Length, out of memory, deadline -- returns -1 with
+ * status 0 and an error text. A complete non-2xx answer is a normal result (return 0, its status). A body longer than
+ * SCRIPT_HTTP_MAX_BODY is truncated by design and is not an error. */
 static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
 {
     script_native_enter();
     int ret = -1;
+    char *buf = NULL;
     esp_http_client_method_t m = method_of(rq->method);
     if (m == HTTP_METHOD_MAX || (strncmp(rq->url, "http://", 7) && strncmp(rq->url, "https://", 8))) {
         strlcpy(rs->error, "bad method or url", sizeof(rs->error));
         goto out;
     }
+    const int64_t deadline = esp_timer_get_time() + (int64_t)rq->timeout_ms * 1000;
     esp_http_client_config_t cfg = { .url = rq->url, .method = m, .timeout_ms = rq->timeout_ms, .buffer_size = 1024 };
     if (!strncmp(rq->url, "https://", 8)) {
         cfg.crt_bundle_attach = esp_crt_bundle_attach;
@@ -103,29 +119,71 @@ static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
         esp_http_client_set_header(c, rq->hdr[i][0], rq->hdr[i][1]);
     }
     int blen = rq->body ? (int)strlen(rq->body) : 0;
-    esp_err_t e = esp_http_client_open(c, blen);
-    if (e == ESP_OK && blen && esp_http_client_write(c, rq->body, blen) != blen) {
-        e = ESP_FAIL;
-    }
-    if (e == ESP_OK) {
-        esp_http_client_fetch_headers(c);
-        rs->status = esp_http_client_get_status_code(c);
-        char *buf = malloc(SCRIPT_HTTP_MAX_BODY + 1);
-        if (buf) {
-            size_t n = 0;
-            for (;;) {
-                int r = esp_http_client_read(c, buf + n, (int)(SCRIPT_HTTP_MAX_BODY - n));
-                if (r <= 0 || (n += (size_t)r) >= SCRIPT_HTTP_MAX_BODY) {
-                    break;
-                }
-            }
-            buf[n] = 0;
-            rs->body = buf;
-            rs->len = n;
-        }
-        ret = 0;
+    const char *fail = NULL;
+    esp_err_t e = ESP_OK;
+    int left = remaining_ms(deadline);
+    if (!left) {
+        fail = "timeout";
     } else {
-        strlcpy(rs->error, esp_err_to_name(e), sizeof(rs->error));
+        esp_http_client_set_timeout_ms(c, left);
+        e = esp_http_client_open(c, blen);
+        if (e == ESP_OK && blen && esp_http_client_write(c, rq->body, blen) != blen) {
+            e = ESP_FAIL;
+        }
+        if (e != ESP_OK) {
+            fail = esp_err_to_name(e);
+        }
+    }
+    if (!fail) {
+        left = remaining_ms(deadline);
+        if (!left) {
+            fail = "timeout";
+        } else {
+            esp_http_client_set_timeout_ms(c, left);
+            if (esp_http_client_fetch_headers(c) < 0) {
+                fail = "no response headers";
+            }
+        }
+    }
+    int status = fail ? 0 : esp_http_client_get_status_code(c);
+    size_t n = 0;
+    if (!fail) {
+        buf = malloc(SCRIPT_HTTP_MAX_BODY + 1);
+        if (!buf) {
+            fail = "out of memory";
+        }
+    }
+    bool body_expected = !fail && m != HTTP_METHOD_HEAD && status != 204 && status != 304 && status >= 200;
+    while (!fail && body_expected && n < SCRIPT_HTTP_MAX_BODY) {
+        left = remaining_ms(deadline);
+        if (!left) {
+            fail = "timeout";
+            break;
+        }
+        esp_http_client_set_timeout_ms(c, left);
+        int r = esp_http_client_read(c, buf + n, (int)(SCRIPT_HTTP_MAX_BODY - n));
+        if (r < 0) {
+            fail = r == -ESP_ERR_HTTP_EAGAIN ? "timeout" : "read error";
+        } else if (r == 0) {
+            if (!esp_http_client_is_complete_data_received(c)) {
+                fail = "connection closed before the whole body arrived";
+            }
+            break;
+        } else {
+            n += (size_t)r;
+        }
+    }
+    if (fail) {
+        strlcpy(rs->error, fail, sizeof(rs->error));
+        free(buf);
+        buf = NULL;
+    } else {
+        buf[n] = 0;
+        rs->status = status;
+        rs->body = buf;
+        rs->len = n;
+        buf = NULL;
+        ret = 0;
     }
     esp_http_client_close(c);
     esp_http_client_cleanup(c);

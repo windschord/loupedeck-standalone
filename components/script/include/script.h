@@ -36,7 +36,13 @@ void script_on_page(int page_index);
 /** Safe mode: the previous run crashed (panic/watchdog) or hung while script code was running, so main.be is not
  *  auto-loaded. Persistent (NVS) until cleared by script_safe_mode_clear() or by a user-requested script_reload(). */
 bool script_safe_mode(void);
-void script_safe_mode_clear(void);
+/** Leave safe mode. Fails (and stays in safe mode) if the flag cannot be stored in NVS. */
+esp_err_t script_safe_mode_clear(void);
+
+/** POST /api/actions/test for the "script" type: queue the call like a key press would, but wait (<= wait_ms) for the
+ *  function to finish. ESP_OK = it returned; ESP_ERR_NOT_FOUND = function not defined; ESP_FAIL = it raised an
+ *  error / was stopped (text in err); ESP_ERR_TIMEOUT = still running (it keeps running). */
+esp_err_t script_action_test(const cJSON *action, uint32_t wait_ms, char *err, size_t err_len);
 
 /** Recent script output / errors as {"next":N,"safe_mode":bool,"lines":[{"seq":..,"t":ms,"msg":".."}]} with seq > since.
  *  A `since` newer than the newest line (the device restarted since the client last asked) restarts from the oldest line. Caller cJSON_Delete()s. */
