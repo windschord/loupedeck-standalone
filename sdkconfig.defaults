@@ -46,3 +46,7 @@ CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_USE_TINY_TTF=y
 CONFIG_LV_TINY_TTF_FILE_SUPPORT=n
+# Keep LVGL image caches off: key icons are wrapped as stack-allocated lv_image_dsc_t (render.c); a cache keyed by
+# that address would serve stale icons.
+CONFIG_LV_CACHE_DEF_SIZE=0
+CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=0

@@ -195,6 +195,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
+    ESP_ERROR_CHECK(render_init());
     ESP_ERROR_CHECK(actions_init());
     ESP_ERROR_CHECK(script_init());   /* replaces the "script" action stub; main.be is loaded after config_init() */
     config_set_action_validator(actions_validate);

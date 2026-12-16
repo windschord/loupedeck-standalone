@@ -25,6 +25,15 @@ extern "C" {
  */
 esp_err_t render_key(const config_key_t *k, uint16_t *out);
 
+/** Create the internal mutex early (optional: it is otherwise created on the first render_key()). */
+esp_err_t render_init(void);
+
+/**
+ * Parse the TTF file at `path` with the renderer's own parser to verify it is loadable (used by the font upload
+ * before the file replaces label.ttf). ESP_OK = parsed. Not a security boundary: see README (untrusted TTF).
+ */
+esp_err_t render_font_probe(const char *path);
+
 /** Signature of everything that influences the rendered image (key fields + render generation). */
 uint32_t render_key_sig(const config_key_t *k);
 

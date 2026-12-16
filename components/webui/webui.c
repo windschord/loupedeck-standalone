@@ -18,6 +18,7 @@
 #include "render.h"
 #include "script.h"
 #include "webui.h"
+#include "webui_util.h"
 
 static const char *TAG = "webui";
 
@@ -44,9 +45,78 @@ static esp_err_t send_error(httpd_req_t *req, const char *status, const char *ms
     return r;
 }
 
-/* Read the whole body (<= max) into a malloc'd NUL-terminated buffer. */
-static char *read_body(httpd_req_t *req, size_t max, size_t *out_len)
+/* ---- request guards ---- */
+
+#define BODY_MAX_TIMEOUTS   3          /* consecutive recv timeouts (recv_wait_timeout = 10 s each) */
+#define BODY_DEADLINE_MS    30000      /* a small JSON/icon/script body must arrive within 30 s */
+#define FONT_DEADLINE_MS    120000     /* a <= 3 MB font upload */
+#define TEST_WAIT_MS        11000      /* /api/actions/test: bounded wait for the actions worker (> action timeout cap) */
+
+static int recv_cb(void *ctx, char *buf, size_t len)
 {
+    int r = httpd_req_recv((httpd_req_t *)ctx, buf, len);
+    return r == HTTPD_SOCK_ERR_TIMEOUT ? WEBUI_RECV_TIMEOUT : r;
+}
+
+static uint32_t now_cb(void *ctx)
+{
+    (void)ctx;
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+/* 408 and close the connection: the unread request body would desynchronise a kept-alive socket. */
+static esp_err_t send_timeout(httpd_req_t *req)
+{
+    httpd_resp_set_hdr(req, "Connection", "close");
+    return send_error(req, "408 Request Timeout", "request body not received in time");
+}
+
+/* Body failure response: 408 on a stalled client, otherwise 400 with msg. */
+static esp_err_t body_failed(httpd_req_t *req, webui_read_result_t res, const char *msg)
+{
+    return res == WEBUI_READ_TIMEOUT ? send_timeout(req) : send_error(req, "400 Bad Request", msg);
+}
+
+/*
+ * CSRF: every state-changing request (POST/PUT/DELETE) needs "X-LD-Request: 1" (forces a CORS preflight for
+ * cross-origin pages, which we never grant) and, if the browser sent Origin, Origin must match Host.
+ * Returns true (after sending 403) when the request must be rejected.
+ */
+static bool csrf_reject(httpd_req_t *req)
+{
+    char ld[8] = "", origin[128] = "", host[128] = "";
+    bool have_origin = false;
+    if (httpd_req_get_hdr_value_str(req, "X-LD-Request", ld, sizeof(ld)) != ESP_OK) {
+        ld[0] = 0;
+    }
+    size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
+    if (olen > 0) {
+        have_origin = true;
+        if (olen >= sizeof(origin) || httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK) {
+            origin[0] = 0; /* oversized/garbled Origin: treat as mismatching (see below) */
+            strlcpy(origin, "null", sizeof(origin));
+        }
+    }
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
+        host[0] = 0;
+    }
+    if (webui_csrf_ok(ld[0] ? ld : NULL, have_origin ? origin : NULL, host)) {
+        return false;
+    }
+    ESP_LOGW(TAG, "CSRF guard rejected %s (X-LD-Request='%s' Origin='%s')", req->uri, ld, origin);
+    send_error(req, "403 Forbidden", "missing X-LD-Request: 1 header or cross-origin request");
+    return true;
+}
+#define CSRF_GUARD(req) do { if (csrf_reject(req)) { return ESP_OK; } } while (0)
+
+/* Read the whole body (<= max) into a malloc'd NUL-terminated buffer. *res (optional) tells why it failed. */
+static char *read_body(httpd_req_t *req, size_t max, size_t *out_len, webui_read_result_t *res)
+{
+    webui_read_result_t dummy;
+    if (!res) {
+        res = &dummy;
+    }
+    *res = WEBUI_READ_ERR;
     size_t total = req->content_len;
     if (total == 0 || total > max) {
         return NULL;
@@ -55,17 +125,10 @@ static char *read_body(httpd_req_t *req, size_t max, size_t *out_len)
     if (!buf) {
         return NULL;
     }
-    size_t got = 0;
-    while (got < total) {
-        int r = httpd_req_recv(req, buf + got, total - got);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
-        }
-        if (r <= 0) {
-            free(buf);
-            return NULL;
-        }
-        got += r;
+    *res = webui_read_full(recv_cb, now_cb, req, buf, total, total, BODY_MAX_TIMEOUTS, BODY_DEADLINE_MS, NULL, NULL);
+    if (*res != WEBUI_READ_OK) {
+        free(buf);
+        return NULL;
     }
     buf[total] = 0;
     if (out_len) {
@@ -95,9 +158,11 @@ static esp_err_t h_get_config(httpd_req_t *req)
 
 static esp_err_t h_put_config(httpd_req_t *req)
 {
-    char *body = read_body(req, JSON_MAX_BODY, NULL);
+    CSRF_GUARD(req);
+    webui_read_result_t rr;
+    char *body = read_body(req, JSON_MAX_BODY, NULL, &rr);
     if (!body) {
-        return send_error(req, "400 Bad Request", "empty, oversized or unreadable body");
+        return body_failed(req, rr, "empty, oversized or unreadable body");
     }
     char err[128] = "";
     esp_err_t r = config_set_from_text(body, err, sizeof(err));
@@ -131,6 +196,15 @@ static esp_err_t h_state(httpd_req_t *req)
         cJSON_AddStringToObject(d, "serial", info.serial);
         cJSON_AddStringToObject(d, "firmware", info.version);
     }
+    config_storage_info_t si;
+    config_storage_info(&si);
+    cJSON *st = cJSON_AddObjectToObject(j, "storage");
+    cJSON_AddBoolToObject(st, "mounted", si.mounted);
+    cJSON_AddBoolToObject(st, "degraded", !si.mounted); /* true: running on RAM defaults, nothing persists */
+    cJSON_AddBoolToObject(st, "config_recovered", si.config_recovered);
+    cJSON_AddBoolToObject(st, "config_bad_saved", si.bad_saved); /* /data/config.json.bad holds the invalid file */
+    cJSON_AddBoolToObject(st, "blank_formatted", si.blank_formatted);
+    cJSON_AddStringToObject(st, "note", si.note);
     char *t = cJSON_PrintUnformatted(j);
     esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
     free(t);
@@ -192,6 +266,7 @@ static bool icon_path_from_uri(httpd_req_t *req, char *path, size_t len, char *n
 
 static esp_err_t h_post_icon(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     char path[96], tmp[104];
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
@@ -200,10 +275,11 @@ static esp_err_t h_post_icon(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body must be exactly 16200 bytes (90x90 RGB565 LE)");
     }
     size_t n = 0;
-    char *buf = read_body(req, CONFIG_ICON_BYTES, &n);
+    webui_read_result_t rr;
+    char *buf = read_body(req, CONFIG_ICON_BYTES, &n, &rr);
     if (!buf || n != CONFIG_ICON_BYTES) {
         free(buf);
-        return send_error(req, "400 Bad Request", "could not read body");
+        return body_failed(req, rr, "could not read body");
     }
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     FILE *f = fopen(tmp, "wb");
@@ -249,6 +325,7 @@ static esp_err_t h_get_icon(httpd_req_t *req)
 
 static esp_err_t h_delete_icon(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     char path[96];
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
@@ -262,8 +339,40 @@ static esp_err_t h_delete_icon(httpd_req_t *req)
 
 /* ---- label font: /api/fonts/label.ttf (TrueType, <= CONFIG_FONT_MAX_BYTES) ---- */
 
+static bool font_sink(void *ctx, const char *data, size_t len)
+{
+    return fwrite(data, 1, len, (FILE *)ctx) == len;
+}
+
+/* Structural check of the stored file (sfnt directory); 0 = ok. */
+static int font_file_check(const char *path, size_t file_size, const char **why)
+{
+    uint8_t hdr[12 + WEBUI_TTF_MAX_TABLES * 16];
+    size_t need = 12;
+    for (int pass = 0; pass < 3; pass++) {
+        FILE *f = fopen(path, "rb");
+        if (!f) {
+            *why = "cannot reopen file";
+            return -1;
+        }
+        size_t have = fread(hdr, 1, need < sizeof(hdr) ? need : sizeof(hdr), f);
+        fclose(f);
+        int r = webui_ttf_check(hdr, have, file_size, &need, why);
+        if (r <= 0) {
+            return r;
+        }
+        if (need > sizeof(hdr)) {
+            *why = "bad table count";
+            return -1;
+        }
+    }
+    *why = "font header too large";
+    return -1;
+}
+
 static esp_err_t h_post_font(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     size_t total = req->content_len;
     if (total < 1024 || total > CONFIG_FONT_MAX_BYTES) {
         return send_error(req, "400 Bad Request", "body must be a TTF file of 1KB..3MB");
@@ -275,33 +384,31 @@ static esp_err_t h_post_font(httpd_req_t *req)
         return send_error(req, "500 Internal Server Error", "cannot open file");
     }
     char *chunk = malloc(2048);
-    bool ok = chunk != NULL;
-    size_t got = 0;
-    uint8_t magic[4] = { 0 };
-    while (ok && got < total) {
-        int r = httpd_req_recv(req, chunk, total - got < 2048 ? total - got : 2048);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
-        }
-        if (r <= 0) {
-            ok = false;
-            break;
-        }
-        if (got < 4) {
-            memcpy(magic + got, chunk, (size_t)r < 4 - got ? (size_t)r : 4 - got);
-        }
-        ok = fwrite(chunk, 1, r, f) == (size_t)r;
-        got += r;
+    webui_read_result_t rr = WEBUI_READ_ERR;
+    if (chunk) {
+        rr = webui_read_full(recv_cb, now_cb, req, chunk, total, 2048, BODY_MAX_TIMEOUTS, FONT_DEADLINE_MS, font_sink, f);
     }
     free(chunk);
-    ok = (fclose(f) == 0) && ok;
-    /* TrueType (0x00010000 / 'true') or OpenType-CFF ('OTTO', not supported by stb_truetype CFF? accepted by magic only) */
-    static const uint8_t ttf1[4] = { 0, 1, 0, 0 };
-    if (ok && memcmp(magic, ttf1, 4) != 0 && memcmp(magic, "true", 4) != 0 && memcmp(magic, "OTTO", 4) != 0) {
+    bool ok = (fclose(f) == 0) && rr == WEBUI_READ_OK;
+    if (rr == WEBUI_READ_TIMEOUT) {
         unlink(tmp);
-        return send_error(req, "400 Bad Request", "not a TrueType/OpenType font");
+        return send_timeout(req);
     }
-    if (!ok || rename(tmp, CONFIG_FONT_PATH) != 0) {
+    if (!ok) {
+        unlink(tmp);
+        return send_error(req, "500 Internal Server Error", "upload failed (connection lost or flash full?)");
+    }
+    /* Reject obviously broken fonts, then let the real parser (LVGL tiny_ttf / stb_truetype) try the file once. */
+    const char *why = "";
+    if (font_file_check(tmp, total, &why) != 0) {
+        unlink(tmp);
+        return send_error(req, "400 Bad Request", why[0] ? why : "not a TrueType font");
+    }
+    if (render_font_probe(tmp) != ESP_OK) {
+        unlink(tmp);
+        return send_error(req, "400 Bad Request", "font rejected by the TrueType parser (unsupported or corrupt)");
+    }
+    if (rename(tmp, CONFIG_FONT_PATH) != 0) {
         unlink(tmp);
         return send_error(req, "500 Internal Server Error", "write failed (flash full?)");
     }
@@ -311,6 +418,7 @@ static esp_err_t h_post_font(httpd_req_t *req)
 
 static esp_err_t h_delete_font(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     if (unlink(CONFIG_FONT_PATH) != 0) {
         return send_error(req, "404 Not Found", "no font uploaded");
     }
@@ -327,17 +435,21 @@ static esp_err_t h_get_font_info(httpd_req_t *req)
     return send_json(req, "200 OK", b);
 }
 
-/* POST /api/actions/test   body: {"action":{...}} or the action object itself */
+/* POST /api/actions/test   body: {"action":{...}} or the action object itself.
+ * Runs on the actions worker (not on the httpd task) and waits at most TEST_WAIT_MS: 504 if it is still running. */
 static esp_err_t h_test_action(httpd_req_t *req)
 {
-    char *body = read_body(req, 4096, NULL);
+    CSRF_GUARD(req);
+    webui_read_result_t rr;
+    char *body = read_body(req, 4096, NULL, &rr);
     if (!body) {
-        return send_error(req, "400 Bad Request", "empty or oversized body");
+        return body_failed(req, rr, "empty or oversized body");
     }
-    cJSON *j = cJSON_Parse(body);
+    char perr[64] = "";
+    cJSON *j = config_json_parse_limited(body, perr, sizeof(perr));
     free(body);
     if (!j) {
-        return send_error(req, "400 Bad Request", "JSON parse error");
+        return send_error(req, "400 Bad Request", perr);
     }
     const cJSON *a = cJSON_GetObjectItem(j, "action");
     if (!a) {
@@ -349,11 +461,43 @@ static esp_err_t h_test_action(httpd_req_t *req)
         cJSON_Delete(j);
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid action");
     }
-    r = actions_execute_sync(a);
+    r = actions_execute_bounded(a, TEST_WAIT_MS);
     cJSON_Delete(j);
+    if (r == ESP_ERR_TIMEOUT) {
+        return send_error(req, "504 Gateway Timeout", "action did not finish in time (it may still be running)");
+    }
+    if (r == ESP_ERR_NO_MEM) {
+        return send_error(req, "503 Service Unavailable", "action queue is full, retry later");
+    }
     if (r != ESP_OK) {
         return send_error(req, "502 Bad Gateway", esp_err_to_name(r));
     }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- wipes config, icons, fonts and scripts. */
+static esp_err_t h_storage_format(httpd_req_t *req)
+{
+    CSRF_GUARD(req);
+    webui_read_result_t rr;
+    char *body = read_body(req, 256, NULL, &rr);
+    if (!body) {
+        return body_failed(req, rr, "body {\"confirm\":\"FORMAT\"} required");
+    }
+    char perr[64] = "";
+    cJSON *j = config_json_parse_limited(body, perr, sizeof(perr));
+    free(body);
+    const cJSON *c = j ? cJSON_GetObjectItem(j, "confirm") : NULL;
+    bool ok = cJSON_IsString(c) && strcmp(c->valuestring, "FORMAT") == 0;
+    cJSON_Delete(j);
+    if (!ok) {
+        return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
+    }
+    esp_err_t r = config_storage_format();
+    if (r != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
+    }
+    request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
@@ -405,14 +549,16 @@ static esp_err_t h_get_script(httpd_req_t *req)
 
 static esp_err_t h_put_script(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
         return send_error(req, "400 Bad Request", "invalid script name (use [A-Za-z0-9_-]{1,32}.be)");
     }
     size_t n = 0;
-    char *body = read_body(req, SCRIPT_MAX_BYTES, &n);
+    webui_read_result_t rr;
+    char *body = read_body(req, SCRIPT_MAX_BYTES, &n, &rr);
     if (!body) {
-        return send_error(req, "400 Bad Request", "empty, oversized (>32KB) or unreadable body");
+        return body_failed(req, rr, "empty, oversized (>32KB) or unreadable body");
     }
     esp_err_t r = script_store_write(name, body, n);
     free(body);
@@ -424,6 +570,7 @@ static esp_err_t h_put_script(httpd_req_t *req)
 
 static esp_err_t h_delete_script(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
         return send_error(req, "400 Bad Request", "invalid script name");
@@ -437,6 +584,7 @@ static esp_err_t h_delete_script(httpd_req_t *req)
 /* POST /api/scripts/reload : fresh VM, overlays cleared, main.be re-run. 200 {"ok":true} or 200 {"ok":false,"error":..} on a script error */
 static esp_err_t h_reload_scripts(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     char err[160] = "";
     esp_err_t r = script_reload(err, sizeof(err), 8000);
     if (r == ESP_ERR_TIMEOUT || r == ESP_ERR_NO_MEM || r == ESP_ERR_INVALID_STATE) {
@@ -464,7 +612,7 @@ static esp_err_t h_script_log(httpd_req_t *req)
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.stack_size = 10240;
+    cfg.stack_size = 16384; /* JSON depth is capped at CONFIG_JSON_MAX_DEPTH before parsing; the font probe runs LVGL/stb_truetype here */
     cfg.max_uri_handlers = 24;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
@@ -489,6 +637,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/fonts/label.ttf", .method = HTTP_POST,   .handler = h_post_font },
         { .uri = "/api/fonts/label.ttf", .method = HTTP_DELETE, .handler = h_delete_font },
         { .uri = "/api/actions/test",   .method = HTTP_POST,   .handler = h_test_action },
+        { .uri = "/api/storage/format", .method = HTTP_POST,   .handler = h_storage_format },
         /* specific script URIs first: the wildcard below would also match them */
         { .uri = "/api/scripts",        .method = HTTP_GET,    .handler = h_list_scripts },
         { .uri = "/api/scripts/reload", .method = HTTP_POST,   .handler = h_reload_scripts },

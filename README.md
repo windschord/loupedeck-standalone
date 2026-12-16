@@ -230,8 +230,8 @@ LVGL は UI タスクからのみ、内部ミューテックス越しに同期�
 ```sh
 # 例: M PLUS 1p / Noto Sans JP を使う文字だけにサブセット化 (pyftsubset)
 pyftsubset NotoSansJP-Regular.ttf --text-file=used_chars.txt --output-file=label.ttf
-curl -X POST --data-binary @label.ttf http://loupedeck-standalone.local/api/fonts/label.ttf
-curl -X DELETE http://loupedeck-standalone.local/api/fonts/label.ttf   # 内蔵フォントに戻す
+curl -X POST -H 'X-LD-Request: 1' --data-binary @label.ttf http://loupedeck-standalone.local/api/fonts/label.ttf
+curl -X DELETE -H 'X-LD-Request: 1' http://loupedeck-standalone.local/api/fonts/label.ttf   # 内蔵フォントに戻す
 ```
 
 Web UI のキー編集パネルからもアップロード/削除できる。`/data/fonts/label.ttf` が存在すればそれを (LVGL tiny_ttf で、14/20/28px の 3 サイズとして) 使い、無ければ内蔵フォントを使う。TTF に無い文字は内蔵 Montserrat にフォールバックする。
@@ -239,6 +239,8 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 * **メモリ**: TTF ファイル全体を PSRAM に読み込んで保持する (tiny_ttf はデータポインタを直接参照する)。さらにグリフキャッシュが 3 サイズ分 PSRAM に確保される。フル版の Noto Sans JP (数MB) は上限 (3MB) を超えるので、使う文字のサブセットを作ること (数十〜数百KB が目安)。サブセットは LittleFS (4MB) も消費する。
 * OpenType-CFF (`OTTO`) は tiny_ttf (stb_truetype) の対応が限定的なので、TrueType アウトライン (`.ttf`) を推奨。
 * フォントのアップロード/削除後は自動で全キーを再描画する。
+* **アップロード時の検証**: サイズ (1KB〜3MB)、sfnt ヘッダ/テーブルディレクトリの整合 (マジック、テーブル数、各テーブルがファイル内、cmap/head/hhea/hmtx/maxp と glyf+loca または CFF の存在)、さらに描画に使うのと同じパーサ (LVGL tiny_ttf = stb_truetype) で一度パースできることを確認し、通らなければ保存せず 400 を返す。受信は 1 回あたりの無通信を最大 3 回 (10 秒 x 3) まで、全体 120 秒で打ち切り、`408 Request Timeout` を返す。
+* **残存リスク (信頼できないフォントは使わないこと)**: stb_truetype は悪意あるフォントに対して堅牢化されていない (公式にも「信頼できないフォントには使うな」とされている)。アップロード時の検証はヘッダ/テーブルの破損を弾くだけで、グリフごとの細工 (描画時に初めて読まれる領域) までは防げない。細工された TTF による描画時のクラッシュ/メモリ破壊の可能性は残るため、フォントは自分で作成/入手元を確認したものだけをアップロードする。再起動後も同じ TTF を再度読み込むためクラッシュを繰り返す可能性があり、その場合は起動直後に `DELETE /api/fonts/label.ttf` を送るか、間に合わなければ `idf.py erase-flash` が必要になる。
 
 ## REST API
 
@@ -246,7 +248,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 |---|---|---|
 | GET | `/` | Web UI (単一HTML埋め込み) |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画 |
-| GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ |
+| GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ, `storage` (下記) |
 | GET | `/api/icons` | アイコン一覧 |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは **16200バイト** の RGB565 LE 90x90 生データ) / 削除 |
 | GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
@@ -254,10 +256,36 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |
 | POST | `/api/scripts/reload` | VM を作り直して `main.be` を再実行。`{"ok":true}` または `{"ok":false,"error":"..."}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"lines":[{seq,t,msg}]}` |
-| POST | `/api/actions/test` | `{"action":{...}}` を検証して同期実行 |
+| POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行) |
+| POST | `/api/storage/format` | フラッシュ (LittleFS) を全消去して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
 **認証は未実装**: 信頼できる LAN 内でのみ使うこと。
+
+### 状態変更リクエストの CSRF 対策 (必須ヘッダ)
+
+`POST` / `PUT` / `DELETE` は全て **カスタムヘッダ `X-LD-Request: 1`** が必須で、無いと `403 Forbidden` を返す。ブラウザは別オリジンのページからこのヘッダを付けるには CORS プリフライトが必要で、本機は CORS を許可しないため、LAN 内の他サイトの悪意あるページからの `text/plain` 等の単純リクエストによる操作 (アクションの実行、スクリプト/アイコン/フォントの書き換え、`scripts/reload`) を防げる。さらに `Origin` ヘッダがある場合は `Host` と一致 (ホスト名[:ポート]) しなければ 403 にする (`Origin: null` も拒否)。`Origin` が無い (curl など) 場合はヘッダのみ検査する。Web UI は全リクエストにヘッダを付けて送る。`GET` は変更を伴わないので対象外。
+
+```sh
+curl -X PUT   -H 'X-LD-Request: 1' -H 'Content-Type: application/json' --data-binary @config.json http://loupedeck-standalone.local/api/config
+curl -X POST  -H 'X-LD-Request: 1' --data '{"action":{"type":"http","url":"http://example.com/"}}' http://loupedeck-standalone.local/api/actions/test
+curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedeck-standalone.local/api/storage/format
+```
+
+これは認証ではない。LAN 内の任意のホスト (curl 等) は引き続き全 API を使える。
+
+### リクエストの制限
+
+* JSON ボディ (`/api/config`, `/api/actions/test`, `/api/storage/format`) と起動時に読む `config.json` は、パース前に括弧のネスト深さを反復的に走査し、**16 段を超えると 400** (深いネストによる httpd スタック枯渇対策)。文字列内の括弧は数えない。httpd タスクのスタックは 16KB。
+* ボディ受信は、無通信 (10 秒) が連続 3 回、またはボディ全体が 30 秒 (フォントは 120 秒) を超えると中断し `408 Request Timeout` + `Connection: close` を返す。1 本の低速/無言の接続が httpd (単一ワーカー) を占有し続けることはない。
+* http アクションの `timeout_ms` は最大 10000 (10 秒) に丸める (未指定は 5000)。
+
+### フラッシュの扱い (config.json の保護)
+
+* 設定が不正 (パース/検証失敗) の場合、旧ファイルを **`/data/config.json.bad`** に退避 (最新の 1 つだけ保持) してから初期設定を書く。以前はバックアップなしで上書きしていた。`GET /api/state` の `storage.config_recovered` / `storage.config_bad_saved` で分かる (Web UI にも警告を出す)。`.bad` は `GET` API では取得できないので、必要なら `POST /api/storage/format` の前に別手段 (シリアル/イメージ吸い出し) で回収する。
+* LittleFS のマウントは **自動フォーマットしない** (`format_if_mount_failed=false`)。一時的な失敗でも全消去されないよう 1 回リトライし、それでも失敗した場合は初期設定を **RAM 上だけ**で使って起動を続ける (何も保存されない。`/api/state` の `storage.mounted=false`, `storage.degraded=true`, `storage.note` に理由)。パーティションが完全に未書き込み (全 0xFF、初回起動) の場合だけ自動でフォーマットする。復旧するには `POST /api/storage/format` を明示的に呼ぶ。
+
+`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"blank_formatted":false,"note":""}`
 
 ## C API (`components/loupedeck`)
 
@@ -278,6 +306,7 @@ ld_vibrate(0x01);
 * **実機未検証**。プロトコルは上流ソースとテストベクタから実装 (`docs/PROTOCOL.md`)。ソース中の `// VERIFY:` を参照。
 * スクリプト (Berry): ビルドとホストの煙テスト (スタブ `ld`/`net`) のみ。実機での動作、PSRAM 使用量、`net.http` の実通信、暴走スクリプトの kill/復帰は未検証。
 * ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
+* 堅牢化 (`fix/hardening`) の実機未検証項目: USB 切断/`CDC_ACM_HOST_ERROR`/ack 連続失敗時の自動再接続、遅延 ack の誤マッチ防止、`/api/actions/test` のワーカー待ち、LittleFS マウント失敗時のデグレード動作と `.bad` 退避、TTF アップロード時のパーサ検証 (PSRAM/スタック消費) はホストでは検証できず、実機で確認が必要。
 * 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS) と VBUS、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
 
 ## ロードマップ

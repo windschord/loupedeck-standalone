@@ -62,3 +62,14 @@ scripts/host_coverage.sh [出力先]               # 両方 + gcovr (pip install
 2. `ld_proto` の異常系追加 (分岐率 70% の底上げ) と `script_mods` の引数検証異常系。
 3. カバレッジ閾値ゲートの導入 (現状値を下限にして後退を防ぐ)。
 4. `render` のゴールデン画像テスト、`actions` のスタブテスト。
+
+## 6. 堅牢化 (`fix/hardening`) で追加したホストテスト
+
+`scripts/host_tests_hardening.sh` (CI の `host-tests` ジョブで `SANITIZE=1` = ASan+UBSan、`-Wall -Wextra -Werror` で実行。cJSON は ESP-IDF 同梱版、無ければ `libcjson-dev`)。
+
+| テスト | 対象 | 内容 |
+|---|---|---|
+| `components/config/test/test_config.c` (約 360 チェック) | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置パーサ、`config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited` |
+| `components/webui/test/test_webui_util.c` (約 70 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
+
+未テスト (実機/ESP-IDF が必要): `config.c` の LittleFS 経路 (`.bad` 退避、マウント失敗のデグレード、空パーティション判定、format)、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
