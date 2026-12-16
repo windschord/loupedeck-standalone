@@ -167,7 +167,7 @@ $('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;try{await ap
  * user already left cannot overwrite the editor or be saved under another name. */
 let scrLogNext=0, scrTimer=null, scrGen=0, scrLoaded=null, scrClean='', scrBusyFlag=false;
 const scrDirty=()=>scrLoaded!==null&&$('scrText').value!==scrClean;
-function scrBusy(b){scrBusyFlag=b;$('scrSave').disabled=b;$('scrReload').disabled=b;$('scrDel').disabled=b;}
+function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=b;$('scrReload').disabled=b;$('scrDel').disabled=b;}
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
 function showTab(t){$('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
  if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
@@ -182,9 +182,12 @@ async function loadScripts(keep){let l;try{l=await api('/api/scripts');}catch(e)
   if(s.value!==scrLoaded){if(!names.includes(scrLoaded))scrOption(scrLoaded);s.value=scrLoaded;}
   return;}
  await loadScript();}
-async function loadScript(){const n=$('scrSel').value;const g=++scrGen;scrBusy(true);
+async function loadScript(){const n=$('scrSel').value;const g=++scrGen;scrBusy(true);const snap=$('scrText').value;
  try{const r=await fetch('/api/scripts/'+n);if(g!==scrGen)return;
-  if(r.ok){const t=await r.text();if(g!==scrGen)return;$('scrText').value=t;scrClean=t;scrLoaded=n;}
+  /* the editor is read-only while loading; if its text changed anyway, never overwrite it */
+  if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);
+   if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;return;}
+  if(r.ok){const t=await r.text();if(g!==scrGen)return;if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);if(scrLoaded!==null)$('scrSel').value=scrLoaded;return;}$('scrText').value=t;scrClean=t;scrLoaded=n;}
   else if(r.status===404){$('scrText').value='';scrClean='';scrLoaded=n;}   /* not on the device yet (e.g. a new main.be) */
   else throw new Error(r.status);}
  catch(e){if(g!==scrGen)return;msg('読込失敗: '+e.message,1);
