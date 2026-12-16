@@ -46,6 +46,11 @@ jobs:
         run: components/loupedeck/test/run_host_test.sh /tmp/proto
       - name: Berry script smoke test (host build of the VM + stubbed ld/net modules, -Wall -Wextra -Werror)
         run: components/script/test/run_host_test.sh /tmp/script
+      - name: TTF validator tests (-Wall -Wextra -Werror)
+        run: |
+          gcc -Wall -Wextra -Werror -Icomponents/render/include \
+            components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
+          /tmp/test_ttf_check
       - name: Coverage report (gcovr)
         run: |
           pip install gcovr
