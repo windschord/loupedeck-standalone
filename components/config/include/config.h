@@ -130,9 +130,11 @@ esp_err_t config_overlay_key_label(int page, int key_index, const char *label);
 esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b);
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b);
 esp_err_t config_overlay_brightness(int level);   /* 0..10 */
-void config_overlay_clear(void);
-/** Ask the UI task to redraw keys whose signature changed (no force). */
-void config_request_redraw(void);
+/** Drop every overlay. The redraw request can fail (see config_request_redraw()): the overlays are gone anyway. */
+esp_err_t config_overlay_clear(void);
+/** Ask the UI task to redraw keys whose signature changed (no force). Non-blocking: ESP_ERR_TIMEOUT when the event
+ *  queue is full -- the caller must keep its "needs redraw" state and ask again. */
+esp_err_t config_request_redraw(void);
 /** Copy the name of page idx; false if out of range. */
 bool config_page_name(int idx, char *out, size_t len);
 

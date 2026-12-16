@@ -33,7 +33,11 @@ size_t script_alloc_stack_refusals(void);    /* allocations refused by the stack
  * exception. Those recursions allocate on every level, so the allocator doubles as a stack probe: while the
  * calling stack has less than `reserve` bytes left above `stack_low` (lowest address of the script task stack),
  * allocations fail and Berry raises memory_error, which unwinds the recursion cleanly. 0/NULL disables. */
-void script_alloc_set_stack_guard(const void *stack_low, size_t reserve);          /* allocations refused because of the cap or the backend */
+void script_alloc_set_stack_guard(const void *stack_low, size_t reserve);
+/* Recursion that does not allocate (list ==/!=, json.dump) is caught by a probe in Berry's be_assert() macro
+ * (components/berry/port/berry_conf.h) that calls this trap when the stack is below the guard floor; the trap must
+ * not return (script_vm.c raises memory_error). */
+void script_alloc_set_stack_trap(void (*trap)(void));
 
 #ifdef __cplusplus
 }

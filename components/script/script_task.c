@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -87,11 +88,29 @@ cJSON *script_log_json(uint32_t since)
 /* ------------------------------------------------------------------ state */
 
 typedef enum { EV_RELOAD = 1, EV_CALL, EV_BUTTON, EV_KNOB, EV_KNOB_PRESS, EV_TOUCH, EV_PAGE } ev_type_t;
+/* A caller of script_action_test() waits for the result of one EV_CALL. Shared by the caller and the script task
+ * (refs == 2): whoever lets go last frees it, so a caller that gave up after its timeout leaves nothing dangling. */
+typedef struct {
+    SemaphoreHandle_t done;
+    esp_err_t result;
+    char err[96];
+    int refs;
+} call_wait_t;
+
 typedef struct {
     uint8_t type;
-    int32_t a, b;
+    int32_t a, b;           /* EV_RELOAD: a = 1 user request, b = request generation (0 = boot) */
     cJSON *json;            /* EV_CALL: owned copy of the action */
+    call_wait_t *wait;      /* EV_CALL from script_action_test(), else NULL */
 } ev_t;
+
+static void wait_release(call_wait_t *w)
+{
+    if (w && __atomic_sub_fetch(&w->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        vSemaphoreDelete(w->done);
+        free(w);
+    }
+}
 
 enum { H_BUTTON = 1, H_KNOB = 2, H_KNOB_PRESS = 4, H_TOUCH = 8, H_PAGE = 16, H_TICK = 32 };
 
@@ -112,6 +131,15 @@ static bool s_vm_lost;                        /* the last call had to be stopped
 static int s_abort_streak;                    /* consecutive hard stops without a successful call in between */
 static char s_reload_err[160];
 static uint32_t s_drops;
+static bool s_recovering;                     /* recover_vm() is re-running main.be / on_page: not a user event */
+/* reload requests: each script_reload() gets a generation; the script task publishes the generation it finished with
+ * its result, and a request whose waiter gave up is cancelled so that it cannot run (and lift safe mode) later */
+static portMUX_TYPE s_rl_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_rl_gen;                     /* last generation handed out (guarded by s_rl_lock) */
+static volatile uint32_t s_rl_cancelled;      /* requests with generation <= this are dropped unrun */
+static uint32_t s_rl_done_gen;                /* guarded by s_rl_mux */
+static char s_rl_done_err[160];               /* guarded by s_rl_mux */
+static SemaphoreHandle_t s_rl_lock;           /* one script_reload() at a time */
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -134,14 +162,19 @@ static bool nvs_safe_get(void)
     return v != 0;
 }
 
-static void nvs_safe_set(bool on)
+static esp_err_t nvs_safe_set(bool on)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, NVS_KEY_SAFE, on ? 1 : 0);
-        nvs_commit(h);
-        nvs_close(h);
+    esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) {
+        return e;
     }
+    e = nvs_set_u8(h, NVS_KEY_SAFE, on ? 1 : 0);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e;
 }
 
 static script_boot_kind_t boot_kind(void)
@@ -162,20 +195,32 @@ static script_boot_kind_t boot_kind(void)
 
 bool script_safe_mode(void) { return s_safe; }
 
-/* Persistently enter safe mode (also used before a deliberate esp_restart()). */
+/* Persistently enter safe mode (also used before a deliberate esp_restart()). If NVS refuses the write, the RTC
+ * marker still carries it over a software restart (a power cycle then starts normally -- nothing more can be done). */
 static void safe_enter(const char *why)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
     s_safe = true;
-    nvs_safe_set(true);
+    esp_err_t e = nvs_safe_set(true);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "safe mode flag not stored in NVS (%s): using the RTC marker for the next boot", esp_err_to_name(e));
+        script_safe_force_next_boot(&s_rtc);
+    }
 }
 
-void script_safe_mode_clear(void)
+/* Leaves safe mode only if that is stored: a failed NVS write keeps safe mode (state == what the next boot will do). */
+esp_err_t script_safe_mode_clear(void)
 {
+    esp_err_t e = nvs_safe_set(false);
+    if (e != ESP_OK) {
+        script_log("ERROR: safe mode not cleared: NVS write failed (%s)", esp_err_to_name(e));
+        return e;
+    }
     s_safe = false;
     s_rtc.crashes = 0;
-    nvs_safe_set(false);
+    s_rtc.force_safe = 0;
     script_log("safe mode cleared (main.be will load on the next reload / boot)");
+    return ESP_OK;
 }
 
 /* Brackets every stretch of script code: if the chip panics or a watchdog fires in between, the next boot knows. */
@@ -274,25 +319,49 @@ static void vm_lost(const char *what)
     script_log("ERROR: %s did not stop after its time budget; the VM was discarded (script state is lost)", what);
 }
 
+/* The redraw request is a non-blocking event post that fails when the event queue is full. s_dirty is only cleared
+ * once the request is out; otherwise it stays set and the task loop retries shortly. */
+static void flush_dirty(void)
+{
+    if (s_dirty) {
+        s_dirty = false;
+        if (config_request_redraw() != ESP_OK) {
+            s_dirty = true;
+        }
+    }
+}
+
 static void report(int r, const char *what, const char *err)
 {
     if (r == SCRIPT_VM_ABORTED) {
         vm_lost(what);
     } else if (r < 0) {
         script_log("ERROR in %s: %s", what, err);
-    } else {
+    } else if (!s_recovering) {
+        /* only a handler that a user event started and that returned normally ends a streak of hard stops: the
+         * on_page that recover_vm() itself triggers must not hide a script that hangs on every knob turn */
         s_abort_streak = 0;
     }
 }
 
-static void call(const char *fn, const script_arg_t *a, int n, bool required)
+/* Result and error text of the last call(), for script_action_test() */
+static char s_call_err[96];
+
+static int call(const char *fn, const script_arg_t *a, int n, bool required)
 {
     char err[160] = "";
     int r = script_vm_call(fn, a, n, err, sizeof(err));
-    if (r == 1 && required) {
-        script_log("ERROR: function '%s' is not defined", fn);
+    s_call_err[0] = 0;
+    if (r == 1) {
+        snprintf(s_call_err, sizeof(s_call_err), "function '%s' is not defined", fn);
+        if (required) {
+            script_log("ERROR: function '%s' is not defined", fn);
+        }
+    } else if (r != 0) {
+        strlcpy(s_call_err, err, sizeof(s_call_err));
     }
     report(r, fn, err);
+    return r;
 }
 
 /* After a hard stop: bring the engine back. A hang while loading main.be, or two hard stops in a row, is treated
@@ -309,7 +378,9 @@ static void recover_vm(void)
         script_log("script engine idle (safe mode): fix the script, then POST /api/scripts/reload");
         return;
     }
+    s_recovering = true;
     do_reload(true);
+    s_recovering = false;
     if (s_vm_lost) {   /* the fresh load hung again (e.g. in on_page): give up instead of looping */
         s_vm_lost = false;
         safe_enter("the script hung again right after a restart");
@@ -322,7 +393,9 @@ static void do_reload(bool autoload_allowed)
     s_has = 0;
     s_reload_err[0] = 0;
     s_native_depth = 0;
-    config_overlay_clear();
+    if (config_overlay_clear() != ESP_OK) {
+        s_dirty = true;   /* overlays are gone but the redraw request was not delivered: retry */
+    }
     script_set_tick_ms(CONFIG_LDP_SCRIPT_TICK_MS);
     if (!script_vm_open()) {
         strlcpy(s_reload_err, "cannot create Berry VM (out of memory)", sizeof(s_reload_err));
@@ -337,8 +410,15 @@ static void do_reload(bool autoload_allowed)
     }
     char *src = NULL;
     size_t len = 0;
-    if (script_store_read(SCRIPT_MAIN, &src, &len) != ESP_OK) {
+    esp_err_t rd = script_store_read(SCRIPT_MAIN, &src, &len);
+    if (rd == ESP_ERR_NOT_FOUND) {   /* no file: a deliberate "no script" */
         script_log("no %s/%s (script engine idle)", SCRIPT_DIR, SCRIPT_MAIN);
+        return;
+    }
+    if (rd != ESP_OK) {              /* the file is there but cannot be used: that is a failure, not an idle engine */
+        snprintf(s_reload_err, sizeof(s_reload_err), "cannot read %s: %s", SCRIPT_MAIN,
+                 rd == ESP_ERR_INVALID_SIZE ? "larger than the script size limit" : esp_err_to_name(rd));
+        script_log("ERROR: %s (script engine idle)", s_reload_err);
         return;
     }
     script_log("loading %s (%u bytes)", SCRIPT_MAIN, (unsigned)len);
@@ -373,7 +453,9 @@ static void do_reload(bool autoload_allowed)
         char name[48];
         int idx = config_active_page();
         config_page_name(idx, name, sizeof(name));
+        exec_begin();
         call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = idx } } }, 2, false);
+        exec_end();
     }
 }
 
@@ -426,10 +508,26 @@ static void handle(const ev_t *ev)
     case EV_RELOAD:
         /* a ev->a == 1 reload is requested by the user: it runs main.be even in safe mode and ends safe mode
          * (if it crashes again, the next boot detects that and re-enters it) */
-        if (ev->a == 1 && s_safe) {
-            script_safe_mode_clear();
+        if (ev->b != 0 && (int32_t)((uint32_t)ev->b - s_rl_cancelled) <= 0) {
+            script_log("reload request dropped: its caller had already given up");
+            break;
         }
-        do_reload(!s_safe);
+        {
+            bool clear_failed = false;
+            if (ev->a == 1 && s_safe) {
+                clear_failed = script_safe_mode_clear() != ESP_OK;
+            }
+            if (clear_failed) {
+                s_reload_err[0] = 0;
+                strlcpy(s_reload_err, "safe mode could not be cleared (NVS write failed); main.be not loaded", sizeof(s_reload_err));
+            } else {
+                do_reload(!s_safe);
+            }
+        }
+        portENTER_CRITICAL(&s_rl_mux);
+        s_rl_done_gen = (uint32_t)ev->b;
+        memcpy(s_rl_done_err, s_reload_err, sizeof(s_rl_done_err));
+        portEXIT_CRITICAL(&s_rl_mux);
         xEventGroupSetBits(s_eg, BIT_RELOAD_DONE);
         break;
     case EV_CALL: {
@@ -438,17 +536,27 @@ static void handle(const ev_t *ev)
         char *owned[8];
         int n, n_owned;
         bool ok = action_args(ev->json, args, &n, owned, &n_owned, 8);
+        esp_err_t result = ESP_FAIL;
+        s_call_err[0] = 0;
         if (!ok) {
             script_log("ERROR: out of memory preparing script action arguments");
+            strlcpy(s_call_err, "out of memory preparing the arguments", sizeof(s_call_err));
         } else if (cJSON_IsString(fn)) {
             exec_begin();
-            call(fn->valuestring, args, n, true);
+            int r = call(fn->valuestring, args, n, true);
             exec_end();
+            result = r == 0 ? ESP_OK : (r == 1 ? ESP_ERR_NOT_FOUND : ESP_FAIL);
         }
         for (int i = 0; i < n_owned; i++) {
             free(owned[i]);
         }
         cJSON_Delete(ev->json);
+        if (ev->wait) {
+            ev->wait->result = result;
+            strlcpy(ev->wait->err, s_call_err, sizeof(ev->wait->err));
+            xSemaphoreGive(ev->wait->done);
+            wait_release(ev->wait);
+        }
         break;
     }
     case EV_BUTTON:
@@ -489,10 +597,7 @@ static void handle(const ev_t *ev)
     if (s_vm_lost) {
         recover_vm();
     }
-    if (s_dirty) {   /* overlays changed by label/bg/button_color/brightness: redraw once per handler */
-        s_dirty = false;
-        config_request_redraw();
-    }
+    flush_dirty();   /* overlays changed by label/bg/button_color/brightness: redraw once per handler */
 }
 
 static void script_task(void *arg)
@@ -509,23 +614,26 @@ static void script_task(void *arg)
             int32_t rem = (int32_t)(next_tick - now_ms());
             wait = rem <= 0 ? 0 : pdMS_TO_TICKS((uint32_t)rem) + 1;
         }
+        if (s_dirty && wait > pdMS_TO_TICKS(200)) {
+            wait = pdMS_TO_TICKS(200);   /* a redraw request that did not go out: try again soon */
+        }
         ev_t ev;
         if (xQueueReceive(s_q, &ev, wait) == pdTRUE) {
             handle(&ev);
-        } else if (tick_on) {
+        } else if (tick_on && (int32_t)(next_tick - now_ms()) <= 0) {
             exec_begin();
             call("on_tick", NULL, 0, false);
             exec_end();
             if (s_vm_lost) {
                 recover_vm();
             }
-            if (s_dirty) {
-                s_dirty = false;
-                config_request_redraw();
+            flush_dirty();
+            next_tick = now_ms() + (uint32_t)s_tick_ms;
+        } else {
+            flush_dirty();   /* (the wait may also have been cut short only to retry a redraw) */
+            if (s_tick_ms > 0 && !tick_on) {
+                next_tick = now_ms() + (uint32_t)s_tick_ms;
             }
-            next_tick = now_ms() + (uint32_t)s_tick_ms;
-        } else if (s_tick_ms > 0) {
-            next_tick = now_ms() + (uint32_t)s_tick_ms;
         }
     }
 }
@@ -565,29 +673,62 @@ static void supervisor_cb(void *arg)
 
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
 {
-    if (!s_q) {
+    if (!s_q || !s_rl_lock) {
         return ESP_ERR_INVALID_STATE;
     }
-    xEventGroupClearBits(s_eg, BIT_RELOAD_DONE);
-    ev_t e = { .type = EV_RELOAD, .a = 1 };
-    if (xQueueSend(s_q, &e, pdMS_TO_TICKS(200)) != pdTRUE) {
-        return ESP_ERR_NO_MEM;
-    }
-    if (!(xEventGroupWaitBits(s_eg, BIT_RELOAD_DONE, pdTRUE, pdFALSE, pdMS_TO_TICKS(timeout_ms)) & BIT_RELOAD_DONE)) {
+    TickType_t start = xTaskGetTickCount();
+    TickType_t total = pdMS_TO_TICKS(timeout_ms);
+    /* one reload request at a time, so a result can only belong to the request that is waiting for it */
+    if (xSemaphoreTake(s_rl_lock, total) != pdTRUE) {
         if (err && err_len) {
-            strlcpy(err, "reload timed out (script busy)", err_len);
+            strlcpy(err, "another reload is still in progress", err_len);
         }
         return ESP_ERR_TIMEOUT;
     }
-    if (err && err_len) {
-        strlcpy(err, s_reload_err, err_len);
+    esp_err_t ret = ESP_ERR_TIMEOUT;
+    uint32_t gen = ++s_rl_gen;
+    if (gen == 0) {
+        gen = ++s_rl_gen;
     }
-    return s_reload_err[0] ? ESP_FAIL : ESP_OK;
+    xEventGroupClearBits(s_eg, BIT_RELOAD_DONE);
+    ev_t e = { .type = EV_RELOAD, .a = 1, .b = (int32_t)gen };
+    if (xQueueSend(s_q, &e, pdMS_TO_TICKS(200)) != pdTRUE) {
+        ret = ESP_ERR_NO_MEM;
+        goto out;
+    }
+    for (;;) {
+        TickType_t used = xTaskGetTickCount() - start;
+        TickType_t left = used >= total ? 0 : total - used;
+        if (!(xEventGroupWaitBits(s_eg, BIT_RELOAD_DONE, pdTRUE, pdFALSE, left) & BIT_RELOAD_DONE)) {
+            /* it stays in the queue: cancel it, or it would run later (and could lift safe mode) after we said "failed" */
+            s_rl_cancelled = gen;
+            if (err && err_len) {
+                strlcpy(err, "reload timed out (script busy)", err_len);
+            }
+            goto out;
+        }
+        bool mine;
+        portENTER_CRITICAL(&s_rl_mux);
+        mine = s_rl_done_gen == gen;
+        if (mine && err && err_len) {
+            strlcpy(err, s_rl_done_err, err_len);
+        }
+        bool failed = mine && s_rl_done_err[0];
+        portEXIT_CRITICAL(&s_rl_mux);
+        if (mine) {
+            ret = failed ? ESP_FAIL : ESP_OK;
+            goto out;
+        }
+        /* woken by an earlier (stale) request finishing: keep waiting for ours */
+    }
+out:
+    xSemaphoreGive(s_rl_lock);
+    return ret;
 }
 
 esp_err_t script_start(void)
 {
-    ev_t e = { .type = EV_RELOAD, .a = 0 };   /* autoload: skipped in safe mode */
+    ev_t e = { .type = EV_RELOAD, .a = 0, .b = 0 };   /* autoload: skipped in safe mode; generation 0 = not a request */
     return xQueueSend(s_q, &e, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
@@ -621,18 +762,57 @@ static esp_err_t act_validate(const cJSON *a, char *err, size_t n)
     return ESP_OK;
 }
 
-static esp_err_t act_execute(const cJSON *a)
+static esp_err_t act_enqueue(const cJSON *a, call_wait_t *w)
 {
     cJSON *copy = cJSON_Duplicate(a, true);
     if (!copy) {
         return ESP_ERR_NO_MEM;
     }
-    ev_t e = { .type = EV_CALL, .json = copy };
+    ev_t e = { .type = EV_CALL, .json = copy, .wait = w };
     if (!s_q || xQueueSend(s_q, &e, 0) != pdTRUE) {
         cJSON_Delete(copy);
         return ESP_ERR_NO_MEM;
     }
-    return ESP_OK;   /* fire and forget: errors show up in /api/scripts/log */
+    return ESP_OK;
+}
+
+/* Normal triggers (keys, knobs): fire and forget -- an input event must not wait for the script. Errors show up in
+ * /api/scripts/log. */
+static esp_err_t act_execute(const cJSON *a)
+{
+    return act_enqueue(a, NULL);
+}
+
+esp_err_t script_action_test(const cJSON *a, uint32_t wait_ms, char *err, size_t err_len)
+{
+    if (err && err_len) {
+        err[0] = 0;
+    }
+    call_wait_t *w = calloc(1, sizeof(*w));
+    if (!w) {
+        return ESP_ERR_NO_MEM;
+    }
+    w->done = xSemaphoreCreateBinary();
+    if (!w->done) {
+        free(w);
+        return ESP_ERR_NO_MEM;
+    }
+    w->refs = 2;   /* caller + script task */
+    esp_err_t r = act_enqueue(a, w);
+    if (r != ESP_OK) {
+        w->refs = 1;
+        wait_release(w);
+        return r;
+    }
+    r = ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(w->done, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
+        r = w->result;
+        if (err && err_len) {
+            strlcpy(err, w->err, err_len);
+        }
+    }
+    wait_release(w);
+    return r;
 }
 
 static const action_type_t ACTION_TYPE_SCRIPT_BERRY = { .type = "script", .validate = act_validate, .execute = act_execute };
@@ -659,7 +839,8 @@ esp_err_t script_init(void)
     }
     s_q = xQueueCreate(QUEUE_LEN, sizeof(ev_t));
     s_eg = xEventGroupCreate();
-    if (!s_q || !s_eg) {
+    s_rl_lock = xSemaphoreCreateMutex();
+    if (!s_q || !s_eg || !s_rl_lock) {
         return ESP_ERR_NO_MEM;
     }
     script_vm_set_host(&SCRIPT_ESP_HOST);

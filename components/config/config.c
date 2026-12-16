@@ -559,7 +559,7 @@ esp_err_t config_overlay_brightness(int level)
     return ESP_OK;
 }
 
-void config_overlay_clear(void)
+esp_err_t config_overlay_clear(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_kov) {
@@ -568,12 +568,12 @@ void config_overlay_clear(void)
     memset(s_btn_has, 0, sizeof(s_btn_has));
     s_bright_ov = -1;
     xSemaphoreGive(s_lock);
-    config_request_redraw();
+    return config_request_redraw();
 }
 
-void config_request_redraw(void)
+esp_err_t config_request_redraw(void)
 {
-    esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CHANGED, NULL, 0, 0);
+    return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CHANGED, NULL, 0, 0);
 }
 
 bool config_page_name(int idx, char *out, size_t len)

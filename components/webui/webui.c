@@ -426,7 +426,8 @@ static esp_err_t h_get_font_info(httpd_req_t *req)
 }
 
 /* POST /api/actions/test   body: {"action":{...}} or the action object itself.
- * Runs on the actions worker (not on the httpd task) and waits at most TEST_WAIT_MS: 504 if it is still running. */
+ * Runs on the actions worker (not on the httpd task) and waits at most TEST_WAIT_MS: 504 if it is still running.
+ * "script" actions are queued to the script task, so that is what the wait is for (script_action_test()). */
 static esp_err_t h_test_action(httpd_req_t *req)
 {
     CSRF_GUARD(req);
@@ -451,7 +452,15 @@ static esp_err_t h_test_action(httpd_req_t *req)
         cJSON_Delete(j);
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid action");
     }
-    r = actions_execute_bounded(a, TEST_WAIT_MS);
+    const cJSON *type = cJSON_GetObjectItem(a, "type");
+    char serr[96] = "";
+    if (cJSON_IsString(type) && !strcmp(type->valuestring, "script")) {
+        /* A script action only queues the call for the script task, so running it on the worker would "succeed" even
+         * when the function does not exist or raises. Wait (same bound as the other types) for the real result. */
+        r = script_action_test(a, TEST_WAIT_MS, serr, sizeof(serr));
+    } else {
+        r = actions_execute_bounded(a, TEST_WAIT_MS);
+    }
     cJSON_Delete(j);
     if (r == ESP_ERR_TIMEOUT) {
         return send_error(req, "504 Gateway Timeout", "action did not finish in time (it may still be running)");
@@ -460,7 +469,7 @@ static esp_err_t h_test_action(httpd_req_t *req)
         return send_error(req, "503 Service Unavailable", "action queue is full, retry later");
     }
     if (r != ESP_OK) {
-        return send_error(req, "502 Bad Gateway", esp_err_to_name(r));
+        return send_error(req, "502 Bad Gateway", serr[0] ? serr : esp_err_to_name(r));
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -528,7 +537,11 @@ static esp_err_t h_get_script(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "invalid script name (use [A-Za-z0-9_-]{1,32}.be)");
     }
     char *buf = NULL;
-    if (script_store_read(name, &buf, NULL) != ESP_OK) {
+    esp_err_t rr = script_store_read(name, &buf, NULL);
+    if (rr != ESP_OK) {
+        if (rr != ESP_ERR_NOT_FOUND) {
+            return send_error(req, "500 Internal Server Error", "script could not be read");
+        }
         return send_error(req, "404 Not Found", "no such script");
     }
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
@@ -591,7 +604,9 @@ static esp_err_t h_reload_scripts(httpd_req_t *req)
 /* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
 static esp_err_t h_clear_safe_mode(httpd_req_t *req)
 {
-    script_safe_mode_clear();
+    if (script_safe_mode_clear() != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "safe mode could not be cleared (NVS write failed)");
+    }
     cJSON *j = cJSON_CreateObject();
     cJSON_AddBoolToObject(j, "ok", true);
     return send_cjson(req, j);

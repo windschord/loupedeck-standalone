@@ -21,32 +21,32 @@ mkdir -p "$out/generate"
 cp -r "$berry/src" "$out/src"
 python3 "$berry/tools/coc/coc" -o "$out/generate" "$out/src" -c "$conf/berry_conf.h" 2>/dev/null
 
-cov=""
-[ "${COVERAGE:-0}" = 1 ] && cov="--coverage -O0"
-srcs="$here/../script_vm.c $here/../script_mods.c $here/../script_alloc.c $here/../script_logbuf.c $here/../script_safe.c"
-ours="-std=gnu99 -O1 -Wall -Wextra -Werror -DLD_BERRY_HOST -I$conf -I$out/src -I$here/.."
+cov=0
+[ "${COVERAGE:-0}" = 1 ] && cov=1
+# No path is ever kept in a string list (a path with spaces would be split): the paths of our sources are written
+# out in the cc command lines below, the Berry objects are picked up with a glob, flags travel as "$@".
 
-# build_variant <name> <extra cc flags for Berry+ours>
+# build_variant <name> [extra cc flags for Berry + ours, one word each]
 build_variant() {
     name=$1; shift
-    flags="$*"
     mkdir -p "$out/$name"
-    objs=""
+    rm -f "$out/$name"/*.o
     for f in "$out"/src/*.c; do
-        o="$out/$name/$(basename "$f").o"
-        cc -std=gnu99 -O1 -w $flags -DLD_BERRY_HOST -I"$conf" -I"$out/src" -c "$f" -o "$o"
-        objs="$objs $o"
+        cc -std=gnu99 -O1 -w "$@" -DLD_BERRY_HOST -I"$conf" -I"$out/src" -c "$f" -o "$out/$name/$(basename "$f").o"
     done
     # our code: warning-free
+    [ "$cov" = 1 ] && set -- "$@" --coverage -O0
     for t in host_smoke host_hardening; do
-        extra=""
-        [ "$t" = host_hardening ] && extra="-pthread"
-        cc $ours $cov $flags $extra "$here/$t.c" $srcs $objs -lm -o "$out/$name/$t"
+        pt=""
+        [ "$t" = host_hardening ] && pt="-pthread"
+        cc -std=gnu99 -O1 -Wall -Wextra -Werror -DLD_BERRY_HOST -I"$conf" -I"$out/src" -I"$here/.." "$@" ${pt:+"$pt"} \
+            "$here/$t.c" "$here/../script_vm.c" "$here/../script_mods.c" "$here/../script_alloc.c" \
+            "$here/../script_logbuf.c" "$here/../script_safe.c" "$out/$name"/*.o -lm -o "$out/$name/$t"
     done
 }
 
 echo "== plain build"
-build_variant plain ""
+build_variant plain
 "$out/plain/host_smoke"
 echo "== hardening (32KB pthread stack, stack high-water measured)"
 "$out/plain/host_hardening"

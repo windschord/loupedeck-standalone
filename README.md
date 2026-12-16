@@ -114,12 +114,12 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
   2. `try/except` で握り潰して回り続けても、期限から 500ms 後には VM が最上位の保護呼び出しへ `longjmp` で強制的に戻り、**VM を破棄**する (スクリプトの状態は失われ、`main.be` を自動で再読込。2 回連続、または `main.be` の読み込み中に起きた場合は再読込せずセーフモードへ)。ネイティブ関数の途中では止まらない (命令境界のみ) ので、ロック保持中に止まることはない。
   3. それでもハンドラが戻らない場合 (ネイティブ呼び出しで固まる等) のみ、監視タイマーが `esp_restart()` する (ログに理由を残し、次の起動はセーフモード)。`net.http` 中は猶予を 60 秒に延ばす。
   VM を触るのは `script` タスクだけ (監視タイマーは VM に触らない)。
-* **スタック/再帰対策**: `script` タスクのスタックは 32KB 以上 (menuconfig `LDP_SCRIPT_TASK_STACK`, 既定/下限 32768)。Berry は `tostring`/JSON/比較などで C 再帰するため、(a) `ld.include` のネストは 4 段まで (`include_error`)、(b) アロケータがタスクスタックの残りを見張り、残り 8KB を切ると確保に失敗させて Berry の `memory_error` に変換する (巨大にネストしたデータの `str()`/`json.dump`、`tostring()` の自己再帰など。再帰の各段で確保が起きることを利用)、(c) Berry の値スタックは `BE_STACK_TOTAL_MAX`、構文解析は `BE_MAX_PARSER_DEPTH`=25 で制限。`json.load` は文字列を事前走査して **ネスト 32 段超を `value_error` で拒否**する (HTTP 応答など外部入力の保護。Berry 本体側の修正も取り込み済み)。
-* **セーフモード**: 前回の起動が **panic / ウォッチドッグ (`esp_reset_reason`) でスクリプト実行中に落ちた**場合、または上記の強制停止が繰り返された場合、`main.be` は自動では読み込まれない (RTC_NOINIT の実行中フラグ + NVS に永続化)。Web UI/API は先に起動するので、`main.be` を直すか消して `POST /api/scripts/reload` (ユーザー操作の reload はセーフモードを解除して実行する。再び落ちれば次の起動で再度セーフモード) するか、`POST /api/scripts/safe_mode/clear` で解除する。状態は `GET /api/scripts/log` の `safe_mode` で見える。起動順は Web UI → スクリプト読み込み。
+* **スタック/再帰対策**: `script` タスクのスタックは 32KB 以上 (menuconfig `LDP_SCRIPT_TASK_STACK`, 既定/下限 32768)。Berry は `tostring`/JSON/比較などで C 再帰するため、(a) `ld.include` のネストは 4 段まで (`include_error`)、(b) アロケータがタスクスタックの残りを見張り、残り 8KB を切ると確保に失敗させて Berry の `memory_error` に変換する (巨大にネストしたデータの `str()`、`tostring()` の自己再帰など。再帰の各段で確保が起きることを利用)。確保を伴わない再帰 (ネストしたリストの `==` / `!=`) は、Berry の `be_assert` (`berry_conf.h` で `BE_DEBUG=1` にして有効化) に仕込んだスタック検査で同じ `memory_error` にする。`json.dump` は事前に値の木を走査して **ネスト 32 段超 (循環を含む) を `value_error` で拒否**する、(c) Berry の値スタックは `BE_STACK_TOTAL_MAX`、構文解析は `BE_MAX_PARSER_DEPTH`=25 で制限。`json.load` も文字列を事前走査して **ネスト 32 段超を `value_error` で拒否**する (HTTP 応答など外部入力の保護。Berry 本体側の修正も取り込み済み)。
+* **セーフモード**: 前回の起動が **panic / ウォッチドッグ (`esp_reset_reason`) でスクリプト実行中に落ちた**場合、または上記の強制停止が繰り返された場合、`main.be` は自動では読み込まれない (RTC_NOINIT の実行中フラグ + NVS に永続化)。Web UI/API は先に起動するので、`main.be` を直すか消して `POST /api/scripts/reload` (ユーザー操作の reload はセーフモードを解除して実行する。再び落ちれば次の起動で再度セーフモード) するか、`POST /api/scripts/safe_mode/clear` で解除する。状態は `GET /api/scripts/log` の `safe_mode` で見える。起動順は Web UI → `ld_init()` → スクリプト読み込み。NVS への保存に失敗した場合 (監視タイマーによる再起動の直前など) は RTC メモリのマーカーが再起動後の起動をセーフモードにする (電源断では消える)。`safe_mode/clear` は NVS に保存できなかったら 500 を返し、セーフモードのまま残る。
 * **ヒープ破棄時のデストラクタ**: VM の破棄 (reload/強制停止) では、スクリプトが定義した `deinit` は**呼ばない** (呼ぶと、そこで無限ループ/例外されたときにファームが止まるため)。
-* `net.http` は `script` タスク上で同期実行 (タイムアウト既定 5s, 最大 15s)。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで。
+* `net.http` は `script` タスク上で同期実行。`timeout_ms` (既定 5s, 最大 15s) は**リクエスト全体**の期限 (接続・送信・ヘッダ・本文の各読み取りに残り時間を割り当てる。DNS 解決のみ対象外)。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで (超過分は切り捨て、エラーではない)。接続/ヘッダ/本文受信の失敗・Content-Length に満たない切断・期限切れ・メモリ不足は `status == 0` と `"error"` で返る (404 などの正常な応答は通常どおり `status` で返る)。
 * **ラベル/背景色/ボタン色/明るさの上書きはオーバーレイ**: 設定 (`config.json`) の上に実行時だけ重ね、フラッシュには**書かない**。再起動、`reload` (オーバーレイ全消去) で消える。Web UI で設定を保存しても維持される。キーの上書きはページ番号ごと (省略時は呼んだ時点のアクティブページ)、ボタン色と明るさは全ページ共通。設定にないキーにも表示できる。
-* `ld.label` 等で変更すると、**ハンドラ終了時に 1 回**自動で再描画を要求する (描画は既存の署名方式: 変化したキーだけ)。`ld.redraw()` はその場で要求する。
+* `ld.label` 等で変更すると、**ハンドラ終了時に 1 回**自動で再描画を要求する (描画は既存の署名方式: 変化したキーだけ)。`ld.redraw()` はその場で要求する。要求がイベントキュー満杯で届かなかった場合は「再描画待ち」を保持し、`script` タスクが約 200ms ごとに再試行する。
 * 設定済みのアクション (`http` 等) とスクリプトのイベントは**両方**実行される (スクリプトは設定アクションを抑止しない)。
 
 ### API リファレンス
@@ -161,14 +161,14 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | `on_page(name, index)` | ページ切替後 (リロード直後にも 1 回呼ばれる)。`name` = ページ名 (文字列、設定の `pages[].name`)、`index` = ページ番号 (整数)。`on_page` 内でページを切り替えるとループするので注意 |
 | `on_tick()` | 周期呼び出し |
 
-アクション: `{"type":"script","fn":"toggle_light","args":[1,"on",true]}` — グローバル関数 `toggle_light(1,"on",true)` を呼ぶ (`args` は最大 8 個の数値/文字列/bool/null、オブジェクトと配列は JSON 文字列で渡る。**長さの制限なく切り詰めない** (メモリ不足時はエラーをログに出して呼ばない))。結果は待たず、エラーはログに出る。
+アクション: `{"type":"script","fn":"toggle_light","args":[1,"on",true]}` — グローバル関数 `toggle_light(1,"on",true)` を呼ぶ (`args` は最大 8 個の数値/文字列/bool/null、オブジェクトと配列は JSON 文字列で渡る。**長さの制限なく切り詰めない** (メモリ不足時はエラーをログに出して呼ばない))。キー/ノブ等のトリガーからは結果を待たず、エラーはログに出る。`POST /api/actions/test` だけは結果を待ち (最大 11 秒)、関数が未定義・例外・強制停止なら 502 とその理由を返す (終わらなければ 504。実行は続き、結果はログで確認)。
 
 ### 例 1: ノブで Home Assistant の音量 (HTTP) + ラベルに現在値
 
 ```berry
 # main.be  (ノブ CR = id 5 で音量, キー 3 に現在値を表示)
 import json
-var HA = 'http://homeassistant.local:8123'
+var HA = 'https://homeassistant.local:8123'   # https を使うこと (http だと下のトークンが平文で LAN に流れる)
 var HDR = {'Authorization': 'Bearer <long-lived token>', 'Content-Type': 'application/json'}
 var vol = 30
 
@@ -269,11 +269,11 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | POST | `/api/scripts/reload` | VM を作り直して `main.be` を再実行。`{"ok":true}` または `{"ok":false,"error":"..."}` |
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
-| POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行) |
+| POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
 | POST | `/api/storage/format` | フラッシュ (LittleFS) を全消去して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
-**認証は未実装**: 信頼できる LAN 内でのみ使うこと。
+**認証は未実装**: 信頼できる LAN 内でのみ使うこと。特に **スクリプト (`GET /api/scripts/{name}.be`) は認証なしで読める**ため、例のように Home Assistant の長期アクセストークンを `main.be` に書くと、API に到達できる誰でもそれを読める。認証 (#14) が入るまでは、LAN 内の全員に渡してよい権限のトークンだけを使い、https の接続先にすること。
 
 ### 状態変更リクエストの CSRF 対策 (必須ヘッダ)
 

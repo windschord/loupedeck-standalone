@@ -224,15 +224,16 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "webui: %s", esp_err_to_name(err));
     }
-    /* Scripts are loaded only after the Web UI is up: if main.be ever crashes the firmware, the API is already
-     * there on the next boot (which comes up in safe mode) to fix or delete it. */
-    err = script_start();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
-    }
     err = ld_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "loupedeck: %s", esp_err_to_name(err));
+    }
+    /* Scripts are loaded last: after the Web UI is up (if main.be ever crashes the firmware, the API is already there
+     * on the next boot -- which comes up in safe mode -- to fix or delete it) and after ld_init(), because a main.be
+     * that calls ld.vibrate() at top level would otherwise take a mutex that ld_init() has not created yet. */
+    err = script_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
     }
     ESP_LOGI(TAG, "ready");
 }

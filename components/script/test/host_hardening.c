@@ -219,6 +219,86 @@ static void test_tostring(void)
     printf("      (allocations refused by the stack guard so far: %u)\n", (unsigned)(script_alloc_stack_refusals() - refused0));
 }
 
+/* C recursion that never allocates: the Berry value stack is grown first (by plain recursion, which is checked at the
+ * allocator and is shallow in C), then deeply nested lists are built iteratively. `==`, `!=` and json.dump then
+ * recurse in C with every allocation served from existing capacity, so only the probe in be_assert (berry_conf.h)
+ * can stop them before the 32KB stack runs out. */
+static void test_alloc_free_recursion(void)
+{
+    printf("-- C recursion without allocation (==, !=, json.dump on nested lists)\n");
+    fresh();
+    size_t cap = script_alloc_limit();
+    script_alloc_set_limit(16u << 20);
+    size_t refused0 = script_alloc_stack_refusals();
+    const char *grow = "def grow(n) if n > 0 return grow(n - 1) + 1 end return 0 end\ngrow(600)\n";
+    expect("value stack pre-grown", run(grow) == 0);
+    static const char *const OPS[] = { "==", "!=" };
+    for (int i = 0; i < 2; i++) {
+        char prog[400];
+        snprintf(prog, sizeof(prog),
+                 "def f() var a = []\nvar b = []\nfor i: 0 .. 4000 a = [a] b = [b] end\nreturn a %s b end\nf()\n", OPS[i]);
+        int r = run(prog);
+        expect(i ? "deeply nested list != ends with an error, no crash" : "deeply nested list == ends with an error, no crash",
+               r == -1 && strstr(g_err, "memory_error"));
+        expect("VM alive after nested compare", vm_alive());
+        run(grow);
+    }
+    expect("the C stack guard (not the heap cap) refused it", script_alloc_stack_refusals() > refused0);
+    int r = run("def f() var a = [1, [2, [3]]]\nvar b = [1, [2, [3]]]\nld.log(str(a == b) + str(a != b)) end\nf()\n");
+    expect("a shallow list compare still works", r == 0 && strstr(g_log, "truefalse"));
+
+    r = run("import json\ndef f() var l = []\nfor i: 0 .. 4000 l = [l] end\nreturn json.dump(l) end\nf()\n");
+    expect("json.dump of a 4000-deep list is refused", r == -1 && strstr(g_err, "nesting too deep"));
+    expect("VM alive after json.dump of a deep list", vm_alive());
+    r = run("import json\ndef f() var l = []\nvar m = {'k': l}\nm['k'] = m\nreturn json.dump(m) end\nf()\n");
+    expect("json.dump of a self-referencing map is refused", r == -1 && strstr(g_err, "nesting too deep"));
+    r = run("import json\ndef f() var l = [1]\nfor i: 0 .. 30 l = [l] end\nreturn json.dump(l) end\nld.log(f())\n");
+    expect("json.dump of a 32-deep list works", r == 0 && strstr(g_log, "[[[[["));
+    r = run("import json\ndef f() var l = [1]\nfor i: 0 .. 31 l = {'a': l} end\nreturn json.dump(l) end\nf()\n");
+    expect("json.dump of a 33-deep structure is refused", r == -1 && strstr(g_err, "nesting too deep"));
+    r = run("import json\nld.log(json.dump({'a': [1, 2, {'b': nil}], 'c': 'x'}))\nld.log(json.dump([1,2], 'format'))\n");
+    expect("json.dump of normal data is unchanged", r == 0 && strstr(g_log, "\"a\":[1,2,{\"b\":null}]"));
+    script_alloc_set_limit(cap);
+    fresh();
+    expect("VM alive after the recursion tests", vm_alive());
+}
+
+/* A destructor that runs into the time budget while a normal collection is destroying garbage: the exception leaves
+ * the collector halted (GC_HALT) and half-way through its sweep, so the VM must not be kept. */
+static void test_gc_halt(void)
+{
+    printf("-- exception out of a destructor during a collection\n");
+    fresh();
+    /* (an explicit gc.collect(): an exception out of an *automatic* collection inside be_newgcobj() would orphan the
+     * object being created, a leak in upstream Berry that is independent of this test) */
+    int r = run("import gc\nclass D def deinit() while true end end end\ndef f() for i: 0 .. 10 var d = D() end end\nf()\ngc.collect()\n");
+    expect("timeout inside deinit during GC: the VM is discarded (not kept with a halted GC)", r == SCRIPT_VM_ABORTED && !script_vm_is_open());
+    expect("calls on the discarded VM fail cleanly", call0("f") == -1);
+    fresh();
+    expect("a fresh VM works afterwards", vm_alive());
+}
+
+/* net.http: the response body is a plain malloc block; copying it into the Berry heap fails on a full heap and raises
+ * non-locally. The block must still be freed (ASan's leak check is the judge in the sanitizer pass). */
+static void test_http_full_heap(void)
+{
+    printf("-- net.http result conversion on a full heap\n");
+    fresh();
+    g_big_body = malloc(SCRIPT_HTTP_MAX_BODY + 1);
+    memset(g_big_body, 'x', SCRIPT_HTTP_MAX_BODY);
+    g_big_body[SCRIPT_HTTP_MAX_BODY] = 0;
+    size_t cap = script_alloc_limit();
+    script_alloc_set_limit(script_alloc_used() + 12000);
+    int r = run("var r = net.http('GET', 'http://h/')\nld.log(str(size(r['body'])))\n");
+    script_alloc_set_limit(cap);
+    expect("a 16KB body that does not fit the Berry heap raises memory_error", r == -1 && strstr(g_err, "memory_error"));
+    free(g_big_body);
+    g_big_body = NULL;
+    fresh();
+    r = run("var r = net.http('GET', 'http://h/')\nld.log(str(r['status']) + r['body'])\n");
+    expect("the normal path still returns the response", r == 0 && strstr(g_log, "200{}"));
+}
+
 static char *nested(char open, char close, int depth)
 {
     size_t n = (size_t)depth * 2 + 4;
@@ -564,6 +644,11 @@ static void test_safe_mode(void)
     expect("corrupt magic: not trusted", !script_safe_on_boot(&r, SCRIPT_BOOT_CRASH) && r.crashes == 0);
     script_safe_set_running(&r, true);
     expect("power cycle clears the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.running == 0);
+    script_safe_force_next_boot(&r);
+    expect("NVS write failed: the next software restart still enters safe mode", script_safe_on_boot(&r, SCRIPT_BOOT_OTHER) && r.force_safe == 0);
+    expect("... and only that once", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
+    script_safe_force_next_boot(&r);
+    expect("power-on does not trust the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.force_safe == 0);
 }
 
 /* ------------------------------------------------------------------ runner */
@@ -589,6 +674,9 @@ static void *runner(void *arg)
     test_safe_mode();
     test_include();
     test_tostring();
+    test_alloc_free_recursion();
+    test_gc_halt();
+    test_http_full_heap();
     test_json();
     test_memory();
     test_args();
@@ -615,15 +703,28 @@ int main(void)
     unsigned char *lo = map + page;
     memset(lo, 0xA5, size);
     pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setstack(&at, lo, size);
-    ctx_t c = { lo, size };
-    pthread_t th;
-    if (pthread_create(&th, &at, runner, &c) != 0) {
-        perror("pthread_create");
+    int e;
+    /* A test that silently runs on another stack than the one it reports (e.g. HARDENING_STACK_KB=8: EINVAL, the thread
+     * then gets the 8MB default) proves nothing: every setup failure ends the run. */
+    if ((e = pthread_attr_init(&at)) != 0) {
+        fprintf(stderr, "pthread_attr_init: %s\n", strerror(e));
         return 2;
     }
-    pthread_join(th, NULL);
+    if ((e = pthread_attr_setstack(&at, lo, size)) != 0) {
+        fprintf(stderr, "pthread_attr_setstack(%zu bytes): %s\n", size, strerror(e));
+        return 2;
+    }
+    ctx_t c = { lo, size };
+    pthread_t th;
+    if ((e = pthread_create(&th, &at, runner, &c)) != 0) {
+        fprintf(stderr, "pthread_create: %s\n", strerror(e));
+        return 2;
+    }
+    if ((e = pthread_join(th, NULL)) != 0) {
+        fprintf(stderr, "pthread_join: %s\n", strerror(e));
+        return 2;
+    }
+    pthread_attr_destroy(&at);
 
     size_t untouched = 0;
     while (untouched < size && lo[untouched] == 0xA5) {
