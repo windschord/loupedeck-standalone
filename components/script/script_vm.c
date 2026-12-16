@@ -188,9 +188,18 @@ void script_vm_close(void)
     flush_line();
 }
 
-/* The C stack is nearly used up (probe in be_assert, see berry_conf.h): unwind like a failed allocation. */
-static void stack_trap(void)
+/* The C stack is nearly used up (probe in be_assert, see berry_conf.h). Normally unwind like a failed allocation. In
+ * the middle of a collection (deinit running there) that is not safe, so take the hard-stop path: longjmp to the
+ * top-level protected call, which discards the VM. */
+static void stack_trap(int in_gc)
 {
+    if (in_gc) {
+        if (s_abort_armed) {
+            s_abort_armed = false;
+            longjmp(s_abort_jmp, 1);
+        }
+        return;
+    }
     if (s_vm && s_vm->errjmp) {
         be_throw(s_vm, BE_MALLOC_FAIL);
     }
@@ -277,6 +286,7 @@ static int guarded(int (*fn)(void *), void *ctx)
     } else {
         /* longjmp out of vm_exec: the C frames (and Berry's errjmp chain) are gone, the VM is not reusable. */
         s_abort_armed = false;
+        script_alloc_gc(0);   /* the collection that was running never reached BE_OBS_GC_END */
         bvm *dead = s_vm;
         s_vm = NULL;
         s_deadline = 0;

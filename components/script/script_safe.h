@@ -30,3 +30,30 @@ bool script_safe_on_boot(script_safe_rtc_t *rtc, script_boot_kind_t kind);
 void script_safe_force_next_boot(script_safe_rtc_t *rtc);
 /** Marks script code as running / idle (call around every VM execution). */
 void script_safe_set_running(script_safe_rtc_t *rtc, bool running);
+
+/* ---- reload request bookkeeping (pure, host-tested; script_task.c holds the lock around it) ----
+ * Every user reload gets a generation >= 1. The boot-time reload (generation 0) and requests whose waiter gave up are
+ * never published to a waiter, so one request can not be answered with another's result. */
+typedef struct {
+    uint32_t req_gen;       /* last generation handed out */
+    uint32_t cancelled;     /* requests with generation <= this are dropped unrun (cancel only helps before they start) */
+    uint32_t done_gen;      /* generation of the last published result */
+} script_rl_t;
+
+uint32_t script_rl_request(script_rl_t *rl);                       /* next generation (never 0) */
+bool script_rl_should_run(const script_rl_t *rl, uint32_t gen);    /* false: its waiter already gave up */
+bool script_rl_publish(script_rl_t *rl, uint32_t gen);             /* false for gen 0 (boot): nothing to publish */
+bool script_rl_is_done(const script_rl_t *rl, uint32_t gen);
+void script_rl_cancel(script_rl_t *rl, uint32_t gen);
+
+/* ---- hard-stop streak ----
+ * Consecutive hard stops count towards safe mode. Only the handler that was stopped returning normally later ends the
+ * streak: an unrelated handler that keeps succeeding (on_tick, the on_page that recovery itself triggers) must not hide
+ * a script that hangs on every knob turn. */
+typedef struct {
+    int count;
+    char what[32];
+} script_streak_t;
+
+int script_streak_abort(script_streak_t *st, const char *what);    /* a handler was stopped: new count */
+void script_streak_ok(script_streak_t *st, const char *what);      /* a handler returned normally */

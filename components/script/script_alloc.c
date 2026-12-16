@@ -31,7 +31,7 @@ static volatile size_t s_peak;
 static volatile size_t s_fail;
 static volatile size_t s_stack_fail;
 const char *volatile ld_stack_floor;   /* stack_low + reserve; allocations below it are refused (also read by be_assert) */
-static void (*volatile s_trap)(void);
+static void (*volatile s_trap)(int in_gc);
 
 void script_alloc_set_limit(size_t bytes)
 {
@@ -52,18 +52,16 @@ void script_alloc_set_stack_guard(const void *stack_low, size_t reserve)
     ld_stack_floor = stack_low ? (const char *)stack_low + reserve : NULL;
 }
 
-void script_alloc_set_stack_trap(void (*trap)(void)) { s_trap = trap; }
+void script_alloc_set_stack_trap(void (*trap)(int in_gc)) { s_trap = trap; }
 
-/* Called from be_assert() (berry_conf.h) when the stack is below the floor. Not inside the garbage collector: it
- * cannot be unwound there (its own recursion is bounded). */
+/* Called from be_assert() (berry_conf.h) when the stack is below the floor. Inside the garbage collector (a deinit
+ * run by a collection) the trap is told so: an exception cannot be unwound there, the collector's state is not
+ * consistent, so the VM is stopped hard and discarded instead. */
 void ld_be_stack_trap(void)
 {
-    if (s_in_gc) {
-        return;
-    }
     s_stack_fail++;
     if (s_trap) {
-        s_trap();   /* raises memory_error (longjmp); returns only when there is no VM */
+        s_trap(s_in_gc);   /* does not return when it raises / aborts */
     }
 }
 
