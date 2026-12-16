@@ -18,7 +18,9 @@ for f in "$out"/src/*.c; do
     cc -std=gnu99 -O1 -w -DLD_BERRY_HOST -I"$conf" -I"$out/src" -c "$f" -o "$out/$(basename "$f").o"
     objs="$objs $out/$(basename "$f").o"
 done
-# our code: warning-free
-cc -std=gnu99 -O1 -Wall -Wextra -Werror -DLD_BERRY_HOST -I"$conf" -I"$out/src" -I"$here/.." \
+# our code: warning-free. COVERAGE=1 instruments only our sources (Berry itself is not measured).
+cov=""
+[ "${COVERAGE:-0}" = 1 ] && cov="--coverage -O0"
+cc -std=gnu99 -O1 $cov -Wall -Wextra -Werror -DLD_BERRY_HOST -I"$conf" -I"$out/src" -I"$here/.." \
    "$here/host_smoke.c" "$here/../script_vm.c" "$here/../script_mods.c" $objs -lm -o "$out/host_smoke"
 "$out/host_smoke"

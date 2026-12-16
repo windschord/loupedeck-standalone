@@ -16,7 +16,18 @@ jobs:
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          idf.py set-target esp32p4 && idf.py build
+          idf.py set-target esp32p4
+          # Our components build with -Wall -Wextra -Werror (cmake/ld_strict.cmake); keep the log for the safety net below.
+          idf.py build 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+      - name: Fail on warnings from our sources (safety net)
+        shell: bash
+        run: |
+          # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|berry/port))/" ; then
+            echo "::error::compiler warnings found in project sources"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
@@ -31,10 +42,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Compile and run protocol tests
+      - name: Protocol tests (-Wall -Wextra -Werror)
+        run: components/loupedeck/test/run_host_test.sh /tmp/proto
+      - name: Berry script smoke test (host build of the VM + stubbed ld/net modules, -Wall -Wextra -Werror)
+        run: components/script/test/run_host_test.sh /tmp/script
+      - name: Coverage report (gcovr)
         run: |
-          gcc -Wall -Wextra -Werror -Icomponents/loupedeck/include \
-            components/loupedeck/test/test_proto.c components/loupedeck/ld_proto.c -o /tmp/test_proto
-          /tmp/test_proto
-      - name: Berry script smoke test (host build of the VM + stubbed ld/net modules)
-        run: components/script/test/run_host_test.sh
+          pip install gcovr
+          scripts/host_coverage.sh coverage > coverage-run.log
+          {
+            echo '## Host test coverage'
+            echo '### Line coverage'
+            echo '```'
+            sed -n '/^File .*Lines/,/^TOTAL/p' coverage-run.log | head -n 20
+            echo '```'
+            echo '### Branch coverage'
+            echo '```'
+            sed -n '/^File .*Branches/,/^TOTAL/p' coverage-run.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html
+          path: coverage/
