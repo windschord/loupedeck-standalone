@@ -6,9 +6,29 @@
 
 | ゲート | 内容 |
 |---|---|
-| ファームウェアビルド | ESP-IDF v5.4.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script) は `-Wall -Wextra -Werror` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
+| ファームウェアビルド | ESP-IDF v5.4.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
 | 警告 grep (安全網) | ビルドログに自前ソースパスの `warning:` があれば失敗 |
-| ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。閾値ゲートはまだ無し |
+| ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 88%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
+| 依存ロック artifact | CI が解決した `dependencies.lock` を artifact `dependencies-lock` として保存 |
+
+### -Werror の正確な範囲
+
+ESP-IDF は既定で `-Wno-error=unused-function` / `-Wno-error=unused-variable` / `-Wno-error=unused-but-set-variable` / `-Wno-error=deprecated-declarations` を全コンポーネントに付ける。個別の `-Wno-error=X` は一般の `-Werror` より優先されるため、`-Wall -Wextra -Werror` を足すだけではこの 4 種類は **エラーにならない** (警告のまま通る)。そのため `ld_strict.cmake` で `-Werror=<同名>` を明示し、IDF の既定より後ろに出力されるようにしている。`build/compile_commands.json` の実コマンドラインで `-Werror=...` が `-Wno-error=...` より後ろに出ること、および未使用 static 関数を 1 つ追加するとビルドが失敗することを確認済み。
+
+その他の IDF 既定 (`-Wno-unused-parameter -Wno-sign-compare -Wno-enum-conversion`) は残っている。ホストテストは IDF を経由しないため `-Wall -Wextra -Werror` がそのまま効く。
+
+### 依存の固定 (再現性)
+
+managed component は全て `idf_component.yml` で CI が解決した版に `~x.y.z` (パッチ範囲) で固定している (2026-12-16 時点):
+
+| 依存 | 固定 |
+|---|---|
+| espressif/mdns | ~1.16.0 (解決: 1.16.0) |
+| espressif/usb_host_cdc_acm | ~2.4.1 (解決: 2.4.1) |
+| joltwallet/littlefs | ~1.23.4 (解決: 1.23.4) |
+| lvgl/lvgl | ~9.2.2 (解決: 9.2.2) |
+
+`dependencies.lock` は `.gitignore` のままにしている。開発サンドボックスからコンポーネントレジストリに到達できず、ロックを生成・検証できないため。代わりに (1) 上記の `~` 固定で解決範囲を狭め、(2) CI が実際に解決したロックを artifact `dependencies-lock` に保存する。更新するときは CI の artifact で版を確認して `idf_component.yml` と本表を同時に更新する。
 
 ローカル実行:
 
@@ -22,22 +42,24 @@ scripts/host_coverage.sh [出力先]               # 両方 + gcovr (pip install
 
 | テスト | 対象 | 内容 |
 |---|---|---|
-| `components/loupedeck/test/test_proto.c` | `ld_proto.c` | 分割受信とゴミバイトを含むフレーム再構成、ノブ/タッチのデコード、WebSocket プレフィックス (短/長)、パケットヘッダ生成。assert ベースの 1 本の統合テスト (約 19 行) |
+| `components/loupedeck/test/test_proto.c` | `ld_proto.c` | 表駆動の境界・異常系 (約 900 チェック、`NDEBUG` でも有効な CHECK マクロ): WS プレフィックス (payload 0/1/125/126/127/128/255/256/4000/64KiB+/32bit)、`ld_pkt_header` の長さ飽和、`ld_pkt_parse` (len<3、内側 len が 0〜2 / 短い / 長い)、button/knob (符号付き delta)/touch (start・move・end の 4 コマンド、0/65535 の端)、tick (ignore)、受信: ゼロ長フレーム、NULL コールバック、先頭ゴミ、ペイロード内/フレーム間の 0x82、最大長 255 の受信 (連続 2 フレーム)、1..N バイトの全チャンク分割と混在ストリームの全バイト位置での 2 分割 |
 | `components/script/test/host_smoke.c` (21 チェック) | `script_vm.c`, `script_mods.c` | Berry VM をホストでビルドし ld/net モジュールをスタブ化。ロード、tick、`on_knob`/`on_button` 呼び出し、http+json+label/bg/redraw、mqtt/button/page/brightness/wol、混在引数、未定義関数、構文/実行時エラー、不正な色、無限ループの時間予算による中断と VM 再利用、file/os の遮断、README の例 |
 
 ## 3. カバレッジ (ホストテスト、2026-12-16 時点)
 
 | ファイル | 行 | 行率 | 分岐 | 分岐率 |
 |---|---|---|---|---|
-| components/loupedeck/ld_proto.c | 70 / 80 | 87% | 21 / 30 | 70% |
+| components/loupedeck/ld_proto.c | 79 / 80 | 98% | 29 / 30 | 96% |
 | components/script/script_mods.c | 124 / 141 | 87% | 61 / 122 | 50% |
 | components/script/script_vm.c | 100 / 123 | 81% | 52 / 77 | 67% |
-| **合計 (計測対象)** | **294 / 344** | **85%** | **134 / 229** | **58%** |
+| **合計 (計測対象)** | **303 / 344** | **88.1%** | **142 / 229** | **62%** |
+
+行カバレッジの下限ゲートは 88% (上表の合計 88.1% の切り捨て)。
 
 注意:
 
 - この数値は「ホストでビルドできる 3 ファイル」のみの値。ファームウェア全体 (約 4,500 行) から見ると計測対象は一部で、下表のモジュールは 0% (計測外) である。
-- 未カバーの主な箇所: `ld_proto.c` のエラー/境界ケース (不正長・不正フレーム)、`script_vm.c` の include/ロード失敗や例外経路、`script_mods.c` の引数検証エラー分岐。分岐率が低いのは引数検証の異常系が未テストなため。
+- 未カバーの主な箇所: `ld_proto.c` は到達不能な防御分岐 1 行 (`ld_rx_feed` の `c == 0`) のみ。`script_vm.c` の include/ロード失敗や例外経路、`script_mods.c` の引数検証エラー分岐。`script_mods.c` の分岐率が低いのは引数検証の異常系が未テストなため。
 - Berry 本体 (vendored) は計測対象外。
 
 ## 4. 自動テストが無いモジュール
@@ -59,6 +81,5 @@ scripts/host_coverage.sh [出力先]               # 両方 + gcovr (pip install
 ## 5. 今後の推奨 (優先順)
 
 1. `config` のホストテスト (最大かつ純粋なロジック、バグの影響が大きい)。
-2. `ld_proto` の異常系追加 (分岐率 70% の底上げ) と `script_mods` の引数検証異常系。
-3. カバレッジ閾値ゲートの導入 (現状値を下限にして後退を防ぐ)。
-4. `render` のゴールデン画像テスト、`actions` のスタブテスト。
+2. `script_mods` の引数検証異常系 (`ld_proto` の異常系は追加済み、カバレッジ閾値ゲートは導入済み。向上したら `LD_COV_MIN_LINE` を引き上げる)。
+3. `render` のゴールデン画像テスト、`actions` のスタブテスト。
