@@ -2,6 +2,7 @@
  * Native Berry modules `ld` (device) and `net` (network). Both are available as globals and via `import`.
  * They only call into the script_host_t interface, so they also run in the host-side smoke test.
  */
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "berry.h"
@@ -37,20 +38,49 @@ static bool parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b)
     return true;
 }
 
-static int arg_int(bvm *vm, int idx, const char *what)
+/*
+ * Argument validation. Berry hands a native function however many arguments the caller passed; reading an
+ * index above be_top() returns stale stack slots (ld.label(3) used to label key 3 with "vibrate"). Every native
+ * therefore checks the count first, then the type of each argument, and raises type_error / value_error.
+ * `use` is the usage string shown to the script author, e.g. "ld.label(key, text [, page])".
+ */
+static void check_count(bvm *vm, int min, int max, const char *use)
 {
-    if (!be_isnumber(vm, idx)) {
-        be_raise(vm, "type_error", what);
+    int n = be_top(vm);
+    if (n < min || n > max) {
+        be_raise(vm, "type_error", use);
     }
-    return (int)be_toint(vm, idx);
 }
 
-static const char *arg_str(bvm *vm, int idx, const char *what)
+static int to_int(bvm *vm, int idx, const char *use)
+{
+    if (!be_isnumber(vm, idx)) {
+        be_raise(vm, "type_error", use);
+    }
+    bint v = be_toint(vm, idx);
+    if (v < INT32_MIN || v > INT32_MAX) {
+        be_raise(vm, "value_error", use);
+    }
+    return (int)v;
+}
+
+static const char *to_str(bvm *vm, int idx, const char *use)
 {
     if (!be_isstring(vm, idx)) {
-        be_raise(vm, "type_error", what);
+        be_raise(vm, "type_error", use);
     }
     return be_tostring(vm, idx);
+}
+
+/* optional argument: absent or nil -> default; present -> must have the right type */
+static bool present(bvm *vm, int idx)
+{
+    return be_top(vm) >= idx && !be_isnil(vm, idx);
+}
+
+static int opt_int(bvm *vm, int idx, int def, const char *use)
+{
+    return present(vm, idx) ? to_int(vm, idx, use) : def;
 }
 
 static int ret_bool(bvm *vm, bool v)
@@ -59,69 +89,92 @@ static int ret_bool(bvm *vm, bool v)
     be_return(vm);
 }
 
+static void color_arg(bvm *vm, int idx, const char *use, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    if (!parse_color(to_str(vm, idx, use), r, g, b)) {
+        be_raise(vm, "value_error", use);
+    }
+}
+
 /* ---------------------------------------------------------------- ld */
 
-/* ld.label(key, text [, page]) : non-persistent overlay over the configured label */
+/* ld.label(key, text [, page]) : non-persistent overlay over the configured label (text: string/number/bool/nil) */
 static int m_label(bvm *vm)
 {
-    int key = arg_int(vm, 1, "ld.label: key must be an int");
-    const char *text = be_isnil(vm, 2) ? "" : be_tostring(vm, 2);
-    int page = be_top(vm) >= 3 && be_isnumber(vm, 3) ? (int)be_toint(vm, 3) : -1;
+    static const char USE[] = "ld.label(key:int, text [, page:int])";
+    check_count(vm, 2, 3, USE);
+    int key = to_int(vm, 1, USE);
+    const char *text = "";
+    if (be_isstring(vm, 2) || be_isnumber(vm, 2) || be_isbool(vm, 2)) {
+        text = be_tostring(vm, 2);
+    } else if (!be_isnil(vm, 2)) {
+        be_raise(vm, "type_error", USE);
+    }
+    int page = opt_int(vm, 3, -1, USE);
     return ret_bool(vm, H->label(page, key, text) == 0);
 }
 
 /* ld.bg(key, "#RRGGBB" [, page]) */
 static int m_bg(bvm *vm)
 {
-    int key = arg_int(vm, 1, "ld.bg: key must be an int");
+    static const char USE[] = "ld.bg(key:int, \"#RRGGBB\" [, page:int])";
+    check_count(vm, 2, 3, USE);
+    int key = to_int(vm, 1, USE);
     uint8_t r, g, b;
-    if (!parse_color(arg_str(vm, 2, "ld.bg: color must be \"#RRGGBB\""), &r, &g, &b)) {
-        be_raise(vm, "value_error", "ld.bg: color must be \"#RRGGBB\"");
-    }
-    int page = be_top(vm) >= 3 && be_isnumber(vm, 3) ? (int)be_toint(vm, 3) : -1;
+    color_arg(vm, 2, USE, &r, &g, &b);
+    int page = opt_int(vm, 3, -1, USE);
     return ret_bool(vm, H->bg(page, key, r, g, b) == 0);
 }
 
 /* ld.redraw([key]) */
 static int m_redraw(bvm *vm)
 {
-    int key = be_top(vm) >= 1 && be_isnumber(vm, 1) ? (int)be_toint(vm, 1) : -1;
-    return ret_bool(vm, H->redraw(key) == 0);
+    static const char USE[] = "ld.redraw([key:int])";
+    check_count(vm, 0, 1, USE);
+    return ret_bool(vm, H->redraw(opt_int(vm, 1, -1, USE)) == 0);
 }
 
 /* ld.button_color(id, "#RRGGBB") : id 0..7 */
 static int m_button_color(bvm *vm)
 {
-    int id = arg_int(vm, 1, "ld.button_color: id must be an int");
+    static const char USE[] = "ld.button_color(id:int, \"#RRGGBB\")";
+    check_count(vm, 2, 2, USE);
+    int id = to_int(vm, 1, USE);
     uint8_t r, g, b;
-    if (!parse_color(arg_str(vm, 2, "ld.button_color: color must be \"#RRGGBB\""), &r, &g, &b)) {
-        be_raise(vm, "value_error", "ld.button_color: color must be \"#RRGGBB\"");
-    }
+    color_arg(vm, 2, USE, &r, &g, &b);
     return ret_bool(vm, H->button_color(id, r, g, b) == 0);
 }
 
 static int m_vibrate(bvm *vm)
 {
-    return ret_bool(vm, H->vibrate(arg_int(vm, 1, "ld.vibrate: pattern must be an int")) == 0);
+    static const char USE[] = "ld.vibrate(pattern:int)";
+    check_count(vm, 1, 1, USE);
+    return ret_bool(vm, H->vibrate(to_int(vm, 1, USE)) == 0);
 }
 
 /* ld.page(index_or_name) */
 static int m_page(bvm *vm)
 {
+    static const char USE[] = "ld.page(index:int | name:string)";
+    check_count(vm, 1, 1, USE);
     if (be_isstring(vm, 1)) {
         return ret_bool(vm, H->page_name(be_tostring(vm, 1)) == 0);
     }
-    return ret_bool(vm, H->page_index(arg_int(vm, 1, "ld.page: index or name expected")) == 0);
+    return ret_bool(vm, H->page_index(to_int(vm, 1, USE)) == 0);
 }
 
 static int m_brightness(bvm *vm)
 {
-    return ret_bool(vm, H->brightness(arg_int(vm, 1, "ld.brightness: 0..10")) == 0);
+    static const char USE[] = "ld.brightness(level:int 0..10)";
+    check_count(vm, 1, 1, USE);
+    return ret_bool(vm, H->brightness(to_int(vm, 1, USE)) == 0);
 }
 
+/* ld.log(value) : same text conversion as print() */
 static int m_log(bvm *vm)
 {
-    const char *s = be_top(vm) >= 1 ? be_tostring(vm, 1) : "";
+    check_count(vm, 1, 1, "ld.log(value)");
+    const char *s = be_tostring(vm, 1);
     H->log(s ? s : "");
     be_return_nil(vm);
 }
@@ -129,23 +182,33 @@ static int m_log(bvm *vm)
 /* ld.tick(ms) : period of on_tick(); 0 disables */
 static int m_tick(bvm *vm)
 {
-    H->set_tick(arg_int(vm, 1, "ld.tick: ms must be an int"));
+    static const char USE[] = "ld.tick(ms:int)";
+    check_count(vm, 1, 1, USE);
+    H->set_tick(to_int(vm, 1, USE));
     be_return_nil(vm);
 }
 
 static int m_millis(bvm *vm)
 {
+    check_count(vm, 0, 0, "ld.millis()");
     be_pushint(vm, (bint)H->now_ms());
     be_return(vm);
 }
 
-/* ld.include("name") : load /data/scripts/name.be into this VM (name without extension) */
+/* ld.include("name") : load /data/scripts/name.be into this VM (name without extension).
+ * This is a native -> Berry re-entry (a new vm_exec on the C stack), so nesting is capped (SCRIPT_MAX_REENTRY). */
 static int m_include(bvm *vm)
 {
-    const char *name = arg_str(vm, 1, "ld.include: name expected");
+    static const char USE[] = "ld.include(name:string)";
+    check_count(vm, 1, 1, USE);
+    const char *name = to_str(vm, 1, USE);
+    if (!script_vm_reenter()) {
+        be_raise(vm, "include_error", "ld.include: nested too deeply (recursive include?)");
+    }
     char *src = NULL;
     size_t len = 0;
     if (H->read_script(name, &src, &len) != 0) {
+        script_vm_reenter_done();
         be_raise(vm, "io_error", "ld.include: script not found");
     }
     int r = be_loadbuffer(vm, name, src, len);
@@ -153,13 +216,17 @@ static int m_include(bvm *vm)
     if (r == 0) {
         r = be_pcall(vm, 0);
     }
-    if (r != 0) {
-        be_raise(vm, "include_error", "ld.include: failed (see log)");
+    script_vm_reenter_done();
+    if (r == BE_EXCEPTION && be_top(vm) >= 3 && be_isstring(vm, -2)) {
+        /* hand the script's own error (type + message) to the includer instead of a generic one */
+        be_raise(vm, be_tostring(vm, -2), be_tostring(vm, -1));
+    } else if (r != 0) {
+        be_raise(vm, "include_error", r == BE_MALLOC_FAIL ? "ld.include: out of memory" : "ld.include: failed");
     }
     be_return_nil(vm);
 }
 
-static const bntvmodobj ld_attrs[] = {
+static const bntvmodobj_t ld_attrs[] = {
     be_native_module_function("label", m_label),
     be_native_module_function("bg", m_bg),
     be_native_module_function("redraw", m_redraw),
@@ -173,7 +240,7 @@ static const bntvmodobj ld_attrs[] = {
     be_native_module_function("include", m_include),
 };
 
-const bntvmodule be_native_module_ld = {
+const bntvmodule_t be_native_module_ld = {
     "ld", ld_attrs, sizeof(ld_attrs) / sizeof(ld_attrs[0]), NULL
 };
 
@@ -202,18 +269,25 @@ static void map_set_int(bvm *vm, const char *k, bint v)
  */
 static int m_http(bvm *vm)
 {
+    static const char USE[] = "net.http(method:string, url:string [, body:string [, headers:map [, timeout_ms:int]]])";
+    check_count(vm, 2, 5, USE);
     script_http_req_t req;
     memset(&req, 0, sizeof(req));
-    req.method = arg_str(vm, 1, "net.http: method expected");
-    req.url = arg_str(vm, 2, "net.http: url expected");
-    req.body = be_top(vm) >= 3 && be_isstring(vm, 3) ? be_tostring(vm, 3) : NULL;
-    req.timeout_ms = be_top(vm) >= 5 && be_isnumber(vm, 5) ? (int)be_toint(vm, 5) : 5000;
+    req.method = to_str(vm, 1, USE);
+    req.url = to_str(vm, 2, USE);
+    if (present(vm, 3)) {
+        req.body = to_str(vm, 3, USE);
+    }
+    req.timeout_ms = opt_int(vm, 5, 5000, USE);
     if (req.timeout_ms < 100) {
         req.timeout_ms = 100;
     } else if (req.timeout_ms > 15000) {
         req.timeout_ms = 15000;
     }
-    if (be_top(vm) >= 4 && be_isinstance(vm, 4) && be_getmember(vm, 4, ".p") && be_ismap(vm, -1)) {
+    if (present(vm, 4)) {
+        if (!be_isinstance(vm, 4) || !be_getmember(vm, 4, ".p") || !be_ismap(vm, -1)) {
+            be_raise(vm, "type_error", USE);
+        }
         be_pushiter(vm, -1);
         while (be_iter_hasnext(vm, -2) && req.n_headers < SCRIPT_HTTP_MAX_HEADERS) {
             be_iter_next(vm, -2);   /* pushes key, value above the iterator */
@@ -225,8 +299,6 @@ static int m_http(bvm *vm)
             be_pop(vm, 2);
         }
         be_pop(vm, 2); /* iterator + raw map: header strings stay alive via the argument */
-    } else if (be_top(vm) >= 4 && be_isinstance(vm, 4)) {
-        be_pop(vm, 1);
     }
     script_http_res_t res;
     memset(&res, 0, sizeof(res));
@@ -250,10 +322,18 @@ static int m_http(bvm *vm)
 /* net.mqtt(topic, payload [, qos [, retain]]) : queued on the shared MQTT client (mqtt.uri in config) */
 static int m_mqtt(bvm *vm)
 {
-    const char *topic = arg_str(vm, 1, "net.mqtt: topic expected");
-    const char *payload = be_top(vm) >= 2 && !be_isnil(vm, 2) ? be_tostring(vm, 2) : "";
-    int qos = be_top(vm) >= 3 && be_isnumber(vm, 3) ? (int)be_toint(vm, 3) : 0;
-    bool retain = be_top(vm) >= 4 && be_isbool(vm, 4) ? be_tobool(vm, 4) : false;
+    static const char USE[] = "net.mqtt(topic:string, payload:string [, qos:int 0..2 [, retain:bool]])";
+    check_count(vm, 2, 4, USE);
+    const char *topic = to_str(vm, 1, USE);
+    const char *payload = present(vm, 2) ? to_str(vm, 2, USE) : "";
+    int qos = opt_int(vm, 3, 0, USE);
+    bool retain = false;
+    if (present(vm, 4)) {
+        if (!be_isbool(vm, 4)) {
+            be_raise(vm, "type_error", USE);
+        }
+        retain = be_tobool(vm, 4);
+    }
     if (qos < 0 || qos > 2) {
         be_raise(vm, "value_error", "net.mqtt: qos 0..2");
     }
@@ -263,17 +343,107 @@ static int m_mqtt(bvm *vm)
 /* net.wol(mac [, broadcast]) */
 static int m_wol(bvm *vm)
 {
-    const char *mac = arg_str(vm, 1, "net.wol: mac expected");
-    const char *bc = be_top(vm) >= 2 && be_isstring(vm, 2) ? be_tostring(vm, 2) : NULL;
+    static const char USE[] = "net.wol(mac:string [, broadcast:string])";
+    check_count(vm, 1, 2, USE);
+    const char *mac = to_str(vm, 1, USE);
+    const char *bc = present(vm, 2) ? to_str(vm, 2, USE) : NULL;
     return ret_bool(vm, H->wol(mac, bc) == 0);
 }
 
-static const bntvmodobj net_attrs[] = {
+static const bntvmodobj_t net_attrs[] = {
     be_native_module_function("http", m_http),
     be_native_module_function("mqtt", m_mqtt),
     be_native_module_function("wol", m_wol),
 };
 
-const bntvmodule be_native_module_net = {
+const bntvmodule_t be_native_module_net = {
     "net", net_attrs, sizeof(net_attrs) / sizeof(net_attrs[0]), NULL
 };
+
+/* ---------------------------------------------------------------- json (guarded front for Berry's json module)
+ *
+ * Berry's json parser/dumper recurse in C once per nesting level. Parsing is the one place where the nesting comes
+ * from outside (an HTTP response via net.http), so json.load first scans the text and refuses documents nested
+ * deeper than SCRIPT_JSON_MAX_DEPTH. The stock module stays reachable under an alias name that is not a valid
+ * identifier; "json" in the module table is this front, which forwards to it.
+ */
+#define JSON_STOCK_NAME ".json"
+
+bntvmodule_t be_native_module_json_stock;            /* copy of the stock module under another name */
+
+/* Deepest [ / { nesting of a JSON text, ignoring brackets inside strings. Returns > max as soon as it is exceeded. */
+int script_json_depth(const char *s, int max)
+{
+    int depth = 0, deepest = 0;
+    bool in_str = false;
+    for (; *s; s++) {
+        char c = *s;
+        if (in_str) {
+            if (c == '\\' && s[1]) {
+                s++;
+            } else if (c == '"') {
+                in_str = false;
+            }
+        } else if (c == '"') {
+            in_str = true;
+        } else if (c == '[' || c == '{') {
+            if (++depth > deepest) {
+                deepest = depth;
+                if (deepest > max) {
+                    return deepest;
+                }
+            }
+        } else if ((c == ']' || c == '}') && depth > 0) {
+            depth--;
+        }
+    }
+    return deepest;
+}
+
+/* json.<fn>(args...) -> stock json.<fn>(args...) */
+static int json_forward(bvm *vm, const char *fn)
+{
+    int argc = be_top(vm);
+    be_stack_require(vm, argc + 4 + BE_STACK_FREE_MIN);
+    if (!be_getmodule(vm, JSON_STOCK_NAME)) {
+        be_raise(vm, "internal_error", "json module unavailable");
+    }
+    be_getmember(vm, -1, fn);
+    for (int i = 1; i <= argc; i++) {
+        be_pushvalue(vm, i);
+    }
+    be_call(vm, argc);
+    be_pop(vm, argc);
+    be_return(vm);
+}
+
+static int m_json_load(bvm *vm)
+{
+    static const char USE[] = "json.load(text:string)";
+    check_count(vm, 1, 1, USE);
+    if (be_isstring(vm, 1) && script_json_depth(be_tostring(vm, 1), SCRIPT_JSON_MAX_DEPTH) > SCRIPT_JSON_MAX_DEPTH) {
+        be_raise(vm, "value_error", "json.load: nesting too deep");
+    }
+    return json_forward(vm, "load");
+}
+
+static int m_json_dump(bvm *vm)
+{
+    check_count(vm, 1, 2, "json.dump(value [, \"format\"])");
+    return json_forward(vm, "dump");
+}
+
+static const bntvmodobj_t json_attrs[] = {
+    be_native_module_function("load", m_json_load),
+    be_native_module_function("dump", m_json_dump),
+};
+
+bntvmodule_t be_native_module_json_front = { "json", json_attrs, sizeof(json_attrs) / sizeof(json_attrs[0]), NULL };
+
+be_extern_native_module(json);
+
+void script_mods_init(void)
+{
+    be_native_module_json_stock = be_native_module(json);
+    be_native_module_json_stock.name = JSON_STOCK_NAME;
+}

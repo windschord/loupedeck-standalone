@@ -1,14 +1,16 @@
 /*
- * Berry configuration for loupedeck-standalone (ESP32-P4, Berry v1.1.0).
+ * Berry configuration for loupedeck-standalone (ESP32-P4, Berry master 9f6fbc9, see components/berry/CMakeLists.txt).
  *
  * Differences from berry/default/berry_conf.h:
  *  - NO file system / os / sys / shared-library / bytecode load+save: scripts never touch files
  *    directly. The firmware reads the .be files in /data/scripts itself and feeds the source with be_loadbuffer().
- *  - VM heap goes through ld_be_malloc/free/realloc (PSRAM first, internal RAM as fallback).
+ *  - VM heap goes through ld_be_malloc/free/realloc (components/script/script_alloc.c): PSRAM only, with a
+ *    hard byte cap (CONFIG_LDP_SCRIPT_HEAP_MAX_KB); NULL on exhaustion makes Berry raise memory_error.
  *  - The observability hook (BE_USE_PERF_COUNTERS) is on: components/script uses the VM heartbeat to
  *    abort runaway scripts (infinite loops).
  *
- * LD_BERRY_HOST is defined by the host-side smoke test (components/script/test): plain libc malloc.
+ * LD_BERRY_HOST is defined by the host-side tests (components/script/test): the same capped allocator, backed by
+ * libc malloc.
  */
 #ifndef BERRY_CONF_H
 #define BERRY_CONF_H
@@ -23,6 +25,7 @@
 #define BE_INTGER_TYPE                  2   /* 64-bit integers (ms timestamps do not wrap) */
 #define BE_USE_SINGLE_FLOAT             0
 #define BE_USE_PRECOMPILED_OBJECT       1
+#define BE_DEBUG_SOURCE_FILE            1
 #define BE_DEBUG_RUNTIME_INFO           1   /* line numbers in error messages */
 #define BE_DEBUG_VAR_INFO               0
 
@@ -31,7 +34,12 @@
 #define BE_USE_PERF_COUNTERS            1
 #define BE_VM_OBSERVABILITY_SAMPLING    15
 
-#define BE_STACK_TOTAL_MAX              8000    /* values (16 bytes each) -> ~128KB max script stack */
+/* Berry value stack (heap, 16 bytes per value), bounds plain Berry recursion (raises "stack overflow").
+ * It does NOT bound C recursion (tostring/json/== on nested data): that is guarded by the allocator's stack check
+ * (components/script/script_alloc.c) and the ld.include nesting cap, proven by test/host_hardening.c on a 32KB stack. */
+#define BE_STACK_TOTAL_MAX              8000
+#define BE_MAX_PARSER_DEPTH             25      /* compiler recursion (nested expressions/blocks) */
+#define BE_BYTES_MAX_SIZE               (16 * 1024)
 #define BE_STACK_FREE_MIN               10
 #define BE_STACK_START                  50
 #define BE_CONST_SEARCH_SIZE            50
@@ -62,18 +70,12 @@
 
 #define BE_EXPLICIT_ABORT               abort
 #define BE_EXPLICIT_EXIT                exit
-#ifndef LD_BERRY_HOST
 void *ld_be_malloc(size_t size);
 void ld_be_free(void *ptr);
 void *ld_be_realloc(void *ptr, size_t size);
 #define BE_EXPLICIT_MALLOC              ld_be_malloc
 #define BE_EXPLICIT_FREE                ld_be_free
 #define BE_EXPLICIT_REALLOC             ld_be_realloc
-#else
-#define BE_EXPLICIT_MALLOC              malloc
-#define BE_EXPLICIT_FREE                free
-#define BE_EXPLICIT_REALLOC             realloc
-#endif
 
 #define be_assert(expr)                 assert(expr)
 

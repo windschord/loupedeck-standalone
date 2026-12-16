@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "lvgl.h"
 #include "render.h"
+#include "render_ttf.h"
 
 static const char *TAG = "render";
 
@@ -19,10 +20,13 @@ static const char *TAG = "render";
 static SemaphoreHandle_t s_lock;
 static lv_display_t *s_disp;
 static uint8_t *s_fb;                 /* LVGL FULL-mode draw buffer (RGB565, little-endian in memory) */
-static volatile uint32_t s_gen;       /* bumped by render_invalidate() */
+static uint32_t s_gen;             /* bumped by render_invalidate() */
 static bool s_fonts_dirty = true;
 static uint8_t *s_ttf_data;           /* whole TTF file, PSRAM */
 static lv_font_t *s_ttf[3];
+
+static volatile int s_font_state = RENDER_FONT_NONE;
+static const char *volatile s_font_reason = "";
 
 static const int s_px[3] = { 14, 20, 28 };
 
@@ -82,17 +86,30 @@ static const lv_font_t *builtin_font(int size)
 }
 
 /* (Re)load /data/fonts/label.ttf if present. Caller holds s_lock and no LVGL object uses the fonts. */
+static void font_failed(const char *why)
+{
+    ESP_LOGW(TAG, "label.ttf not used: %s (built-in fonts; retried on next invalidate)", why);
+    s_font_reason = why;
+    s_font_state = RENDER_FONT_FAILED;
+}
+
 static void load_fonts(void)
 {
     free_fonts();
     s_fonts_dirty = false;
+    s_font_reason = "";
     struct stat st;
-    if (stat(CONFIG_FONT_PATH, &st) != 0 || st.st_size <= 0 || st.st_size > CONFIG_FONT_MAX_BYTES) {
+    if (stat(CONFIG_FONT_PATH, &st) != 0) {
+        s_font_state = RENDER_FONT_NONE;
+        return;
+    }
+    if (st.st_size <= 0 || st.st_size > CONFIG_FONT_MAX_BYTES) {
+        font_failed("bad file size");
         return;
     }
     s_ttf_data = heap_caps_malloc(st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_ttf_data) {
-        ESP_LOGW(TAG, "no PSRAM for %ld byte font", (long)st.st_size);
+        font_failed("no PSRAM for font");
         return;
     }
     FILE *f = fopen(CONFIG_FONT_PATH, "rb");
@@ -101,19 +118,27 @@ static void load_fonts(void)
         fclose(f);
     }
     if (n != (size_t)st.st_size) {
-        ESP_LOGW(TAG, "font read failed");
         free_fonts();
+        font_failed("font read failed");
+        return;
+    }
+    /* stb_truetype trusts every offset in the file (and LVGL ignores the size): validate first. */
+    const char *bad = render_ttf_check(s_ttf_data, (size_t)st.st_size);
+    if (bad) {
+        free_fonts();
+        font_failed(bad);
         return;
     }
     for (int i = 0; i < 3; i++) {
-        s_ttf[i] = lv_tiny_ttf_create_data(s_ttf_data, st.st_size, s_px[i]);
+        s_ttf[i] = lv_tiny_ttf_create_data_ex(s_ttf_data, st.st_size, s_px[i], LV_FONT_KERNING_NONE, LV_TINY_TTF_CACHE_GLYPH_CNT);
         if (!s_ttf[i]) {
-            ESP_LOGW(TAG, "invalid TTF, using built-in fonts");
             free_fonts();
+            font_failed("font rejected by TTF loader");
             return;
         }
         s_ttf[i]->fallback = builtin_font(i); /* glyphs missing from a subset font (e.g. symbols) */
     }
+    s_font_state = RENDER_FONT_LOADED;
     ESP_LOGI(TAG, "label.ttf loaded (%ld bytes)", (long)st.st_size);
 }
 
@@ -129,7 +154,7 @@ static uint32_t fnv(uint32_t h, const void *p, size_t n)
 uint32_t render_key_sig(const config_key_t *k)
 {
     uint32_t h = 2166136261u;
-    uint32_t gen = s_gen;
+    uint32_t gen = __atomic_load_n(&s_gen, __ATOMIC_ACQUIRE);
     h = fnv(h, &gen, sizeof(gen));
     h = fnv(h, &k->present, 1);
     h = fnv(h, &k->bg565, sizeof(k->bg565));
@@ -142,11 +167,25 @@ uint32_t render_key_sig(const config_key_t *k)
 
 void render_invalidate(void)
 {
-    s_gen++;
+    /* Font-dirty first, then the generation, both under s_lock: whoever observes the new generation
+     * (render_key_sig, acquire) is guaranteed that render_key will reload the font before drawing. */
+    s_font_state = RENDER_FONT_PENDING;
     if (s_lock && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_fonts_dirty = true;
+        __atomic_store_n(&s_gen, s_gen + 1, __ATOMIC_RELEASE);
         xSemaphoreGive(s_lock);
+    } else { /* no lock yet: render_key has never run, so nothing can be drawn with an old font */
+        s_fonts_dirty = true;
+        __atomic_store_n(&s_gen, s_gen + 1, __ATOMIC_RELEASE);
     }
+}
+
+render_font_state_t render_font_status(const char **reason)
+{
+    if (reason) {
+        *reason = s_font_reason;
+    }
+    return (render_font_state_t)s_font_state;
 }
 
 esp_err_t render_key(const config_key_t *k, uint16_t *out)

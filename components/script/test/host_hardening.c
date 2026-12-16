@@ -1,0 +1,640 @@
+/*
+ * Host-side hardening test: malicious / broken scripts against the real Berry VM + our ld/net modules, running on a
+ * pthread whose stack has the firmware's size (CONFIG_LDP_SCRIPT_TASK_STACK = 32KB, override: HARDENING_STACK_KB),
+ * with the same allocator (cap + stack guard) as the firmware. A crash (SIGSEGV on the guard page, ASan report,
+ * abort()) fails the test; so does a stack high-water mark that leaves no safety margin.
+ *
+ * Covered (REVIEW.md, "Berry 悪性入力集"): include recursion, tostring recursion, deeply nested data (str/json.dump),
+ * deep json.load input, memory growth until the heap cap, missing/mistyped arguments, timeouts that the script
+ * swallows (spin2) with hard stop, destructors at VM teardown, the ld.include nesting limit, parser depth, long
+ * script-action string arguments. Plus the pure helpers: capped allocator, log ring (device restart), safe mode.
+ *
+ * Why not script_task.c under a FreeRTOS POSIX port: the port needs the IDF FreeRTOS sources, the queue/event
+ * plumbing and half of the firmware (config, actions, loupedeck, NVS, esp_timer) stubbed out; that costs more than
+ * it proves. The stop logic that matters (budget -> timeout_error -> hard stop) lives in script_vm.c and is tested
+ * here directly; script_task.c only reacts to SCRIPT_VM_ABORTED (reload / safe mode), which is plain control flow
+ * and is covered by the firmware build plus the hardware checklist in the PR.
+ */
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include "script_alloc.h"
+#include "script_logbuf.h"
+#include "script_safe.h"
+#include "script_vm.h"
+
+#define STACK_RESERVE 8192          /* same as SCRIPT_STACK_RESERVE in script_task.c */
+#define HEAP_CAP      (256 * 1024)  /* smaller than the firmware default so growth tests finish fast */
+
+static int g_fail;
+static char g_log[8192];
+static char g_calls[2048];
+static const char *g_http_body = "{}";
+static char *g_big_body;
+
+static void expect(const char *what, int cond)
+{
+    if (!cond) {
+        printf("FAIL: %s\n  calls: %s\n  log: %.600s\n", what, g_calls, g_log);
+        g_fail++;
+    } else {
+        printf("ok:   %s\n", what);
+    }
+}
+
+static void rec(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void rec(const char *fmt, ...)
+{
+    char b[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    strncat(g_calls, b, sizeof(g_calls) - strlen(g_calls) - 1);
+    strncat(g_calls, ";", sizeof(g_calls) - strlen(g_calls) - 1);
+}
+
+/* ---- stubbed host */
+static int h_label(int p, int k, const char *t) { rec("label(%d,%d,%s)", p, k, t); return 0; }
+static int h_bg(int p, int k, uint8_t r, uint8_t g, uint8_t b) { rec("bg(%d,%d,%02x%02x%02x)", p, k, r, g, b); return 0; }
+static int h_redraw(int k) { rec("redraw(%d)", k); return 0; }
+static int h_btn(int id, uint8_t r, uint8_t g, uint8_t b) { rec("btn(%d,%02x%02x%02x)", id, r, g, b); return 0; }
+static int h_vib(int p) { rec("vib(%d)", p); return 0; }
+static int h_pidx(int i) { rec("page(%d)", i); return 0; }
+static int h_pname(const char *n) { rec("page(%s)", n); return 0; }
+static int h_bright(int l) { rec("bright(%d)", l); return 0; }
+static void h_log(const char *l)
+{
+    strncat(g_log, l, sizeof(g_log) - strlen(g_log) - 1);
+    strncat(g_log, "|", sizeof(g_log) - strlen(g_log) - 1);
+}
+static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
+{
+    rec("http(%s,%s)", rq->method, rq->url);
+    rs->status = 200;
+    rs->body = strdup(g_big_body ? g_big_body : g_http_body);
+    rs->len = strlen(rs->body);
+    return 0;
+}
+static int h_mqtt(const char *t, const char *p, int q, bool r) { rec("mqtt(%s,%s,%d,%d)", t, p, q, r); return 0; }
+static int h_wol(const char *m, const char *b) { rec("wol(%s,%s)", m, b ? b : "-"); return 0; }
+static int h_read(const char *n, char **buf, size_t *len)
+{
+    const char *src = NULL;
+    if (!strcmp(n, "self")) {
+        src = "ld.include('self')\n";                       /* include recursion */
+    } else if (!strcmp(n, "ping")) {
+        src = "ld.include('pong')\n";                       /* mutual include recursion */
+    } else if (!strcmp(n, "pong")) {
+        src = "ld.include('ping')\n";
+    } else if (!strcmp(n, "lvl1")) {
+        src = "ld.include('lvl2')\nglobal_ok = 1\n";        /* legitimate nesting: 3 deep */
+    } else if (!strcmp(n, "lvl2")) {
+        src = "ld.include('lvl3')\n";
+    } else if (!strcmp(n, "lvl3")) {
+        src = "var x = 3\n";
+    } else if (!strcmp(n, "spin")) {
+        src = "while true try while true end except .. end end\n";   /* swallows timeouts, inside an include */
+    } else {
+        return -1;
+    }
+    *buf = strdup(src);
+    *len = strlen(src);
+    return 0;
+}
+static void h_tick(int ms) { rec("tick(%d)", ms); }
+static uint32_t h_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+}
+
+static const script_host_t HOST = {
+    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+};
+
+static void reset(void)
+{
+    g_calls[0] = 0;
+    g_log[0] = 0;
+}
+
+static char g_err[256];
+
+static int run(const char *src)
+{
+    reset();
+    g_err[0] = 0;
+    return script_vm_run("t.be", src, strlen(src), g_err, sizeof(g_err));
+}
+
+static int call0(const char *fn)
+{
+    reset();
+    g_err[0] = 0;
+    return script_vm_call(fn, NULL, 0, g_err, sizeof(g_err));
+}
+
+static int fresh(void)
+{
+    script_vm_close();
+    return script_vm_open();
+}
+
+/* ---- the VM must still be usable after an attack */
+static int vm_alive(void)
+{
+    reset();
+    const char *s = "def alive() ld.log('alive') end\n";
+    if (script_vm_run("alive.be", s, strlen(s), g_err, sizeof(g_err)) != 0) {
+        printf("      (alive: run failed: %s)\n", g_err);
+        return 0;
+    }
+    return script_vm_call("alive", NULL, 0, g_err, sizeof(g_err)) == 0 && strstr(g_log, "alive");
+}
+
+/* ------------------------------------------------------------------ tests running on the 32KB pthread */
+
+static void test_include(void)
+{
+    printf("-- include recursion\n");
+    fresh();
+    int r = run("ld.include('self')\n");
+    expect("self-include is refused (nesting cap), not a stack overflow", r == -1 && strstr(g_log, "nested too deeply"));
+    expect("VM alive after include recursion", vm_alive());
+    r = run("ld.include('ping')\n");
+    expect("mutual include is refused", r == -1 && strstr(g_log, "nested too deeply"));
+    fresh();
+    r = run("import global\nld.include('lvl1')\nglobal.done = 1\n");
+    expect("legitimate 3-level include still works", r == 0);
+    r = run("ld.include('nope')\n");
+    expect("missing include reports an error", r == -1 && strstr(g_err, "io_error"));
+    expect("VM alive after a missing include", vm_alive());
+}
+
+static void test_tostring(void)
+{
+    printf("-- tostring / nested data recursion\n");
+    fresh();
+    size_t refused0 = script_alloc_stack_refusals();
+    int r = run("class A def tostring() return str(self) end end\nprint(A())\n");
+    expect("tostring -> str(self) recursion ends with an error", r == -1);
+    printf("      (%s)\n", g_err);
+    expect("VM alive after tostring recursion", vm_alive());
+
+    r = run("class B def tostring() var s = 'b' + str(self) return s end end\nprint(B())\n");
+    expect("tostring recursion with string building ends with an error", r == -1);
+    expect("VM alive (2)", vm_alive());
+
+    r = run("class C def tostring() return str(D()) end end\nclass D def tostring() return str(C()) end end\nprint(C())\n");
+    expect("mutual tostring recursion ends with an error", r == -1);
+    expect("VM alive (3)", vm_alive());
+
+    r = run("def f() var l = []\nfor i: 0 .. 20000 l = [l] end\nprint(str(l)) end\nf()\n");
+    expect("deeply nested list: str() ends cleanly (error or result), no crash", r == 0 || r == -1);
+    expect("VM alive (4)", vm_alive());
+
+    r = run("import json\ndef f() var l = []\nfor i: 0 .. 20000 l = [l] end\nprint(json.dump(l)) end\nf()\n");
+    expect("deeply nested list: json.dump ends cleanly, no crash", r == 0 || r == -1);
+    expect("VM alive (5)", vm_alive());
+
+    r = run("def f() var a = []\nvar b = []\nfor i: 0 .. 20000 a = [a] b = [b] end\nprint(a == b) end\nf()\n");
+    expect("deeply nested list: == ends cleanly, no crash", r == 0 || r == -1);
+    expect("VM alive (6)", vm_alive());
+
+    size_t cap = script_alloc_limit();
+    script_alloc_set_limit(8u << 20);       /* room for the full Berry value stack (BE_STACK_TOTAL_MAX) */
+    r = run("def f(n) return f(n + 1) + 1 end\nf(0)\n");
+    script_alloc_set_limit(cap);
+    expect("plain Berry recursion hits the Berry stack limit (heap, not C stack)", r == -1 && strstr(g_err, "stack overflow"));
+    fresh();   /* the Berry value stack keeps its grown size: start over under the small test cap */
+    expect("VM alive (7)", vm_alive());
+    printf("      (allocations refused by the stack guard so far: %u)\n", (unsigned)(script_alloc_stack_refusals() - refused0));
+}
+
+static char *nested(char open, char close, int depth)
+{
+    size_t n = (size_t)depth * 2 + 4;
+    char *b = malloc(n);
+    memset(b, open, (size_t)depth);
+    b[depth] = '1';
+    memset(b + depth + 1, close, (size_t)depth);
+    b[depth * 2 + 1] = 0;
+    return b;
+}
+
+static void test_json(void)
+{
+    printf("-- json\n");
+    fresh();
+    const char *prog = "import json\nvar r = net.http('GET', 'http://h/')\nvar v = json.load(r['body'])\nld.log('loaded ' + str(v != nil))\n";
+    for (int i = 0; i < 2; i++) {
+        int depth = i ? 100000 : 45;       /* 45 levels overflowed the Berry stack in v1.1.0; 100000 overflows the C stack */
+        g_big_body = nested('[', ']', depth);
+        int r = run(prog);
+        expect(i ? "json.load of a 100000-deep array is refused" : "json.load of a 45-deep array is refused",
+               r == -1 && strstr(g_err, "nesting too deep"));
+        free(g_big_body);
+        g_big_body = NULL;
+        expect("VM alive after deep json", vm_alive());
+    }
+    g_http_body = "{\"a\": [1, 2, {\"b\": \"[[[[\"}], \"c\": \"\\\"[\"}";
+    int r = run(prog);
+    expect("normal json (brackets inside strings are not nesting) loads", r == 0 && strstr(g_log, "loaded true"));
+    g_http_body = "{}";
+    r = run("import json\nld.log(json.dump({'k': [1, 2, 3]}))\nld.log(str(json.load('[1,[2,[3]]]')))\n");
+    expect("json.dump / json.load through the front module", r == 0 && strstr(g_log, "{\"k\":[1,2,3]}") && strstr(g_log, "[1, [2, [3]]]"));
+    r = run("import json\njson.load()\n");
+    expect("json.load() without argument raises type_error", r == -1 && strstr(g_err, "type_error"));
+    char *d32 = nested('[', ']', 32), *d33 = nested('[', ']', 33);
+    expect("script_json_depth: 32 levels pass, 33 are over the limit",
+           script_json_depth(d32, SCRIPT_JSON_MAX_DEPTH) == 32 && script_json_depth(d33, SCRIPT_JSON_MAX_DEPTH) > SCRIPT_JSON_MAX_DEPTH);
+    g_big_body = d32;
+    expect("a document nested exactly 32 deep loads", run(prog) == 0);
+    g_big_body = d33;
+    expect("a document nested 33 deep is refused", run(prog) == -1 && strstr(g_err, "nesting too deep"));
+    g_big_body = NULL;
+    free(d32);
+    free(d33);
+    expect("VM alive after json tests", vm_alive());
+}
+
+static void test_memory(void)
+{
+    printf("-- memory cap\n");
+    script_vm_close();
+    size_t base = script_alloc_used();
+    fresh();
+    size_t fail0 = script_alloc_failures();
+    int r = run("def f() var l = []\nwhile true l.push([1, 2, 3, 4, 5, 6, 7, 8]) end end\nf()\n");
+    expect("list growth ends with memory_error at the cap", r == -1 && strstr(g_err, "memory"));
+    printf("      (%s; used %u of %u)\n", g_err, (unsigned)script_alloc_used(), (unsigned)script_alloc_limit());
+    expect("allocator stayed under the cap", script_alloc_used() <= script_alloc_limit());
+    expect("allocator refused something", script_alloc_failures() > fail0);
+    expect("VM alive after memory_error (garbage is collectable again)", vm_alive());
+
+    r = run("def f() var s = 'x'\nwhile true s = s + s end end\nf()\n");
+    expect("string doubling ends with memory_error", r == -1 && strstr(g_err, "memory"));
+    expect("VM alive after string doubling", vm_alive());
+
+    r = run("def f() var m = {}\nvar i = 0\nwhile true m[i] = 'v' + str(i) i += 1 end end\nf()\n");
+    expect("map growth ends with an error", r == -1);
+    expect("VM alive after map growth", vm_alive());
+
+    script_vm_close();
+    expect("closing the VM returns the whole heap (no leak, counter back to the start)", script_alloc_used() == base);
+    fresh();
+}
+
+static const struct { const char *src, *kind; } BAD_ARGS[] = {
+    { "ld.label()", "type_error" },
+    { "ld.label(3)", "type_error" },
+    { "ld.label('a', 'b')", "type_error" },
+    { "ld.label(3, [1])", "type_error" },
+    { "ld.label(3, 'x', 'p')", "type_error" },
+    { "ld.label(3, 'x', 1, 2)", "type_error" },
+    { "ld.label(99999999999, 'x')", "value_error" },
+    { "ld.bg()", "type_error" },
+    { "ld.bg(1)", "type_error" },
+    { "ld.bg(1, 2)", "type_error" },
+    { "ld.bg(1, 'red')", "value_error" },
+    { "ld.bg(1, '#ff0000', 'p')", "type_error" },
+    { "ld.redraw('x')", "type_error" },
+    { "ld.redraw(1, 2)", "type_error" },
+    { "ld.button_color()", "type_error" },
+    { "ld.button_color(1)", "type_error" },
+    { "ld.button_color('a', '#ff0000')", "type_error" },
+    { "ld.button_color(1, 'x')", "value_error" },
+    { "ld.vibrate()", "type_error" },
+    { "ld.vibrate('x')", "type_error" },
+    { "ld.page()", "type_error" },
+    { "ld.page(nil)", "type_error" },
+    { "ld.page([])", "type_error" },
+    { "ld.brightness()", "type_error" },
+    { "ld.brightness('x')", "type_error" },
+    { "ld.log()", "type_error" },
+    { "ld.tick()", "type_error" },
+    { "ld.tick('x')", "type_error" },
+    { "ld.millis(1)", "type_error" },
+    { "ld.include()", "type_error" },
+    { "ld.include(1)", "type_error" },
+    { "net.http()", "type_error" },
+    { "net.http('GET')", "type_error" },
+    { "net.http(1, 2)", "type_error" },
+    { "net.http('GET', 'http://h', 5)", "type_error" },
+    { "net.http('GET', 'http://h', nil, 5)", "type_error" },
+    { "net.http('GET', 'http://h', nil, {}, 'x')", "type_error" },
+    { "net.mqtt()", "type_error" },
+    { "net.mqtt('t')", "type_error" },
+    { "net.mqtt(1, 'x')", "type_error" },
+    { "net.mqtt('t', 'p', 'q')", "type_error" },
+    { "net.mqtt('t', 'p', 1, 'yes')", "type_error" },
+    { "net.mqtt('t', 'p', 7)", "value_error" },
+    { "net.wol()", "type_error" },
+    { "net.wol(5)", "type_error" },
+    { "net.wol('aa:bb:cc:dd:ee:ff', 5)", "type_error" },
+};
+
+static void test_args(void)
+{
+    printf("-- argument validation\n");
+    fresh();
+    int bad = 0;
+    for (size_t i = 0; i < sizeof(BAD_ARGS) / sizeof(BAD_ARGS[0]); i++) {
+        /* a stale stack slot must never reach the host: run each case after a call that leaves other values behind */
+        char prog[200];
+        snprintf(prog, sizeof(prog), "ld.vibrate(1)\nld.page('vibrate')\n%s\n", BAD_ARGS[i].src);
+        int r = run(prog);
+        int ok = r == -1 && strstr(g_err, BAD_ARGS[i].kind);
+        /* only the two setup calls may have reached the host */
+        ok = ok && strstr(g_calls, "vib(1);page(vibrate);") == g_calls && strlen(g_calls) == strlen("vib(1);page(vibrate);");
+        if (!ok) {
+            printf("FAIL: '%s' -> r=%d err='%s' calls='%s'\n", BAD_ARGS[i].src, r, g_err, g_calls);
+            bad++;
+        }
+    }
+    expect("every malformed ld/net call raises the right error and never reaches the host", bad == 0);
+    int r = run("ld.label(3, nil)\nld.label(3, 7)\nld.label(3, true)\nld.bg(1, '#ff0000', 2)\nld.redraw()\nld.redraw(4)\n"
+                "net.mqtt('t', nil)\nnet.wol('aa:bb:cc:dd:ee:ff')\nnet.http('GET', 'http://h', nil, nil, nil)\n");
+    expect("well-formed optional/nil arguments are still accepted", r == 0);
+    r = run("var r = net.http('GET', 'http://h', 'b', {'X': 'y', 'Z': 1}, 500)\nld.log(str(r['status']))\n");
+    expect("net.http with headers (non-string header values ignored)", r == 0 && strstr(g_log, "200"));
+    expect("VM alive after argument errors", vm_alive());
+}
+
+static void test_swallowed_timeout(void)
+{
+    printf("-- swallowed timeouts (spin2)\n");
+    script_vm_set_budget(200);
+    script_vm_close();
+    size_t base = script_alloc_used();
+    fresh();
+    const char *spin = "def spin() while true end end\n"
+                       "def spin2() while true try while true end except .. end end end\n"
+                       "def polite() try while true end except 'timeout_error' ld.log('caught') end end\n";
+    run(spin);
+
+    uint32_t t0 = h_now();
+    int r = call0("spin");
+    uint32_t dt = h_now() - t0;
+    expect("plain infinite loop: soft stop (timeout_error), VM kept", r == -1 && strstr(g_err, "timeout_error") && script_vm_is_open());
+    printf("      (%u ms)\n", dt);
+    expect("soft stop is prompt", dt < 1500);
+
+    expect("script that catches the timeout once and returns is not killed", call0("polite") == 0 && strstr(g_log, "caught")
+           && script_vm_is_open());
+
+    t0 = h_now();
+    r = call0("spin2");
+    dt = h_now() - t0;
+    expect("spin2 (swallows every timeout) is stopped hard", r == SCRIPT_VM_ABORTED);
+    printf("      (%u ms, %s)\n", dt, g_err);
+    expect("hard stop within budget + grace", dt < 200 + SCRIPT_VM_SOFT_GRACE_MS + 1500);
+    expect("hard stop discards the VM", !script_vm_is_open());
+    expect("calls on the discarded VM fail cleanly", call0("spin") == -1 && !script_vm_has("spin"));
+    expect("hard stop freed the whole heap", script_alloc_used() == base);
+    expect("a fresh VM works afterwards", fresh() && vm_alive());
+
+    /* the same inside a native -> Berry re-entry (ld.include) and inside tostring, i.e. longjmp across C frames */
+    r = run("ld.include('spin')\n");
+    expect("spin2 inside ld.include is stopped hard", r == SCRIPT_VM_ABORTED && !script_vm_is_open());
+    fresh();
+    r = run("class S def tostring() while true try while true end except .. end end end end\nprint(S())\n");
+    expect("spin2 inside tostring() is stopped hard", r == SCRIPT_VM_ABORTED && !script_vm_is_open());
+    expect("heap fully released after both", script_alloc_used() == base);
+    fresh();
+    r = run("def spin2() while true try while true end except .. end end end\nspin2()\n");
+    expect("spin2 while loading the script (run) is stopped hard", r == SCRIPT_VM_ABORTED);
+    expect("handler lookup after a lost VM does not crash", !script_vm_has("on_tick"));
+    fresh();
+
+    /* net.http time does not count: extend_deadline */
+    script_vm_set_budget(300);
+    expect("budget restored", fresh() && vm_alive());
+}
+
+static void test_teardown(void)
+{
+    printf("-- VM teardown must not run script code\n");
+    fresh();
+    int r = run("class D def deinit() while true end end end\nvar d = D()\n");
+    expect("loop-in-deinit object created", r == 0);
+    uint32_t t0 = h_now();
+    script_vm_close();
+    expect("closing a VM with a looping deinit returns immediately", h_now() - t0 < 500);
+    fresh();
+    r = run("class E def deinit() raise 'boom', 'in deinit' end end\nvar e = E()\n");
+    expect("raising-deinit object created", r == 0);
+    script_vm_close();   /* an unprotected raise would abort() the process */
+    expect("closing a VM with a raising deinit does not abort", 1);
+    fresh();
+}
+
+static void test_parser_depth(void)
+{
+    printf("-- compiler depth\n");
+    fresh();
+    for (int i = 0; i < 2; i++) {
+        size_t n = 20000;
+        char *src = malloc(n * 12 + 64);
+        char *p = src;
+        if (i == 0) {
+            p += sprintf(p, "var x = ");
+            for (size_t k = 0; k < n; k++) *p++ = '(';
+            *p++ = '1';
+            for (size_t k = 0; k < n; k++) *p++ = ')';
+        } else {
+            for (size_t k = 0; k < n; k++) p += sprintf(p, "if true ");
+            for (size_t k = 0; k < n; k++) p += sprintf(p, "end ");
+        }
+        *p = 0;
+        int r = script_vm_run("deep.be", src, (size_t)(p - src), g_err, sizeof(g_err));
+        expect(i ? "20000 nested if-blocks: syntax error, no crash" : "20000 nested parentheses: syntax error, no crash", r == -1);
+        free(src);
+        expect("VM alive after compile bomb", vm_alive());
+    }
+}
+
+static void test_long_args(void)
+{
+    printf("-- long call arguments\n");
+    fresh();
+    run("def fn_len(s, j) ld.log(str(size(s)) + ':' + str(size(j))) end\n");
+    size_t n = 5000;
+    char *big = malloc(n + 1);
+    memset(big, 'a', n);
+    big[n] = 0;
+    script_arg_t a[2] = { { SA_STR, { .s = big } }, { SA_STR, { .s = "{\"x\":[1,2,3]}" } } };
+    reset();
+    int r = script_vm_call("fn_len", a, 2, g_err, sizeof(g_err));
+    expect("a 5000-byte string argument arrives complete (no 63-byte truncation)", r == 0 && strstr(g_log, "5000:13"));
+    free(big);
+
+    script_arg_t many[8];
+    for (int i = 0; i < 8; i++) {
+        many[i].t = SA_INT;
+        many[i].v.i = i;
+    }
+    run("def f8(a,b,c,d,e,f,g,h) ld.log(str(a+b+c+d+e+f+g+h)) end\n");
+    reset();
+    expect("8 arguments", script_vm_call("f8", many, 8, g_err, sizeof(g_err)) == 0 && strstr(g_log, "28"));
+}
+
+/* ------------------------------------------------------------------ pure helpers */
+
+static void test_allocator(void)
+{
+    printf("-- allocator\n");
+    size_t lim = script_alloc_limit();
+    size_t used0 = script_alloc_used();
+    script_alloc_set_limit(used0 + 4096);
+    void *a = ld_be_malloc(1000);
+    expect("alloc below the cap", a != NULL && ((uintptr_t)a % 16) == 0);
+    void *b = ld_be_malloc(8000);
+    expect("alloc above the cap returns NULL", b == NULL);
+    void *a2 = ld_be_realloc(a, 100000);
+    expect("failed realloc returns NULL and keeps the old block valid", a2 == NULL);
+    memset(a, 7, 1000);
+    a2 = ld_be_realloc(a, 2000);
+    expect("realloc within the cap works", a2 != NULL && ((unsigned char *)a2)[999] == 7);
+    expect("accounting includes headers", script_alloc_used() >= used0 + 2000);
+    ld_be_free(a2);
+    expect("free returns the bytes", script_alloc_used() == used0);
+    void *d = ld_be_realloc(NULL, 10);
+    expect("realloc(NULL) = malloc", d != NULL && script_alloc_used() > used0);
+    expect("realloc(p, 0) = free", ld_be_realloc(d, 0) == NULL && script_alloc_used() == used0);
+    expect("huge request does not overflow", ld_be_malloc((size_t)-1) == NULL);
+    script_alloc_set_limit(lim);
+}
+
+static void test_logbuf(void)
+{
+    printf("-- log ring / device restart\n");
+    script_logbuf_t lb = { calloc(SCRIPT_LOG_ENTRIES, sizeof(script_log_entry_t)), 0 };
+    script_log_entry_t e;
+    expect("empty ring: nothing to read", script_logbuf_first(&lb, 0) == 1 && !script_logbuf_get(&lb, 1, &e));
+    for (int i = 1; i <= 10; i++) {
+        char m[20];
+        snprintf(m, sizeof(m), "line %d", i);
+        script_logbuf_push(&lb, (uint32_t)i, m);
+    }
+    expect("since=0 starts at 1", script_logbuf_first(&lb, 0) == 1);
+    expect("since=7 starts at 8", script_logbuf_first(&lb, 7) == 8);
+    expect("since=head: nothing new (first = head+1)", script_logbuf_first(&lb, 10) == 11);
+    expect("get returns the text", script_logbuf_get(&lb, 10, &e) && !strcmp(e.msg, "line 10") && e.seq == 10);
+    /* the device restarted: the client still has since=500 but the new boot only has 10 lines */
+    expect("since > head (restart): start again from the oldest line", script_logbuf_first(&lb, 500) == 1);
+    for (int i = 11; i <= 200; i++) {
+        script_logbuf_push(&lb, (uint32_t)i, "x");
+    }
+    expect("wrapped ring: oldest available is head-63", script_logbuf_first(&lb, 0) == 200 - SCRIPT_LOG_ENTRIES + 1);
+    expect("overwritten line is gone", !script_logbuf_get(&lb, 100, &e) && script_logbuf_get(&lb, 200, &e));
+    expect("since > head after wrap", script_logbuf_first(&lb, 100000) == 200 - SCRIPT_LOG_ENTRIES + 1);
+    expect("since = UINT32_MAX does not wrap", script_logbuf_first(&lb, 0xFFFFFFFFu) == 200 - SCRIPT_LOG_ENTRIES + 1);
+    char longline[400];
+    memset(longline, 'z', sizeof(longline) - 1);
+    longline[sizeof(longline) - 1] = 0;
+    script_logbuf_push(&lb, 1, longline);
+    expect("over-long line is truncated, NUL-terminated", script_logbuf_get(&lb, 201, &e) && strlen(e.msg) == SCRIPT_LOG_LEN - 1);
+    free(lb.e);
+}
+
+static void test_safe_mode(void)
+{
+    printf("-- safe mode state machine\n");
+    script_safe_rtc_t r;
+    memset(&r, 0xAA, sizeof(r));
+    expect("power-on: garbage RTC is ignored", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.magic == SCRIPT_SAFE_MAGIC && r.crashes == 0);
+    script_safe_set_running(&r, true);
+    expect("panic while script code ran -> safe mode", script_safe_on_boot(&r, SCRIPT_BOOT_CRASH) && r.crashes == 1 && r.running == 0);
+    expect("panic while idle (not the script's fault) -> normal boot", !script_safe_on_boot(&r, SCRIPT_BOOT_CRASH));
+    script_safe_set_running(&r, true);
+    expect("software restart while running is not a crash", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
+    script_safe_set_running(&r, true);
+    expect("crash counter accumulates", script_safe_on_boot(&r, SCRIPT_BOOT_CRASH) && r.crashes == 2);
+    script_safe_set_running(&r, true);
+    r.magic = 0x1234;
+    expect("corrupt magic: not trusted", !script_safe_on_boot(&r, SCRIPT_BOOT_CRASH) && r.crashes == 0);
+    script_safe_set_running(&r, true);
+    expect("power cycle clears the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.running == 0);
+}
+
+/* ------------------------------------------------------------------ runner */
+
+typedef struct {
+    void *stack_lo;
+    size_t stack_size;
+} ctx_t;
+
+static void *runner(void *arg)
+{
+    ctx_t *c = arg;
+    /* same wiring as script_task() in the firmware */
+    const char *g = getenv("HARDENING_GUARD_KB");     /* experiment: 0 = no allocator stack guard (expect a crash) */
+    script_alloc_set_stack_guard(g && atoi(g) == 0 ? NULL : c->stack_lo, g ? (size_t)atoi(g) * 1024 : STACK_RESERVE);
+    script_vm_set_host(&HOST);
+    script_vm_set_budget(300);
+    script_alloc_set_limit(HEAP_CAP);
+    expect("open vm", fresh());
+    test_allocator();
+    size_t used_after_alloc_test = script_alloc_used();
+    test_logbuf();
+    test_safe_mode();
+    test_include();
+    test_tostring();
+    test_json();
+    test_memory();
+    test_args();
+    test_swallowed_timeout();
+    test_teardown();
+    test_parser_depth();
+    test_long_args();
+    script_vm_close();
+    expect("everything released at the end", script_alloc_used() <= used_after_alloc_test);
+    return NULL;
+}
+
+int main(void)
+{
+    const char *kb = getenv("HARDENING_STACK_KB");
+    size_t size = (size_t)(kb ? atoi(kb) : 32) * 1024;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    /* [guard page][stack]: touching below the stack faults instead of silently corrupting memory */
+    unsigned char *map = mmap(NULL, size + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED || mprotect(map, page, PROT_NONE) != 0) {
+        perror("mmap");
+        return 2;
+    }
+    unsigned char *lo = map + page;
+    memset(lo, 0xA5, size);
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstack(&at, lo, size);
+    ctx_t c = { lo, size };
+    pthread_t th;
+    if (pthread_create(&th, &at, runner, &c) != 0) {
+        perror("pthread_create");
+        return 2;
+    }
+    pthread_join(th, NULL);
+
+    size_t untouched = 0;
+    while (untouched < size && lo[untouched] == 0xA5) {
+        untouched++;
+    }
+    size_t used = size - untouched;
+    printf("stack: %zu of %zu bytes used at the high-water mark (%zu%%), allocator stack refusals: %zu\n",
+           used, size, used * 100 / size, script_alloc_stack_refusals());
+    /* The guard reserves STACK_RESERVE bytes; real use must stay clear of the bottom by a margin (frames between
+     * allocations, libc). Under ASan the frames are bigger, hence the separate (larger) stack in run_host_test.sh. */
+    expect("stack high-water mark leaves at least 1KB of headroom", untouched >= 1024);
+    printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
+    return g_fail ? 1 : 0;
+}

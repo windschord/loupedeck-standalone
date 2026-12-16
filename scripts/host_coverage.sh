@@ -11,7 +11,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$cov"; mkdir -p "$cov"
 COVERAGE=1 "$root/components/loupedeck/test/run_host_test.sh" "$work/proto"
-COVERAGE=1 "$root/components/script/test/run_host_test.sh" "$work/script"
+COVERAGE=1 ASAN=0 "$root/components/script/test/run_host_test.sh" "$work/script"
 # Berry upstream sources are copied under $work/script/src and are not instrumented; report only our code.
 gcovr -r "$root" --object-directory "$work" \
     --filter "$root/components/loupedeck/" --filter "$root/components/script/" \
