@@ -175,7 +175,8 @@ function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the 
  if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
 $('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
-async function loadScripts(keep){let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
+async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
+ if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
  const s=$('scrSel');const cur=keep||scrLoaded||s.value||'main.be';s.innerHTML='';
  const names=l.map(x=>x.name);if(!names.includes('main.be'))names.unshift('main.be');
  names.forEach(scrOption);
