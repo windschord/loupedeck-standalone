@@ -1,4 +1,5 @@
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,19 +59,28 @@ esp_err_t script_store_read(const char *name, char **buf, size_t *len)
     }
     char path[80];
     path_of(name, path, sizeof(path));
+    /* Open once and size the buffer from the same descriptor: a concurrent PUT replaces the file by rename(), so a
+     * separate stat() could describe a different (older/shorter) file than the one fopen() then reads. */
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
     struct stat st;
-    if (stat(path, &st) != 0 || st.st_size < 0 || st.st_size > SCRIPT_MAX_BYTES) {
-        return ESP_ERR_NOT_FOUND;
+    if (fstat(fileno(f), &st) != 0) {
+        fclose(f);
+        return ESP_FAIL;
+    }
+    if (st.st_size < 0 || st.st_size > SCRIPT_MAX_BYTES) {
+        fclose(f);
+        return ESP_ERR_INVALID_SIZE;   /* larger than SCRIPT_MAX_BYTES */
     }
     char *b = malloc((size_t)st.st_size + 1);
     if (!b) {
+        fclose(f);
         return ESP_ERR_NO_MEM;
     }
-    FILE *f = fopen(path, "rb");
-    size_t n = f ? fread(b, 1, (size_t)st.st_size, f) : 0;
-    if (f) {
-        fclose(f);
-    }
+    size_t n = fread(b, 1, (size_t)st.st_size, f);
+    fclose(f);
     if (n != (size_t)st.st_size) {
         free(b);
         return ESP_FAIL;

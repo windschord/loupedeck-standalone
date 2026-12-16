@@ -262,6 +262,23 @@ static void map_set_int(bvm *vm, const char *k, bint v)
     be_pop(vm, 2);
 }
 
+static const script_http_res_t *s_http_res;   /* input of http_build (script task only) */
+
+/* {"status": int, "body": str [, "error": str]} for *s_http_res; runs under be_pcall in m_http */
+static int http_build(bvm *vm)
+{
+    const script_http_res_t *res = s_http_res;
+    be_stack_require(vm, 6 + BE_STACK_FREE_MIN);
+    be_newobject(vm, "map");   /* pushes instance, then its raw map (.p) */
+    map_set_int(vm, "status", (bint)res->status);
+    map_set_str(vm, "body", res->body ? res->body : "");
+    if (res->error[0]) {
+        map_set_str(vm, "error", res->error);
+    }
+    be_pop(vm, 1);             /* drop raw map, keep instance */
+    be_return(vm);
+}
+
 /*
  * net.http(method, url [, body [, headers_map [, timeout_ms]]])
  *   -> {"status": int, "body": str}  (status 0 and "error": str on transport failure)
@@ -308,14 +325,20 @@ static int m_http(bvm *vm)
     if (r != 0 && res.status == 0 && !res.error[0]) {
         strcpy(res.error, "request failed");
     }
-    be_newobject(vm, "map");   /* pushes instance, then its raw map (.p) */
-    map_set_int(vm, "status", (bint)res.status);
-    map_set_str(vm, "body", res.body ? res.body : "");
-    if (res.error[0]) {
-        map_set_str(vm, "error", res.error);
-    }
+    /* Building the result allocates on the Berry heap and raises (non-locally) when that fails. res.body is a plain
+     * malloc block that Berry's GC does not know, so the conversion runs in a protected call and the block is freed
+     * whatever happens; the original error is raised again afterwards. */
+    s_http_res = &res;
+    be_pushntvfunction(vm, http_build);
+    int pr = be_pcall(vm, 0);
+    s_http_res = NULL;
     free(res.body);
-    be_pop(vm, 1);             /* drop raw map, keep instance */
+    if (pr != 0) {
+        if (pr == BE_EXCEPTION && be_top(vm) >= 2 && be_isstring(vm, -2) && be_isstring(vm, -1)) {
+            be_raise(vm, be_tostring(vm, -2), be_tostring(vm, -1));
+        }
+        be_raise(vm, "memory_error", "net.http: out of memory");
+    }
     be_return(vm);
 }
 
@@ -427,9 +450,56 @@ static int m_json_load(bvm *vm)
     return json_forward(vm, "load");
 }
 
+/* Root class name of an instance ("list" / "map" also for subclasses), the way the stock json module decides. */
+static bool root_class_is(bvm *vm, int idx, const char *name)
+{
+    if (!be_isinstance(vm, idx)) {
+        return false;
+    }
+    be_pushvalue(vm, idx);
+    for (;;) {
+        be_getsuper(vm, -1);
+        if (be_isnil(vm, -1)) {
+            be_pop(vm, 1);
+            break;
+        }
+        be_remove(vm, -2);
+    }
+    bool ret = !strcmp(be_classname(vm, -1), name);
+    be_pop(vm, 1);
+    return ret;
+}
+
+/* True if the list/map tree at idx nests deeper than `max` levels (a cyclic structure always does). The stock dumper
+ * recurses in C once per level without allocating, so the depth has to be bounded before it runs, like json.load. */
+static bool value_too_deep(bvm *vm, int idx, int depth, int max)
+{
+    bool is_list = root_class_is(vm, idx, "list");
+    if (!is_list && !root_class_is(vm, idx, "map")) {
+        return false;   /* scalars (and other objects, dumped as strings) add no nesting */
+    }
+    if (depth > max) {
+        return true;
+    }
+    be_stack_require(vm, 5 + BE_STACK_FREE_MIN);
+    bool deep = false;
+    be_getmember(vm, idx, ".p");
+    be_pushiter(vm, -1);
+    while (!deep && be_iter_hasnext(vm, -2)) {
+        be_iter_next(vm, -2);   /* list: value; map: key, value */
+        deep = value_too_deep(vm, be_absindex(vm, -1), depth + 1, max);
+        be_pop(vm, is_list ? 1 : 2);
+    }
+    be_pop(vm, 2);   /* iterator + raw container */
+    return deep;
+}
+
 static int m_json_dump(bvm *vm)
 {
     check_count(vm, 1, 2, "json.dump(value [, \"format\"])");
+    if (value_too_deep(vm, 1, 1, SCRIPT_JSON_MAX_DEPTH)) {
+        be_raise(vm, "value_error", "json.dump: nesting too deep");
+    }
     return json_forward(vm, "dump");
 }
 

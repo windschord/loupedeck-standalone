@@ -142,7 +142,7 @@ $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
-$('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
+$('test').onclick=async()=>{try{const r=await api('/api/actions/test',{method:'POST',body:$('action').value});msg(r&&r.queued?'スクリプト実行中です (結果はスクリプトのログで確認)':'実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
  await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
@@ -162,26 +162,48 @@ $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').val
  catch(e){msg('アップロード失敗: '+e.message,1);}};
 $('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
 /* ---- scripts tab ---- */
-let scrLogNext=0, scrTimer=null;
+/* scrLoaded = the file whose text is in the editor (null: none), scrClean = that text as loaded/saved. Saving always
+ * targets scrLoaded, never the select box, and every response is checked against scrGen so a slow GET for a file the
+ * user already left cannot overwrite the editor or be saved under another name. */
+let scrLogNext=0, scrTimer=null, scrGen=0, scrLoaded=null, scrClean='', scrBusyFlag=false;
+const scrDirty=()=>scrLoaded!==null&&$('scrText').value!==scrClean;
+function scrBusy(b){scrBusyFlag=b;$('scrSave').disabled=b;$('scrReload').disabled=b;$('scrDel').disabled=b;}
+function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
 function showTab(t){$('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
  if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
 $('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
-async function loadScripts(keep){let l=[];try{l=await api('/api/scripts');}catch(e){msg(e.message,1);}
- const s=$('scrSel');const cur=keep||s.value||'main.be';s.innerHTML='';
+/* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
+async function loadScripts(keep){let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
+ const s=$('scrSel');const cur=keep||scrLoaded||s.value||'main.be';s.innerHTML='';
  const names=l.map(x=>x.name);if(!names.includes('main.be'))names.unshift('main.be');
- names.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});
- s.value=names.includes(cur)?cur:'main.be';await loadScript();}
-async function loadScript(){const n=$('scrSel').value;try{const r=await fetch('/api/scripts/'+n);$('scrText').value=r.ok?await r.text():'';}catch(e){$('scrText').value='';}}
-$('scrSel').onchange=loadScript;
+ names.forEach(scrOption);
+ s.value=names.includes(cur)?cur:'main.be';
+ if(scrDirty()){ /* never throw away an edit here: keep showing (and saving to) the file being edited */
+  if(s.value!==scrLoaded){if(!names.includes(scrLoaded))scrOption(scrLoaded);s.value=scrLoaded;}
+  return;}
+ await loadScript();}
+async function loadScript(){const n=$('scrSel').value;const g=++scrGen;scrBusy(true);
+ try{const r=await fetch('/api/scripts/'+n);if(g!==scrGen)return;
+  if(r.ok){const t=await r.text();if(g!==scrGen)return;$('scrText').value=t;scrClean=t;scrLoaded=n;}
+  else if(r.status===404){$('scrText').value='';scrClean='';scrLoaded=n;}   /* not on the device yet (e.g. a new main.be) */
+  else throw new Error(r.status);}
+ catch(e){if(g!==scrGen)return;msg('読込失敗: '+e.message,1);
+  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;}   /* the editor still shows scrLoaded */
+ finally{if(g===scrGen)scrBusy(false);}}
+$('scrSel').onchange=()=>{if(scrDirty()&&!confirm('未保存の編集があります。破棄して切り替えますか?')){$('scrSel').value=scrLoaded;return;}loadScript();};
 $('scrNew').onclick=()=>{const n=$('scrName').value.trim();if(!/^[A-Za-z0-9_-]{1,32}\.be$/.test(n)){msg('名前は [A-Za-z0-9_-]{1,32}.be',1);return;}
- const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);$('scrSel').value=n;$('scrText').value='';};
-async function saveScript(){const n=$('scrSel').value;const t=$('scrText').value||'\n';
- await api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t});}
-$('scrSave').onclick=async()=>{try{await saveScript();msg('保存しました: '+$('scrSel').value);}catch(e){msg(e.message,1);}};
-$('scrReload').onclick=async()=>{try{await saveScript();const r=await api('/api/scripts/reload',{method:'POST'});
- msg(r.ok?'再読込しました':'スクリプトエラー: '+r.error,!r.ok);pollLog();}catch(e){msg(e.message,1);}};
-$('scrDel').onclick=async()=>{const n=$('scrSel').value;if(!confirm(n+' を削除?'))return;
- try{await api('/api/scripts/'+n,{method:'DELETE'});msg('削除しました');await loadScripts('main.be');}catch(e){msg(e.message,1);}};
+ if([...$('scrSel').options].some(o=>o.value===n)){msg(n+' は既にあります (一覧から選択してください)',1);return;}
+ if(scrDirty()&&!confirm('未保存の編集があります。破棄して新規作成しますか?'))return;
+ ++scrGen;scrBusy(false);scrOption(n);$('scrSel').value=n;$('scrText').value='';scrClean='';scrLoaded=n;};
+async function saveScript(){if(scrLoaded===null)throw new Error('読み込み済みのスクリプトがありません');
+ const n=scrLoaded;const cur=$('scrText').value;const t=cur||'\n';
+ await api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t});scrClean=cur;return n;}
+$('scrSave').onclick=async()=>{if(scrBusyFlag)return;try{const n=await saveScript();msg('保存しました: '+n);}catch(e){msg(e.message,1);}};
+$('scrReload').onclick=async()=>{if(scrBusyFlag)return;scrBusy(true);try{await saveScript();const r=await api('/api/scripts/reload',{method:'POST'});
+ msg(r.ok?'再読込しました':'スクリプトエラー: '+r.error,!r.ok);pollLog();}catch(e){msg(e.message,1);}finally{scrBusy(false);}};
+$('scrDel').onclick=async()=>{if(scrBusyFlag||scrLoaded===null)return;const n=scrLoaded;if(!confirm(n+' を削除?'))return;
+ try{await api('/api/scripts/'+n,{method:'DELETE'});msg('削除しました');scrLoaded=null;scrClean='';$('scrText').value='';await loadScripts('main.be');}catch(e){msg(e.message,1);}};
+window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.returnValue='';}});
 async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}

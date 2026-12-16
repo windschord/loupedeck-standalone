@@ -1,10 +1,10 @@
 #include <setjmp.h>
-#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "berry.h"
 #include "be_vm.h"      /* vm->gc.status: see vm_delete_quiet() */
+#include "be_exec.h"    /* be_throw(): see stack_trap() */
 #include "script_alloc.h"
 #include "script_vm.h"
 
@@ -15,8 +15,6 @@ static volatile uint32_t s_deadline;   /* absolute now_ms() value; 0 = no deadli
 static uint32_t s_timeouts;      /* heartbeats that raised during the current call */
 static jmp_buf s_abort_jmp;      /* the top-level protected call: hard stop lands here */
 static volatile bool s_abort_armed;
-static int s_reentry;            /* native -> Berry re-entry depth (ld.include) */
-static jmp_buf s_abort_jmp;      /* top-level protected call (script_vm_run / script_vm_call) */
 static int s_reentry;            /* native -> Berry re-entry depth (ld.include) */
 static volatile uint32_t s_deadline_pub;   /* copy of s_deadline readable from the supervisor timer */
 
@@ -170,6 +168,7 @@ uint32_t script_vm_timeouts(void) { return s_timeouts; }
  * loop or raise (an exception with no handler aborts the firmware), so teardown must not run script code: setting
  * the GC "in alloc" flag (bit 2 of gc.status in the pinned Berry, GC_ALLOC in be_gc.c) makes destruct_object() a no-op. */
 #define LD_BERRY_GC_ALLOC (1 << 2)
+#define LD_BERRY_GC_HALT  (1 << 1)    /* GC_HALT: set while destructors run; an exception there leaves it set */
 
 static void vm_delete_quiet(bvm *vm)
 {
@@ -189,9 +188,18 @@ void script_vm_close(void)
     flush_line();
 }
 
+/* The C stack is nearly used up (probe in be_assert, see berry_conf.h): unwind like a failed allocation. */
+static void stack_trap(void)
+{
+    if (s_vm && s_vm->errjmp) {
+        be_throw(s_vm, BE_MALLOC_FAIL);
+    }
+}
+
 bool script_vm_open(void)
 {
     script_vm_close();
+    script_alloc_set_stack_trap(stack_trap);
     script_mods_init();
     s_vm = be_vm_new();
     if (!s_vm) {
@@ -239,6 +247,23 @@ static void take_error(int r, int top, char *err, size_t err_len)
         snprintf(err, err_len, "error");
     }
     be_pop(s_vm, be_top(s_vm) - top);
+}
+
+/* An exception that escapes a destructor (deinit running inside a normal collection) leaves the collector halted
+ * and half-way through its sweep: it would never free anything again. Such a VM is discarded, like after a hard stop.
+ * True if it was. */
+static bool discard_if_gc_halted(void)
+{
+    if (s_vm && (s_vm->gc.status & LD_BERRY_GC_HALT)) {
+        bvm *dead = s_vm;
+        s_vm = NULL;
+        s_deadline = 0;
+        s_reentry = 0;
+        vm_delete_quiet(dead);
+        s_line_len = 0;
+        return true;
+    }
+    return false;
 }
 
 /* Runs fn(ctx) with the hard-stop landing pad armed. Returns fn's result or SCRIPT_VM_ABORTED (VM already discarded). */
@@ -294,7 +319,7 @@ int script_vm_run(const char *name, const char *src, size_t len, char *err, size
     s_deadline = 0;
     if (r != 0) {
         take_error(r, x.top, err, err_len);
-        return -1;
+        return discard_if_gc_halted() ? SCRIPT_VM_ABORTED : -1;
     }
     be_pop(s_vm, be_top(s_vm) - x.top);
     return 0;
@@ -356,6 +381,9 @@ bool script_vm_has(const char *fn)
     }
     s_deadline = 0;
     be_pop(s_vm, be_top(s_vm) - top);
+    if (r != 0 && discard_if_gc_halted()) {
+        return false;
+    }
     return r == 0 && s_t_state == 0;
 }
 
@@ -380,7 +408,7 @@ int script_vm_call(const char *fn, const script_arg_t *args, int nargs, char *er
     s_deadline = 0;
     if (r != 0) {
         take_error(r, top, err, err_len);
-        return -1;
+        return discard_if_gc_halted() ? SCRIPT_VM_ABORTED : -1;
     }
     be_pop(s_vm, be_top(s_vm) - top);
     return s_t_state == 1 ? 1 : 0;

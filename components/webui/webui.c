@@ -368,6 +368,22 @@ static esp_err_t h_test_action(httpd_req_t *req)
         cJSON_Delete(j);
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid action");
     }
+    const cJSON *type = cJSON_GetObjectItem(a, "type");
+    if (cJSON_IsString(type) && !strcmp(type->valuestring, "script")) {
+        /* A script action only queues the call for the script task, so executing it would "succeed" even when the
+         * function does not exist or raises. The test waits (bounded) for the real result instead. */
+        char serr[96];
+        r = script_action_test(a, 5000, serr, sizeof(serr));
+        cJSON_Delete(j);
+        if (r == ESP_OK) {
+            return send_json(req, "200 OK", "{\"ok\":true}");
+        }
+        if (r == ESP_ERR_TIMEOUT) {
+            return send_json(req, "202 Accepted",
+                             "{\"ok\":true,\"queued\":true,\"message\":\"script is still running; see /api/scripts/log for the result\"}");
+        }
+        return send_error(req, "502 Bad Gateway", serr[0] ? serr : esp_err_to_name(r));
+    }
     r = actions_execute_sync(a);
     cJSON_Delete(j);
     if (r != ESP_OK) {
@@ -413,7 +429,11 @@ static esp_err_t h_get_script(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "invalid script name (use [A-Za-z0-9_-]{1,32}.be)");
     }
     char *buf = NULL;
-    if (script_store_read(name, &buf, NULL) != ESP_OK) {
+    esp_err_t rr = script_store_read(name, &buf, NULL);
+    if (rr != ESP_OK) {
+        if (rr != ESP_ERR_NOT_FOUND) {
+            return send_error(req, "500 Internal Server Error", "script could not be read");
+        }
         return send_error(req, "404 Not Found", "no such script");
     }
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
@@ -472,7 +492,9 @@ static esp_err_t h_reload_scripts(httpd_req_t *req)
 /* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
 static esp_err_t h_clear_safe_mode(httpd_req_t *req)
 {
-    script_safe_mode_clear();
+    if (script_safe_mode_clear() != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "safe mode could not be cleared (NVS write failed)");
+    }
     cJSON *j = cJSON_CreateObject();
     cJSON_AddBoolToObject(j, "ok", true);
     return send_cjson(req, j);
