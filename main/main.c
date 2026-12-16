@@ -1,7 +1,7 @@
 /*
  * Loupedeck-Standalone: standalone network-attached Loupedeck Live controller.
  *
- * Wiring:  Loupedeck (USB) -> ld_* events -> actions (worker task)
+ * Wiring:  Loupedeck (USB) -> ld_* events -> actions (worker task) + script (Berry task)
  *          config/webui   -> CONFIG_EVENT  -> ui task (redraw)
  */
 #include <stdlib.h>
@@ -18,6 +18,7 @@
 #include "config.h"
 #include "actions.h"
 #include "render.h"
+#include "script.h"
 #include "webui.h"
 
 static const char *TAG = "main";
@@ -60,6 +61,12 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         break;
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
+        /* script hooks get press AND release; configured actions only fire on press. Both run. */
+        if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
+            script_on_button(e->id - LD_ID_BUTTON_FIRST, e->pressed);
+        } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
+            script_on_knob_press(e->id, e->pressed);
+        }
         if (!e->pressed) {
             break;
         }
@@ -72,6 +79,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
     case LD_EVT_KNOB: {
         const ld_knob_evt_t *e = data;
+        script_on_knob(e->id, e->delta);
         int n = e->delta < 0 ? -e->delta : e->delta;
         if (n > 4) {
             n = 4;
@@ -83,6 +91,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
     case LD_EVT_TOUCH: {
         const ld_touch_evt_t *e = data;
+        script_on_touch(e->key, e->phase);
         if (e->phase == LD_TOUCH_START && e->key >= 0) {
             run_action(config_dup_key_action(-1, e->key));
         }
@@ -95,7 +104,10 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    (void)arg; (void)base; (void)data;
+    (void)arg; (void)base;
+    if (id == CONFIG_EVT_PAGE_CHANGED && data) {
+        script_on_page(*(const int *)data);
+    }
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);
 }
 
@@ -184,6 +196,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
     ESP_ERROR_CHECK(actions_init());
+    ESP_ERROR_CHECK(script_init());   /* replaces the "script" action stub; main.be is loaded after config_init() */
     config_set_action_validator(actions_validate);
     if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {
         ESP_LOGE(TAG, "ui task");
@@ -196,6 +209,10 @@ void app_main(void)
     err = config_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
+    }
+    err = script_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
     }
     err = netif_eth_start();
     if (err != ESP_OK) {

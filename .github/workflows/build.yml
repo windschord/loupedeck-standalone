@@ -10,6 +10,8 @@ jobs:
     container: espressif/idf:v5.4.1
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Build
         shell: bash
         run: |
@@ -27,8 +29,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Compile and run protocol tests
         run: |
           gcc -Wall -Wextra -Werror -Icomponents/loupedeck/include \
             components/loupedeck/test/test_proto.c components/loupedeck/ld_proto.c -o /tmp/test_proto
           /tmp/test_proto
+      - name: Berry script smoke test (host build of the VM + stubbed ld/net modules)
+        run: components/script/test/run_host_test.sh

@@ -19,6 +19,18 @@ static cJSON *s_root;
 static int s_active_page;
 static config_action_validator_t s_validator;
 
+/* ---- runtime overlays (never persisted); guarded by s_lock ---- */
+typedef struct {
+    bool has_label, has_bg;
+    uint8_t r, g, b;
+    char label[48];
+} key_overlay_t;
+static key_overlay_t *s_kov;                 /* [CONFIG_MAX_PAGES][CONFIG_MAX_KEY_INDEX + 1], allocated lazily */
+static bool s_btn_has[8];
+static uint8_t s_btn_rgb[8][3];
+static int s_bright_ov = -1;
+#define KOV(p, k) (s_kov[(p) * (CONFIG_MAX_KEY_INDEX + 1) + (k)])
+
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
 
 void config_set_action_validator(config_action_validator_t fn)
@@ -465,6 +477,9 @@ int config_brightness(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const cJSON *b = cJSON_GetObjectItem(s_root, "brightness");
     int v = cJSON_IsNumber(b) ? (int)b->valuedouble : 6;
+    if (s_bright_ov >= 0) {
+        v = s_bright_ov;
+    }
     xSemaphoreGive(s_lock);
     return v;
 }
@@ -484,6 +499,9 @@ bool config_get_key(int page, int key_index, config_key_t *out)
 {
     memset(out, 0, sizeof(*out));
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    int rp = page < 0 ? s_active_page : page;
+    const key_overlay_t *ov = (s_kov && rp >= 0 && rp < CONFIG_MAX_PAGES && key_index >= 0 && key_index <= CONFIG_MAX_KEY_INDEX)
+                                  ? &KOV(rp, key_index) : NULL;
     const cJSON *k = find_idx(cJSON_GetObjectItem(page_at(page), "keys"), key_index);
     if (k) {
         out->present = true;
@@ -515,6 +533,20 @@ bool config_get_key(int page, int key_index, config_key_t *out)
         const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
         if (cJSON_IsString(lp)) {
             config_label_pos_parse(lp->valuestring, &out->label_pos);
+        }
+    }
+    if (ov && (ov->has_label || ov->has_bg)) {
+        if (!out->present) { /* overlay on an unconfigured key */
+            out->present = true;
+            out->label_r = out->label_g = out->label_b = 0xff;
+            out->label_size = CONFIG_LABEL_MEDIUM;
+            out->label_pos = CONFIG_LABEL_CENTER;
+        }
+        if (ov->has_label) {
+            strlcpy(out->label, ov->label, sizeof(out->label));
+        }
+        if (ov->has_bg) {
+            out->bg565 = config_rgb565(ov->r, ov->g, ov->b);
         }
     }
     xSemaphoreGive(s_lock);
@@ -555,9 +587,120 @@ bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g,
 {
     bool ok = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    const cJSON *c = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "color");
-    if (cJSON_IsString(c)) {
-        ok = config_parse_color(c->valuestring, r, g, b);
+    if (button_index >= 0 && button_index < 8 && s_btn_has[button_index]) {
+        *r = s_btn_rgb[button_index][0];
+        *g = s_btn_rgb[button_index][1];
+        *b = s_btn_rgb[button_index][2];
+        ok = true;
+    } else {
+        const cJSON *c = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "color");
+        if (cJSON_IsString(c)) {
+            ok = config_parse_color(c->valuestring, r, g, b);
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+/* ---------------------------------------------------------------- runtime overlays */
+
+static key_overlay_t *overlay_slot(int page, int key_index)  /* s_lock held */
+{
+    if (page < 0) {
+        page = s_active_page;
+    }
+    if (page < 0 || page >= CONFIG_MAX_PAGES || key_index < 0 || key_index > CONFIG_MAX_KEY_INDEX) {
+        return NULL;
+    }
+    if (!s_kov) {
+        s_kov = calloc(CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1), sizeof(key_overlay_t));
+        if (!s_kov) {
+            return NULL;
+        }
+    }
+    return &KOV(page, key_index);
+}
+
+esp_err_t config_overlay_key_label(int page, int key_index, const char *label)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    key_overlay_t *o = overlay_slot(page, key_index);
+    if (o) {
+        o->has_label = true;
+        strlcpy(o->label, label ? label : "", sizeof(o->label));
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    key_overlay_t *o = overlay_slot(page, key_index);
+    if (o) {
+        o->has_bg = true;
+        o->r = r;
+        o->g = g;
+        o->b = b;
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b)
+{
+    if (button_index < 0 || button_index >= 8) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_btn_has[button_index] = true;
+    s_btn_rgb[button_index][0] = r;
+    s_btn_rgb[button_index][1] = g;
+    s_btn_rgb[button_index][2] = b;
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t config_overlay_brightness(int level)
+{
+    if (level < 0 || level > 10) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_bright_ov = level;
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+void config_overlay_clear(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_kov) {
+        memset(s_kov, 0, CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1) * sizeof(key_overlay_t));
+    }
+    memset(s_btn_has, 0, sizeof(s_btn_has));
+    s_bright_ov = -1;
+    xSemaphoreGive(s_lock);
+    config_request_redraw();
+}
+
+void config_request_redraw(void)
+{
+    esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CHANGED, NULL, 0, 0);
+}
+
+bool config_page_name(int idx, char *out, size_t len)
+{
+    bool ok = false;
+    out[0] = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(s_root, "pages"), idx);
+    if (p) {
+        const cJSON *n = cJSON_GetObjectItem(p, "name");
+        if (cJSON_IsString(n)) {
+            strlcpy(out, n->valuestring, len);
+        }
+        ok = true;
     }
     xSemaphoreGive(s_lock);
     return ok;

@@ -42,7 +42,8 @@ extern "C" {
 ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
 typedef enum {
     CONFIG_EVT_RELOADED = 0,    /* whole config replaced (also posted once after init) */
-    CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index */
+    CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index (data == NULL: just redraw, e.g. icons changed) */
+    CONFIG_EVT_OVERLAY_CHANGED, /* a runtime overlay (script) changed: redraw changed keys */
 } config_event_id_t;
 
 typedef enum { CONFIG_LABEL_SMALL = 0, CONFIG_LABEL_MEDIUM, CONFIG_LABEL_LARGE } config_label_size_t;
@@ -89,6 +90,23 @@ cJSON *config_dup_key_action(int page, int key_index);
 cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which);
 cJSON *config_dup_button_action(int page, int button_index);
 bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g, uint8_t *b);
+
+/*
+ * Runtime overlays (used by the script engine). They sit ON TOP of the loaded config, are never written to
+ * flash and are dropped on reboot / config_overlay_clear(). config_get_key(), config_get_button_color() and
+ * config_brightness() return the overlaid values, so the normal render signature path picks changes up.
+ * Key overlays are per page index (page < 0 = active page); button colours and brightness are global.
+ * A config save (PUT /api/config) keeps the overlays.
+ */
+esp_err_t config_overlay_key_label(int page, int key_index, const char *label);
+esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b);
+esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b);
+esp_err_t config_overlay_brightness(int level);   /* 0..10 */
+void config_overlay_clear(void);
+/** Ask the UI task to redraw keys whose signature changed (no force). */
+void config_request_redraw(void);
+/** Copy the name of page idx; false if out of range. */
+bool config_page_name(int idx, char *out, size_t len);
 
 /* helpers */
 bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b);

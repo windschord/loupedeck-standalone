@@ -1,0 +1,48 @@
+/*
+ * Embedded scripting (Berry). One dedicated task owns the VM; everything reaches it through a queue.
+ *
+ * Threading: script_on_*() are non-blocking (xQueueSend with timeout 0, event dropped when full) and may be
+ * called from the esp_event loop task. They never touch the VM. Berry code runs only on the "script" task.
+ */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "cJSON.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SCRIPT_DIR        "/data/scripts"
+#define SCRIPT_MAIN       "main.be"
+#define SCRIPT_MAX_BYTES  (32 * 1024)
+
+/** Create queue + task + supervisor and register the "script" action type. Call after actions_init(), before config_init(). */
+esp_err_t script_init(void);
+/** Load /data/scripts/main.be (asynchronously). Call after config_init() (needs /data). */
+esp_err_t script_start(void);
+/** Fresh VM + overlay reset + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */
+esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms);
+
+/* Event feed (non-blocking). id: round button 0..7 / knob hardware id 1..6. */
+void script_on_button(uint8_t button, bool pressed);
+void script_on_knob(uint8_t knob_id, int delta);
+void script_on_knob_press(uint8_t knob_id, bool pressed);
+void script_on_touch(int key, int phase /* ld_touch_phase_t */);
+void script_on_page(int page_index);
+
+/** Recent script output / errors as {"next":N,"lines":[{"seq":..,"t":ms,"msg":".."}]} with seq > since. Caller cJSON_Delete()s. */
+cJSON *script_log_json(uint32_t since);
+
+/* script file store: /data/scripts/<name>.be, name = [A-Za-z0-9_-]{1,32}.be */
+bool script_name_valid(const char *name);
+esp_err_t script_store_write(const char *name, const char *data, size_t len);
+esp_err_t script_store_read(const char *name, char **buf, size_t *len);   /* malloc'd, NUL-terminated */
+esp_err_t script_store_delete(const char *name);
+cJSON *script_store_list(void);                                            /* [{"name","size"}] */
+
+#ifdef __cplusplus
+}
+#endif

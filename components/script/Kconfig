@@ -1,0 +1,23 @@
+menu "Loupedeck-Standalone Script (Berry)"
+
+    config LDP_SCRIPT_TICK_MS
+        int "Default on_tick() period in ms (0 = disabled)"
+        default 1000
+        range 0 600000
+        help
+            Scripts can change it at runtime with ld.tick(ms). Minimum effective period is 100 ms.
+
+    config LDP_SCRIPT_BUDGET_MS
+        int "Max VM run time per event handler / script load (ms)"
+        default 3000
+        range 100 60000
+        help
+            Wall-clock budget for pure Berry execution. Time spent inside net.http() is not counted.
+            When exceeded the VM raises "timeout_error" in the running script.
+
+    config LDP_SCRIPT_TASK_STACK
+        int "Script task stack size (bytes)"
+        default 16384
+        range 8192 65536
+
+endmenu

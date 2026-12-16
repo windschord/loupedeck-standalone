@@ -1,0 +1,5 @@
+idf_component_register(SRCS "script_vm.c" "script_mods.c" "script_task.c" "script_host_esp.c" "script_store.c"
+                       INCLUDE_DIRS "include"
+                       REQUIRES json
+                       PRIV_REQUIRES berry config actions loupedeck render esp_http_client esp-tls mbedtls esp_timer
+                                     esp_event freertos log)

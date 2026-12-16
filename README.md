@@ -32,6 +32,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 ## ビルド / 書き込み
 
 ```sh
+git clone --recurse-submodules <repo>   # Berry は git submodule (既存クローンは: git submodule update --init --recursive)
 . $IDF_PATH/export.sh          # ESP-IDF v5.4.1 以上
 idf.py set-target esp32p4
 idf.py build                   # 初回は managed components をレジストリから取得
@@ -43,6 +44,8 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 
 起動後、DHCP で IP を取得し、`http://loupedeck-standalone.local/` (mDNS) で Web UI にアクセスできる。
 
+> **ホスト名について**: mDNS / DHCP のホスト名は `idf.py menuconfig` → `Loupedeck-Standalone Ethernet` → `LDP_HOSTNAME` (既定 `loupedeck-standalone`) で決まる。カスタムのホスト名を使う場合や、古い `sdkconfig` (旧名称 `loupedeck-p4` など) を引き継いでビルドする場合は、**ビルド・書き込みの前に** `LDP_HOSTNAME` を確認/変更すること。`sdkconfig` に保存済みの値が優先されるため、既定値を変えても反映されず、上記 URL で接続できないことがある (その場合は `idf.py menuconfig` で直すか `sdkconfig` を削除して `idf.py set-target esp32p4` からやり直す)。
+
 ## 構成
 
 | ディレクトリ | 役割 |
@@ -51,7 +54,9 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/loupedeck/` | USBホスト + CDC-ACM、ハンドシェイク、0x82フレーミング、RX再構成、API、イベント |
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
-| `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`, `script`=スタブ) とワーカータスク |
+| `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
+| `components/berry/` | Berry 言語 (git submodule, v1.1.0) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
+| `components/script/` | スクリプト実行: 専用タスク、`ld`/`net` モジュール、`script` アクション、スクリプト保存 |
 | `components/render/` | 90x90 RGB565 キー画像の合成 (背景色 + アイコン + LVGL v9 によるラベル) |
 | `components/webui/` | REST API と埋め込み Web エディタ |
 | `docs/PROTOCOL.md` | プロトコルの調査結果 (上流 foxxyz/loupedeck の行番号つき) |
@@ -92,7 +97,127 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
   * `mqtt`: `{topic, payload?, qos?, retain?}` (ブローカーは `mqtt.uri`)
   * `wol`: `{mac, broadcast?}` (UDP 9)
   * `page`: `{page: <index|name>}` または `{delta: +1|-1}`
-  * `script`: スタブ (Phase 4)
+  * `script`: `{fn, args?[]}` グローバル関数 `fn` を Berry で呼ぶ (下記「スクリプト」)
+
+## スクリプト (Berry)
+
+[Berry](https://github.com/berry-lang/berry) (v1.1.0, git submodule `components/berry/berry`) を組み込み、ノブ・ボタン・タッチ・HTTP の結果に応じた処理やキー表示の更新を書ける。
+Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で編集し、`POST /api/scripts/reload` (UI の「保存して再読込」) で反映する。起動時に `/data/scripts/main.be` があれば自動で読み込む。
+
+### 仕組みと制約
+
+* Berry VM は**専用タスク `script` だけ**が触る。USB/イベントループ側は `xQueueSend(…, 0)` でイベントを積むだけでブロックしない (キュー満杯時は破棄しログに警告)。スクリプト側に該当ハンドラが無いイベントは積みもしない。
+* VM のヒープは **PSRAM** (`ld_be_malloc` → `MALLOC_CAP_SPIRAM`、確保できなければ内部 RAM)。
+* ファイル/OS/`sys`/共有ライブラリ/バイトコード読み書きは**無効** (`berry_conf.h`)。ファイルは `ld.include("name")` (= `/data/scripts/name.be`) だけ。使えるモジュール: `string json math time global gc introspect strict` と `ld` `net` (`import` 不要でグローバルとしても見える)。
+* **暴走対策**: VM のハートビート (約 16k 命令ごと) で実時間を見て、1 ハンドラあたり `LDP_SCRIPT_BUDGET_MS` (既定 3000ms, menuconfig `Loupedeck-Standalone Script`) を超えると `timeout_error` を投げる (`net.http` 等の待ち時間は数えない)。`try/except` で握り潰して回り続ける悪質なスクリプトは、1 秒周期の監視タイマーが検知して `script` タスクを kill し、VM を作り直して `main.be` を再読込する (VM のメモリはリーク。`main.be` の読み込み中に固まった場合は自動再読込せず、修正後に手動 reload)。
+* `net.http` は `script` タスク上で同期実行 (タイムアウト既定 5s, 最大 15s)。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで。
+* **ラベル/背景色/ボタン色/明るさの上書きはオーバーレイ**: 設定 (`config.json`) の上に実行時だけ重ね、フラッシュには**書かない**。再起動、`reload` (オーバーレイ全消去) で消える。Web UI で設定を保存しても維持される。キーの上書きはページ番号ごと (省略時は呼んだ時点のアクティブページ)、ボタン色と明るさは全ページ共通。設定にないキーにも表示できる。
+* `ld.label` 等で変更すると、**ハンドラ終了時に 1 回**自動で再描画を要求する (描画は既存の署名方式: 変化したキーだけ)。`ld.redraw()` はその場で要求する。
+* 設定済みのアクション (`http` 等) とスクリプトのイベントは**両方**実行される (スクリプトは設定アクションを抑止しない)。
+
+### API リファレンス
+
+`ld` (デバイス)
+
+| 関数 | 説明 |
+|---|---|
+| `ld.label(key, text [, page])` | キーのラベルを上書き (UTF-8, 47 バイト)。`nil`/`""` で空表示 |
+| `ld.bg(key, "#RRGGBB" [, page])` | キーの背景色を上書き |
+| `ld.redraw([key])` | 再描画を要求 (変化したキーのみ描画される) |
+| `ld.button_color(id, "#RRGGBB")` | 丸ボタン (0..7) の LED 色 |
+| `ld.vibrate(pattern)` | バイブ (`1` 短, `10` 中, `15` 長) |
+| `ld.page(index_or_name)` | ページ切替 (実行時のみ) |
+| `ld.brightness(0..10)` | 明るさ |
+| `ld.log(msg)` / `print(...)` | ログ (`GET /api/scripts/log`) |
+| `ld.tick(ms)` | `on_tick` の周期 (0 で停止, 最小 100)。既定は menuconfig `LDP_SCRIPT_TICK_MS` (1000) |
+| `ld.millis()` | 起動からの ms |
+| `ld.include("name")` | `/data/scripts/name.be` を読み込んで実行 |
+
+`net` (ネットワーク)
+
+| 関数 | 説明 |
+|---|---|
+| `net.http(method, url [, body [, headers [, timeout_ms]]])` | `{"status": int, "body": str}`。通信失敗は `status == 0` と `"error"`。`headers` は map |
+| `net.mqtt(topic, payload [, qos [, retain]])` | 共有 MQTT クライアントへ送信 (ブローカーは設定の `mqtt.uri`) |
+| `net.wol(mac [, broadcast])` | Wake-on-LAN |
+
+引数エラーは Berry の例外 (ログに出る)。戻り値の `bool` は成功/失敗。
+
+イベントハンドラ (定義した関数だけ呼ばれる)
+
+| 関数 | 呼ばれるとき |
+|---|---|
+| `on_button(id, pressed)` | 丸ボタン `id` 0..7 の押下/離上 |
+| `on_knob(id, delta)` | ノブ回転 (`id` 1..6 = ハードウェア ID, `delta` は符号付き) |
+| `on_knob_press(id, pressed)` | ノブ押し込み |
+| `on_touch(key, kind)` | `kind` = `"start"`/`"move"`/`"end"`、`key` はキー番号 (キー外は -1) |
+| `on_page(name)` | ページ切替後 (リロード直後にも 1 回呼ばれる)。`on_page` 内でページを切り替えるとループするので注意 |
+| `on_tick()` | 周期呼び出し |
+
+アクション: `{"type":"script","fn":"toggle_light","args":[1,"on",true]}` — グローバル関数 `toggle_light(1,"on",true)` を呼ぶ (`args` は数値/文字列/bool/null、オブジェクトと配列は JSON 文字列で渡る。各 63 バイトまで)。結果は待たず、エラーはログに出る。
+
+### 例 1: ノブで Home Assistant の音量 (HTTP) + ラベルに現在値
+
+```berry
+# main.be  (ノブ CR = id 5 で音量, キー 3 に現在値を表示)
+import json
+var HA = 'http://homeassistant.local:8123'
+var HDR = {'Authorization': 'Bearer <long-lived token>', 'Content-Type': 'application/json'}
+var vol = 30
+
+def set_volume(v)
+  var r = net.http('POST', HA + '/api/services/media_player/volume_set',
+                   json.dump({'entity_id': 'media_player.living', 'volume_level': v / 100.0}), HDR)
+  if r['status'] == 200
+    ld.label(3, 'Vol ' + str(v))
+  else
+    ld.label(3, 'ERR ' + str(r['status']))
+  end
+end
+
+def on_knob(id, delta)
+  if id != 5 return end
+  vol += delta * 2
+  if vol < 0 vol = 0 end
+  if vol > 100 vol = 100 end
+  set_volume(vol)
+end
+
+ld.label(3, 'Vol ' + str(vol))
+```
+
+### 例 2: ボタンで MQTT の照明をトグル + ラベルに状態
+
+```berry
+var on = false
+def paint()
+  ld.label(0, on ? 'Light ON' : 'Light OFF')
+  ld.bg(0, on ? '#B08000' : '#202020')
+  ld.button_color(0, on ? '#FFC000' : '#000000')
+end
+
+def on_button(id, pressed)
+  if id != 0 || !pressed return end
+  on = !on
+  net.mqtt('home/light/set', on ? 'ON' : 'OFF', 0, true)
+  ld.vibrate(1)
+  paint()
+end
+
+paint()
+```
+
+キー 0 の押下 (タッチ) にも同じ処理を割り当てたいときは `{"type":"script","fn":"toggle"}` をキーのアクションに設定し、`def toggle() ... end` を定義する。
+
+### Berry の生成物 (ビルド)
+
+Berry は定数テーブル (`be_const_strtab*.h`, `be_fixed_*.h`) を `tools/coc` (純 Python) で生成する必要がある。このリポジトリは**ビルド時生成**を採用: `components/berry/CMakeLists.txt` が `berry/src` をビルドディレクトリへコピーし、IDF の Python で `coc` を実行してからコンパイルする (Berry のソースや `berry_conf.h` が変われば自動再生成)。生成物をコミットしないので submodule は無改変のまま。ホスト側 (CI) も同じ手順を `components/script/test/run_host_test.sh` で再現する。submodule が無いと CMake が明示的なエラーを出す。Berry のバージョン更新は submodule を別タグへ進めるだけ。
+
+### スクリプトのテスト
+
+```sh
+components/script/test/run_host_test.sh   # Berry をホストでビルドし、スタブの ld/net に対してスニペットを実行 (CI の host-tests でも実行)
+```
 
 ## ラベル描画と日本語フォント
 
@@ -125,6 +250,10 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | GET | `/api/icons` | アイコン一覧 |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは **16200バイト** の RGB565 LE 90x90 生データ) / 削除 |
 | GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
+| GET | `/api/scripts` | スクリプト一覧 `[{name,size}]` |
+| GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |
+| POST | `/api/scripts/reload` | VM を作り直して `main.be` を再実行。`{"ok":true}` または `{"ok":false,"error":"..."}` |
+| GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"lines":[{seq,t,msg}]}` |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証して同期実行 |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
@@ -147,11 +276,12 @@ ld_vibrate(0x01);
 ## ステータス / 未検証事項
 
 * **実機未検証**。プロトコルは上流ソースとテストベクタから実装 (`docs/PROTOCOL.md`)。ソース中の `// VERIFY:` を参照。
+* スクリプト (Berry): ビルドとホストの煙テスト (スタブ `ld`/`net`) のみ。実機での動作、PSRAM 使用量、`net.http` の実通信、暴走スクリプトの kill/復帰は未検証。
 * ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
 * 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS) と VBUS、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
 
 ## ロードマップ
 
 * ~~Phase 3: LVGL でキーのラベル描画~~ (実装済み。実機未検証)
-* **Phase 4**: Berry / Lua 等の組み込みスクリプト (`components/actions/act_script.c` に拡張ポイント。別コンポーネントで `type:"script"` を `actions_register()` すれば置換される)
+* ~~Phase 4: 組み込みスクリプト (Berry)~~ (実装済み。実機未検証)
 * OTA (パーティションは余白あり)、Web UI 認証、複数アクション/マクロ、Live S 向けグリッド編集、ノブ画面
