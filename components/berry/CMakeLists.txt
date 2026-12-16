@@ -1,4 +1,6 @@
-# Berry scripting language (git submodule: components/berry/berry, pinned to tag v1.1.0).
+# Berry scripting language (git submodule: components/berry/berry, pinned to upstream master 9f6fbc9, 2026-11-11).
+# Why not the v1.1.0 tag: its json.load overflows the Berry stack on nested input (heap-buffer-overflow in be_pushvalue);
+# the fix (be_stack_require in be_jsonlib.c, upstream 649808f) is only on master, there is no tag after v1.1.0 yet.
 #
 # Berry needs generated constant tables (be_const_strtab*.h, be_fixed_*.h) produced by tools/coc.
 # We generate them AT BUILD TIME so no generated code is committed and the pinned submodule stays
