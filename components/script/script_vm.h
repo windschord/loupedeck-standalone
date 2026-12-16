@@ -48,6 +48,12 @@ uint32_t script_vm_overrun_ms(void);
 bool script_vm_reenter(void);
 void script_vm_reenter_done(void);
 
+/** Host-owned (malloc) buffers that stay live across a call into Berry code (net.http's response body while the result
+ *  is converted). A hard stop longjmps past the C frames that would free them, so they are registered here and freed by
+ *  script_vm_defer_release() on the normal path, or by the VM discard path otherwise. false: no slot (caller frees). */
+bool script_vm_defer_free(void *p);
+void script_vm_defer_release(void *p);     /* unregister and free */
+
 /** Used by blocking natives: time spent waiting on the network does not count against the budget. */
 void script_vm_extend_deadline(uint32_t ms);
 /** Feed program output (print) into the host log, one line at a time. */

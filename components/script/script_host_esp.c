@@ -97,7 +97,10 @@ static esp_http_client_method_t method_of(const char *m)
  * headers and body. Host tests cannot run this (needs esp_http_client); it is covered by the firmware build only. */
 
 #define HTTP_TASK_STACK  12288
+#define SCRIPT_HTTP_MAX_INFLIGHT 2   /* net.http helpers alive at once (one running + at most one still draining a timed-out request) */
 #define HTTP_READ_CHUNK  64      /* bytes per esp_http_client_read(): bounds how long one library call can drip */
+
+static int s_http_inflight;
 
 enum { JOB_RUNNING = 0, JOB_DONE = 1, JOB_ABANDONED = 2 };
 
@@ -240,6 +243,7 @@ static void http_task(void *arg)
         xSemaphoreGive(j->done);
     }   /* else: the script task gave up; nobody wants the result */
     job_release(j);
+    __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);
     vTaskDelete(NULL);
 }
 
@@ -256,8 +260,16 @@ static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
         strlcpy(rs->error, "bad method or url", sizeof(rs->error));
         goto out;
     }
+    /* A helper that is stuck in a blocking recv() cannot be interrupted (no socket accessor in IDF 5.4.1), it ends at
+     * the latest when that recv times out. Cap how many such helpers (each a task + socket) can pile up. */
+    if (__atomic_add_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL) > SCRIPT_HTTP_MAX_INFLIGHT) {
+        __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);
+        strlcpy(rs->error, "busy", sizeof(rs->error));
+        goto out;
+    }
     http_job_t *j = calloc(1, sizeof(*j));
     if (!j) {
+        __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);
         strlcpy(rs->error, "out of memory", sizeof(rs->error));
         goto out;
     }
@@ -277,18 +289,25 @@ static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
     j->done = xSemaphoreCreateBinary();
     if (!ok || !j->done || xTaskCreate(http_task, "script_http", HTTP_TASK_STACK, j, 4, NULL) != pdPASS) {
         strlcpy(rs->error, "out of memory", sizeof(rs->error));
+        __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);
         j->refs = 1;
         job_release(j);
         goto out;
     }
     /* the helper's own deadline is the same; the grace only covers scheduling */
-    if (xSemaphoreTake(j->done, pdMS_TO_TICKS(rq->timeout_ms) + pdMS_TO_TICKS(250)) != pdTRUE) {
-        int expect = JOB_RUNNING;
-        if (__atomic_compare_exchange_n(&j->state, &expect, JOB_ABANDONED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            strlcpy(rs->error, "timeout", sizeof(rs->error));
-            job_release(j);
-            goto out;
-        }   /* it finished just now: take the result */
+    xSemaphoreTake(j->done, pdMS_TO_TICKS(rq->timeout_ms));
+    /* Anything that completes after the deadline is a timeout, even if the helper happened to finish in the meantime */
+    if (esp_timer_get_time() > j->deadline_us) {
+        __atomic_store_n(&j->state, JOB_ABANDONED, __ATOMIC_RELEASE);   /* (a no-op if it already finished) */
+        strlcpy(rs->error, "timeout", sizeof(rs->error));
+        job_release(j);
+        goto out;
+    }
+    int expect = JOB_RUNNING;
+    if (__atomic_compare_exchange_n(&j->state, &expect, JOB_ABANDONED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        strlcpy(rs->error, "timeout", sizeof(rs->error));   /* woke early without a result: give up */
+        job_release(j);
+        goto out;
     }
     if (j->error[0]) {
         strlcpy(rs->error, j->error, sizeof(rs->error));
