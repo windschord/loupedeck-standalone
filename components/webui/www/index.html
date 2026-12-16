@@ -14,7 +14,7 @@
       display:flex;align-items:flex-end;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
  .key.sel{border-color:#ff0}
  .key canvas{position:absolute;inset:0;width:100%;height:100%}
- .key span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding-bottom:2px}
+ .key span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
  .panel{min-width:300px;max-width:520px;flex:1}
  label{display:block;margin:6px 0 2px}
  input,textarea,select,button{background:#2a2d33;color:#ddd;border:1px solid #444;border-radius:4px;padding:4px 6px;font:inherit}
@@ -50,7 +50,12 @@
  <div class="panel">
   <h3>選択キー: <span id="selName">-</span></h3>
   <label>背景色 <input id="bg" type="color" value="#000000"></label>
-  <label>ラベル (LVGL導入までは未描画) <input id="label" maxlength="31"></label>
+  <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label" maxlength="47"></label>
+  <div class="row">
+   <label>文字色 <input id="lcolor" type="color" value="#ffffff"></label>
+   <label>サイズ <select id="lsize"><option value="small">small (14)</option><option value="medium" selected>medium (20)</option><option value="large">large (28)</option></select></label>
+   <label>位置 <select id="lpos"><option value="top">top</option><option value="center" selected>center</option><option value="bottom">bottom</option></select></label>
+  </div>
   <label>アイコン
    <select id="icon"><option value="">(なし)</option></select>
   </label>
@@ -59,6 +64,12 @@
    <input id="iconName" size="12" placeholder="名前 (英数_-)">
    <button id="upload">90x90に変換してアップロード</button>
    <button id="delIcon">アイコン削除</button>
+  </div>
+  <label>ラベル用フォント (TTF, 3MBまで。日本語サブセット推奨) <span id="fontState"></span></label>
+  <div class="row">
+   <input id="fontFile" type="file" accept=".ttf,.otf">
+   <button id="fontUp">フォントをアップロード</button>
+   <button id="fontDel">フォント削除</button>
   </div>
   <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
   <textarea id="action" spellcheck="false"></textarea>
@@ -84,11 +95,15 @@ async function drawGrid(){
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
   if(k&&k.icon){const ic=await loadIcon(k.icon);if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
-  const s=document.createElement('span');s.textContent=(k&&k.label)||'';d.appendChild(s);
+  const s=document.createElement('span');s.textContent=(k&&k.label)||'';
+  if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'14px',medium:'20px',large:'28px'}[k.label_size||'medium']+'';
+   d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
+  d.appendChild(s);
   d.onclick=()=>{sel=i;fillForm();drawGrid();};g.appendChild(d);}
 }
 function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';$('icon').value=(k&&k.icon)||'';
+ $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
  s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
@@ -102,13 +117,19 @@ $('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],k
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
 $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
- const k={index:sel,bg:$('bg').value};const l=$('label').value;if(l)k.label=l;const ic=$('icon').value;if(ic)k.icon=ic;if(a)k.action=a;
+ const k={index:sel,bg:$('bg').value};const l=$('label').value;if(l){k.label=l;
+  if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}const ic=$('icon').value;if(ic)k.icon=ic;if(a)k.action=a;
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
 $('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
  await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
+async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB)':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
+$('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
+ try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();}catch(e){msg(e.message,1);}};
+$('fontDel').onclick=async()=>{try{await api('/api/fonts/label.ttf',{method:'DELETE'});msg('フォント削除');fontInfo();}catch(e){msg(e.message,1);}};
+fontInfo();
 // image -> 90x90 RGB565 little-endian
 $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').value.trim();
  if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);

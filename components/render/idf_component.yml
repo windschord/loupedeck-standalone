@@ -1,0 +1,2 @@
+dependencies:
+  lvgl/lvgl: "^9.2"   # VERIFY: pin to the version you test with (built against 9.2.2)
