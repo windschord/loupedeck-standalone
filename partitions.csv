@@ -1,0 +1,6 @@
+# Name,    Type, SubType, Offset,   Size,     Flags
+# 16MB flash layout. Remaining ~9MB after littlefs is free for OTA slots later (Roadmap).
+nvs,       data, nvs,     0x9000,   0x6000,
+phy_init,  data, phy,     0xf000,   0x1000,
+factory,   app,  factory, 0x10000,  3M,
+littlefs,  data, littlefs,,         4M,

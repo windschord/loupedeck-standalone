@@ -1,0 +1,94 @@
+/*
+ * Persistent configuration (LittleFS /data/config.json) + icon store.
+ *
+ * config.json schema:
+ * {
+ *   "brightness": 0..10,
+ *   "active_page": 0,
+ *   "mqtt": { "uri": "mqtt://host:1883" },
+ *   "pages": [ {
+ *     "name": "Home",
+ *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "action": {..} } ],
+ *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..} } ],
+ *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
+ *   } ]
+ * }
+ * An {..} action is an object with a "type" string, validated through the registered validator.
+ */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "esp_event.h"
+#include "cJSON.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CONFIG_MOUNT_POINT   "/data"
+#define CONFIG_FILE_PATH     CONFIG_MOUNT_POINT "/config.json"
+#define CONFIG_ICON_DIR      CONFIG_MOUNT_POINT "/icons"
+#define CONFIG_MAX_BYTES     (32 * 1024)
+#define CONFIG_MAX_PAGES     16
+#define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
+#define CONFIG_ICON_BYTES    (90 * 90 * 2)
+
+ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
+typedef enum {
+    CONFIG_EVT_RELOADED = 0,    /* whole config replaced (also posted once after init) */
+    CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index */
+} config_event_id_t;
+
+typedef struct {
+    bool present;
+    uint16_t bg565;
+    char icon[48];
+    char label[32];
+} config_key_t;
+
+typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;
+
+/** Validator for the "action" objects; installed by main so config does not depend on actions. */
+typedef esp_err_t (*config_action_validator_t)(const cJSON *action, char *err, size_t err_len);
+void config_set_action_validator(config_action_validator_t fn);
+
+/** Mount LittleFS, create icon dir, load (or create default) config. Posts CONFIG_EVT_RELOADED. */
+esp_err_t config_init(void);
+
+/** Validate a parsed config document. err receives a human readable reason. */
+esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);
+/** Parse + validate + atomically save + swap in + post CONFIG_EVT_RELOADED. */
+esp_err_t config_set_from_text(const char *text, char *err, size_t err_len);
+/** Serialise the current config. Caller frees with free(). */
+char *config_to_text(void);
+
+int config_page_count(void);
+int config_active_page(void);
+esp_err_t config_set_active_page(int idx);
+esp_err_t config_set_active_page_by_name(const char *name);
+int config_brightness(void);
+/** Copy MQTT uri (empty string if unset). */
+void config_mqtt_uri(char *out, size_t len);
+
+/** Lookups use the *active* page when page < 0. */
+bool config_get_key(int page, int key_index, config_key_t *out);
+/** Deep copies (caller cJSON_Delete()s). NULL if nothing configured. */
+cJSON *config_dup_key_action(int page, int key_index);
+cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which);
+cJSON *config_dup_button_action(int page, int button_index);
+bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g, uint8_t *b);
+
+/* helpers */
+bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b);
+static inline uint16_t config_rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
+}
+/** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
+bool config_icon_name_valid(const char *name);
+
+#ifdef __cplusplus
+}
+#endif

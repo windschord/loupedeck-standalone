@@ -1,0 +1,137 @@
+#include <string.h>
+#include "ld_proto.h"
+
+/* Upstream connections/serial.js:6-12 (template literal, LF line endings, trailing blank line) */
+const char LD_HANDSHAKE_REQ[] =
+    "GET /index.html\n"
+    "HTTP/1.1\n"
+    "Connection: Upgrade\n"
+    "Upgrade: websocket\n"
+    "Sec-WebSocket-Key: 123abc\n"
+    "\n";
+
+size_t ld_ws_prefix(uint8_t out[LD_WS_HDR_MAX], size_t payload_len)
+{
+    /*
+     * Upstream (connections/serial.js:84-103): payload > 0xff -> 14 byte prefix
+     * {0x82,0xff,0,0,0,0,len32BE,0,0,0,0}, otherwise {0x82, 0x80+len, 0,0,0,0}.
+     * Upstream's 0x80+len overflows a byte for len >= 128 (and collides with the
+     * 0xff marker at 127), so we switch to the long form already at len > 125.
+     * VERIFY: that the device accepts the long form for 126..255 byte payloads.
+     */
+    memset(out, 0, LD_WS_HDR_MAX);
+    out[0] = LD_WS_MAGIC;
+    if (payload_len > 125) {
+        out[1] = 0xff;
+        out[6] = (uint8_t)(payload_len >> 24);
+        out[7] = (uint8_t)(payload_len >> 16);
+        out[8] = (uint8_t)(payload_len >> 8);
+        out[9] = (uint8_t)(payload_len);
+        return 14;
+    }
+    out[1] = (uint8_t)(0x80 + payload_len);
+    return 6;
+}
+
+void ld_pkt_header(uint8_t out[LD_PKT_HDR_LEN], uint8_t cmd, uint8_t tid, size_t data_len)
+{
+    size_t l = LD_PKT_HDR_LEN + data_len;
+    out[0] = (uint8_t)(l > 0xff ? 0xff : l);
+    out[1] = cmd;
+    out[2] = tid;
+}
+
+bool ld_pkt_parse(const uint8_t *payload, size_t len, ld_pkt_t *out)
+{
+    if (len < LD_PKT_HDR_LEN) {
+        return false;
+    }
+    size_t msg_len = payload[0]; /* upstream device.js:201 */
+    out->cmd = payload[1];
+    out->tid = payload[2];
+    out->data = payload + LD_PKT_HDR_LEN;
+    size_t end = msg_len < len ? msg_len : len; /* slice(3, msgLength) */
+    out->data_len = end > LD_PKT_HDR_LEN ? end - LD_PKT_HDR_LEN : 0;
+    return true;
+}
+
+void ld_rx_reset(ld_rx_t *rx)
+{
+    rx->len = 0;
+}
+
+static void rx_process(ld_rx_t *rx, ld_frame_cb_t cb, void *arg)
+{
+    for (;;) {
+        /* drop everything before the next magic byte */
+        size_t i = 0;
+        while (i < rx->len && rx->buf[i] != LD_WS_MAGIC) {
+            i++;
+        }
+        if (i) {
+            memmove(rx->buf, rx->buf + i, rx->len - i);
+            rx->len -= i;
+        }
+        if (rx->len < 2) {
+            return;
+        }
+        size_t flen = rx->buf[1];
+        if (rx->len < 2 + flen) {
+            return;
+        }
+        if (flen > 0 && cb) {
+            cb(rx->buf + 2, flen, arg);
+        }
+        size_t used = 2 + flen;
+        memmove(rx->buf, rx->buf + used, rx->len - used);
+        rx->len -= used;
+    }
+}
+
+void ld_rx_feed(ld_rx_t *rx, const uint8_t *data, size_t n, ld_frame_cb_t cb, void *arg)
+{
+    while (n) {
+        size_t room = sizeof(rx->buf) - rx->len;
+        size_t c = n < room ? n : room;
+        memcpy(rx->buf + rx->len, data, c);
+        rx->len += c;
+        data += c;
+        n -= c;
+        rx_process(rx, cb, arg);
+        if (c == 0) { /* cannot happen (buffer holds a max frame) but never spin */
+            rx->len = 0;
+        }
+    }
+}
+
+bool ld_decode_button(const ld_pkt_t *p, uint8_t *id, bool *pressed)
+{
+    if (p->data_len < 2) {
+        return false;
+    }
+    *id = p->data[0];
+    *pressed = (p->data[1] == 0x00); /* device.js:182 */
+    return true;
+}
+
+bool ld_decode_knob(const ld_pkt_t *p, uint8_t *id, int8_t *delta)
+{
+    if (p->data_len < 2) {
+        return false;
+    }
+    *id = p->data[0];
+    *delta = (int8_t)p->data[1];
+    return true;
+}
+
+bool ld_decode_touch(const ld_pkt_t *p, uint16_t *x, uint16_t *y, uint8_t *touch_id)
+{
+    /* data = [?][x hi][x lo][y hi][y lo][id]; device.js:215-217 */
+    if (p->data_len < 6) {
+        return false;
+    }
+    *x = (uint16_t)((p->data[1] << 8) | p->data[2]);
+    *y = (uint16_t)((p->data[3] << 8) | p->data[4]);
+    *touch_id = p->data[5];
+    return true;
+}

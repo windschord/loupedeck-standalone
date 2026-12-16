@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Loupedeck P4</title>
+<style>
+ body{font:14px system-ui,sans-serif;margin:0;background:#1b1d21;color:#ddd}
+ header{display:flex;gap:12px;align-items:center;padding:8px 12px;background:#111}
+ header b{font-size:16px}
+ main{display:flex;flex-wrap:wrap;gap:16px;padding:12px}
+ .grid{display:grid;grid-template-columns:repeat(4,90px);gap:4px;background:#000;padding:4px;width:min-content}
+ .key{width:90px;height:90px;background:#222;border:2px solid #333;box-sizing:border-box;color:#fff;font-size:11px;
+      display:flex;align-items:flex-end;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
+ .key.sel{border-color:#ff0}
+ .key canvas{position:absolute;inset:0;width:100%;height:100%}
+ .key span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding-bottom:2px}
+ .panel{min-width:300px;max-width:520px;flex:1}
+ label{display:block;margin:6px 0 2px}
+ input,textarea,select,button{background:#2a2d33;color:#ddd;border:1px solid #444;border-radius:4px;padding:4px 6px;font:inherit}
+ textarea{width:100%;box-sizing:border-box;height:150px;font-family:monospace}
+ button{cursor:pointer} button:hover{background:#3a3e46}
+ #msg{margin-left:auto;color:#8f8}
+ #msg.err{color:#f88}
+ .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+ h3{margin:12px 0 4px}
+</style>
+</head>
+<body>
+<header>
+ <b>Loupedeck P4</b>
+ <span id="state">...</span>
+ <button id="save">保存 (PUT /api/config)</button>
+ <span id="msg"></span>
+</header>
+<main>
+ <div>
+  <div class="row">
+   <select id="page"></select>
+   <button id="addPage">+ページ</button>
+   <button id="delPage">-ページ</button>
+   <input id="pageName" size="12" placeholder="ページ名">
+  </div>
+  <h3>キー (4x3)</h3>
+  <div class="grid" id="grid"></div>
+  <h3>設定全体 (JSON)</h3>
+  <div class="row"><label>brightness 0-10 <input id="bright" type="number" min="0" max="10" style="width:60px"></label>
+   <label>MQTT URI <input id="mqtt" size="24" placeholder="mqtt://host:1883"></label></div>
+ </div>
+ <div class="panel">
+  <h3>選択キー: <span id="selName">-</span></h3>
+  <label>背景色 <input id="bg" type="color" value="#000000"></label>
+  <label>ラベル (LVGL導入までは未描画) <input id="label" maxlength="31"></label>
+  <label>アイコン
+   <select id="icon"><option value="">(なし)</option></select>
+  </label>
+  <div class="row">
+   <input id="file" type="file" accept="image/*">
+   <input id="iconName" size="12" placeholder="名前 (英数_-)">
+   <button id="upload">90x90に変換してアップロード</button>
+   <button id="delIcon">アイコン削除</button>
+  </div>
+  <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
+  <textarea id="action" spellcheck="false"></textarea>
+  <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
+  <p style="color:#888">type: http / mqtt / wol / page / script(未実装)。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
+ </div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
+const iconCache={};
+function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
+async function api(path,opt){const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
+ if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
+function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
+async function loadIcon(name){ if(iconCache[name])return iconCache[name];
+ const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const b=new Uint16Array(await r.arrayBuffer());
+ const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');const d=x.createImageData(90,90);
+ for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
+ x.putImageData(d,0,0);iconCache[name]=c;return c;}
+async function drawGrid(){
+ const g=$('grid');g.innerHTML='';
+ for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
+  d.style.background=k&&k.bg||'#222';
+  if(k&&k.icon){const ic=await loadIcon(k.icon);if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+  const s=document.createElement('span');s.textContent=(k&&k.label)||'';d.appendChild(s);
+  d.onclick=()=>{sel=i;fillForm();drawGrid();};g.appendChild(d);}
+}
+function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
+ $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';$('icon').value=(k&&k.icon)||'';
+ $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
+function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
+ s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
+async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];}
+ const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
+$('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
+$('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
+$('bright').onchange=e=>{cfg.brightness=+e.target.value;};
+$('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
+$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
+$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
+$('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
+ try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
+ const k={index:sel,bg:$('bg').value};const l=$('label').value;if(l)k.label=l;const ic=$('icon').value;if(ic)k.icon=ic;if(a)k.action=a;
+ const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
+ msg('キーに反映 (未保存)');drawGrid();};
+$('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
+$('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
+$('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
+ await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
+// image -> 90x90 RGB565 little-endian
+$('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').value.trim();
+ if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
+ try{const bmp=await createImageBitmap(f);const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');
+  x.fillStyle='#000';x.fillRect(0,0,90,90);const s=Math.min(90/bmp.width,90/bmp.height);const w=bmp.width*s,h=bmp.height*s;x.drawImage(bmp,(90-w)/2,(90-h)/2,w,h);
+  const d=x.getImageData(0,0,90,90).data;const out=new Uint8Array(16200);
+  for(let i=0;i<8100;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}
+  await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
+  delete iconCache[n+'.rgb565'];await loadIcons();$('icon').value=n+'.rgb565';msg('アップロード完了');drawGrid();}
+ catch(e){msg('アップロード失敗: '+e.message,1);}};
+$('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
+async function pollState(){try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;}catch(e){$('state').textContent='offline';}}
+(async()=>{try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
+ await loadIcons();fillPages();fillForm();drawGrid();pollState();setInterval(pollState,3000);})();
+</script>
+</body>
+</html>
