@@ -37,7 +37,7 @@ void script_alloc_set_stack_guard(const void *stack_low, size_t reserve);
 /* Recursion that does not allocate (list ==/!=, json.dump) is caught by a probe in Berry's be_assert() macro
  * (components/berry/port/berry_conf.h) that calls this trap when the stack is below the guard floor; the trap must
  * not return (script_vm.c raises memory_error). */
-void script_alloc_set_stack_trap(void (*trap)(void));
+void script_alloc_set_stack_trap(void (*trap)(int in_gc));
 
 #ifdef __cplusplus
 }

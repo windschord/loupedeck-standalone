@@ -299,6 +299,27 @@ static void test_http_full_heap(void)
     expect("the normal path still returns the response", r == 0 && strstr(g_log, "200{}"));
 }
 
+/* A destructor run by the collector compares two pre-built deep lists: the stack probe fires inside the GC, where an
+ * exception cannot be unwound, so the VM must be stopped hard and discarded (no overflow, no halted GC kept). */
+static void test_gc_deep_compare(void)
+{
+    printf("-- deep compare inside a destructor run by the collector\n");
+    fresh();
+    size_t cap = script_alloc_limit();
+    script_alloc_set_limit(16u << 20);
+    size_t refused0 = script_alloc_stack_refusals();
+    expect("value stack pre-grown", run("def grow(n) if n > 0 return grow(n - 1) + 1 end return 0 end\ngrow(600)\n") == 0);
+    int r = run("import gc\nimport global\nglobal.A = []\nglobal.B = []\n"
+                "def build() for i: 0 .. 4000 global.A = [global.A] global.B = [global.B] end end\nbuild()\n"
+                "class D def deinit() var x = (global.A == global.B) end end\n"
+                "def mk() for i: 0 .. 3 var d = D() end end\nmk()\ngc.collect()\n");
+    script_alloc_set_limit(cap);
+    expect("deep compare in deinit during GC: VM discarded, no stack overflow", r == SCRIPT_VM_ABORTED && !script_vm_is_open());
+    expect("the stack guard fired", script_alloc_stack_refusals() > refused0);
+    fresh();
+    expect("a fresh VM works afterwards", vm_alive());
+}
+
 static char *nested(char open, char close, int depth)
 {
     size_t n = (size_t)depth * 2 + 4;
@@ -649,6 +670,32 @@ static void test_safe_mode(void)
     expect("... and only that once", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
     script_safe_force_next_boot(&r);
     expect("power-on does not trust the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.force_safe == 0);
+
+    /* hard-stop streak: an unrelated handler that keeps succeeding must not end it */
+    script_streak_t st = { 0, "" };
+    expect("first hard stop of on_knob", script_streak_abort(&st, "on_knob") == 1);
+    script_streak_ok(&st, "on_page");
+    script_streak_ok(&st, "on_tick");
+    expect("on_page / on_tick succeeding does not clear the streak", st.count == 1);
+    expect("second hard stop of on_knob reaches 2 (safe mode)", script_streak_abort(&st, "on_knob") == 2);
+    script_streak_ok(&st, "on_knob");
+    expect("the stopped handler returning normally clears it", st.count == 0);
+
+    /* reload generations: the boot reload (0) must not answer a user reload's waiter, cancelled ones do not run */
+    script_rl_t rl;
+    memset(&rl, 0, sizeof(rl));
+    uint32_t g1 = script_rl_request(&rl);
+    expect("generations start at 1", g1 == 1);
+    expect("boot reload (gen 0) is not published", !script_rl_publish(&rl, 0) && !script_rl_is_done(&rl, g1));
+    expect("user reload is published and recognised", script_rl_publish(&rl, g1) && script_rl_is_done(&rl, g1));
+    expect("a later boot-style completion does not clobber it", !script_rl_publish(&rl, 0) && script_rl_is_done(&rl, g1));
+    uint32_t g2 = script_rl_request(&rl);
+    script_rl_cancel(&rl, g2);
+    expect("a cancelled request does not run, the boot request always does", !script_rl_should_run(&rl, g2) && script_rl_should_run(&rl, 0));
+    uint32_t g3 = script_rl_request(&rl);
+    expect("a newer request runs after a cancellation", script_rl_should_run(&rl, g3) && !script_rl_is_done(&rl, g2));
+    rl.req_gen = 0xffffffffu;
+    expect("generation wraps past 0", script_rl_request(&rl) == 1);
 }
 
 /* ------------------------------------------------------------------ runner */
@@ -676,6 +723,7 @@ static void *runner(void *arg)
     test_tostring();
     test_alloc_free_recursion();
     test_gc_halt();
+    test_gc_deep_compare();
     test_http_full_heap();
     test_json();
     test_memory();
