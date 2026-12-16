@@ -1,4 +1,6 @@
-# loupedeck-p4
+# loupedeck-standalone
+
+> 非公式プロジェクト。Loupedeck は Logitech の商標です。
 
 Loupedeck Live (USB) を **ESP32-P4** に接続し、ネットワーク越しに使える**完全スタンドアロン**のデバイスにする ESP-IDF (v5.4+) ファームウェア。
 PC もデスクトップソフトも不要。キー/ノブ/ボタンの操作を HTTP / MQTT / Wake-on-LAN 等のアクションに変換し、設定は Web UI で編集する。
@@ -6,7 +8,7 @@ PC もデスクトップソフトも不要。キー/ノブ/ボタンの操作を
 ```
 Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
                                     ^
-                              Web UI (http://loupedeck-p4.local/)
+                              Web UI (http://loupedeck-standalone.local/)
 ```
 
 ## ハードウェア
@@ -15,7 +17,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 * Loupedeck Live を USB-A ホストポートに接続
 * **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。回路図で確認すること (TODO: 未確認)。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
 * USB ホストが P4 の High-Speed / Full-Speed どちらの OTG に結線されているか未確認 (VERIFY)。Loupedeck Live は FS デバイスのはず。
-* Ethernet のピン (Kconfig `Loupedeck-P4 Ethernet`、`idf.py menuconfig`):
+* Ethernet のピン (Kconfig `Loupedeck-Standalone Ethernet`、`idf.py menuconfig`):
 
   | 項目 | 既定値 |
   |---|---|
@@ -39,7 +41,7 @@ idf.py -p /dev/ttyUSBx flash monitor
 managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwallet/littlefs`, `espressif/mdns`。
 パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。
 
-起動後、DHCP で IP を取得し、`http://loupedeck-p4.local/` (mDNS) で Web UI にアクセスできる。
+起動後、DHCP で IP を取得し、`http://loupedeck-standalone.local/` (mDNS) で Web UI にアクセスできる。
 
 ## 構成
 
@@ -47,7 +49,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 |---|---|
 | `main/` | `app_main`: NVS, event loop, 各コンポーネント初期化、イベント配線、UIタスク |
 | `components/loupedeck/` | USBホスト + CDC-ACM、ハンドシェイク、0x82フレーミング、RX再構成、API、イベント |
-| `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-p4`) |
+| `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`, `script`=スタブ) とワーカータスク |
 | `components/render/` | 90x90 RGB565 キー画像の合成 (背景色 + アイコン) |

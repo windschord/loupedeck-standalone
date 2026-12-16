@@ -4,7 +4,7 @@
 #include <string.h>
 #include "ld_proto.h"
 static int n; static uint8_t last[300]; static size_t lastlen;
-static void cb(const uint8_t*p,size_t l,void*a){n++;memcpy(last,p,l);lastlen=l;}
+static void cb(const uint8_t*p,size_t l,void*a){(void)a;n++;memcpy(last,p,l);lastlen=l;}
 int main(){
  ld_rx_t rx; ld_rx_reset(&rx);
  /* button frame split in two chunks, with junk before */
