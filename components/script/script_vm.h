@@ -24,14 +24,29 @@ void script_vm_set_budget(uint32_t ms);
 /** Create a fresh VM (closing an existing one). */
 bool script_vm_open(void);
 void script_vm_close(void);
-void script_vm_abandon(void);
 bool script_vm_is_open(void);
 
-/** Compile and run `src` at top level. 0 = ok, else err gets "Type: message". */
+/** Returned by script_vm_run / script_vm_call when the script ignored the timeout and the VM was discarded. */
+#define SCRIPT_VM_ABORTED (-2)
+/** After the budget has expired the heartbeat raises timeout_error; a script that is still running this long after
+ *  it (it swallows the error) is stopped hard. */
+#define SCRIPT_VM_SOFT_GRACE_MS 500
+/** Max native -> Berry nesting (ld.include inside ld.include ...). Berry-internal re-entry (tostring etc.) is bounded
+ *  by BE_STACK_TOTAL_MAX instead. */
+#define SCRIPT_MAX_REENTRY 4
+
+/** Compile and run `src` at top level. 0 = ok, -1 = error (err gets "Type: message"), SCRIPT_VM_ABORTED = VM lost. */
 int script_vm_run(const char *name, const char *src, size_t len, char *err, size_t err_len);
-/** Call global function `fn`. 0 ok, 1 = no such function (not an error for event hooks), -1 = exception. */
+/** Call global function `fn`. 0 ok, 1 = no such function (not an error for event hooks), -1 = exception,
+ *  SCRIPT_VM_ABORTED = VM lost (reopen it). */
 int script_vm_call(const char *fn, const script_arg_t *args, int nargs, char *err, size_t err_len);
 bool script_vm_has(const char *fn);
+
+/** ms the running call is past its deadline (0 if not running/not over). Safe to read from another task. */
+uint32_t script_vm_overrun_ms(void);
+/** Native modules that call back into Berry (ld.include): false if nesting is already SCRIPT_MAX_REENTRY deep. */
+bool script_vm_reenter(void);
+void script_vm_reenter_done(void);
 
 /** Used by blocking natives: time spent waiting on the network does not count against the budget. */
 void script_vm_extend_deadline(uint32_t ms);
@@ -41,6 +56,11 @@ void script_vm_write(const char *buf, size_t len);
 /** Registers the `ld` and `net` modules (script_mods.c). */
 extern const struct bntvmodule be_native_module_ld;
 extern const struct bntvmodule be_native_module_net;
+extern struct bntvmodule be_native_module_json_front, be_native_module_json_stock;
+void script_mods_init(void);
+/** Nesting depth of a JSON text ([ and { outside strings); stops counting once it exceeds `max`. */
+int script_json_depth(const char *text, int max);
+#define SCRIPT_JSON_MAX_DEPTH 32
 const script_host_t *script_vm_host(void);
 /** Heartbeat timeouts raised during the current/last call (a script that swallows them keeps counting). */
 uint32_t script_vm_timeouts(void);

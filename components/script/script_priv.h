@@ -7,6 +7,6 @@ void script_log_line(const char *line);
 void script_mark_dirty(void);          /* overlay changed: redraw after the current handler */
 void script_clear_dirty(void);
 void script_set_tick_ms(int ms);
-void script_native_enter(void);        /* supervisor must not kill the task while inside a native call */
+void script_native_enter(void);        /* a (possibly slow) native call is in progress: supervisor grace period is longer */
 void script_native_leave(void);
 extern const script_host_t SCRIPT_ESP_HOST;

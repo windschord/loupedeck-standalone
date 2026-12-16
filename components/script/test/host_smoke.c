@@ -145,11 +145,11 @@ int main(void)
     reset();
     const char *badarg = "def ba() ld.bg(1, 'red') end\n";
     script_vm_run("t.be", badarg, strlen(badarg), err, sizeof(err));
-    expect("bad color raises", script_vm_call("ba", NULL, 0, err, sizeof(err)) == -1 && strstr(err, "color"));
+    expect("bad color raises", script_vm_call("ba", NULL, 0, err, sizeof(err)) == -1 && strstr(err, "value_error") && strstr(err, "ld.bg"));
 
     /* 3. runaway guard */
     const char *loop = "def spin() while true end end\n"
-                       "def spin2() while true try while true end except .. end end end\n";
+                       "def spin2() while true try while true end except .. end end end\n";   /* swallows timeout_error: see host_hardening.c */
     script_vm_run("l.be", loop, strlen(loop), err, sizeof(err));
     uint32_t t0 = h_now();
     int r = script_vm_call("spin", NULL, 0, err, sizeof(err));
