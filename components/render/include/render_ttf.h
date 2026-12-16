@@ -7,12 +7,19 @@ extern "C" {
 #endif
 
 /**
- * Structural sanity check of an sfnt (TrueType / OpenType-CFF) image before it is handed to
+ * Bounds validation of a TrueType (glyf outlines) sfnt image before it is handed to LVGL tiny_ttf /
  * stb_truetype, which trusts every offset and does no bounds checking. Pure C, no ESP-IDF deps.
  *
- * Verifies: size >= 12, known sfnt version, numTables fits the directory inside the buffer, every
- * table record satisfies offset+length <= size (overflow-safe), the tables stb_truetype needs
- * (cmap, head, hhea, hmtx and glyf+loca or 'CFF ') exist and are large enough for the fields it reads.
+ * Accepts only if everything stb_truetype indexes through file-supplied offsets is in bounds:
+ * sfnt directory and every table record; cmap header, all encoding records and the Unicode subtable
+ * stb will choose (formats 0/4/6/12 only, with their internal counts and glyphIdArray reach; every
+ * reachable glyph id < numGlyphs); maxp numGlyphs; head indexToLocFormat in {0,1}; loca size,
+ * monotonic offsets <= glyf length; hhea numberOfHMetrics <= numGlyphs and hmtx size; GPOS lookup
+ * list header. OpenType-CFF ('OTTO', CFF/CFF2) is rejected: TrueType outlines only.
+ *
+ * Residual risk: the contents of individual glyf records (contour counts, flags, coordinates) are not
+ * parsed, so a hostile font can still make stb_truetype read out of bounds while rasterising. Only
+ * upload fonts you trust. Kerning is disabled in the renderer so kern/GPOS are never walked.
  *
  * Returns NULL when acceptable, otherwise a static human-readable reason.
  */

@@ -130,7 +130,7 @@ static void load_fonts(void)
         return;
     }
     for (int i = 0; i < 3; i++) {
-        s_ttf[i] = lv_tiny_ttf_create_data(s_ttf_data, st.st_size, s_px[i]);
+        s_ttf[i] = lv_tiny_ttf_create_data_ex(s_ttf_data, st.st_size, s_px[i], LV_FONT_KERNING_NONE, LV_TINY_TTF_CACHE_GLYPH_CNT);
         if (!s_ttf[i]) {
             free_fonts();
             font_failed("font rejected by TTF loader");
