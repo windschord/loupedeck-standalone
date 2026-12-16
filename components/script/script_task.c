@@ -128,16 +128,14 @@ static volatile uint32_t s_run_start_ms;      /* 0 = idle */
 static volatile int s_native_depth;
 static bool s_loading_main;
 static bool s_vm_lost;                        /* the last call had to be stopped hard: VM discarded */
-static int s_abort_streak;                    /* consecutive hard stops without a successful call in between */
+static script_streak_t s_streak;              /* consecutive hard stops (see script_safe.h) */
 static char s_reload_err[160];
 static uint32_t s_drops;
 static bool s_recovering;                     /* recover_vm() is re-running main.be / on_page: not a user event */
 /* reload requests: each script_reload() gets a generation; the script task publishes the generation it finished with
  * its result, and a request whose waiter gave up is cancelled so that it cannot run (and lift safe mode) later */
 static portMUX_TYPE s_rl_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t s_rl_gen;                     /* last generation handed out (guarded by s_rl_lock) */
-static volatile uint32_t s_rl_cancelled;      /* requests with generation <= this are dropped unrun */
-static uint32_t s_rl_done_gen;                /* guarded by s_rl_mux */
+static script_rl_t s_rl;                      /* bookkeeping, guarded by s_rl_mux (done_gen) / s_rl_lock (req_gen) */
 static char s_rl_done_err[160];               /* guarded by s_rl_mux */
 static SemaphoreHandle_t s_rl_lock;           /* one script_reload() at a time */
 
@@ -316,6 +314,7 @@ static void vm_lost(const char *what)
 {
     s_has = 0;
     s_vm_lost = true;
+    script_streak_abort(&s_streak, what);
     script_log("ERROR: %s did not stop after its time budget; the VM was discarded (script state is lost)", what);
 }
 
@@ -338,9 +337,10 @@ static void report(int r, const char *what, const char *err)
     } else if (r < 0) {
         script_log("ERROR in %s: %s", what, err);
     } else if (!s_recovering) {
-        /* only a handler that a user event started and that returned normally ends a streak of hard stops: the
-         * on_page that recover_vm() itself triggers must not hide a script that hangs on every knob turn */
-        s_abort_streak = 0;
+        /* only the handler that was stopped, returning normally later, ends the streak (script_safe.h): neither the
+         * on_page that recover_vm() itself triggers nor an unrelated on_tick may hide a script that hangs on every
+         * knob turn */
+        script_streak_ok(&s_streak, what);
     }
 }
 
@@ -369,8 +369,7 @@ static int call(const char *fn, const script_arg_t *a, int n, bool required)
 static void recover_vm(void)
 {
     s_vm_lost = false;
-    s_abort_streak++;
-    if (s_abort_streak >= 2) {
+    if (s_streak.count >= 2) {
         safe_enter("the script hung repeatedly");
     }
     if (s_safe) {
@@ -508,9 +507,12 @@ static void handle(const ev_t *ev)
     case EV_RELOAD:
         /* a ev->a == 1 reload is requested by the user: it runs main.be even in safe mode and ends safe mode
          * (if it crashes again, the next boot detects that and re-enters it) */
-        if (ev->b != 0 && (int32_t)((uint32_t)ev->b - s_rl_cancelled) <= 0) {
+        if (!script_rl_should_run(&s_rl, (uint32_t)ev->b)) {
             script_log("reload request dropped: its caller had already given up");
             break;
+        }
+        if (ev->a == 1) {
+            s_streak.count = 0;   /* a deliberate reload starts over */
         }
         {
             bool clear_failed = false;
@@ -524,11 +526,16 @@ static void handle(const ev_t *ev)
                 do_reload(!s_safe);
             }
         }
+        /* the boot reload (generation 0) has no waiter: publishing it would overwrite a user reload's result */
         portENTER_CRITICAL(&s_rl_mux);
-        s_rl_done_gen = (uint32_t)ev->b;
-        memcpy(s_rl_done_err, s_reload_err, sizeof(s_rl_done_err));
+        bool published = script_rl_publish(&s_rl, (uint32_t)ev->b);
+        if (published) {
+            memcpy(s_rl_done_err, s_reload_err, sizeof(s_rl_done_err));
+        }
         portEXIT_CRITICAL(&s_rl_mux);
-        xEventGroupSetBits(s_eg, BIT_RELOAD_DONE);
+        if (published) {
+            xEventGroupSetBits(s_eg, BIT_RELOAD_DONE);
+        }
         break;
     case EV_CALL: {
         const cJSON *fn = cJSON_GetObjectItem(ev->json, "fn");
@@ -686,10 +693,7 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
         return ESP_ERR_TIMEOUT;
     }
     esp_err_t ret = ESP_ERR_TIMEOUT;
-    uint32_t gen = ++s_rl_gen;
-    if (gen == 0) {
-        gen = ++s_rl_gen;
-    }
+    uint32_t gen = script_rl_request(&s_rl);
     xEventGroupClearBits(s_eg, BIT_RELOAD_DONE);
     ev_t e = { .type = EV_RELOAD, .a = 1, .b = (int32_t)gen };
     if (xQueueSend(s_q, &e, pdMS_TO_TICKS(200)) != pdTRUE) {
@@ -701,7 +705,9 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
         TickType_t left = used >= total ? 0 : total - used;
         if (!(xEventGroupWaitBits(s_eg, BIT_RELOAD_DONE, pdTRUE, pdFALSE, left) & BIT_RELOAD_DONE)) {
             /* it stays in the queue: cancel it, or it would run later (and could lift safe mode) after we said "failed" */
-            s_rl_cancelled = gen;
+            portENTER_CRITICAL(&s_rl_mux);
+            script_rl_cancel(&s_rl, gen);   /* only effective while it has not started running */
+            portEXIT_CRITICAL(&s_rl_mux);
             if (err && err_len) {
                 strlcpy(err, "reload timed out (script busy)", err_len);
             }
@@ -709,7 +715,7 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
         }
         bool mine;
         portENTER_CRITICAL(&s_rl_mux);
-        mine = s_rl_done_gen == gen;
+        mine = script_rl_is_done(&s_rl, gen);
         if (mine && err && err_len) {
             strlcpy(err, s_rl_done_err, err_len);
         }

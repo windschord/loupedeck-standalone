@@ -169,7 +169,9 @@ let scrLogNext=0, scrTimer=null, scrGen=0, scrLoaded=null, scrClean='', scrBusyF
 const scrDirty=()=>scrLoaded!==null&&$('scrText').value!==scrClean;
 function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=b;$('scrReload').disabled=b;$('scrDel').disabled=b;}
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
-function showTab(t){$('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
+function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
+ if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
+ $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
  if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
 $('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */

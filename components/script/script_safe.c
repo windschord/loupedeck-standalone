@@ -1,3 +1,4 @@
+#include <string.h>
 #include "script_safe.h"
 
 bool script_safe_on_boot(script_safe_rtc_t *rtc, script_boot_kind_t kind)
@@ -22,4 +23,45 @@ void script_safe_force_next_boot(script_safe_rtc_t *rtc)
 {
     rtc->magic = SCRIPT_SAFE_MAGIC;
     rtc->force_safe = 1;
+}
+
+uint32_t script_rl_request(script_rl_t *rl)
+{
+    if (++rl->req_gen == 0) {
+        rl->req_gen = 1;
+    }
+    return rl->req_gen;
+}
+
+bool script_rl_should_run(const script_rl_t *rl, uint32_t gen)
+{
+    return gen == 0 || (int32_t)(gen - rl->cancelled) > 0;
+}
+
+bool script_rl_publish(script_rl_t *rl, uint32_t gen)
+{
+    if (gen == 0) {
+        return false;
+    }
+    rl->done_gen = gen;
+    return true;
+}
+
+bool script_rl_is_done(const script_rl_t *rl, uint32_t gen) { return gen != 0 && rl->done_gen == gen; }
+
+void script_rl_cancel(script_rl_t *rl, uint32_t gen) { rl->cancelled = gen; }
+
+int script_streak_abort(script_streak_t *st, const char *what)
+{
+    strncpy(st->what, what ? what : "", sizeof(st->what) - 1);
+    st->what[sizeof(st->what) - 1] = 0;
+    return ++st->count;
+}
+
+void script_streak_ok(script_streak_t *st, const char *what)
+{
+    if (st->count && !strcmp(st->what, what ? what : "")) {
+        st->count = 0;
+        st->what[0] = 0;
+    }
 }
