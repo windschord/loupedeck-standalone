@@ -517,6 +517,11 @@ static int dump_check(bvm *vm, int idx, int depth, int max, int *budget)
 static int m_json_dump(bvm *vm)
 {
     check_count(vm, 1, 2, "json.dump(value [, \"format\"])");
+    /* json.dump() runs be_tostring() on its 2nd argument AFTER the check: an instance there could execute a user
+     * tostring() that grows the checked structure. So only nil / bool / number / string are accepted (no user code). */
+    if (be_top(vm) >= 2 && !(be_isnil(vm, 2) || be_isbool(vm, 2) || be_isnumber(vm, 2) || be_isstring(vm, 2))) {
+        be_raise(vm, "value_error", "json.dump: the format argument must be a string or number");
+    }
     int budget = JSON_DUMP_MAX_NODES;
     switch (dump_check(vm, 1, 1, SCRIPT_JSON_MAX_DEPTH, &budget)) {
     case DUMP_TOO_DEEP:     be_raise(vm, "value_error", "json.dump: nesting too deep"); break;

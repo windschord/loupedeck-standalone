@@ -293,6 +293,16 @@ static void test_alloc_free_recursion(void)
     expect("... also as a map key", r == -1 && strstr(g_err, "only lists, maps and scalars"));
     r = run("import json\nclass T def tostring() return 'x' end end\ndef f() return json.dump({'k': {'j': [T()]}}) end\nf()\n");
     expect("... also deep inside", r == -1 && strstr(g_err, "only lists, maps and scalars"));
+    /* 2nd argument: json.dump() would be_tostring() it after the check; an instance's tostring() could deepen the list */
+    r = run("import json\nvar l = [1]\nclass T def tostring() var d = [] for i: 0 .. 100 d = [d] end l.push(d) return 'x' end end\n"
+            "def f() return json.dump(l, T()) end\nf()\n");
+    expect("json.dump refuses an instance as 2nd argument (its tostring would mutate the checked list)",
+           r == -1 && strstr(g_err, "format argument"));
+    r = run("import json\nvar l = [1]\nvar ran = false\nclass T def tostring() ran = true return 'x' end end\n"
+            "def f() json.dump(l, T()) end\ntry f() except .. end\nld.log(ran ? 'RAN' : 'NOTRUN')\n");
+    expect("... and that tostring() never ran", r == 0 && strstr(g_log, "NOTRUN"));
+    r = run("import json\nld.log(json.dump([1], 3))\nld.log(json.dump([2], true))\nld.log(json.dump([3], nil))\nld.log(json.dump([4], 'format'))\n");
+    expect("nil / bool / number / string 2nd arguments are accepted", r == 0 && strstr(g_log, "[3]") && strstr(g_log, "4"));
     expect("VM alive after the dump refusals", vm_alive());
     r = run("import json\nld.log(json.dump({'a': [1, 2, {'b': nil}], 'c': 'x'}))\nld.log(json.dump([1,2], 'format'))\n");
     expect("json.dump of normal data is unchanged", r == 0 && strstr(g_log, "\"a\":[1,2,{\"b\":null}]"));
@@ -814,7 +824,7 @@ static void test_safe_mode(void)
     expect("power-on does not trust the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.force_safe == 0);
 
     /* hard-stop streak: an unrelated handler that keeps succeeding must not end it */
-    script_streak_t st = { 0, "", 0 };
+    script_streak_t st = { 0, "" };
     expect("first hard stop of on_knob", script_streak_abort(&st, "on_knob") == 1);
     script_streak_ok(&st, "on_page");
     script_streak_ok(&st, "on_tick");
@@ -826,7 +836,7 @@ static void test_safe_mode(void)
         const char *l1 = "handler_with_a_very_long_name_number_one";
         const char *l2 = "handler_with_a_very_long_name_number_two";   /* same first 31 characters */
         const char *p31 = "handler_with_a_very_long_name_n";            /* exactly the first 31 characters */
-        script_streak_t sl = { 0, "", 0 };
+        script_streak_t sl = { 0, "" };
         expect("first hard stop of a long-named handler", script_streak_abort(&sl, l1) == 1);
         script_streak_ok(&sl, p31);
         script_streak_ok(&sl, l2);
@@ -835,6 +845,23 @@ static void test_safe_mode(void)
         expect("the long-named handler returning normally clears it", sl.count == 0);
         script_streak_abort(&sl, l1);
         expect("the streak counts up on the same long name", script_streak_abort(&sl, l1) == 2);
+    }
+    {   /* 32-bit FNV-1a collision pair (both 0x81bc948e, both valid identifiers < 64 chars): compared as whole strings */
+        const char *c1 = "long_handler_shared_prefix_1234pgwdobbg";
+        const char *c2 = "long_handler_shared_prefix_123472qpv04n";
+        script_streak_t sc = { 0, "" };
+        expect("hard stop of the first colliding name", script_streak_abort(&sc, c1) == 1);
+        script_streak_ok(&sc, c2);
+        expect("a colliding-hash handler finishing OK does not clear the streak", sc.count == 1);
+        expect("the streak still counts up on the first name", script_streak_abort(&sc, c1) == 2);
+        script_streak_ok(&sc, c1);
+        expect("the stopped name itself clears it", sc.count == 0);
+        char big[100];
+        memset(big, 'a', sizeof(big) - 1);
+        big[sizeof(big) - 1] = 0;
+        script_streak_abort(&sc, big);
+        script_streak_ok(&sc, big);
+        expect("an over-long name (cannot pass validation) never clears the streak", sc.count == 1);
     }
 
     /* reload generations: the boot reload (0) must not answer a user reload's waiter, cancelled ones do not run */
