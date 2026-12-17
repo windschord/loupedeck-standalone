@@ -475,35 +475,54 @@ static bool root_class_is(bvm *vm, int idx, const char *name)
     return ret;
 }
 
-/* True if the list/map tree at idx nests deeper than `max` levels (a cyclic structure always does). The stock dumper
- * recurses in C once per level without allocating, so the depth has to be bounded before it runs, like json.load. */
-static bool value_too_deep(bvm *vm, int idx, int depth, int max)
+/* json.dump pre-check. The stock dumper recurses in C once per level without allocating, converts every value that is
+ * not a list/map/number/bool/nil with be_tostring() (which runs a user-defined tostring() of an instance: user code
+ * that could grow the structure after this check) and repeats a shared sub-list once per reference. So, before it runs:
+ *   - nesting is bounded by `max` (a cyclic structure always exceeds it),
+ *   - the total number of visited values is bounded (JSON_DUMP_MAX_NODES; the output is as large as the visit count),
+ *   - instances other than list/map are refused (as values and as map keys): with none of them present no user code
+ *     can run during the dump, so what is checked here is exactly what is dumped. */
+#define JSON_DUMP_MAX_NODES 8192
+enum { DUMP_OK = 0, DUMP_TOO_DEEP, DUMP_TOO_BIG, DUMP_UNSUPPORTED };
+
+static int dump_check(bvm *vm, int idx, int depth, int max, int *budget)
 {
+    if (--*budget < 0) {
+        return DUMP_TOO_BIG;
+    }
     bool is_list = root_class_is(vm, idx, "list");
     if (!is_list && !root_class_is(vm, idx, "map")) {
-        return false;   /* scalars (and other objects, dumped as strings) add no nesting */
+        return be_isinstance(vm, idx) ? DUMP_UNSUPPORTED : DUMP_OK;   /* scalars add no nesting */
     }
     if (depth > max) {
-        return true;
+        return DUMP_TOO_DEEP;
     }
     be_stack_require(vm, 5 + BE_STACK_FREE_MIN);
-    bool deep = false;
+    int res = DUMP_OK;
     be_getmember(vm, idx, ".p");
     be_pushiter(vm, -1);
-    while (!deep && be_iter_hasnext(vm, -2)) {
+    while (res == DUMP_OK && be_iter_hasnext(vm, -2)) {
         be_iter_next(vm, -2);   /* list: value; map: key, value */
-        deep = value_too_deep(vm, be_absindex(vm, -1), depth + 1, max);
+        if (!is_list && be_isinstance(vm, -2)) {
+            res = DUMP_UNSUPPORTED;
+        } else {
+            res = dump_check(vm, be_absindex(vm, -1), depth + 1, max, budget);
+        }
         be_pop(vm, is_list ? 1 : 2);
     }
     be_pop(vm, 2);   /* iterator + raw container */
-    return deep;
+    return res;
 }
 
 static int m_json_dump(bvm *vm)
 {
     check_count(vm, 1, 2, "json.dump(value [, \"format\"])");
-    if (value_too_deep(vm, 1, 1, SCRIPT_JSON_MAX_DEPTH)) {
-        be_raise(vm, "value_error", "json.dump: nesting too deep");
+    int budget = JSON_DUMP_MAX_NODES;
+    switch (dump_check(vm, 1, 1, SCRIPT_JSON_MAX_DEPTH, &budget)) {
+    case DUMP_TOO_DEEP:     be_raise(vm, "value_error", "json.dump: nesting too deep"); break;
+    case DUMP_TOO_BIG:      be_raise(vm, "value_error", "json.dump: structure too large"); break;
+    case DUMP_UNSUPPORTED:  be_raise(vm, "value_error", "json.dump: only lists, maps and scalars can be dumped"); break;
+    default: break;
     }
     return json_forward(vm, "dump");
 }

@@ -202,13 +202,17 @@ $('scrNew').onclick=()=>{const n=$('scrName').value.trim();if(!/^[A-Za-z0-9_-]{1
  if(scrDirty()&&!confirm('未保存の編集があります。破棄して新規作成しますか?'))return;
  ++scrGen;scrBusy(false);scrOption(n);$('scrSel').value=n;$('scrText').value='';scrClean='';scrLoaded=n;};
 async function saveScript(){if(scrLoaded===null)throw new Error('読み込み済みのスクリプトがありません');
- const n=scrLoaded;const cur=$('scrText').value;const t=cur||'\n';
- await api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t});scrClean=cur;return n;}
+ const n=scrLoaded;const g=scrGen;const cur=$('scrText').value;const t=cur||'\n';
+ await api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t});
+ if(g===scrGen&&scrLoaded===n)scrClean=cur;   /* only if still editing that same file: a file created meanwhile is not saved by this PUT */
+ return n;}
 $('scrSave').onclick=async()=>{if(scrBusyFlag)return;try{const n=await saveScript();msg('保存しました: '+n);}catch(e){msg(e.message,1);}};
 $('scrReload').onclick=async()=>{if(scrBusyFlag)return;scrBusy(true);try{await saveScript();const r=await api('/api/scripts/reload',{method:'POST'});
  msg(r.ok?'再読込しました':'スクリプトエラー: '+r.error,!r.ok);pollLog();}catch(e){msg(e.message,1);}finally{scrBusy(false);}};
 $('scrDel').onclick=async()=>{if(scrBusyFlag||scrLoaded===null)return;const n=scrLoaded;if(!confirm(n+' を削除?'))return;
- try{await api('/api/scripts/'+n,{method:'DELETE'});msg('削除しました');scrLoaded=null;scrClean='';$('scrText').value='';await loadScripts('main.be');}catch(e){msg(e.message,1);}};
+ try{await api('/api/scripts/'+n,{method:'DELETE'});msg('削除しました');
+  if(scrLoaded===n){scrLoaded=null;scrClean='';$('scrText').value='';await loadScripts('main.be');}
+  else await loadScripts(scrLoaded);}   /* another file is being edited now: keep its text and unsaved state */catch(e){msg(e.message,1);}};
 window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.returnValue='';}});
 async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;

@@ -52,7 +52,8 @@ void script_rl_cancel(script_rl_t *rl, uint32_t gen);
  * a script that hangs on every knob turn. */
 typedef struct {
     int count;
-    char what[32];
+    char what[32];      /* (truncated) name, for display only */
+    uint32_t what_hash; /* hash of the FULL name: what the streak is matched with (a long name is never truncated to a prefix) */
 } script_streak_t;
 
 int script_streak_abort(script_streak_t *st, const char *what);    /* a handler was stopped: new count */

@@ -208,6 +208,7 @@ static void vm_delete_quiet(bvm *vm)
 {
     vm->gc.status |= LD_BERRY_GC_ALLOC;
     be_vm_delete(vm);
+    script_alloc_vm_deleted();
 }
 
 void script_vm_close(void)
@@ -279,14 +280,23 @@ static void take_error(int r, int top, char *err, size_t err_len)
             snprintf(err, err_len, "memory_error: script heap limit reached");
         }
         script_vm_write("memory_error: script heap limit reached\n", 40);
-    } else if (be_top(s_vm) - top >= 2) {
+    } else if (be_top(s_vm) - top >= 2 && be_isstring(s_vm, -2) && be_isstring(s_vm, -1)) {
+        /* only string exceptions are converted: be_tostring() of any other value may run a user tostring(), and an
+         * exception raised there has no handler any more (the protected call is over) and would abort() the firmware */
         const char *a = be_tostring(s_vm, -2);
         const char *b = be_tostring(s_vm, -1);
         if (err && err_len) {
             snprintf(err, err_len, "%s: %s", a ? a : "error", b ? b : "");
         }
-        be_dumpexcept(s_vm); /* prints to the host log, including the traceback; pops 2 */
+        be_dumpexcept(s_vm); /* prints to the host log, including the traceback; pops 2 (it converts under its own pcall) */
         flush_line();
+    } else if (be_top(s_vm) - top >= 2) {
+        static const char MSG[] = "error: non-string exception (not converted to text)";
+        if (err && err_len) {
+            snprintf(err, err_len, "%s", MSG);
+        }
+        script_vm_write(MSG, sizeof(MSG) - 1);
+        script_vm_write("\n", 1);
     } else if (err && err_len) {
         snprintf(err, err_len, "error");
     }
@@ -299,6 +309,7 @@ static void take_error(int r, int top, char *err, size_t err_len)
 static bool discard_if_gc_halted(void)
 {
     if (s_vm && (s_vm->gc.status & LD_BERRY_GC_HALT)) {
+        script_alloc_gc(0);   /* the interrupted collection never reached BE_OBS_GC_END */
         bvm *dead = s_vm;
         s_vm = NULL;
         s_deadline = 0;
@@ -368,6 +379,12 @@ int script_vm_run(const char *name, const char *src, size_t len, char *err, size
         take_error(r, x.top, err, err_len);
         return discard_if_gc_halted() ? SCRIPT_VM_ABORTED : -1;
     }
+    if (discard_if_gc_halted()) {   /* a destructor's exception was caught by the script itself: the GC stays halted */
+        if (err && err_len) {
+            snprintf(err, err_len, "gc_error: a destructor raised during a collection; VM discarded");
+        }
+        return SCRIPT_VM_ABORTED;
+    }
     be_pop(s_vm, be_top(s_vm) - x.top);
     return 0;
 }
@@ -428,7 +445,7 @@ bool script_vm_has(const char *fn)
     }
     s_deadline = 0;
     be_pop(s_vm, be_top(s_vm) - top);
-    if (r != 0 && discard_if_gc_halted()) {
+    if (discard_if_gc_halted()) {
         return false;
     }
     return r == 0 && s_t_state == 0;
@@ -456,6 +473,12 @@ int script_vm_call(const char *fn, const script_arg_t *args, int nargs, char *er
     if (r != 0) {
         take_error(r, top, err, err_len);
         return discard_if_gc_halted() ? SCRIPT_VM_ABORTED : -1;
+    }
+    if (discard_if_gc_halted()) {   /* a destructor's exception was caught by the script itself: the GC stays halted */
+        if (err && err_len) {
+            snprintf(err, err_len, "gc_error: a destructor raised during a collection; VM discarded");
+        }
+        return SCRIPT_VM_ABORTED;
     }
     be_pop(s_vm, be_top(s_vm) - top);
     return s_t_state == 1 ? 1 : 0;

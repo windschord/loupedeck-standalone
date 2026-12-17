@@ -51,6 +51,20 @@ static void live_unlink(hdr_t *h)
         h->next->prev = h->prev;
     }
 }
+size_t script_alloc_host_live(size_t *largest)
+{
+    size_t n = 0, big = 0;
+    for (hdr_t *h = s_live; h; h = h->next) {
+        n++;
+        if (h->u.size > big) {
+            big = h->u.size;
+        }
+    }
+    if (largest) {
+        *largest = big;
+    }
+    return n;
+}
 size_t script_alloc_host_reclaim(void)
 {
     size_t n = 0;
@@ -60,8 +74,7 @@ size_t script_alloc_host_reclaim(void)
         n += h->u.size + sizeof(hdr_t);
         BACKEND_FREE(h);
     }
-    s_used -= n;
-    return n;
+    return n;   /* (already written off the usage counter by script_alloc_vm_deleted()) */
 }
 #else
 #define live_link(h)   ((void)0)
@@ -72,6 +85,7 @@ static volatile size_t s_limit;
 static volatile size_t s_headroom;   /* kept free for Berry's own garbage collector (see script_alloc_gc) */
 static volatile int s_in_gc;
 static volatile size_t s_used;
+static volatile size_t s_orphaned;
 static volatile size_t s_peak;
 static volatile size_t s_fail;
 static volatile size_t s_stack_fail;
@@ -88,6 +102,12 @@ void script_alloc_set_limit(size_t bytes)
 void script_alloc_gc(int active) { s_in_gc = active; }
 size_t script_alloc_limit(void) { return s_limit; }
 size_t script_alloc_used(void) { return s_used; }
+size_t script_alloc_orphaned(void) { return s_orphaned; }
+void script_alloc_vm_deleted(void)
+{
+    s_orphaned = s_used;
+    s_used = 0;
+}
 size_t script_alloc_peak(void) { return s_peak; }
 size_t script_alloc_failures(void) { return s_fail; }
 size_t script_alloc_stack_refusals(void) { return s_stack_fail; }
