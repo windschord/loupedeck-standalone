@@ -25,6 +25,16 @@ extern "C" {
  */
 esp_err_t render_key(const config_key_t *k, uint16_t *out);
 
+/** Create the internal mutex early (optional: it is otherwise created on the first render_key()). */
+esp_err_t render_init(void);
+
+/**
+ * Verify the TTF file at `path` before it replaces label.ttf: render_ttf_check() (bounds validation of everything
+ * stb_truetype indexes) followed by a trial parse with the renderer's own loader. ESP_OK = acceptable; otherwise
+ * *why (may be NULL) is set to a static reason when one is known. Residual risk for hostile fonts: see README.
+ */
+esp_err_t render_font_probe(const char *path, const char **why);
+
 /** Signature of everything that influences the rendered image (key fields + render generation). */
 uint32_t render_key_sig(const config_key_t *k);
 

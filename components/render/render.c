@@ -30,6 +30,20 @@ static const char *volatile s_font_reason = "";
 
 static const int s_px[3] = { 14, 20, 28 };
 
+/* Lazily created on the first call (UI task) unless render_init() ran first. */
+static esp_err_t ensure_lock(void)
+{
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
+    }
+    return s_lock ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+esp_err_t render_init(void)
+{
+    return ensure_lock();
+}
+
 static uint32_t tick_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -142,6 +156,56 @@ static void load_fonts(void)
     ESP_LOGI(TAG, "label.ttf loaded (%ld bytes)", (long)st.st_size);
 }
 
+/*
+ * Upload-time check: parse the candidate TTF with the same parser the renderer uses (lv_tiny_ttf -> stb_truetype
+ * stbtt_InitFont) before the file replaces the active font. Only the font header/tables are exercised, not every
+ * glyph: stb_truetype is not hardened against hostile fonts (see README), this only rejects broken files early.
+ */
+esp_err_t render_font_probe(const char *path, const char **why)
+{
+    if (why) {
+        *why = NULL;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > CONFIG_FONT_MAX_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (ensure_lock() != ESP_OK) {
+        return ESP_ERR_NO_MEM;
+    }
+    uint8_t *data = heap_caps_malloc(st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!data) {
+        return ESP_ERR_NO_MEM;
+    }
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(data, 1, st.st_size, f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    esp_err_t err = ESP_FAIL;
+    const char *bad = (n == (size_t)st.st_size) ? render_ttf_check(data, n) : NULL;
+    if (bad) {
+        if (why) {
+            *why = bad;
+        }
+        err = ESP_ERR_INVALID_ARG;
+    } else if (n == (size_t)st.st_size) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        err = init_locked();
+        if (err == ESP_OK) {
+            lv_font_t *font = lv_tiny_ttf_create_data_ex(data, st.st_size, s_px[0], LV_FONT_KERNING_NONE, LV_TINY_TTF_CACHE_GLYPH_CNT);
+            if (font) {
+                lv_tiny_ttf_destroy(font);
+            } else {
+                err = ESP_ERR_INVALID_ARG;
+            }
+        }
+        xSemaphoreGive(s_lock);
+    }
+    heap_caps_free(data);
+    return err;
+}
+
 static uint32_t fnv(uint32_t h, const void *p, size_t n)
 {
     const uint8_t *b = p;
@@ -193,11 +257,8 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
     if (!k || !out) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_lock) { /* first call comes from the single UI task */
-        s_lock = xSemaphoreCreateMutex();
-        if (!s_lock) {
-            return ESP_ERR_NO_MEM;
-        }
+    if (ensure_lock() != ESP_OK) {
+        return ESP_ERR_NO_MEM;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     esp_err_t err = init_locked();
@@ -234,6 +295,12 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
         .data = icon,
     };
 
+    /*
+     * `dsc` lives on the stack, so its address repeats between calls. If an LVGL image cache is ever enabled
+     * (LV_CACHE_DEF_SIZE > 0) an entry keyed by that address would serve a stale icon: drop it before and after
+     * every use (sdkconfig.defaults also pins the cache size to 0).
+     */
+    lv_image_cache_drop(&dsc);
     lv_obj_t *scr = lv_display_get_screen_active(s_disp);
     lv_obj_clean(scr);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -266,6 +333,7 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
     lv_refr_now(s_disp);
     memcpy(out, s_fb, KEY_H * KEY_STRIDE); /* LVGL RGB565 is native little-endian: no byte swap needed */
     lv_obj_clean(scr);                      /* drop references to icon/font before they can be freed */
+    lv_image_cache_drop(&dsc);
     heap_caps_free(icon);
     xSemaphoreGive(s_lock);
     return ESP_OK;

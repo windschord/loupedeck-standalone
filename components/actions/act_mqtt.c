@@ -11,17 +11,29 @@ static esp_mqtt_client_handle_t s_client;
 static char s_uri[128];
 static SemaphoreHandle_t s_lock;
 
-static void lock(void)
+/* Created once from actions_init() (single-threaded start-up): never lazily from two tasks at the same time. */
+esp_err_t actions_mqtt_init(void)
 {
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
+    return s_lock ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static bool lock(void)
+{
+    if (!s_lock) {
+        return false;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    return true;
 }
 
 esp_err_t actions_mqtt_set_uri(const char *uri)
 {
-    lock();
+    if (!lock()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t err = ESP_OK;
     if (uri == NULL) {
         uri = "";
@@ -75,7 +87,9 @@ static esp_err_t validate(const cJSON *a, char *err, size_t n)
 
 esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain)
 {
-    lock();
+    if (!lock()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (s_client) {
         /* enqueue() is non-blocking: the message is stored and sent once connected. */

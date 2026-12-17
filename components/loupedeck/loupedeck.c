@@ -19,6 +19,7 @@ ESP_EVENT_DEFINE_BASE(LD_EVENT);
 #define LD_MAX_BAND_BYTES  16200       /* one key per FRAMEBUFF; larger rects are banded */
 #define LD_ACK_TIMEOUT_MS  500
 #define LD_HS_TIMEOUT_MS   1500
+#define LD_IO_FAIL_RECONNECT 3         /* consecutive ack timeouts / tx failures before the link is torn down and reopened */
 #define LD_MAX_TOUCHES     8
 #define LD_SCREEN_W        480
 #define LD_SCREEN_H        270
@@ -49,7 +50,9 @@ typedef struct {
     SemaphoreHandle_t hs_sem;
     SemaphoreHandle_t ack_sem;
     SemaphoreHandle_t gone_sem;
-    volatile int wait_tid;   /* -1 when nobody waits */
+    volatile int wait_tid;   /* transaction id the sender is waiting for, -1 when nobody waits (guarded by s_ack_mux) */
+    volatile uint8_t ack_tid;/* transaction id the stored response (resp/resp_len) belongs to, 0 = none (s_ack_mux) */
+    volatile int io_fails;   /* consecutive failed/unacknowledged commands */
     uint8_t tid;
     ld_rx_t rx;
     ld_info_t info;
@@ -63,6 +66,17 @@ typedef struct {
 } ld_ctx_t;
 
 static ld_ctx_t s;
+/* Makes "is this the awaited ack? -> store response -> clear wait" atomic w.r.t. the sender's timeout path. */
+static portMUX_TYPE s_ack_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* Ask conn_task to close and reopen the device (same path as a physical unplug). */
+static void request_reconnect(const char *why)
+{
+    if (s.connected || s.state != ST_IDLE) {
+        ESP_LOGW(TAG, "reconnecting: %s", why);
+        xSemaphoreGive(s.gone_sem);
+    }
+}
 
 /* ------------------------------------------------------------------ RX path */
 
@@ -167,13 +181,20 @@ static void on_frame(const uint8_t *payload, size_t len, void *arg)
         break;
     }
     /* Anything else is a response (SERIAL, VERSION, FRAMEBUFF ack, DRAW ack ...) or a tick. */
+    bool give = false;
+    taskENTER_CRITICAL(&s_ack_mux);
     if (p.tid != 0 && (int)p.tid == s.wait_tid) {
         size_t n = p.data_len < sizeof(s.resp) ? p.data_len : sizeof(s.resp);
         memcpy(s.resp, p.data, n);
         s.resp_len = n;
+        s.ack_tid = p.tid;
         s.wait_tid = -1;
-        xSemaphoreGive(s.ack_sem);
+        give = true;
     }
+    taskEXIT_CRITICAL(&s_ack_mux);
+    if (give) {
+        xSemaphoreGive(s.ack_sem);
+    } /* else: late/unsolicited response for a transaction nobody waits for any more: dropped */
 }
 
 static bool usb_data_cb(const uint8_t *data, size_t len, void *arg)
@@ -200,7 +221,9 @@ static void usb_event_cb(const cdc_acm_host_dev_event_data_t *event, void *user_
     (void)user_ctx;
     switch (event->type) {
     case CDC_ACM_HOST_ERROR:
+        /* A USB transfer error leaves the link in an unknown state (previously it stayed "connected" but dead). */
         ESP_LOGW(TAG, "CDC error %d", event->data.error);
+        request_reconnect("CDC_ACM_HOST_ERROR");
         break;
     case CDC_ACM_HOST_DEVICE_DISCONNECTED:
         ESP_LOGW(TAG, "device unplugged");
@@ -260,24 +283,61 @@ static esp_err_t send_cmd(uint8_t cmd, const uint8_t *d1, size_t n1, const uint8
         pl += n1;
     }
     if (wait_ack) {
-        xSemaphoreTake(s.ack_sem, 0);
+        xSemaphoreTake(s.ack_sem, 0); /* drop a stale give; the strict tid check below is what really protects us */
+        taskENTER_CRITICAL(&s_ack_mux);
         s.resp_len = 0;
+        s.ack_tid = 0;
         s.wait_tid = s.tid;
+        taskEXIT_CRITICAL(&s_ack_mux);
     }
     err = tx_all(head, pl);
     if (err == ESP_OK && n2) {
         err = tx_all(d2, n2);
     }
     if (err != ESP_OK) {
+        taskENTER_CRITICAL(&s_ack_mux);
         s.wait_tid = -1;
+        taskEXIT_CRITICAL(&s_ack_mux);
         ESP_LOGW(TAG, "tx cmd 0x%02x failed: %s", cmd, esp_err_to_name(err));
+        if (++s.io_fails >= LD_IO_FAIL_RECONNECT) {
+            s.io_fails = 0;
+            request_reconnect("repeated tx failures");
+        }
         goto out;
     }
-    if (wait_ack && !xSemaphoreTake(s.ack_sem, pdMS_TO_TICKS(LD_ACK_TIMEOUT_MS))) {
-        s.wait_tid = -1;
-        ESP_LOGW(TAG, "no ack for cmd 0x%02x", cmd);
-        err = ESP_ERR_TIMEOUT;
+    if (wait_ack) {
+        /* Accept only the ack of THIS transaction: an ack that arrives late for an earlier (timed out) command may
+         * still have given the semaphore; ignore it and keep waiting for the remaining time. */
+        TickType_t t_end = xTaskGetTickCount() + pdMS_TO_TICKS(LD_ACK_TIMEOUT_MS);
+        bool acked = false;
+        for (;;) {
+            TickType_t now = xTaskGetTickCount();
+            TickType_t left = (int32_t)(t_end - now) > 0 ? t_end - now : 0;
+            if (!xSemaphoreTake(s.ack_sem, left)) {
+                break;
+            }
+            taskENTER_CRITICAL(&s_ack_mux);
+            acked = s.ack_tid == s.tid;
+            taskEXIT_CRITICAL(&s_ack_mux);
+            if (acked) {
+                break;
+            }
+        }
+        if (!acked) {
+            taskENTER_CRITICAL(&s_ack_mux);
+            s.wait_tid = -1;
+            s.resp_len = 0;
+            taskEXIT_CRITICAL(&s_ack_mux);
+            ESP_LOGW(TAG, "no ack for cmd 0x%02x", cmd);
+            err = ESP_ERR_TIMEOUT;
+            if (++s.io_fails >= LD_IO_FAIL_RECONNECT) {
+                s.io_fails = 0;
+                request_reconnect("repeated ack timeouts");
+            }
+            goto out;
+        }
     }
+    s.io_fails = 0;
 out:
     xSemaphoreGive(s.tx_mutex);
     return err;
@@ -450,6 +510,7 @@ static void conn_task(void *arg)
         }
         ESP_LOGI(TAG, "opened %s (%04x:%04x)", dev->name, dev->vid, dev->pid);
         xSemaphoreTake(s.gone_sem, 0);
+        s.io_fails = 0;
         s.dev = dev;
         s.hdl = hdl;
 

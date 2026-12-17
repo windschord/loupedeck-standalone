@@ -38,6 +38,8 @@ extern "C" {
 #define CONFIG_MAX_PAGES     16
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
 #define CONFIG_ICON_BYTES    (90 * 90 * 2)
+#define CONFIG_JSON_MAX_DEPTH 16  /* nesting limit enforced before every cJSON_Parse of a request/file (stack safety) */
+#define CONFIG_BAD_PATH      CONFIG_FILE_PATH ".bad"  /* last invalid config.json, kept when defaults replace it */
 
 ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
 typedef enum {
@@ -65,11 +67,37 @@ typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_k
 typedef esp_err_t (*config_action_validator_t)(const cJSON *action, char *err, size_t err_len);
 void config_set_action_validator(config_action_validator_t fn);
 
-/** Mount LittleFS, create icon dir, load (or create default) config. Posts CONFIG_EVT_RELOADED. */
+/** State of the flash storage, exposed via GET /api/state. */
+typedef struct {
+    bool mounted;             /* LittleFS is mounted; false = running on in-RAM defaults, nothing is persisted */
+    bool blank_formatted;     /* the partition was blank (first boot) and has been formatted */
+    bool config_recovered;    /* config.json was invalid: defaults were installed */
+    bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
+    char note[96];            /* last problem, human readable ("" if none) */
+} config_storage_info_t;
+
+/**
+ * Mount LittleFS, create icon dir, load (or create default) config. Posts CONFIG_EVT_RELOADED.
+ * The partition is NEVER formatted implicitly unless it is completely blank (virgin flash): a failed mount
+ * is retried once and then the device runs with the defaults in RAM (see config_storage_info()); use
+ * config_storage_format() (POST /api/storage/format) to wipe it explicitly. An invalid config.json is
+ * renamed to config.json.bad before the defaults are written. Returns ESP_OK also in the degraded mode.
+ */
 esp_err_t config_init(void);
+/** Snapshot of the storage state. */
+void config_storage_info(config_storage_info_t *out);
+/** Erase the whole LittleFS partition (config, icons, fonts, scripts), re-mount and install the default config. */
+esp_err_t config_storage_format(void);
 
 /** Validate a parsed config document. err receives a human readable reason. */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);
+/**
+ * cJSON_Parse() guarded against deep nesting: documents nested deeper than CONFIG_JSON_MAX_DEPTH are rejected
+ * before parsing (cJSON recurses; the httpd task stack is only 10KB). err (optional) gets the reason.
+ */
+cJSON *config_json_parse_limited(const char *text, char *err, size_t err_len);
+/** Iterative, string/escape aware nesting check: false if brackets nest deeper than max_depth. */
+bool config_json_depth_ok(const char *s, size_t len, int max_depth);
 /** Parse + validate + atomically save + swap in + post CONFIG_EVT_RELOADED. */
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len);
 /** Serialise the current config. Caller frees with free(). */
