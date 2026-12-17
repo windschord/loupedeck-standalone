@@ -51,17 +51,29 @@ bool script_rl_is_done(const script_rl_t *rl, uint32_t gen) { return gen != 0 &&
 
 void script_rl_cancel(script_rl_t *rl, uint32_t gen) { rl->cancelled = gen; }
 
+/* FNV-1a over the whole name (the name may be longer than the display buffer). */
+static uint32_t name_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; s && *s; s++) {
+        h = (h ^ (uint8_t)*s) * 16777619u;
+    }
+    return h;
+}
+
 int script_streak_abort(script_streak_t *st, const char *what)
 {
     strncpy(st->what, what ? what : "", sizeof(st->what) - 1);
     st->what[sizeof(st->what) - 1] = 0;
+    st->what_hash = name_hash(what);
     return ++st->count;
 }
 
 void script_streak_ok(script_streak_t *st, const char *what)
 {
-    if (st->count && !strcmp(st->what, what ? what : "")) {
+    if (st->count && st->what_hash == name_hash(what)) {
         st->count = 0;
         st->what[0] = 0;
+        st->what_hash = 0;
     }
 }

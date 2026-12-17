@@ -100,6 +100,7 @@ typedef struct {
 typedef struct {
     uint8_t type;
     int32_t a, b;           /* EV_RELOAD: a = 1 user request, b = request generation (0 = boot) */
+    char name[48];          /* EV_PAGE: page name, captured together with the index a */
     cJSON *json;            /* EV_CALL: owned copy of the action */
     call_wait_t *wait;      /* EV_CALL from script_action_test(), else NULL */
 } ev_t;
@@ -148,6 +149,23 @@ static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static RTC_NOINIT_ATTR script_safe_rtc_t s_rtc;   /* "script code was running" marker, survives panic/WDT resets */
 static volatile bool s_safe;                       /* this boot: main.be is not auto-loaded */
+/* Serializes every change of the safe-mode state (NVS flag + s_safe + RTC marker) between safe_enter() (script task,
+ * supervisor timer, boot) and script_safe_mode_clear() (Web UI): otherwise a clear and an enter interleave and leave
+ * RAM and NVS disagreeing. Created first thing in script_init(). */
+static StaticSemaphore_t s_safe_mtx_buf;
+static SemaphoreHandle_t s_safe_mtx;
+
+static bool safe_lock(void)
+{
+    return s_safe_mtx && xSemaphoreTake(s_safe_mtx, pdMS_TO_TICKS(5000)) == pdTRUE;
+}
+
+static void safe_unlock(bool locked)
+{
+    if (locked) {
+        xSemaphoreGive(s_safe_mtx);
+    }
+}
 
 static bool nvs_safe_get(void)
 {
@@ -198,25 +216,33 @@ bool script_safe_mode(void) { return s_safe; }
 static void safe_enter(const char *why)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
+    bool locked = safe_lock();   /* (if it cannot be had in 5 s, entering safe mode still wins: it is the safe direction) */
     s_safe = true;
     esp_err_t e = nvs_safe_set(true);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "safe mode flag not stored in NVS (%s): using the RTC marker for the next boot", esp_err_to_name(e));
         script_safe_force_next_boot(&s_rtc);
     }
+    safe_unlock(locked);
 }
 
 /* Leaves safe mode only if that is stored: a failed NVS write keeps safe mode (state == what the next boot will do). */
 esp_err_t script_safe_mode_clear(void)
 {
+    if (!safe_lock()) {
+        script_log("ERROR: safe mode not cleared: state is busy");
+        return ESP_ERR_TIMEOUT;   /* nothing changed: still in safe mode */
+    }
     esp_err_t e = nvs_safe_set(false);
     if (e != ESP_OK) {
+        safe_unlock(true);
         script_log("ERROR: safe mode not cleared: NVS write failed (%s)", esp_err_to_name(e));
         return e;
     }
     s_safe = false;
     s_rtc.crashes = 0;
     s_rtc.force_safe = 0;
+    safe_unlock(true);
     script_log("safe mode cleared (main.be will load on the next reload / boot)");
     return ESP_OK;
 }
@@ -285,10 +311,11 @@ void script_on_touch(int key, int phase)
     }
 }
 
-void script_on_page(int page_index)
+void script_on_page(const char *name, int page_index)
 {
     if (s_has & H_PAGE) {
         ev_t e = { .type = EV_PAGE, .a = page_index };
+        strlcpy(e.name, name ? name : "", sizeof(e.name));
         post(&e);
     }
 }
@@ -450,11 +477,14 @@ static void do_reload(bool autoload_allowed)
     }
     if (s_has & H_PAGE) {
         char name[48];
-        int idx = config_active_page();
-        config_page_name(idx, name, sizeof(name));
+        int idx = config_active_page_info(name, sizeof(name));
         exec_begin();
-        call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = idx } } }, 2, false);
+        int pr = call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = idx } } }, 2, false);
         exec_end();
+        if (pr == SCRIPT_VM_ABORTED && !s_reload_err[0]) {
+            /* the VM is gone: the reload must not report success (recover_vm() brings the engine back afterwards) */
+            strlcpy(s_reload_err, "on_page did not stop after its time budget; the VM was discarded", sizeof(s_reload_err));
+        }
     }
 }
 
@@ -553,6 +583,11 @@ static void handle(const ev_t *ev)
             int r = call(fn->valuestring, args, n, true);
             exec_end();
             result = r == 0 ? ESP_OK : (r == 1 ? ESP_ERR_NOT_FOUND : ESP_FAIL);
+            if (r == 0 && ev->wait) {
+                /* only test actions have a waiter, and the test may have outlived its caller's wait (HTTP 202, "see
+                 * the log"): record the success; ordinary key/knob actions stay quiet */
+                script_log("action test: %s() finished ok", fn->valuestring);
+            }
         }
         for (int i = 0; i < n_owned; i++) {
             free(owned[i]);
@@ -591,10 +626,8 @@ static void handle(const ev_t *ev)
     }
     case EV_PAGE: {
         /* on_page(name, index): the page name (string, as in the config) and its index */
-        char name[48];
-        config_page_name((int)ev->a, name, sizeof(name));
         exec_begin();
-        call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = ev->a } } }, 2, false);
+        call("on_page", (script_arg_t[]){ { SA_STR, { .s = ev->name } }, { SA_INT, { .i = ev->a } } }, 2, false);
         exec_end();
         break;
     }
@@ -828,6 +861,7 @@ esp_err_t script_init(void)
     if (s_q) {
         return ESP_ERR_INVALID_STATE;
     }
+    s_safe_mtx = xSemaphoreCreateMutexStatic(&s_safe_mtx_buf);
     s_lb.e = heap_caps_calloc(SCRIPT_LOG_ENTRIES, sizeof(script_log_entry_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_lb.e) {
         s_lb.e = calloc(SCRIPT_LOG_ENTRIES, sizeof(script_log_entry_t));

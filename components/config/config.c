@@ -689,6 +689,25 @@ esp_err_t config_request_redraw(void)
     return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CHANGED, NULL, 0, 0);
 }
 
+int config_active_page_info(char *name, size_t len)
+{
+    int idx;
+    if (name && len) {
+        name[0] = 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    idx = s_active_page;
+    if (name && len) {
+        const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(s_root, "pages"), idx);
+        const cJSON *n = p ? cJSON_GetObjectItem(p, "name") : NULL;
+        if (cJSON_IsString(n)) {
+            strlcpy(name, n->valuestring, len);
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return idx;
+}
+
 bool config_page_name(int idx, char *out, size_t len)
 {
     bool ok = false;

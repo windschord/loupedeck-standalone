@@ -1,4 +1,5 @@
 /* ESP32 implementation of script_host_t: bridges the Berry modules to config overlays, loupedeck, actions. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -165,7 +166,12 @@ static void http_run(http_job_t *j)
         return;
     }
     for (int i = 0; i < j->n_headers; i++) {
-        esp_http_client_set_header(c, j->hn[i], j->hv[i]);
+        esp_err_t he = esp_http_client_set_header(c, j->hn[i], j->hv[i]);
+        if (he != ESP_OK) {   /* (allocation of the header entry failed) never send the request without the header */
+            snprintf(j->error, sizeof(j->error), "header '%.24s': %s", j->hn[i], esp_err_to_name(he));
+            esp_http_client_cleanup(c);
+            return;
+        }
     }
     int blen = j->body ? (int)strlen(j->body) : 0;
     int left = job_left_ms(j);

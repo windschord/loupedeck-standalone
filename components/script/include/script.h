@@ -31,7 +31,7 @@ void script_on_button(uint8_t button, bool pressed);
 void script_on_knob(uint8_t knob_id, int delta);
 void script_on_knob_press(uint8_t knob_id, bool pressed);
 void script_on_touch(int key, int phase /* ld_touch_phase_t */);
-void script_on_page(int page_index);
+void script_on_page(const char *name, int page_index);   /* name + index from ONE config snapshot (config_active_page_info) */
 
 /** Safe mode: the previous run crashed (panic/watchdog) or hung while script code was running, so main.be is not
  *  auto-loaded. Persistent (NVS) until cleared by script_safe_mode_clear() or by a user-requested script_reload(). */
