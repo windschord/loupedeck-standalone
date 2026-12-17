@@ -20,6 +20,15 @@ jobs:
           # Our components build with -Wall -Wextra -Werror (cmake/ld_strict.cmake); keep the log for the safety net below.
           idf.py build 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
+      - name: Assert chip revision / PSRAM config in generated sdkconfig
+        shell: bash
+        run: |
+          for l in CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y; do
+            if ! grep -qx "$l" sdkconfig; then
+              echo "::error::$l missing from generated sdkconfig"
+              exit 1
+            fi
+          done
       - name: Fail on warnings from our sources (safety net)
         shell: bash
         run: |

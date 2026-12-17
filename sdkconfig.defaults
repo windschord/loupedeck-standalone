@@ -6,8 +6,11 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
-# PSRAM. IDF 5.4.1 offers only 20MHz without IDF_EXPERIMENTAL_FEATURES (200MHz is experimental).
-# VERIFY: HEX mode / speed for your board and chip revision (v3.x chips need IDF >= 5.5).
+# Chip revision: Waveshare ESP32-P4-ETH ships rev v1.3 (same settings as quad-ipkvm). v3.x chips need IDF >= 5.5.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y
+
+# PSRAM: keep the IDF defaults (200MHz, HEX mode). Verified stable for >48h on this board in quad-ipkvm.
 CONFIG_SPIRAM=y
 
 # Tasks / stacks
