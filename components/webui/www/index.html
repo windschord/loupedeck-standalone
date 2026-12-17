@@ -201,22 +201,22 @@ $('scrNew').onclick=()=>{const n=$('scrName').value.trim();if(!/^[A-Za-z0-9_-]{1
  if([...$('scrSel').options].some(o=>o.value===n)){msg(n+' は既にあります (一覧から選択してください)',1);return;}
  if(scrDirty()&&!confirm('未保存の編集があります。破棄して新規作成しますか?'))return;
  ++scrGen;scrBusy(false);scrOption(n);$('scrSel').value=n;$('scrText').value='';scrClean='';scrLoaded=n;};
-/* Saves of one file are serialized (a chain of PUTs) and numbered: only the latest save of a file may mark the editor
- * clean, so a late answer of an older PUT can never overwrite the state of a newer one. scrGen/scrLoaded still guard
- * against the user having moved to another file meanwhile. */
-let scrSaveSeq={}, scrSaveChain=Promise.resolve();
+/* Saves are serialized (a chain of PUTs, so the device sees them in order). EVERY successful PUT marks its own body as
+ * the last saved text (scrClean) as soon as it completes, provided the user is still editing that same file: a later
+ * request that fails (or a DELETE that fails) then leaves scrClean at the body the device really has, never at an older
+ * one. scrGen/scrLoaded guard against the user having moved to another file meanwhile. */
+let scrSaveChain=Promise.resolve();
 async function saveScript(){if(scrLoaded===null)throw new Error('読み込み済みのスクリプトがありません');
- const n=scrLoaded;const g=scrGen;const cur=$('scrText').value;const t=cur||'\n';const id=(scrSaveSeq[n]=(scrSaveSeq[n]||0)+1);
- const job=scrSaveChain.catch(()=>{}).then(()=>api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t}));
+ const n=scrLoaded;const g=scrGen;const cur=$('scrText').value;const t=cur||'\n';
+ const job=scrSaveChain.catch(()=>{}).then(async()=>{await api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t});
+  if(g===scrGen&&scrLoaded===n)scrClean=cur;});   /* the device now holds cur, whichever request is still queued behind this one */
  scrSaveChain=job;await job;
- if(id===scrSaveSeq[n]&&g===scrGen&&scrLoaded===n)scrClean=cur;   /* only the latest save, and only if still editing that same file */
  return n;}
 $('scrSave').onclick=async()=>{if(scrBusyFlag)return;try{const n=await saveScript();msg('保存しました: '+n);}catch(e){msg(e.message,1);}};
 $('scrReload').onclick=async()=>{if(scrBusyFlag)return;scrBusy(true);try{await saveScript();const r=await api('/api/scripts/reload',{method:'POST'});
  msg(r.ok?'再読込しました':'スクリプトエラー: '+r.error,!r.ok);pollLog();}catch(e){msg(e.message,1);}finally{scrBusy(false);}};
 $('scrDel').onclick=async()=>{if(scrBusyFlag||scrLoaded===null)return;const n=scrLoaded;if(!confirm(n+' を削除?'))return;
  const g=scrGen;const snap=$('scrText').value;scrBusy(true);   /* read-only while the DELETE is pending */
- scrSaveSeq[n]=(scrSaveSeq[n]||0)+1;   /* a save of this file that is still in flight must not mark anything clean afterwards */
  try{await scrSaveChain.catch(()=>{});await api('/api/scripts/'+n,{method:'DELETE'});msg('削除しました');
   if(scrLoaded===n){
    if($('scrText').value===snap){scrLoaded=null;scrClean='';$('scrText').value='';await loadScripts('main.be');}

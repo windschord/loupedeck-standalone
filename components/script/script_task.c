@@ -237,9 +237,10 @@ static void op_rtc(void *c, bool on)
         s_rtc.force_safe = 0;
     }
 }
+static void op_rtc_commit(void *c) { (void)c; script_safe_commit_next_boot(&s_rtc); }
 static bool op_lock(void *c) { (void)c; return safe_lock(); }
 static void op_unlock(void *c) { (void)c; safe_unlock(true); }
-static const script_safe_ops_t s_safe_ops = { NULL, op_nvs, op_ram, op_rtc, op_lock, op_unlock, NULL };
+static const script_safe_ops_t s_safe_ops = { NULL, op_nvs, op_ram, op_rtc, op_lock, op_unlock, op_rtc_commit, NULL };
 
 /* Persistently enter safe mode (also used before a deliberate esp_restart()). If NVS refuses the write, the RTC
  * marker still carries it over a software restart (a power cycle then starts normally -- nothing more can be done). */
@@ -253,8 +254,8 @@ static void safe_enter(const char *why)
  * Web UI clear can no longer slip in between "NVS+RTC written" and esp_restart() and wipe the quarantine. */
 static void safe_enter_commit_reboot(const char *why)
 {
-    script_latch_set(&s_safe_ctl.latch);
-    safe_enter(why);
+    ESP_LOGE(TAG, "SAFE MODE: %s", why);
+    script_safe_ctl_commit_reboot(&s_safe_ctl, &s_safe_ops);   /* latch + RTC commit marker first, then enter */
 }
 
 /* Leaves safe mode only if that is stored: a failed NVS write keeps safe mode (state == what the next boot will do). */
@@ -265,9 +266,12 @@ esp_err_t script_safe_mode_clear(void)
     case SCRIPT_CLEAR_OK:
         script_log("safe mode cleared (main.be will load on the next reload / boot)");
         return ESP_OK;
+    case SCRIPT_CLEAR_REBOOT:
+        script_log("ERROR: safe mode not cleared: the device is restarting into safe mode");
+        return ESP_ERR_INVALID_STATE;   /* restart committed: clear after it */
     case SCRIPT_CLEAR_REFUSED:
-        script_log("ERROR: safe mode not cleared: it is being entered / the device is restarting into safe mode");
-        return ESP_ERR_INVALID_STATE;
+        script_log("ERROR: safe mode not cleared: it is being entered right now (no restart)");
+        return ESP_ERR_NOT_FINISHED;    /* raced with an enter, no restart: retry */
     case SCRIPT_CLEAR_BUSY:
         script_log("ERROR: safe mode not cleared: state is busy");
         return ESP_ERR_TIMEOUT;   /* nothing changed: still in safe mode */
@@ -275,8 +279,8 @@ esp_err_t script_safe_mode_clear(void)
         script_log("ERROR: safe mode not cleared: NVS write failed (%s)", esp_err_to_name((esp_err_t)nerr));
         return (esp_err_t)nerr;
     default:
-        script_log("ERROR: safe mode not cleared: it was entered again meanwhile");
-        return ESP_ERR_INVALID_STATE;
+        script_log("ERROR: safe mode not cleared: it was entered again meanwhile (no restart)");
+        return ESP_ERR_NOT_FINISHED;
     }
 }
 
@@ -916,6 +920,15 @@ static const action_type_t ACTION_TYPE_SCRIPT_BERRY = { .type = "script", .valid
 
 static void init_abort(void)
 {
+    if (s_sup) {
+        esp_timer_stop(s_sup);   /* ESP_ERR_INVALID_STATE when it was never started: harmless */
+        esp_timer_delete(s_sup);
+        s_sup = NULL;
+    }
+    if (s_lb.e) {
+        free(s_lb.e);   /* heap_caps_calloc() memory is released with free() as well */
+        s_lb.e = NULL;
+    }
     if (s_q) {
         vQueueDelete(s_q);
         s_q = NULL;
@@ -968,15 +981,22 @@ esp_err_t script_init(void)
         init_abort();
         return err;
     }
+    /* The supervisor is the only remedy for a handler stuck in native code: scripting is enabled only once it runs. */
+    const esp_timer_create_args_t ta = { .callback = supervisor_cb, .name = "script_sup" };
+    err = esp_timer_create(&ta, &s_sup);
+    if (err == ESP_OK) {
+        err = esp_timer_start_periodic(s_sup, 1000 * 1000);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "supervisor timer failed (%s)", esp_err_to_name(err));
+        init_abort();
+        return err;
+    }
     err = spawn_task();
     if (err != ESP_OK) {
         init_abort();   /* the registered action type stays, but its execute() reports "unavailable" (s_ready is false) */
         return err;
     }
     s_ready = true;
-    const esp_timer_create_args_t ta = { .callback = supervisor_cb, .name = "script_sup" };
-    if (esp_timer_create(&ta, &s_sup) == ESP_OK) {
-        esp_timer_start_periodic(s_sup, 1000 * 1000);
-    }
     return ESP_OK;
 }
