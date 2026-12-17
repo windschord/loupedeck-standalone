@@ -30,7 +30,8 @@ typedef struct hdr {
 
 #ifdef LD_BERRY_HOST
 static hdr_t *s_live;
-static volatile size_t s_used;   /* (defined below) */
+static void account(size_t add, size_t sub);
+static volatile size_t s_orphaned;
 static void live_link(hdr_t *h)
 {
     h->prev = NULL;
@@ -74,7 +75,9 @@ size_t script_alloc_host_reclaim(void)
         n += h->u.size + sizeof(hdr_t);
         BACKEND_FREE(h);
     }
-    return n;   /* (already written off the usage counter by script_alloc_vm_deleted()) */
+    account(0, n);   /* these bytes were really freed now: only here do they leave the usage counter */
+    s_orphaned = 0;
+    return n;
 }
 #else
 #define live_link(h)   ((void)0)
@@ -85,7 +88,6 @@ static volatile size_t s_limit;
 static volatile size_t s_headroom;   /* kept free for Berry's own garbage collector (see script_alloc_gc) */
 static volatile int s_in_gc;
 static volatile size_t s_used;
-static volatile size_t s_orphaned;
 static volatile size_t s_peak;
 static volatile size_t s_fail;
 static volatile size_t s_stack_fail;
@@ -103,10 +105,13 @@ void script_alloc_gc(int active) { s_in_gc = active; }
 size_t script_alloc_limit(void) { return s_limit; }
 size_t script_alloc_used(void) { return s_used; }
 size_t script_alloc_orphaned(void) { return s_orphaned; }
+/* s_used is NOT reset here: a block that survived the VM delete (the object upstream Berry orphans when a hard stop
+ * escapes an automatic collection, see issue #30) really stays allocated on the device, so it must keep counting
+ * against the limit. Every block the VM did free was already subtracted by ld_be_free(), hence what is left in
+ * s_used is exactly the orphaned bytes (they accumulate over VM generations); s_orphaned reports that leaked amount. */
 void script_alloc_vm_deleted(void)
 {
     s_orphaned = s_used;
-    s_used = 0;
 }
 size_t script_alloc_peak(void) { return s_peak; }
 size_t script_alloc_failures(void) { return s_fail; }

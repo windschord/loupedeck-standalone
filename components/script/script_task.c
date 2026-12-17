@@ -120,6 +120,7 @@ enum { H_BUTTON = 1, H_KNOB = 2, H_KNOB_PRESS = 4, H_TOUCH = 8, H_PAGE = 16, H_T
 #define BIT_RELOAD_DONE (1 << 0)
 
 static QueueHandle_t s_q;
+static volatile bool s_ready;                 /* script_init() succeeded: queue, task and VM exist. False: scripting is unavailable (every entry point is a no-op / error) */
 static EventGroupHandle_t s_eg;
 static TaskHandle_t s_task;
 static esp_timer_handle_t s_sup;
@@ -211,6 +212,7 @@ static script_boot_kind_t boot_kind(void)
 }
 
 bool script_safe_mode(void) { return s_safe; }
+bool script_available(void) { return s_ready; }
 
 /* Monotonic "enter generation": safe_enter() bumps it BEFORE it writes anything. safe_enter() must never block the
  * reboot path, so when it cannot get s_safe_mtx within 5 s it writes anyway -- which can then interleave with a
@@ -220,6 +222,8 @@ bool script_safe_mode(void) { return s_safe; }
  * wins (clear re-asserts safe mode and reports failure). If it did not move at that point, any later enter bumps after
  * clear's final write, so all of that enter's writes (which follow its bump) come after clear's and win. */
 static atomic_uint s_enter_gen;
+/* A restart into safe mode is committed (supervisor path): script_safe_mode_clear() refuses from here on. */
+static script_latch_t s_reboot_latch;
 
 static void safe_assert(void)
 {
@@ -242,12 +246,30 @@ static void safe_enter(const char *why)
     safe_unlock(locked);
 }
 
+/* safe_enter() for a path that restarts the device right afterwards. The latch is set BEFORE the state is written (and
+ * so before the lock is released): a Web UI clear can no longer slip in between "NVS+RTC written, lock released" and
+ * esp_restart() and wipe the quarantine. */
+static void safe_enter_commit_reboot(const char *why)
+{
+    script_latch_set(&s_reboot_latch);
+    safe_enter(why);
+}
+
 /* Leaves safe mode only if that is stored: a failed NVS write keeps safe mode (state == what the next boot will do). */
 esp_err_t script_safe_mode_clear(void)
 {
+    if (!script_safe_clear_allowed(&s_reboot_latch)) {
+        script_log("ERROR: safe mode not cleared: the device is restarting into safe mode");
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!safe_lock()) {
         script_log("ERROR: safe mode not cleared: state is busy");
         return ESP_ERR_TIMEOUT;   /* nothing changed: still in safe mode */
+    }
+    if (!script_safe_clear_allowed(&s_reboot_latch)) {   /* decided while we waited for the lock */
+        safe_unlock(true);
+        script_log("ERROR: safe mode not cleared: the device is restarting into safe mode");
+        return ESP_ERR_INVALID_STATE;
     }
     unsigned gen = atomic_load(&s_enter_gen);
     esp_err_t e = nvs_safe_set(false);
@@ -293,7 +315,13 @@ void script_native_leave(void) { s_native_depth--; }
 
 static void post(const ev_t *ev)
 {
-    if (!s_q || xQueueSend(s_q, ev, 0) != pdTRUE) {
+    if (!s_ready) {
+        if (ev->json) {
+            cJSON_Delete(ev->json);
+        }
+        return;   /* scripting unavailable: input events are simply not forwarded */
+    }
+    if (xQueueSend(s_q, ev, 0) != pdTRUE) {
         if ((s_drops++ & 15) == 0) {
             ESP_LOGW(TAG, "script queue full, event dropped (%u dropped)", (unsigned)s_drops);
         }
@@ -575,7 +603,7 @@ static void handle(const ev_t *ev)
             }
             if (clear_failed) {
                 s_reload_err[0] = 0;
-                strlcpy(s_reload_err, "safe mode could not be cleared (NVS write failed); main.be not loaded", sizeof(s_reload_err));
+                strlcpy(s_reload_err, "safe mode could not be cleared; main.be not loaded", sizeof(s_reload_err));
             } else {
                 do_reload(!s_safe);
             }
@@ -731,13 +759,16 @@ static void supervisor_cb(void *arg)
     }
     script_log("ERROR: script handler is stuck %u ms past its budget; restarting the device (safe mode on next boot)",
                (unsigned)over);
-    safe_enter("script handler stuck beyond the hard deadline");
+    safe_enter_commit_reboot("script handler stuck beyond the hard deadline");
     esp_restart();
 }
 
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
 {
-    if (!s_q || !s_rl_lock) {
+    if (!s_ready || !s_q || !s_rl_lock) {
+        if (err && err_len) {
+            strlcpy(err, "scripting unavailable", err_len);
+        }
         return ESP_ERR_INVALID_STATE;
     }
     TickType_t start = xTaskGetTickCount();
@@ -791,6 +822,9 @@ out:
 
 esp_err_t script_start(void)
 {
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
     ev_t e = { .type = EV_RELOAD, .a = 0, .b = 0 };   /* autoload: skipped in safe mode; generation 0 = not a request */
     return xQueueSend(s_q, &e, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
 }
@@ -831,12 +865,15 @@ static esp_err_t act_validate(const cJSON *a, char *err, size_t n)
 
 static esp_err_t act_enqueue(const cJSON *a, call_wait_t *w)
 {
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
     cJSON *copy = cJSON_Duplicate(a, true);
     if (!copy) {
         return ESP_ERR_NO_MEM;
     }
     ev_t e = { .type = EV_CALL, .json = copy, .wait = w };
-    if (!s_q || xQueueSend(s_q, &e, 0) != pdTRUE) {
+    if (xQueueSend(s_q, &e, 0) != pdTRUE) {
         cJSON_Delete(copy);
         return ESP_ERR_NO_MEM;
     }
@@ -854,6 +891,12 @@ esp_err_t script_action_test(const cJSON *a, uint32_t wait_ms, char *err, size_t
 {
     if (err && err_len) {
         err[0] = 0;
+    }
+    if (!s_ready) {
+        if (err && err_len) {
+            strlcpy(err, "scripting unavailable", err_len);
+        }
+        return ESP_ERR_INVALID_STATE;
     }
     call_wait_t *w = calloc(1, sizeof(*w));
     if (!w) {
@@ -884,9 +927,26 @@ esp_err_t script_action_test(const cJSON *a, uint32_t wait_ms, char *err, size_t
 
 static const action_type_t ACTION_TYPE_SCRIPT_BERRY = { .type = "script", .validate = act_validate, .execute = act_execute };
 
-esp_err_t script_init(void)
+static void init_abort(void)
 {
     if (s_q) {
+        vQueueDelete(s_q);
+        s_q = NULL;
+    }
+    if (s_eg) {
+        vEventGroupDelete(s_eg);
+        s_eg = NULL;
+    }
+    if (s_rl_lock) {
+        vSemaphoreDelete(s_rl_lock);
+        s_rl_lock = NULL;
+    }
+    ESP_LOGE(TAG, "scripting is unavailable (initialisation failed); the rest of the firmware keeps running");
+}
+
+esp_err_t script_init(void)
+{
+    if (s_ready || s_q) {
         return ESP_ERR_INVALID_STATE;
     }
     s_safe_mtx = xSemaphoreCreateMutexStatic(&s_safe_mtx_buf);
@@ -905,22 +965,28 @@ esp_err_t script_init(void)
     if (s_safe) {
         ESP_LOGW(TAG, "safe mode: main.be will not be loaded automatically");
     }
+    /* Scripting is an optional feature: whatever fails below leaves it unavailable (s_ready stays false, everything
+     * allocated here is released) and the caller carries on booting. */
     s_q = xQueueCreate(QUEUE_LEN, sizeof(ev_t));
     s_eg = xEventGroupCreate();
     s_rl_lock = xSemaphoreCreateMutex();
     if (!s_q || !s_eg || !s_rl_lock) {
+        init_abort();
         return ESP_ERR_NO_MEM;
     }
     script_vm_set_host(&SCRIPT_ESP_HOST);
     script_vm_set_budget(CONFIG_LDP_SCRIPT_BUDGET_MS);
     esp_err_t err = actions_register(&ACTION_TYPE_SCRIPT_BERRY);   /* replaces the stub from act_script.c */
     if (err != ESP_OK) {
+        init_abort();
         return err;
     }
     err = spawn_task();
     if (err != ESP_OK) {
+        init_abort();   /* the registered action type stays, but its execute() reports "unavailable" (s_ready is false) */
         return err;
     }
+    s_ready = true;
     const esp_timer_create_args_t ta = { .callback = supervisor_cb, .name = "script_sup" };
     if (esp_timer_create(&ta, &s_sup) == ESP_OK) {
         esp_timer_start_periodic(s_sup, 1000 * 1000);
