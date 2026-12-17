@@ -275,6 +275,25 @@ static void test_alloc_free_recursion(void)
     expect("json.dump of a 32-deep list works", r == 0 && strstr(g_log, "[[[[["));
     r = run("import json\ndef f() var l = [1]\nfor i: 0 .. 31 l = {'a': l} end\nreturn json.dump(l) end\nf()\n");
     expect("json.dump of a 33-deep structure is refused", r == -1 && strstr(g_err, "nesting too deep"));
+    /* shared sub-lists: 28 levels of [x, x] have depth 29 but 2^28 root-to-leaf paths; refused by the work budget, fast */
+    uint32_t t0 = h_now();
+    r = run("import json\ndef f() var l = [1]\nfor i: 0 .. 27 l = [l, l] end\nreturn json.dump(l) end\nf()\n");
+    expect("json.dump of an exponentially shared structure is refused (work budget)", r == -1 && strstr(g_err, "too large"));
+    expect("... without walking all its paths", h_now() - t0 < 1000);
+    r = run("import json\ndef f() var l = []\nfor i: 0 .. 9000 l.push(i) end\nreturn json.dump(l) end\nf()\n");
+    expect("json.dump of a 9000-element list is refused (work budget)", r == -1 && strstr(g_err, "too large"));
+    r = run("import json\ndef f() var l = []\nfor i: 0 .. 3000 l.push(i) end\nreturn size(json.dump(l)) end\nld.log(str(f()))\n");
+    expect("json.dump of a 3000-element list still works", r == 0);
+    /* user tostring() must not run during the dump (it could grow the already-checked structure past the depth cap) */
+    r = run("import json\nvar grew = false\nclass T def tostring() grew = true return 'x' end end\n"
+            "def f() return json.dump([1, T()]) end\nf()\n");
+    expect("json.dump refuses an instance (its tostring would run user code mid-dump)",
+           r == -1 && strstr(g_err, "only lists, maps and scalars"));
+    r = run("import json\nclass T def tostring() return 'x' end end\ndef f() return json.dump({T(): 1}) end\nf()\n");
+    expect("... also as a map key", r == -1 && strstr(g_err, "only lists, maps and scalars"));
+    r = run("import json\nclass T def tostring() return 'x' end end\ndef f() return json.dump({'k': {'j': [T()]}}) end\nf()\n");
+    expect("... also deep inside", r == -1 && strstr(g_err, "only lists, maps and scalars"));
+    expect("VM alive after the dump refusals", vm_alive());
     r = run("import json\nld.log(json.dump({'a': [1, 2, {'b': nil}], 'c': 'x'}))\nld.log(json.dump([1,2], 'format'))\n");
     expect("json.dump of normal data is unchanged", r == 0 && strstr(g_log, "\"a\":[1,2,{\"b\":null}]"));
     script_alloc_set_limit(cap);
@@ -297,6 +316,44 @@ static void test_gc_halt(void)
     expect("a fresh VM works afterwards", vm_alive());
 }
 
+/* The same exception, but caught by the script itself (try/except around the collection): the protected call returns
+ * normally with the collector still halted. That VM must be discarded too, otherwise nothing is ever freed again. */
+static void test_gc_halt_caught(void)
+{
+    printf("-- exception out of a destructor, caught by the script\n");
+    fresh();
+    int r = run("import gc\nclass D def deinit() raise 'boom', 'in deinit' end end\n"
+                "def f() for i: 0 .. 10 var d = D() end end\n"
+                "def outer() try f() gc.collect() except .. ld.log('caught') end end\nouter()\n");
+    expect("run: an exception from deinit caught by the script still discards the VM",
+           r == SCRIPT_VM_ABORTED && !script_vm_is_open() && strstr(g_err, "gc_error"));
+    fresh();
+    r = run("import gc\nclass D def deinit() raise 'boom', 'in deinit' end end\n"
+            "def f() for i: 0 .. 10 var d = D() end end\n"
+            "def outer() try f() gc.collect() except .. ld.log('caught') end end\n");
+    expect("definitions load fine", r == 0);
+    r = call0("outer");
+    expect("call: same, VM discarded and SCRIPT_VM_ABORTED returned", r == SCRIPT_VM_ABORTED && !script_vm_is_open());
+    expect("calls on the discarded VM fail cleanly", call0("outer") == -1);
+    fresh();
+    expect("a fresh VM works afterwards (collector not halted)", vm_alive());
+}
+
+/* An exception that is not a string must not be converted to text (user tostring() with no handler left = abort()). */
+static void test_error_report_safe(void)
+{
+    printf("-- error reporting of non-string exceptions\n");
+    fresh();
+    int r = run("class E def tostring() raise 'inner', 'from tostring' end end\nraise E(), E()\n");
+    expect("raising an object whose tostring raises is reported, not fatal", r == -1 && strstr(g_err, "non-string exception"));
+    expect("VM alive after it", vm_alive());
+    r = run("class F def tostring() while true end end end\nraise F(), 'x'\n");
+    expect("a tostring that loops is never run while reporting", r == -1 && strstr(g_err, "non-string exception"));
+    r = run("raise 'my_error', 'plain text'\n");
+    expect("string exceptions are reported as before", r == -1 && !strcmp(g_err, "my_error: plain text"));
+    expect("VM alive (2)", vm_alive());
+}
+
 /* net.http: the response body is a plain malloc block; copying it into the Berry heap fails on a full heap and raises
  * non-locally. The block must still be freed (ASan's leak check is the judge in the sanitizer pass). */
 static void test_http_full_heap(void)
@@ -307,10 +364,13 @@ static void test_http_full_heap(void)
     memset(g_big_body, 'x', SCRIPT_HTTP_MAX_BODY);
     g_big_body[SCRIPT_HTTP_MAX_BODY] = 0;
     size_t cap = script_alloc_limit();
+    int track0 = g_track_n, freed0 = g_track_freed;
     script_alloc_set_limit(script_alloc_used() + 12000);
     int r = run("var r = net.http('GET', 'http://h/')\nld.log(str(size(r['body'])))\n");
     script_alloc_set_limit(cap);
     expect("a 16KB body that does not fit the Berry heap raises memory_error", r == -1 && strstr(g_err, "memory_error"));
+    /* (LSan does not report a block that is still reachable from a global, so count the release explicitly) */
+    expect("... and its body was tracked and released exactly once", g_track_n - track0 == 1 && g_track_freed - freed0 == 1);
     free(g_big_body);
     g_big_body = NULL;
     fresh();
@@ -369,9 +429,16 @@ static void test_http_gc_abort(void)
      * Berry): a few bytes of Berry heap that nothing can free. Reclaim exactly those here (host allocator keeps a list
      * of live blocks), so the sanitizer sees no suppression at all and any other leak is still reported. */
     script_vm_close();
+    size_t largest = 0;
+    size_t live = script_alloc_host_live(&largest);
+    printf("      (blocks left after the VM was deleted: %zu, largest %zu bytes; written off the counter: %zu)\n",
+           live, largest, script_alloc_orphaned());
+    expect("exactly one block survived the VM (the object under construction), no other leak", live == 1);
+    expect("... and it is at most a 16KB string (not some other, bigger allocation)", largest <= SCRIPT_HTTP_MAX_BODY + 1024);
+    expect("its bytes are written off the usage counter (the next VM gets its whole heap)",
+           script_alloc_used() == 0 && script_alloc_orphaned() > largest && script_alloc_orphaned() <= largest + 64);
     size_t orphaned = script_alloc_host_reclaim();
-    printf("      (upstream orphan reclaimed: %zu bytes)\n", orphaned);
-    expect("only the one object under construction (a 16KB string at most) was orphaned", orphaned <= SCRIPT_HTTP_MAX_BODY + 1024);
+    expect("reclaimed what the counter had written off", orphaned == script_alloc_orphaned());
     fresh();
     expect("a fresh VM works afterwards", vm_alive());
 }
@@ -747,7 +814,7 @@ static void test_safe_mode(void)
     expect("power-on does not trust the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.force_safe == 0);
 
     /* hard-stop streak: an unrelated handler that keeps succeeding must not end it */
-    script_streak_t st = { 0, "" };
+    script_streak_t st = { 0, "", 0 };
     expect("first hard stop of on_knob", script_streak_abort(&st, "on_knob") == 1);
     script_streak_ok(&st, "on_page");
     script_streak_ok(&st, "on_tick");
@@ -755,6 +822,20 @@ static void test_safe_mode(void)
     expect("second hard stop of on_knob reaches 2 (safe mode)", script_streak_abort(&st, "on_knob") == 2);
     script_streak_ok(&st, "on_knob");
     expect("the stopped handler returning normally clears it", st.count == 0);
+    {   /* names longer than the display buffer: matched by the full name, never by a prefix */
+        const char *l1 = "handler_with_a_very_long_name_number_one";
+        const char *l2 = "handler_with_a_very_long_name_number_two";   /* same first 31 characters */
+        const char *p31 = "handler_with_a_very_long_name_n";            /* exactly the first 31 characters */
+        script_streak_t sl = { 0, "", 0 };
+        expect("first hard stop of a long-named handler", script_streak_abort(&sl, l1) == 1);
+        script_streak_ok(&sl, p31);
+        script_streak_ok(&sl, l2);
+        expect("a handler sharing its 31-character prefix does not clear the streak", sl.count == 1);
+        script_streak_ok(&sl, l1);
+        expect("the long-named handler returning normally clears it", sl.count == 0);
+        script_streak_abort(&sl, l1);
+        expect("the streak counts up on the same long name", script_streak_abort(&sl, l1) == 2);
+    }
 
     /* reload generations: the boot reload (0) must not answer a user reload's waiter, cancelled ones do not run */
     script_rl_t rl;
@@ -798,6 +879,8 @@ static void *runner(void *arg)
     test_tostring();
     test_alloc_free_recursion();
     test_gc_halt();
+    test_gc_halt_caught();
+    test_error_report_safe();
     test_gc_deep_compare();
     test_http_gc_abort();
     test_defer_no_double_free();

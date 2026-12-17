@@ -261,6 +261,9 @@ static esp_err_t send_cmd(uint8_t cmd, const uint8_t *d1, size_t n1, const uint8
     if (n1 > 32) {
         return ESP_ERR_INVALID_SIZE;
     }
+    if (s.tx_mutex == NULL || s.ack_sem == NULL) {
+        return ESP_ERR_INVALID_STATE;   /* ld_init() has not run (or failed): e.g. a Web UI script reload during start-up */
+    }
     if (!xSemaphoreTake(s.tx_mutex, pdMS_TO_TICKS(3000))) {
         return ESP_ERR_TIMEOUT;
     }

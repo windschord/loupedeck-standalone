@@ -63,39 +63,46 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
+        /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
+         * hook is queued (the script task may switch the page right after and, on the other core, before this thread
+         * continues). */
+        cJSON *act = NULL;
+        if (e->pressed) {
+            if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
+                act = config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST);
+            } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
+                act = config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS);
+            }
+        }
         if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
             script_on_button(e->id - LD_ID_BUTTON_FIRST, e->pressed);
         } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
             script_on_knob_press(e->id, e->pressed);
         }
-        if (!e->pressed) {
-            break;
-        }
-        if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
-            run_action(config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST));
-        } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
-            run_action(config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS));
-        }
+        run_action(act);
         break;
     }
     case LD_EVT_KNOB: {
         const ld_knob_evt_t *e = data;
-        script_on_knob(e->id, e->delta);
         int n = e->delta < 0 ? -e->delta : e->delta;
         if (n > 4) {
             n = 4;
         }
+        cJSON *acts[4];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
         for (int i = 0; i < n; i++) {
-            run_action(config_dup_knob_action(-1, e->id, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW));
+            acts[i] = config_dup_knob_action(-1, e->id, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW);
+        }
+        script_on_knob(e->id, e->delta);
+        for (int i = 0; i < n; i++) {
+            run_action(acts[i]);
         }
         break;
     }
     case LD_EVT_TOUCH: {
         const ld_touch_evt_t *e = data;
+        cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0) ? config_dup_key_action(-1, e->key) : NULL;
         script_on_touch(e->key, e->phase);
-        if (e->phase == LD_TOUCH_START && e->key >= 0) {
-            run_action(config_dup_key_action(-1, e->key));
-        }
+        run_action(act);
         break;
     }
     default:
@@ -103,11 +110,24 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
 }
 
+/* The page last reported to the script (event loop task only). */
+static int s_notified_page = -1;
+static char s_notified_name[48];
+
 static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg; (void)base;
-    if (id == CONFIG_EVT_PAGE_CHANGED && data) {
-        script_on_page(*(const int *)data);
+    if ((id == CONFIG_EVT_PAGE_CHANGED && data) || id == CONFIG_EVT_RELOADED) {
+        /* on_page(name, index): both from one config snapshot (a replaced config can change the pages between the page
+         * switch and this handler). A page switch always notifies; a config replacement only when it moved the active
+         * page (or renamed it). */
+        char name[48];
+        int idx = config_active_page_info(name, sizeof(name));
+        if (id == CONFIG_EVT_PAGE_CHANGED || idx != s_notified_page || strcmp(name, s_notified_name) != 0) {
+            script_on_page(name, idx);
+        }
+        s_notified_page = idx;
+        strlcpy(s_notified_name, name, sizeof(s_notified_name));
     }
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);
 }

@@ -137,6 +137,9 @@ esp_err_t config_overlay_clear(void);
 esp_err_t config_request_redraw(void);
 /** Copy the name of page idx; false if out of range. */
 bool config_page_name(int idx, char *out, size_t len);
+/** Active page index and its name from ONE consistent snapshot of the config (the lock is held for both), so a config
+ *  replacement between two separate calls cannot pair an index with another page's name. Returns the index. */
+int config_active_page_info(char *name, size_t len);
 
 /* helpers */
 bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b);
