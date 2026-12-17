@@ -37,6 +37,27 @@ static int h_bg(int page, int key, uint8_t r, uint8_t g, uint8_t b)
     return e == ESP_OK ? 0 : -1;
 }
 
+static int h_knob_label(int page, int knob, const script_knob_label_t *ov)
+{
+    config_knob_label_ov_t o = { .label = ov->text, .icon = ov->icon, .has_fg = ov->has_fg, .has_bg = ov->has_bg };
+    memcpy(o.fg, ov->fg, 3);
+    memcpy(o.bg, ov->bg, 3);
+    esp_err_t e = NATIVE(config_overlay_knob_label(page, knob, &o));
+    if (e == ESP_OK) {
+        script_mark_dirty();
+    }
+    return e == ESP_OK ? 0 : -1;
+}
+
+static int h_knob_value(int page, int knob, double value, double vmin, double vmax)
+{
+    esp_err_t e = NATIVE(config_overlay_knob_value(page, knob, value, vmin, vmax));
+    if (e == ESP_OK) {
+        script_mark_dirty();
+    }
+    return e == ESP_OK ? 0 : -1;
+}
+
 static int h_redraw(int key)
 {
     (void)key; /* redraw_all() only touches keys whose render signature changed, so one request covers any key */
@@ -354,4 +375,5 @@ const script_host_t SCRIPT_ESP_HOST = {
     .label = h_label, .bg = h_bg, .redraw = h_redraw, .button_color = h_button_color, .vibrate = h_vibrate,
     .page_index = h_page_index, .page_name = h_page_name, .brightness = h_brightness, .log = h_log,
     .http = h_http, .mqtt = h_mqtt, .wol = h_wol, .read_script = h_read_script, .set_tick = h_set_tick, .now_ms = h_now,
+    .knob_label = h_knob_label, .knob_value = h_knob_value,
 };

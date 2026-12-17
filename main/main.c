@@ -30,6 +30,8 @@ static const char *TAG = "main";
 #define MAX_KEYS 15
 static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
 static bool s_sig_valid[MAX_KEYS];
+static uint32_t s_side_sig[LD_KNOB_ID_LAST + 1];   /* side screens, indexed by knob id 1..6; ui task only */
+static bool s_side_valid[LD_KNOB_ID_LAST + 1];
 static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 
 static TaskHandle_t s_ui_task;
@@ -177,6 +179,31 @@ static void redraw_all(uint16_t *buf, bool force)
         s_sig[i] = sig;
         s_sig_valid[i] = true;
         drawn++;
+    }
+    if (ld_has_side_screens()) {
+        /* side screens next to the knobs (60x90, id 1..6): same signature scheme; the active page's config + overlays */
+        for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
+            config_knob_disp_t d;
+            config_get_knob_display(-1, id, &d);
+            uint32_t sig = render_side_sig(&d);
+            if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
+                continue;
+            }
+            if (render_side(&d, buf) != ESP_OK) {
+                ESP_LOGW(TAG, "render side %d failed", id);
+                continue;
+            }
+            s_side_valid[id] = false;
+            if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
+                ESP_LOGW(TAG, "draw side %d failed", id);
+                memset(s_sig_valid, 0, sizeof(s_sig_valid));
+                memset(s_side_valid, 0, sizeof(s_side_valid));
+                return;
+            }
+            s_side_sig[id] = sig;
+            s_side_valid[id] = true;
+            drawn++;
+        }
     }
     if (drawn == 0 && !s_draw_pending) {
         return;

@@ -1,7 +1,7 @@
 idf_component_register(SRCS "render.c" "render_ttf.c"
                        INCLUDE_DIRS "include"
                        REQUIRES config
-                       PRIV_REQUIRES lvgl esp_timer log)
+                       PRIV_REQUIRES lvgl esp_timer log loupedeck)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ld_strict.cmake)
 ld_strict_warnings()

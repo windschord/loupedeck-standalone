@@ -81,6 +81,18 @@ bool config_label_pos_parse(const char *s, uint8_t *out)
     return false;
 }
 
+bool config_bar_parse(const char *s, uint8_t *out)
+{
+    static const char *const names[] = { "none", "horizontal", "vertical" };
+    for (uint8_t i = 0; i < 3; i++) {
+        if (s && strcmp(s, names[i]) == 0) {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
 {
     if (!a) {
@@ -201,6 +213,39 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 return ESP_ERR_INVALID_ARG;
             }
             seen |= 1u << idx;
+            /* side screen fields: same rules/limits as key labels; the 60x90 slot only exists for knob ids 1..6 */
+            static const char *const dfields[] = { "label", "icon", "bg", "label_color", "label_size", "label_pos", "bar" };
+            bool has_disp = false;
+            for (size_t i = 0; i < sizeof(dfields) / sizeof(dfields[0]); i++) {
+                has_disp = has_disp || cJSON_GetObjectItem(k, dfields[i]);
+            }
+            if (has_disp) {
+                uint8_t r, g, b, t8;
+                const cJSON *label = cJSON_GetObjectItem(k, "label");
+                const cJSON *icon = cJSON_GetObjectItem(k, "icon");
+                const cJSON *bg = cJSON_GetObjectItem(k, "bg");
+                const cJSON *lcol = cJSON_GetObjectItem(k, "label_color");
+                const cJSON *lsize = cJSON_GetObjectItem(k, "label_size");
+                const cJSON *lpos = cJSON_GetObjectItem(k, "label_pos");
+                const cJSON *bar = cJSON_GetObjectItem(k, "bar");
+                if (idx < 1) {
+                    SET_ERR("%s[index %d]: side screen fields need a knob index 1..6", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if ((lcol && (!cJSON_IsString(lcol) || !config_parse_color(lcol->valuestring, &r, &g, &b))) ||
+                    (lsize && (!cJSON_IsString(lsize) || !config_label_size_parse(lsize->valuestring, &t8))) ||
+                    (lpos && (!cJSON_IsString(lpos) || !config_label_pos_parse(lpos->valuestring, &t8))) ||
+                    (bar && (!cJSON_IsString(bar) || !config_bar_parse(bar->valuestring, &t8)))) {
+                    SET_ERR("%s[index %d]: bad label_color (#RRGGBB) / label_size (small|medium|large) / label_pos (top|center|bottom) / bar (none|horizontal|vertical)", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if ((bg && (!cJSON_IsString(bg) || !config_parse_color(bg->valuestring, &r, &g, &b))) ||
+                    (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_name_valid(icon->valuestring)))) ||
+                    (label && (!cJSON_IsString(label) || strlen(label->valuestring) > 47))) {
+                    SET_ERR("%s[index %d]: bad bg/icon/label", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+            }
             static const char *const acts[] = { "cw", "ccw", "press" };
             for (size_t i = 0; i < 3; i++) {
                 if (validate_action_opt(cJSON_GetObjectItem(k, acts[i]), what, err, err_len) != ESP_OK) {

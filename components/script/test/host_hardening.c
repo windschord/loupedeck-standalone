@@ -127,6 +127,18 @@ static int h_read(const char *n, char **buf, size_t *len)
     *len = strlen(src);
     return 0;
 }
+static int h_knob_label(int p, int k, const script_knob_label_t *o)
+{
+    rec("knob_label(%d,%d,%s,fg=%s%02x%02x%02x,bg=%s%02x%02x%02x,icon=%s)", p, k, o->text ? o->text : "<null>",
+        o->has_fg ? "" : "-", o->fg[0], o->fg[1], o->fg[2], o->has_bg ? "" : "-", o->bg[0], o->bg[1], o->bg[2],
+        o->icon ? o->icon : "<null>");
+    return k >= 1 && k <= 6 ? 0 : -1;
+}
+static int h_knob_value(int p, int k, double v, double lo, double hi)
+{
+    rec("knob_value(%d,%d,%g,%g,%g)", p, k, v, lo, hi);
+    return k >= 1 && k <= 6 && hi > lo ? 0 : -1;
+}
 static void h_tick(int ms) { rec("tick(%d)", ms); }
 static uint32_t h_now(void)
 {
@@ -136,7 +148,7 @@ static uint32_t h_now(void)
 }
 
 static const script_host_t HOST = {
-    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now, h_knob_label, h_knob_value,
 };
 
 static void reset(void)
@@ -563,6 +575,27 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "ld.label(3, 'x', 'p')", "type_error" },
     { "ld.label(3, 'x', 1, 2)", "type_error" },
     { "ld.label(99999999999, 'x')", "value_error" },
+    { "ld.knob_label()", "type_error" },
+    { "ld.knob_label(1)", "type_error" },
+    { "ld.knob_label('a', 'b')", "type_error" },
+    { "ld.knob_label(1, [1])", "type_error" },
+    { "ld.knob_label(1, 'x', 5)", "type_error" },
+    { "ld.knob_label(1, 'x', {}, 4)", "type_error" },
+    { "ld.knob_label(1, 'x', {'fg': 'red'})", "value_error" },
+    { "ld.knob_label(1, 'x', {'bg': 5})", "value_error" },
+    { "ld.knob_label(1, 'x', {'icon': 5})", "type_error" },
+    { "ld.knob_label(1, 'x', {'page': 'a'})", "type_error" },
+    { "ld.knob_label(1, 'x', {'bogus': 1})", "value_error" },
+    { "ld.knob_label(1, 'x', {7: 1})", "type_error" },
+    { "ld.knob_label(99999999999, 'x')", "value_error" },
+    { "ld.knob_value()", "type_error" },
+    { "ld.knob_value(1, 2, 3)", "type_error" },
+    { "ld.knob_value(1, 'a', 0, 1)", "type_error" },
+    { "ld.knob_value(1, 2, nil, 1)", "type_error" },
+    { "ld.knob_value(1, 2, 0, 1, 'p')", "type_error" },
+    { "ld.knob_value(1, 2, 0, 1, 2, 3)", "type_error" },
+    { "ld.knob_value(99999999999, 2, 0, 1)", "value_error" },
+    { "import math\nld.knob_value(1, math.nan, 0, 1)", "value_error" },
     { "ld.bg()", "type_error" },
     { "ld.bg(1)", "type_error" },
     { "ld.bg(1, 2)", "type_error" },

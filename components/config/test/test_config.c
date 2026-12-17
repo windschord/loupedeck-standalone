@@ -100,6 +100,19 @@ static void test_label_enums(void)
     }
 }
 
+static void test_bar_parse(void)
+{
+    static const struct { const char *s; bool ok; uint8_t v; } t[] = {
+        { "none", true, CONFIG_BAR_NONE }, { "horizontal", true, CONFIG_BAR_HORIZONTAL }, { "vertical", true, CONFIG_BAR_VERTICAL },
+        { "", false, 0 }, { "Horizontal", false, 0 }, { "h", false, 0 }, { NULL, false, 0 },
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        uint8_t v = 77;
+        bool ok = config_bar_parse(t[i].s, &v);
+        CHECK(ok == t[i].ok && (!ok || v == t[i].v) && (ok || v == 77), "bar '%s'", t[i].s ? t[i].s : "(null)");
+    }
+}
+
 /* ------------------------------------------------------------------ config_validate */
 typedef struct { const char *name; const char *json; bool ok; const char *err; } vcase_t;
 
@@ -195,6 +208,24 @@ static void test_validate(void)
         { "knob idx 6", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":6}]}]}", true, NULL },
         { "knob idx 7", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":7}]}]}", false, "bad or duplicate index" },
         { "knob dup", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1},{\"index\":1}]}]}", false, "bad or duplicate index" },
+        { "side: all fields", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"label\":\"Vol\",\"icon\":\"vol.rgb565\",\"bg\":\"#102030\",\"label_color\":\"#FFFFFF\",\"label_size\":\"small\",\"label_pos\":\"top\",\"bar\":\"vertical\"}]}]}", true, NULL },
+        { "side: right column knob 6", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":6,\"label\":\"R\",\"bg\":\"#000000\"}]}]}", true, NULL },
+        { "side: with actions", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":4,\"label\":\"X\",\"cw\":{},\"ccw\":{}}]}]}", true, NULL },
+        { "side: bar none", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bar\":\"none\"}]}]}", true, NULL },
+        { "side: empty icon", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"\"}]}]}", true, NULL },
+        { "side: label 47 bytes", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}]}", true, NULL },
+        { "side: label 48 bytes", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}]}", false, "bad bg/icon/label" },
+        { "side: label not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label\":5}]}]}", false, "bad bg/icon/label" },
+        { "side: bad bg", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bg\":\"red\"}]}]}", false, "bad bg/icon/label" },
+        { "side: bg not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bg\":16}]}]}", false, "bad bg/icon/label" },
+        { "side: bad icon name", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"../x.rgb565\"}]}]}", false, "bad bg/icon/label" },
+        { "side: icon without ext", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"vol\"}]}]}", false, "bad bg/icon/label" },
+        { "side: bad label_color", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_color\":\"#12\"}]}]}", false, "bad label_color" },
+        { "side: bad label_size", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_size\":\"huge\"}]}]}", false, "bad label_color" },
+        { "side: bad label_pos", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_pos\":\"left\"}]}]}", false, "bad label_color" },
+        { "side: bad bar", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bar\":\"diagonal\"}]}]}", false, "bar (none|horizontal|vertical)" },
+        { "side: bar not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bar\":1}]}]}", false, "bar (none|horizontal|vertical)" },
+        { "side: knob 0 has no side screen", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":0,\"label\":\"CT\"}]}]}", false, "knob index 1..6" },
         { "knob cw ccw press", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"cw\":{},\"ccw\":{},\"press\":{}}]}]}", true, NULL },
         { "knob press not object", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"press\":5}]}]}", false, "action must be an object" },
         { "buttons not array", "{\"pages\":[{\"name\":\"A\",\"buttons\":{}}]}", false, "buttons must be an array" },
@@ -315,6 +346,7 @@ int main(void)
     test_icon_names();
     test_script_names();
     test_label_enums();
+    test_bar_parse();
     test_validate();
     test_depth();
     printf("test_config: %d checks, %d failed\n", g_checks, g_fail);

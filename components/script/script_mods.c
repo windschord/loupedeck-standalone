@@ -126,6 +126,86 @@ static int m_bg(bvm *vm)
     return ret_bool(vm, H->bg(page, key, r, g, b) == 0);
 }
 
+/* real-valued argument: int or real (nan is rejected: value_error) */
+static double to_real(bvm *vm, int idx, const char *use)
+{
+    if (!be_isnumber(vm, idx)) {
+        be_raise(vm, "type_error", use);
+    }
+    double v = (double)be_toreal(vm, idx);
+    if (v != v) {
+        be_raise(vm, "value_error", use);
+    }
+    return v;
+}
+
+/* ld.knob_label(knob, text [, opts]) : side screen next to knob 1..6 (1 TL, 2 CL, 3 BL, 4 TR, 5 CR, 6 BR).
+ * opts: {'fg': '#RRGGBB', 'bg': '#RRGGBB', 'icon': 'name.rgb565' ('' = none), 'page': int}. Overlay, RAM only. */
+static int m_knob_label(bvm *vm)
+{
+    static const char USE[] = "ld.knob_label(knob:int, text [, opts:map{fg,bg,icon,page}])";
+    check_count(vm, 2, 3, USE);
+    int knob = to_int(vm, 1, USE);
+    script_knob_label_t ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.text = "";
+    if (be_isstring(vm, 2) || be_isnumber(vm, 2) || be_isbool(vm, 2)) {
+        ov.text = be_tostring(vm, 2);
+    } else if (!be_isnil(vm, 2)) {
+        be_raise(vm, "type_error", USE);
+    }
+    int page = -1;
+    if (present(vm, 3)) {
+        if (!be_isinstance(vm, 3) || !be_getmember(vm, 3, ".p") || !be_ismap(vm, -1)) {
+            be_raise(vm, "type_error", USE);
+        }
+        be_pushiter(vm, -1);
+        while (be_iter_hasnext(vm, -2)) {
+            be_iter_next(vm, -2);   /* pushes key, value above the iterator */
+            const char *key = be_isstring(vm, -2) ? be_tostring(vm, -2) : NULL;
+            if (!key) {
+                be_raise(vm, "type_error", USE);
+            } else if (!strcmp(key, "fg") || !strcmp(key, "bg")) {
+                bool is_fg = key[0] == 'f';
+                uint8_t *rgb = is_fg ? ov.fg : ov.bg;
+                if (!be_isstring(vm, -1) || !parse_color(be_tostring(vm, -1), &rgb[0], &rgb[1], &rgb[2])) {
+                    be_raise(vm, "value_error", USE);
+                }
+                if (is_fg) {
+                    ov.has_fg = true;
+                } else {
+                    ov.has_bg = true;
+                }
+            } else if (!strcmp(key, "icon")) {
+                if (!be_isstring(vm, -1)) {
+                    be_raise(vm, "type_error", USE);
+                }
+                ov.icon = be_tostring(vm, -1);
+            } else if (!strcmp(key, "page")) {
+                page = to_int(vm, -1, USE);
+            } else {
+                be_raise(vm, "value_error", USE);   /* unknown option: a typo must not pass silently */
+            }
+            be_pop(vm, 2);
+        }
+        be_pop(vm, 2); /* iterator + raw map: strings stay alive via the argument */
+    }
+    return ret_bool(vm, H->knob_label(page, knob, &ov) == 0);
+}
+
+/* ld.knob_value(knob, value, min, max [, page]) : number + bar on the side screen; value within [min, max]. */
+static int m_knob_value(bvm *vm)
+{
+    static const char USE[] = "ld.knob_value(knob:int, value:number, min:number, max:number [, page:int])";
+    check_count(vm, 4, 5, USE);
+    int knob = to_int(vm, 1, USE);
+    double v = to_real(vm, 2, USE);
+    double lo = to_real(vm, 3, USE);
+    double hi = to_real(vm, 4, USE);
+    int page = opt_int(vm, 5, -1, USE);
+    return ret_bool(vm, H->knob_value(page, knob, v, lo, hi) == 0);
+}
+
 /* ld.redraw([key]) */
 static int m_redraw(bvm *vm)
 {
@@ -229,6 +309,8 @@ static int m_include(bvm *vm)
 static const bntvmodobj_t ld_attrs[] = {
     be_native_module_function("label", m_label),
     be_native_module_function("bg", m_bg),
+    be_native_module_function("knob_label", m_knob_label),
+    be_native_module_function("knob_value", m_knob_value),
     be_native_module_function("redraw", m_redraw),
     be_native_module_function("button_color", m_button_color),
     be_native_module_function("vibrate", m_vibrate),

@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include "ld_proto.h"
 
@@ -134,4 +135,52 @@ bool ld_decode_touch(const ld_pkt_t *p, uint16_t *x, uint16_t *y, uint8_t *touch
     *y = (uint16_t)((p->data[3] << 8) | p->data[4]);
     *touch_id = p->data[5];
     return true;
+}
+
+/* ---------------------------------------------------------------- side screens */
+
+bool ld_side_slot(uint8_t knob_id, uint16_t *x, uint16_t *y)
+{
+    if (knob_id < LD_KNOB_ID_FIRST || knob_id > LD_KNOB_ID_LAST) {
+        return false;
+    }
+    uint8_t i = (uint8_t)(knob_id - LD_KNOB_ID_FIRST);   /* 0..2 left column, 3..5 right column */
+    *x = i < 3 ? 0 : LD_SIDE_RIGHT_X;
+    *y = (uint16_t)((i % 3) * LD_SIDE_H);
+    return true;
+}
+
+int ld_bar_fill(double value, double vmin, double vmax, int len)
+{
+    if (len <= 0 || !(value == value) || !(vmax > vmin)) {
+        return 0;
+    }
+    if (value <= vmin) {
+        return 0;
+    }
+    if (value >= vmax) {
+        return len;
+    }
+    int n = (int)((value - vmin) / (vmax - vmin) * len + 0.5);
+    return n < 0 ? 0 : (n > len ? len : n);
+}
+
+size_t ld_format_value(char *out, size_t out_len, double value)
+{
+    if (!out || out_len == 0) {
+        return 0;
+    }
+    int n;
+    if (!(value == value) || value >= 1e9 || value <= -1e9) {   /* NaN, +-inf, huge */
+        n = snprintf(out, out_len, "--");
+    } else if ((double)(long)value == value) {
+        n = snprintf(out, out_len, "%ld", (long)value);
+    } else {
+        n = snprintf(out, out_len, "%.1f", value);
+    }
+    if (n < 0) {
+        out[0] = 0;
+        return 0;
+    }
+    return (size_t)n < out_len ? (size_t)n : out_len - 1;
 }

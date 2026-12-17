@@ -29,6 +29,16 @@ typedef struct {
     uint8_t r, g, b;
     char label[48];
 } key_overlay_t;
+/* side screens: per page and knob id (1..6) */
+typedef struct {
+    bool has_label, has_icon, has_fg, has_bg, has_value;
+    uint8_t fg[3], bg[3];
+    char label[48], icon[48];
+    double value, vmin, vmax;
+} knob_overlay_t;
+#define KNOB_SLOTS 6
+static knob_overlay_t *s_nov;                /* [CONFIG_MAX_PAGES][KNOB_SLOTS], allocated lazily */
+#define NOV(p, k) (s_nov[(p) * KNOB_SLOTS + ((k) - 1)])
 static key_overlay_t *s_kov;                 /* [CONFIG_MAX_PAGES][CONFIG_MAX_KEY_INDEX + 1], allocated lazily */
 static bool s_btn_has[8];
 static uint8_t s_btn_rgb[8][3];
@@ -440,6 +450,83 @@ bool config_get_key(int page, int key_index, config_key_t *out)
     return out->present;
 }
 
+bool config_get_knob_display(int page, int knob_id, config_knob_disp_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->label_r = out->label_g = out->label_b = 0xff;
+    out->label_size = CONFIG_LABEL_SMALL;
+    out->label_pos = CONFIG_LABEL_CENTER;
+    out->bar = CONFIG_BAR_HORIZONTAL;
+    if (knob_id < 1 || knob_id > KNOB_SLOTS) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int rp = page < 0 ? s_active_page : page;
+    const knob_overlay_t *ov = (s_nov && rp >= 0 && rp < CONFIG_MAX_PAGES) ? &NOV(rp, knob_id) : NULL;
+    const cJSON *k = find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id);
+    static const char *const fields[] = { "label", "icon", "bg", "label_color", "label_size", "label_pos", "bar" };
+    for (size_t i = 0; k && i < sizeof(fields) / sizeof(fields[0]); i++) {
+        out->present = out->present || cJSON_GetObjectItem(k, fields[i]);
+    }
+    if (out->present) {
+        uint8_t r = 0, g = 0, b = 0;
+        const cJSON *bg = cJSON_GetObjectItem(k, "bg");
+        if (cJSON_IsString(bg)) {
+            config_parse_color(bg->valuestring, &r, &g, &b);
+        }
+        out->bg565 = config_rgb565(r, g, b);
+        const cJSON *ic = cJSON_GetObjectItem(k, "icon");
+        if (cJSON_IsString(ic)) {
+            strlcpy(out->icon, ic->valuestring, sizeof(out->icon));
+        }
+        const cJSON *lb = cJSON_GetObjectItem(k, "label");
+        if (cJSON_IsString(lb)) {
+            strlcpy(out->label, lb->valuestring, sizeof(out->label));
+        }
+        const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
+        if (cJSON_IsString(lc)) {
+            config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
+        }
+        const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
+        if (cJSON_IsString(ls)) {
+            config_label_size_parse(ls->valuestring, &out->label_size);
+        }
+        const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
+        if (cJSON_IsString(lp)) {
+            config_label_pos_parse(lp->valuestring, &out->label_pos);
+        }
+        const cJSON *br = cJSON_GetObjectItem(k, "bar");
+        if (cJSON_IsString(br)) {
+            config_bar_parse(br->valuestring, &out->bar);
+        }
+    }
+    if (ov && (ov->has_label || ov->has_icon || ov->has_fg || ov->has_bg || ov->has_value)) {
+        out->present = true;
+        if (ov->has_label) {
+            strlcpy(out->label, ov->label, sizeof(out->label));
+        }
+        if (ov->has_icon) {
+            strlcpy(out->icon, ov->icon, sizeof(out->icon));
+        }
+        if (ov->has_fg) {
+            out->label_r = ov->fg[0];
+            out->label_g = ov->fg[1];
+            out->label_b = ov->fg[2];
+        }
+        if (ov->has_bg) {
+            out->bg565 = config_rgb565(ov->bg[0], ov->bg[1], ov->bg[2]);
+        }
+        if (ov->has_value) {
+            out->has_value = true;
+            out->value = ov->value;
+            out->vmin = ov->vmin;
+            out->vmax = ov->vmax;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return out->present;
+}
+
 static cJSON *dup_item(const cJSON *it)
 {
     return (it && cJSON_IsObject(it)) ? cJSON_Duplicate(it, true) : NULL;
@@ -534,6 +621,70 @@ esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, u
     return o ? ESP_OK : ESP_ERR_INVALID_ARG;
 }
 
+static knob_overlay_t *knob_slot(int page, int knob_id)  /* s_lock held */
+{
+    if (page < 0) {
+        page = s_active_page;
+    }
+    if (page < 0 || page >= CONFIG_MAX_PAGES || knob_id < 1 || knob_id > KNOB_SLOTS) {
+        return NULL;
+    }
+    if (!s_nov) {
+        s_nov = calloc(CONFIG_MAX_PAGES * KNOB_SLOTS, sizeof(knob_overlay_t));
+        if (!s_nov) {
+            return NULL;
+        }
+    }
+    return &NOV(page, knob_id);
+}
+
+esp_err_t config_overlay_knob_label(int page, int knob_id, const config_knob_label_ov_t *ov)
+{
+    if (!ov || (ov->label && strlen(ov->label) > 47) ||
+        (ov->icon && ov->icon[0] && !config_icon_name_valid(ov->icon))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        if (ov->label) {
+            o->has_label = true;
+            strlcpy(o->label, ov->label, sizeof(o->label));
+        }
+        if (ov->icon) {
+            o->has_icon = true;
+            strlcpy(o->icon, ov->icon, sizeof(o->icon));
+        }
+        if (ov->has_fg) {
+            o->has_fg = true;
+            memcpy(o->fg, ov->fg, 3);
+        }
+        if (ov->has_bg) {
+            o->has_bg = true;
+            memcpy(o->bg, ov->bg, 3);
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double vmin, double vmax)
+{
+    if (!(value == value) || !(vmax > vmin) || vmax - vmin > 1e300) {   /* NaN / empty range / overflowing span */
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        o->has_value = true;
+        o->value = value;
+        o->vmin = vmin;
+        o->vmax = vmax;
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (button_index < 0 || button_index >= 8) {
@@ -564,6 +715,9 @@ esp_err_t config_overlay_clear(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_kov) {
         memset(s_kov, 0, CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1) * sizeof(key_overlay_t));
+    }
+    if (s_nov) {
+        memset(s_nov, 0, CONFIG_MAX_PAGES * KNOB_SLOTS * sizeof(knob_overlay_t));
     }
     memset(s_btn_has, 0, sizeof(s_btn_has));
     s_bright_ov = -1;

@@ -328,8 +328,62 @@ static void test_roundtrip(void)
     CHECK(ld_ws_prefix(ws, 4) == 6 && ws[1] == 0x84);
 }
 
+static void test_side_slots(void)
+{
+    static const uint16_t exp[7][2] = { {0, 0}, {0, 0}, {0, 90}, {0, 180}, {420, 0}, {420, 90}, {420, 180} };
+    for (uint8_t id = 1; id <= 6; id++) {
+        uint16_t x = 999, y = 999;
+        CHECK(ld_side_slot(id, &x, &y));
+        CHECK(x == exp[id][0] && y == exp[id][1]);
+        /* every slot is a 60x90 rect inside the 480x270 screen and clear of the key area x=60..419 */
+        CHECK(x + LD_SIDE_W <= 60 || x >= 420);
+        CHECK(x + LD_SIDE_W <= 480 && y + LD_SIDE_H <= 270);
+    }
+    uint16_t x = 7, y = 8;
+    CHECK(!ld_side_slot(0, &x, &y) && !ld_side_slot(7, &x, &y) && !ld_side_slot(255, &x, &y));
+    CHECK(x == 7 && y == 8);   /* untouched on failure */
+    CHECK(LD_SIDE_PIXELS == 5400);
+}
+
+static void test_bar_fill(void)
+{
+    CHECK(ld_bar_fill(0, 0, 100, 52) == 0);
+    CHECK(ld_bar_fill(100, 0, 100, 52) == 52);
+    CHECK(ld_bar_fill(50, 0, 100, 52) == 26);
+    CHECK(ld_bar_fill(1, 0, 100, 52) == 1);      /* 0.52 rounds up */
+    CHECK(ld_bar_fill(-5, 0, 100, 52) == 0);     /* clamped */
+    CHECK(ld_bar_fill(500, 0, 100, 52) == 52);
+    CHECK(ld_bar_fill(0, -50, 50, 80) == 40);    /* negative range */
+    CHECK(ld_bar_fill(0.25, 0, 1, 80) == 20);    /* real values */
+    CHECK(ld_bar_fill(5, 10, 10, 52) == 0);      /* empty range */
+    CHECK(ld_bar_fill(5, 10, 0, 52) == 0);       /* inverted range */
+    CHECK(ld_bar_fill(0.0 / 0.0, 0, 100, 52) == 0);
+    CHECK(ld_bar_fill(5, 0, 100, 0) == 0 && ld_bar_fill(5, 0, 100, -3) == 0);
+    CHECK(ld_bar_fill(1e300, 0, 100, 52) == 52);
+}
+
+static void test_format_value(void)
+{
+    char b[16];
+    CHECK(ld_format_value(b, sizeof b, 42) == 2 && !strcmp(b, "42"));
+    CHECK(ld_format_value(b, sizeof b, -3) == 2 && !strcmp(b, "-3"));
+    CHECK(ld_format_value(b, sizeof b, 0) == 1 && !strcmp(b, "0"));
+    CHECK(ld_format_value(b, sizeof b, 0.5) == 3 && !strcmp(b, "0.5"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, -12.34), b), "-12.3"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 0.0 / 0.0), b), "--"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 1.0 / 0.0), b), "--"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, -1e9), b), "--"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 999999999), b), "999999999"));
+    CHECK(ld_format_value(b, 3, 12345) == 2 && !strcmp(b, "12"));   /* truncated, still terminated */
+    CHECK(ld_format_value(b, 1, 5) == 0 && b[0] == 0);
+    CHECK(ld_format_value(NULL, 4, 5) == 0 && ld_format_value(b, 0, 5) == 0);
+}
+
 int main(void)
 {
+    test_side_slots();
+    test_bar_fill();
+    test_format_value();
     test_ws_prefix();
     test_pkt_header();
     test_pkt_parse();

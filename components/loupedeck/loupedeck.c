@@ -442,6 +442,29 @@ esp_err_t ld_draw_key(uint8_t index, const uint16_t *px)
     return ld_draw_key_ex(index, px, true);
 }
 
+bool ld_has_side_screens(void)
+{
+    const ld_dev_desc_t *d = s.dev;
+    return d && s.connected && d->side_strips;
+}
+
+esp_err_t ld_draw_side_ex(uint8_t knob_id, const uint16_t *px, bool refresh)
+{
+    uint16_t x, y;
+    if (!s.dev || !s.connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s.dev->side_strips || !ld_side_slot(knob_id, &x, &y)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return ld_draw_rect_ex(x, y, LD_SIDE_W, LD_SIDE_H, px, refresh);
+}
+
+esp_err_t ld_draw_side(uint8_t knob_id, const uint16_t *px)
+{
+    return ld_draw_side_ex(knob_id, px, true);
+}
+
 /* ------------------------------------------------------------------ connection management */
 
 static esp_err_t query_info(void)

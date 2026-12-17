@@ -74,6 +74,33 @@ bool ld_decode_button(const ld_pkt_t *p, uint8_t *id, bool *pressed);
 bool ld_decode_knob(const ld_pkt_t *p, uint8_t *id, int8_t *delta);
 bool ld_decode_touch(const ld_pkt_t *p, uint16_t *x, uint16_t *y, uint8_t *touch_id);
 
+/*
+ * Side screens (Loupedeck Live / Razer Stream Controller): the 480x270 display's left column x=0..59 and right column
+ * x=420..479, each split into three 60x90 slots, one per knob. Knob hardware ids: 1 TL, 2 CL, 3 BL (left column, top to
+ * bottom), 4 TR, 5 CR, 6 BR (right column).
+ */
+#define LD_SIDE_W        60
+#define LD_SIDE_H        90
+#define LD_SIDE_PIXELS   (LD_SIDE_W * LD_SIDE_H)
+#define LD_SIDE_RIGHT_X  420
+#define LD_KNOB_ID_FIRST 1
+#define LD_KNOB_ID_LAST  6
+
+/** Absolute top-left corner of the 60x90 slot of knob `knob_id` (1..6). false for any other id (x/y untouched). */
+bool ld_side_slot(uint8_t knob_id, uint16_t *x, uint16_t *y);
+
+/**
+ * Filled length (0..len) of a bar of `len` pixels for `value` within [vmin, vmax]; rounds to nearest, clamps, and
+ * returns 0 for NaN or an empty/inverted range (vmax <= vmin) and for len <= 0.
+ */
+int ld_bar_fill(double value, double vmin, double vmax, int len);
+
+/**
+ * Text for a knob value: integral values print without decimals ("42", "-3"), others with one ("0.5"); NaN, infinities
+ * and magnitudes >= 1e9 print "--". Always NUL-terminates (out_len >= 1). Returns the length written.
+ */
+size_t ld_format_value(char *out, size_t out_len, double value);
+
 #ifdef __cplusplus
 }
 #endif
