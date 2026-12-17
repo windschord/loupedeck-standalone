@@ -1,4 +1,3 @@
-#include <stdatomic.h>
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -214,92 +213,71 @@ static script_boot_kind_t boot_kind(void)
 bool script_safe_mode(void) { return s_safe; }
 bool script_available(void) { return s_ready; }
 
-/* Monotonic "enter generation" + "enters in flight": safe_enter() must never block the reboot path, so when it cannot get
- * s_safe_mtx within 5 s it writes anyway -- which can interleave with a script_safe_mode_clear() that stalled while
- * holding the lock. Without a lock the order is made deterministic like this:
- *   - safe_enter(): s_enters_active++, s_enter_gen++ (BEFORE any write), writes, s_enter_gen++ again (AFTER the writes),
- *     s_enters_active--.
- *   - clear: snapshots s_enter_gen BEFORE it takes the lock, refuses to start while an enter is in flight, and after its
- *     last write re-checks: gen moved at any point (before or after the enter's writes), an enter still in flight, or
- *     the reboot latch set => an enter overlapped (or is about to win): clear re-asserts safe mode and fails.
- * An enter that starts after that check performs all of its writes after clear's, so it wins on its own. */
-static atomic_uint s_enter_gen;
-static atomic_uint s_enters_active;
-/* A restart into safe mode is committed (supervisor path): script_safe_mode_clear() refuses from here on. */
-static script_latch_t s_reboot_latch;
+/* Enter/clear ordering (gen/active counters, lock-free fallback so the reboot path never blocks, consistency argument)
+ * lives in script_safe.c/.h where it is host-tested with every interleaving. This file only supplies the real setters. */
+static script_safe_ctl_t s_safe_ctl;   /* .latch: a restart into safe mode is committed (supervisor path): clear refuses */
 
-static void safe_assert_ram(void) { s_safe = true; }
-
-static void safe_assert(void)
+static int  op_nvs(void *c, bool on)
 {
-    s_safe = true;
-    esp_err_t e = nvs_safe_set(true);
-    if (e != ESP_OK) {
+    (void)c;
+    esp_err_t e = nvs_safe_set(on);
+    if (e != ESP_OK && on) {
         ESP_LOGE(TAG, "safe mode flag not stored in NVS (%s): using the RTC marker for the next boot", esp_err_to_name(e));
+    }
+    return (int)e;
+}
+static void op_ram(void *c, bool on) { (void)c; s_safe = on; }
+static void op_rtc(void *c, bool on)
+{
+    (void)c;
+    if (on) {
         script_safe_force_next_boot(&s_rtc);
+    } else {
+        s_rtc.crashes = 0;
+        s_rtc.force_safe = 0;
     }
 }
+static bool op_lock(void *c) { (void)c; return safe_lock(); }
+static void op_unlock(void *c) { (void)c; safe_unlock(true); }
+static const script_safe_ops_t s_safe_ops = { NULL, op_nvs, op_ram, op_rtc, op_lock, op_unlock, NULL };
 
 /* Persistently enter safe mode (also used before a deliberate esp_restart()). If NVS refuses the write, the RTC
  * marker still carries it over a software restart (a power cycle then starts normally -- nothing more can be done). */
 static void safe_enter(const char *why)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
-    atomic_fetch_add(&s_enters_active, 1);
-    atomic_fetch_add(&s_enter_gen, 1);   /* before any write (see s_enter_gen) */
-    bool locked = safe_lock();   /* (if it cannot be had in 5 s, entering safe mode still wins: it is the safe direction) */
-    safe_assert();
-    safe_unlock(locked);
-    atomic_fetch_add(&s_enter_gen, 1);   /* after the writes: a clear that stalled meanwhile sees that an enter overlapped it */
-    safe_assert_ram();                   /* (a clear that resumed in between may have dropped the RAM flag again) */
-    atomic_fetch_sub(&s_enters_active, 1);
+    script_safe_ctl_enter(&s_safe_ctl, &s_safe_ops);
 }
 
-/* safe_enter() for a path that restarts the device right afterwards. The latch is set BEFORE the state is written (and
- * so before the lock is released): a Web UI clear can no longer slip in between "NVS+RTC written, lock released" and
- * esp_restart() and wipe the quarantine. */
+/* safe_enter() for a path that restarts the device right afterwards. The latch is set BEFORE the state is written: a
+ * Web UI clear can no longer slip in between "NVS+RTC written" and esp_restart() and wipe the quarantine. */
 static void safe_enter_commit_reboot(const char *why)
 {
-    script_latch_set(&s_reboot_latch);
+    script_latch_set(&s_safe_ctl.latch);
     safe_enter(why);
 }
 
 /* Leaves safe mode only if that is stored: a failed NVS write keeps safe mode (state == what the next boot will do). */
 esp_err_t script_safe_mode_clear(void)
 {
-    if (!script_safe_clear_allowed(&s_reboot_latch)) {
-        script_log("ERROR: safe mode not cleared: the device is restarting into safe mode");
+    int nerr = 0;
+    switch (script_safe_ctl_clear(&s_safe_ctl, &s_safe_ops, &nerr)) {
+    case SCRIPT_CLEAR_OK:
+        script_log("safe mode cleared (main.be will load on the next reload / boot)");
+        return ESP_OK;
+    case SCRIPT_CLEAR_REFUSED:
+        script_log("ERROR: safe mode not cleared: it is being entered / the device is restarting into safe mode");
         return ESP_ERR_INVALID_STATE;
-    }
-    if (atomic_load(&s_enters_active) != 0) {
-        script_log("ERROR: safe mode not cleared: it is being entered right now");
-        return ESP_ERR_INVALID_STATE;
-    }
-    unsigned gen = atomic_load(&s_enter_gen);   /* BEFORE the lock: an enter that bumped while we waited is seen too */
-    if (!safe_lock()) {
+    case SCRIPT_CLEAR_BUSY:
         script_log("ERROR: safe mode not cleared: state is busy");
         return ESP_ERR_TIMEOUT;   /* nothing changed: still in safe mode */
-    }
-    esp_err_t e = nvs_safe_set(false);
-    if (e != ESP_OK) {
-        safe_unlock(true);
-        script_log("ERROR: safe mode not cleared: NVS write failed (%s)", esp_err_to_name(e));
-        return e;
-    }
-    s_safe = false;
-    s_rtc.crashes = 0;
-    s_rtc.force_safe = 0;
-    /* last, after every write: did a (lock-less) enter overlap us, or is a restart into safe mode committed? */
-    if (atomic_load(&s_enter_gen) != gen || atomic_load(&s_enters_active) != 0 ||
-        !script_safe_clear_allowed(&s_reboot_latch)) {
-        safe_assert();
-        safe_unlock(true);
+    case SCRIPT_CLEAR_NVS:
+        script_log("ERROR: safe mode not cleared: NVS write failed (%s)", esp_err_to_name((esp_err_t)nerr));
+        return (esp_err_t)nerr;
+    default:
         script_log("ERROR: safe mode not cleared: it was entered again meanwhile");
         return ESP_ERR_INVALID_STATE;
     }
-    safe_unlock(true);
-    script_log("safe mode cleared (main.be will load on the next reload / boot)");
-    return ESP_OK;
 }
 
 /* Brackets every stretch of script code: if the chip panics or a watchdog fires in between, the next boot knows. */

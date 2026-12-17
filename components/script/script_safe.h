@@ -68,3 +68,71 @@ void script_latch_set(script_latch_t *l);
 bool script_latch_is_set(const script_latch_t *l);
 /** Whether script_safe_mode_clear() may proceed (false while a restart into safe mode is committed). */
 bool script_safe_clear_allowed(const script_latch_t *l);
+
+/* ---- safe-mode enter / clear ordering (pure logic; script_task.c supplies the real NVS / RAM / RTC setters) ----
+ *
+ * safe_enter() must never block the reboot path, so when it cannot get the lock within 5 s it writes lock-free; that can
+ * overlap a clear() stalled while holding the lock. The protocol that keeps NVS, RAM and RTC agreeing (all counters are
+ * seq_cst atomics; `gen` only grows, `active` counts enters in flight):
+ *
+ *   enter: gen++ and active++ FIRST (before any write); [lock if obtainable]; NVS=true (RTC force marker if that fails);
+ *          RAM=true; unlock; active--.
+ *   clear: g = gen FIRST; refuse (nothing changed) if active>0 or the reboot latch is set; lock; NVS=false (fails ->
+ *          nothing changed); RAM=false; RTC cleared; then re-check gen!=g || active>0 || latch (latch last): if any
+ *          holds, re-assert safe mode everywhere (NVS/RAM/RTC=true) and fail.
+ *
+ * Why every interleaving ends consistent. Let E be an enter and C a clear.
+ *  1. E's gen++/active++ happen before all E's writes, and E's active-- after all of them. C's final re-check happens
+ *     after all of C's writes.
+ *  2. E bumped before C's snapshot g: then E's active++ is visible to C's first check unless E already finished
+ *     (active--), in which case E's writes are all done before C's writes: C (an explicit user clear) legitimately wins
+ *     and NVS == RAM == false. Otherwise C refuses and changes nothing; E ends true/true.
+ *  3. E bumped after C's snapshot but before C's re-check: gen != g (or active>0, or both) at the re-check, whatever
+ *     E's writes did relative to C's: C re-asserts true everywhere AFTER the check, E's own writes are also true, so the
+ *     last writer of every location writes true. (This is the interleaving where C passed the active==0 check, E wrote
+ *     NVS and bumped, C then took the already-bumped generation: with g taken BEFORE the active check E's bump can no
+ *     longer hide between the two reads.)
+ *  4. E bumped after C's re-check: all of E's writes come after all of C's writes, so E wins by itself.
+ *  5. The latch is set before safe_enter() on the reboot path and checked last: a committed restart is never undone.
+ * C only ever writes false while holding the lock and always re-asserts true before reporting a race; E only writes true.
+ */
+typedef enum {
+    SCRIPT_SAFE_STEP_ENTER_BUMPED,      /* enter: gen/active incremented, nothing written yet */
+    SCRIPT_SAFE_STEP_ENTER_LOCKED,      /* enter: lock attempt done */
+    SCRIPT_SAFE_STEP_ENTER_NVS,         /* enter: NVS (and RTC fallback) written, RAM not yet */
+    SCRIPT_SAFE_STEP_ENTER_WRITTEN,     /* enter: RAM written, lock released, active not yet decremented */
+    SCRIPT_SAFE_STEP_ENTER_DONE,        /* enter: finished */
+    SCRIPT_SAFE_STEP_CLEAR_SNAPSHOT,    /* clear: g taken */
+    SCRIPT_SAFE_STEP_CLEAR_CHECKED,     /* clear: active/latch pre-check passed */
+    SCRIPT_SAFE_STEP_CLEAR_LOCKED,      /* clear: lock taken */
+    SCRIPT_SAFE_STEP_CLEAR_NVS,         /* clear: NVS=false written */
+    SCRIPT_SAFE_STEP_CLEAR_RAM,         /* clear: RAM=false, RTC cleared */
+    SCRIPT_SAFE_STEP_COUNT
+} script_safe_step_t;
+
+typedef struct {
+    void *ctx;
+    int  (*nvs_set)(void *ctx, bool on);          /* 0 = stored */
+    void (*ram_set)(void *ctx, bool on);
+    void (*rtc_force)(void *ctx, bool on);        /* true: marker "enter safe mode on the next boot"; false: clear it + crash count */
+    bool (*lock)(void *ctx);                      /* true = held (bounded wait inside) */
+    void (*unlock)(void *ctx);                    /* only called after lock() returned true */
+    void (*step)(void *ctx, script_safe_step_t s);/* optional test hook */
+} script_safe_ops_t;
+
+typedef struct {
+    uint32_t gen;
+    uint32_t active;
+    script_latch_t latch;
+} script_safe_ctl_t;
+
+typedef enum {
+    SCRIPT_CLEAR_OK = 0,
+    SCRIPT_CLEAR_REFUSED,   /* an enter is in flight / a restart is committed: nothing changed */
+    SCRIPT_CLEAR_BUSY,      /* lock not obtained: nothing changed */
+    SCRIPT_CLEAR_NVS,       /* NVS write failed (*nvs_err): nothing changed */
+    SCRIPT_CLEAR_RACED,     /* an enter overlapped: safe mode re-asserted everywhere */
+} script_safe_clear_t;
+
+void script_safe_ctl_enter(script_safe_ctl_t *c, const script_safe_ops_t *o);
+script_safe_clear_t script_safe_ctl_clear(script_safe_ctl_t *c, const script_safe_ops_t *o, int *nvs_err);
