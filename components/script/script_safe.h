@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SCRIPT_SAFE_MAGIC 0x5AFE5C42u   /* bumped when the layout below grew (an old image is not trusted) */
+#define SCRIPT_SAFE_MAGIC 0x5AFE5C43u   /* bumped when the layout below grew (an old image is not trusted) */
 
 /* Lives in RTC_NOINIT memory: survives panic/WDT/software resets, contents are undefined after power-on. */
 typedef struct {
@@ -15,6 +15,7 @@ typedef struct {
     uint32_t running;       /* 1 while any script code (load/handler) is executing */
     uint32_t crashes;       /* crash resets attributed to script execution since the last clear */
     uint32_t force_safe;    /* the NVS flag could not be written: enter safe mode on the next (non-power-on) boot anyway */
+    uint32_t commit_safe;   /* a restart into safe mode is committed (supervisor): set first, NEVER erased by a clear */
 } script_safe_rtc_t;
 
 typedef enum {
@@ -28,6 +29,9 @@ bool script_safe_on_boot(script_safe_rtc_t *rtc, script_boot_kind_t kind);
 /** Safe mode could not be made persistent in NVS: leave a marker in RTC memory that survives the software restart
  *  (esp_restart(), which is not a crash reset), so the next boot still starts in safe mode. */
 void script_safe_force_next_boot(script_safe_rtc_t *rtc);
+/** The supervisor decided to restart into safe mode: leave a marker that no Web UI clear touches (only the next boot
+ *  consumes it), so the quarantine survives even a clear whose writes land after the restart is already under way. */
+void script_safe_commit_next_boot(script_safe_rtc_t *rtc);
 /** Marks script code as running / idle (call around every VM execution). */
 void script_safe_set_running(script_safe_rtc_t *rtc, bool running);
 
@@ -72,28 +76,31 @@ bool script_safe_clear_allowed(const script_latch_t *l);
 /* ---- safe-mode enter / clear ordering (pure logic; script_task.c supplies the real NVS / RAM / RTC setters) ----
  *
  * safe_enter() must never block the reboot path, so when it cannot get the lock within 5 s it writes lock-free; that can
- * overlap a clear() stalled while holding the lock. The protocol that keeps NVS, RAM and RTC agreeing (all counters are
- * seq_cst atomics; `gen` only grows, `active` counts enters in flight):
+ * overlap a clear() stalled while holding the lock. The protocol that keeps NVS, RAM and RTC agreeing:
  *
- *   enter: gen++ and active++ FIRST (before any write); [lock if obtainable]; NVS=true (RTC force marker if that fails);
- *          RAM=true; unlock; active--.
- *   clear: g = gen FIRST; refuse (nothing changed) if active>0 or the reboot latch is set; lock; NVS=false (fails ->
- *          nothing changed); RAM=false; RTC cleared; then re-check gen!=g || active>0 || latch (latch last): if any
- *          holds, re-assert safe mode everywhere (NVS/RAM/RTC=true) and fail.
+ * `w` is ONE 32-bit seq_cst atomic word: high 16 bits = gen (only grows, wraps), low 16 bits = active (enters in flight).
+ * An enter changes both with a single fetch_add(1<<16 | 1), an exit with fetch_sub(1): there is no instant at which a
+ * reader can see the new gen with the old active (or the reverse).
+ *
+ *   enter: w += (1<<16)|1 FIRST (before any write); [lock if obtainable]; NVS=true (RTC force marker if that fails);
+ *          RAM=true; unlock; w -= 1.
+ *   clear: s = w FIRST; REBOOT if the latch is set; REFUSED if active(s)>0 (nothing changed); lock; NVS=false (fails ->
+ *          nothing changed); RAM=false; RTC force/crash count cleared; then re-check w != s (any enter started or is
+ *          running) and, LAST, the latch: if either holds, re-assert safe mode everywhere (NVS/RAM/RTC=true) and fail
+ *          (RACED: an enter overlapped, retry is fine; REBOOT: a restart is committed).
+ *   commit_reboot (supervisor): latch FIRST, RTC commit marker second, then enter. The commit marker is not touched by
+ *          clear and is consumed by script_safe_on_boot(), so even when the restart completes before a clear's
+ *          compensation (or its NVS=false lands after the supervisor's NVS=true) the next boot still quarantines.
  *
  * Why every interleaving ends consistent. Let E be an enter and C a clear.
- *  1. E's gen++/active++ happen before all E's writes, and E's active-- after all of them. C's final re-check happens
- *     after all of C's writes.
- *  2. E bumped before C's snapshot g: then E's active++ is visible to C's first check unless E already finished
- *     (active--), in which case E's writes are all done before C's writes: C (an explicit user clear) legitimately wins
- *     and NVS == RAM == false. Otherwise C refuses and changes nothing; E ends true/true.
- *  3. E bumped after C's snapshot but before C's re-check: gen != g (or active>0, or both) at the re-check, whatever
- *     E's writes did relative to C's: C re-asserts true everywhere AFTER the check, E's own writes are also true, so the
- *     last writer of every location writes true. (This is the interleaving where C passed the active==0 check, E wrote
- *     NVS and bumped, C then took the already-bumped generation: with g taken BEFORE the active check E's bump can no
- *     longer hide between the two reads.)
- *  4. E bumped after C's re-check: all of E's writes come after all of C's writes, so E wins by itself.
- *  5. The latch is set before safe_enter() on the reboot path and checked last: a committed restart is never undone.
+ *  1. E's bump happens before all E's writes, E's exit after all of them. C's final re-check follows all C's writes.
+ *  2. E bumped before C's snapshot: either E is still active in the snapshot (C refuses, changes nothing; E ends
+ *     true/true) or E already exited, so all E's writes precede C's: C (an explicit user clear) legitimately wins.
+ *  3. E bumped after C's snapshot but before C's re-check: w != s at the re-check, whatever E's writes did relative to C's:
+ *     C re-asserts true everywhere AFTER the check, E's own writes are also true: the last writer writes true.
+ *  4. E bumped after C's re-check: all of E's writes come after all of C's: E wins by itself.
+ *  5. Reboot: the latch is set before anything else on the watchdog path and read last by C; independently the RTC
+ *     commit marker (never written by C) makes the next boot quarantine even if C's writes are the last ones to land.
  * C only ever writes false while holding the lock and always re-asserts true before reporting a race; E only writes true.
  */
 typedef enum {
@@ -107,6 +114,8 @@ typedef enum {
     SCRIPT_SAFE_STEP_CLEAR_LOCKED,      /* clear: lock taken */
     SCRIPT_SAFE_STEP_CLEAR_NVS,         /* clear: NVS=false written */
     SCRIPT_SAFE_STEP_CLEAR_RAM,         /* clear: RAM=false, RTC cleared */
+    SCRIPT_SAFE_STEP_COMMIT_LATCHED,    /* commit_reboot: latch set, nothing else yet */
+    SCRIPT_SAFE_STEP_COMMIT_MARKED,     /* commit_reboot: RTC commit marker written, enter not started */
     SCRIPT_SAFE_STEP_COUNT
 } script_safe_step_t;
 
@@ -117,22 +126,30 @@ typedef struct {
     void (*rtc_force)(void *ctx, bool on);        /* true: marker "enter safe mode on the next boot"; false: clear it + crash count */
     bool (*lock)(void *ctx);                      /* true = held (bounded wait inside) */
     void (*unlock)(void *ctx);                    /* only called after lock() returned true */
+    void (*rtc_commit)(void *ctx);                /* RTC marker "restart into safe mode committed" (never cleared by clear) */
     void (*step)(void *ctx, script_safe_step_t s);/* optional test hook */
 } script_safe_ops_t;
 
 typedef struct {
-    uint32_t gen;
-    uint32_t active;
+    uint32_t w;             /* high 16 bits: gen, low 16 bits: enters in flight; one atomic word (see above) */
     script_latch_t latch;
 } script_safe_ctl_t;
 
+#define SCRIPT_SAFE_W_ENTER    ((1u << 16) | 1u)
+#define SCRIPT_SAFE_ACTIVE(w)  ((w) & 0xFFFFu)
+#define SCRIPT_SAFE_GEN(w)     ((w) >> 16)
+uint32_t script_safe_ctl_word(const script_safe_ctl_t *c);   /* snapshot of w (tests / diagnostics) */
+
 typedef enum {
     SCRIPT_CLEAR_OK = 0,
-    SCRIPT_CLEAR_REFUSED,   /* an enter is in flight / a restart is committed: nothing changed */
+    SCRIPT_CLEAR_REFUSED,   /* an enter is in flight (no restart): nothing changed, retrying shortly is fine */
     SCRIPT_CLEAR_BUSY,      /* lock not obtained: nothing changed */
     SCRIPT_CLEAR_NVS,       /* NVS write failed (*nvs_err): nothing changed */
-    SCRIPT_CLEAR_RACED,     /* an enter overlapped: safe mode re-asserted everywhere */
+    SCRIPT_CLEAR_RACED,     /* an enter overlapped (no restart): safe mode re-asserted everywhere, retrying is fine */
+    SCRIPT_CLEAR_REBOOT,    /* a restart into safe mode is committed: refused / re-asserted; clear after the restart */
 } script_safe_clear_t;
 
 void script_safe_ctl_enter(script_safe_ctl_t *c, const script_safe_ops_t *o);
 script_safe_clear_t script_safe_ctl_clear(script_safe_ctl_t *c, const script_safe_ops_t *o, int *nvs_err);
+/** Supervisor path: latch, RTC commit marker, then enter. The caller restarts the device right afterwards. */
+void script_safe_ctl_commit_reboot(script_safe_ctl_t *c, const script_safe_ops_t *o);
