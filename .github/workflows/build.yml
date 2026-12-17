@@ -28,6 +28,14 @@ jobs:
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi
+      - name: Collect dependency lock (resolved versions)
+        if: always()
+        run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependencies-lock
+          path: dependencies.lock.txt
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
@@ -54,7 +62,10 @@ jobs:
       - name: Coverage report (gcovr)
         run: |
           pip install gcovr
-          scripts/host_coverage.sh coverage > coverage-run.log
+          # Gate: scripts/host_coverage.sh fails (exit 2) if total line coverage < LD_COV_MIN_LINE (default 92%).
+          # Run it without aborting so the summary and the HTML artifact are published even when the gate fails.
+          rc=0
+          scripts/host_coverage.sh coverage > coverage-run.log 2>&1 || rc=$?
           {
             echo '## Host test coverage'
             echo '### Line coverage'
@@ -66,7 +77,10 @@ jobs:
             sed -n '/^File .*Branches/,/^TOTAL/p' coverage-run.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 3 coverage-run.log
+          exit $rc
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: coverage-html
           path: coverage/
