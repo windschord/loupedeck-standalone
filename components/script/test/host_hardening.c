@@ -905,6 +905,122 @@ typedef struct {
     size_t stack_size;
 } ctx_t;
 
+
+/* ---- safe-mode enter/clear interleavings (single-threaded replay: a step hook runs the other side at a chosen point) */
+typedef struct {
+    bool nvs, ram, rtc_force, held, nvs_fail;
+    int hook_at;                 /* step to inject at (-1: none) */
+    int inject_enter;            /* 1: inject an enter, 0: inject a clear */
+    int inject_latch;            /* 1: set the reboot latch instead */
+    bool fired;
+    int inner_result;
+    script_safe_ctl_t *ctl;
+    const script_safe_ops_t *ops;
+} race_t;
+
+static int r_nvs(void *c, bool on) { race_t *r = c; if (r->nvs_fail) { return 1; } r->nvs = on; return 0; }
+static void r_ram(void *c, bool on) { ((race_t *)c)->ram = on; }
+static void r_rtc(void *c, bool on) { ((race_t *)c)->rtc_force = on; }
+/* non-reentrant: a second taker "times out" (that is the lock-free enter) */
+static bool r_lock(void *c) { race_t *r = c; if (r->held) { return false; } r->held = true; return true; }
+static void r_unlock(void *c) { ((race_t *)c)->held = false; }
+static void r_step(void *c, script_safe_step_t s)
+{
+    race_t *r = c;
+    if (r->fired || (int)s != r->hook_at) {
+        return;
+    }
+    r->fired = true;
+    if (r->inject_latch) {
+        script_latch_set(&r->ctl->latch);
+    } else if (r->inject_enter) {
+        script_safe_ctl_enter(r->ctl, r->ops);
+    } else {
+        r->inner_result = script_safe_ctl_clear(r->ctl, r->ops, NULL);
+    }
+}
+
+static void test_safe_race(void)
+{
+    printf("-- safe mode enter/clear interleavings\n");
+    int bad = 0, cases = 0;
+    /* a clear interrupted at every step by an enter (taking the lock-free path when the clear holds the lock) */
+    for (int at = SCRIPT_SAFE_STEP_CLEAR_SNAPSHOT; at <= SCRIPT_SAFE_STEP_CLEAR_RAM; at++) {
+        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .hook_at = at, .inject_enter = 1, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        r.ops = &ops;
+        script_safe_clear_t res = script_safe_ctl_clear(&ctl, &ops, NULL);
+        cases++;
+        if (!(r.nvs && r.ram && r.fired && res == SCRIPT_CLEAR_RACED && !r.held && r.nvs == r.ram)) {
+            printf("  clear interrupted at step %d by enter: nvs=%d ram=%d res=%d\n", at, r.nvs, r.ram, (int)res);
+            bad++;
+        }
+    }
+    /* an enter interrupted at every step by a clear: the clear must not leave NVS != RAM, and while the enter is in
+     * flight it must refuse (nothing changed) */
+    for (int at = SCRIPT_SAFE_STEP_ENTER_BUMPED; at <= SCRIPT_SAFE_STEP_ENTER_DONE; at++) {
+        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        race_t r = { .nvs = false, .ram = false, .hook_at = at, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        r.ops = &ops;
+        script_safe_ctl_enter(&ctl, &ops);
+        cases++;
+        bool in_flight = at != SCRIPT_SAFE_STEP_ENTER_DONE;
+        if (r.nvs != r.ram || (in_flight && (!r.nvs || r.inner_result != SCRIPT_CLEAR_REFUSED))) {
+            printf("  enter interrupted at step %d by clear: nvs=%d ram=%d inner=%d\n", at, r.nvs, r.ram, r.inner_result);
+            bad++;
+        }
+    }
+    expect("every interleaving of clear and enter ends with NVS == RAM (true while an enter overlapped)", bad == 0 && cases == 10);
+
+    {   /* CodeRabbit round 3: clear passed active==0, enter wrote NVS=true and bumped, clear writes false, enter sets RAM
+         * and finishes. Replayed as: clear paused after its pre-check, enter runs entirely (it can take the lock) */
+        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_CHECKED, .inject_enter = 1, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        r.ops = &ops;
+        expect("enter completing between the pre-check and the writes: clear fails, safe mode kept",
+               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_RACED && r.nvs && r.ram && r.rtc_force);
+    }
+    {   /* enter's bump lands after clear's pre-check read but its writes finish before clear's NVS write */
+        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_LOCKED, .inject_enter = 1, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        r.ops = &ops;
+        expect("lock-free enter completes while clear holds the lock: still safe afterwards",
+               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_RACED && r.nvs && r.ram);
+    }
+    {   /* reboot latch set mid-clear (the last check) */
+        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_RAM, .inject_latch = 1, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        r.ops = &ops;
+        expect("latch set during a clear: re-asserted and refused",
+               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_RACED && r.nvs && r.ram && r.rtc_force);
+        expect("latch set: a later clear is refused without touching anything",
+               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_REFUSED && r.nvs && r.ram);
+    }
+    {   /* no race: clear succeeds, a failing NVS keeps safe mode, a busy lock changes nothing, enter falls back to RTC */
+        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .rtc_force = true, .hook_at = -1, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, NULL };
+        r.ops = &ops;
+        r.nvs_fail = true;
+        int ne = 0;
+        expect("NVS write failure: clear fails and changes nothing",
+               script_safe_ctl_clear(&ctl, &ops, &ne) == SCRIPT_CLEAR_NVS && ne == 1 && r.nvs && r.ram && !r.held);
+        r.nvs_fail = false;
+        r.held = true;
+        expect("lock busy: clear fails and changes nothing", script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_BUSY && r.nvs && r.ram);
+        r.held = false;
+        expect("uncontended clear succeeds", script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_OK && !r.nvs && !r.ram && !r.rtc_force);
+        r.nvs_fail = true;
+        script_safe_ctl_enter(&ctl, &ops);
+        expect("enter with failing NVS still sets RAM and the RTC marker", r.ram && r.rtc_force && !r.nvs && ctl.active == 0);
+    }
+}
+
 static void *runner(void *arg)
 {
     ctx_t *c = arg;
@@ -919,6 +1035,7 @@ static void *runner(void *arg)
     size_t used_after_alloc_test = script_alloc_used();
     test_logbuf();
     test_safe_mode();
+    test_safe_race();
     test_include();
     test_tostring();
     test_alloc_free_recursion();

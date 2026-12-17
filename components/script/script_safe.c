@@ -75,3 +75,70 @@ void script_streak_ok(script_streak_t *st, const char *what)
 void script_latch_set(script_latch_t *l) { __atomic_store_n(&l->pending, 1u, __ATOMIC_SEQ_CST); }
 bool script_latch_is_set(const script_latch_t *l) { return __atomic_load_n(&l->pending, __ATOMIC_SEQ_CST) != 0; }
 bool script_safe_clear_allowed(const script_latch_t *l) { return !script_latch_is_set(l); }
+
+/* ---- enter / clear ordering: see the protocol and the consistency argument in script_safe.h ---- */
+#define LD(p) __atomic_load_n(&(p), __ATOMIC_SEQ_CST)
+#define STEP(o, s) do { if ((o)->step) { (o)->step((o)->ctx, (s)); } } while (0)
+
+static void assert_all(const script_safe_ops_t *o)
+{
+    o->ram_set(o->ctx, true);
+    if (o->nvs_set(o->ctx, true) != 0) {
+        o->rtc_force(o->ctx, true);
+    }
+}
+
+void script_safe_ctl_enter(script_safe_ctl_t *c, const script_safe_ops_t *o)
+{
+    __atomic_add_fetch(&c->gen, 1u, __ATOMIC_SEQ_CST);      /* before any write */
+    __atomic_add_fetch(&c->active, 1u, __ATOMIC_SEQ_CST);
+    STEP(o, SCRIPT_SAFE_STEP_ENTER_BUMPED);
+    bool locked = o->lock(o->ctx);   /* not obtainable in time: write lock-free, the reboot path is never blocked */
+    STEP(o, SCRIPT_SAFE_STEP_ENTER_LOCKED);
+    if (o->nvs_set(o->ctx, true) != 0) {
+        o->rtc_force(o->ctx, true);
+    }
+    STEP(o, SCRIPT_SAFE_STEP_ENTER_NVS);
+    o->ram_set(o->ctx, true);
+    if (locked) {
+        o->unlock(o->ctx);
+    }
+    STEP(o, SCRIPT_SAFE_STEP_ENTER_WRITTEN);
+    __atomic_sub_fetch(&c->active, 1u, __ATOMIC_SEQ_CST);   /* after every write */
+    STEP(o, SCRIPT_SAFE_STEP_ENTER_DONE);
+}
+
+script_safe_clear_t script_safe_ctl_clear(script_safe_ctl_t *c, const script_safe_ops_t *o, int *nvs_err)
+{
+    uint32_t g = LD(c->gen);   /* FIRST: before the active check, so an enter's bump cannot slip between the two reads */
+    STEP(o, SCRIPT_SAFE_STEP_CLEAR_SNAPSHOT);
+    if (LD(c->active) != 0 || !script_safe_clear_allowed(&c->latch)) {
+        return SCRIPT_CLEAR_REFUSED;
+    }
+    STEP(o, SCRIPT_SAFE_STEP_CLEAR_CHECKED);
+    if (!o->lock(o->ctx)) {
+        return SCRIPT_CLEAR_BUSY;
+    }
+    STEP(o, SCRIPT_SAFE_STEP_CLEAR_LOCKED);
+    int e = o->nvs_set(o->ctx, false);
+    if (e != 0) {
+        o->unlock(o->ctx);
+        if (nvs_err) {
+            *nvs_err = e;
+        }
+        return SCRIPT_CLEAR_NVS;
+    }
+    STEP(o, SCRIPT_SAFE_STEP_CLEAR_NVS);
+    o->ram_set(o->ctx, false);
+    o->rtc_force(o->ctx, false);
+    STEP(o, SCRIPT_SAFE_STEP_CLEAR_RAM);
+    /* after every write; the latch is read last */
+    if (LD(c->gen) != g || LD(c->active) != 0 || !script_safe_clear_allowed(&c->latch)) {
+        assert_all(o);
+        o->rtc_force(o->ctx, true);
+        o->unlock(o->ctx);
+        return SCRIPT_CLEAR_RACED;
+    }
+    o->unlock(o->ctx);
+    return SCRIPT_CLEAR_OK;
+}
