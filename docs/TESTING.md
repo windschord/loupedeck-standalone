@@ -8,7 +8,7 @@
 |---|---|
 | ファームウェアビルド | ESP-IDF v5.4.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
 | 警告 grep (安全網) | ビルドログに自前ソースパスの `warning:` があれば失敗 |
-| ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 88%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
+| ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 92%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
 | 依存ロック artifact | CI が解決した `dependencies.lock` を artifact `dependencies-lock` として保存 |
 
 ### -Werror の正確な範囲
@@ -19,7 +19,7 @@ ESP-IDF は既定で `-Wno-error=unused-function` / `-Wno-error=unused-variable`
 
 ### 依存の固定 (再現性)
 
-managed component は全て `idf_component.yml` で CI が解決した版に `~x.y.z` (パッチ範囲) で固定している (2026-12-16 時点):
+managed component は全て `idf_component.yml` で CI が解決した版に `~x.y.z` (パッチ範囲) で固定している (2026-12-17 時点):
 
 | 依存 | 固定 |
 |---|---|
@@ -48,20 +48,23 @@ scripts/host_coverage.sh [出力先]               # 両方 + gcovr (pip install
 
 `script_task.c` (FreeRTOS キュー/タスク/NVS/esp_timer) を FreeRTOS POSIX port でテストすることはしていない: port には IDF の FreeRTOS ソース一式と config/actions/loupedeck/NVS/esp_timer のスタブが必要で、証明できることに対してコストが大きい。代わりに停止ロジックの本体 (予算超過 → `timeout_error` → 握り潰されたら強制停止して VM 破棄) を `script_vm.c` に置き、ホストで直接テストしている。`script_task.c` は `SCRIPT_VM_ABORTED` を受けて再読込/セーフモードにするだけの制御フローで、ファームウェアビルド (`-Werror`) と実機確認で担保する。
 
-## 3. カバレッジ (ホストテスト、2026-12-16 時点)
+## 3. カバレッジ (ホストテスト、2026-12-17 時点)
 
 | ファイル | 行 | 行率 | 分岐 | 分岐率 |
 |---|---|---|---|---|
 | components/loupedeck/ld_proto.c | 79 / 80 | 98% | 29 / 30 | 96% |
-| components/script/script_mods.c | 124 / 141 | 87% | 61 / 122 | 50% |
-| components/script/script_vm.c | 100 / 123 | 81% | 52 / 77 | 67% |
-| **合計 (計測対象)** | **303 / 344** | **88.1%** | **142 / 229** | **62%** |
+| components/script/script_alloc.c | 109 / 117 | 93% | 49 / 58 | 84% |
+| components/script/script_logbuf.c | 26 / 26 | 100% | 7 / 8 | 87% |
+| components/script/script_mods.c | 265 / 280 | 94% | 147 / 190 | 77% |
+| components/script/script_safe.c | 46 / 46 | 100% | 41 / 46 | 89% |
+| components/script/script_vm.c | 239 / 263 | 90% | 117 / 175 | 66% |
+| **合計 (計測対象 = ゲートの対象)** | **764 / 812** | **94.1%** | **390 / 507** | **76.9%** |
 
-行カバレッジの下限ゲートは 88% (上表の合計 88.1% の切り捨て)。
+行カバレッジの下限ゲートは 92% (上表の合計 94.1% から余裕を見た値。ゲートは上表の 6 ファイル全てを集計する `scripts/host_coverage.sh` の gcovr フィルタ (`components/loupedeck/` と `components/script/`、テスト除く) と一致)。
 
 注意:
 
-- この数値は「ホストでビルドできる 3 ファイル」のみの値。ファームウェア全体 (約 4,500 行) から見ると計測対象は一部で、下表のモジュールは 0% (計測外) である。
+- この数値は「ホストでビルドできる 6 ファイル」のみの値。ファームウェア全体 (約 4,500 行) から見ると計測対象は一部で、下表のモジュールは 0% (計測外) である。
 - 未カバーの主な箇所: `ld_proto.c` は到達不能な防御分岐 1 行 (`ld_rx_feed` の `c == 0`) のみ。`script_vm.c` の include/ロード失敗や例外経路、`script_mods.c` の引数検証エラー分岐。`script_mods.c` の分岐率が低いのは引数検証の異常系が未テストなため。
 - Berry 本体 (vendored) は計測対象外。
 

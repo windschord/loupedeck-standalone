@@ -62,7 +62,7 @@ jobs:
       - name: Coverage report (gcovr)
         run: |
           pip install gcovr
-          # Gate: scripts/host_coverage.sh fails (exit 2) if total line coverage < LD_COV_MIN_LINE (default 88%).
+          # Gate: scripts/host_coverage.sh fails (exit 2) if total line coverage < LD_COV_MIN_LINE (default 92%).
           # Run it without aborting so the summary and the HTML artifact are published even when the gate fails.
           rc=0
           scripts/host_coverage.sh coverage > coverage-run.log 2>&1 || rc=$?

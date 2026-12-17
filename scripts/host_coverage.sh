@@ -1,10 +1,10 @@
 #!/bin/sh
 # Build and run all host tests with --coverage and produce gcovr reports in $1 (default: coverage/).
 # Requires: gcc, python3, gcovr (pip install gcovr).
-# Gate: exits non-zero if total line coverage is below LD_COV_MIN_LINE percent (the floor of the value
-# measured on 2026-12-16 was 88.1%). Raise it when coverage improves; never lower it to make CI pass.
+# Gate: exits non-zero if total line coverage is below LD_COV_MIN_LINE percent (measured on 2026-12-17: 94.1% over all 6 files
+# gcovr reports, listed per file in docs/TESTING.md section 3). Raise it when coverage improves; never lower it to make CI pass.
 set -eu
-LD_COV_MIN_LINE=${LD_COV_MIN_LINE:-88}
+LD_COV_MIN_LINE=${LD_COV_MIN_LINE:-92}
 root=$(cd "$(dirname "$0")/.." && pwd)
 cov=${1:-$root/coverage}
 work=$(mktemp -d)
