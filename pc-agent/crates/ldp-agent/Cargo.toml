@@ -18,6 +18,7 @@ uinput = []
 
 [dependencies]
 ldp-protocol = { path = "../ldp-protocol" }
+ldp-audio = { path = "../ldp-audio" }
 anyhow = "1"
 auto-launch = "0.6"
 base64 = "0.23"

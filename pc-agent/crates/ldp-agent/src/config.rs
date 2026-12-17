@@ -55,6 +55,35 @@ fn default_rule_value() -> String {
     "1".into()
 }
 
+/// Which audio endpoint the `mute` state follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MuteTarget {
+    /// Default capture device (microphone).
+    #[default]
+    Mic,
+    /// Default playback device (speaker).
+    Speaker,
+}
+
+/// `[mute]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MuteConfig {
+    pub target: MuteTarget,
+    /// Polling interval in milliseconds (100..=10000).
+    pub poll_ms: u64,
+}
+
+impl Default for MuteConfig {
+    fn default() -> Self {
+        Self {
+            target: MuteTarget::Mic,
+            poll_ms: 500,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
@@ -74,6 +103,8 @@ pub struct Config {
     pub devices: Vec<Device>,
     /// Display rules (#35).
     pub rules: Vec<Rule>,
+    /// Mute state source.
+    pub mute: MuteConfig,
     /// GitHub repository used by the updater.
     pub update_repo: String,
 }
@@ -89,6 +120,7 @@ impl Default for Config {
             run: BTreeMap::new(),
             devices: Vec::new(),
             rules: Vec::new(),
+            mute: MuteConfig::default(),
             update_repo: "windschord/loupedeck-standalone".into(),
         }
     }
@@ -119,6 +151,10 @@ impl Config {
         for (id, rc) in &self.run {
             anyhow::ensure!(!rc.program.is_empty(), "run.{id}.program is empty");
         }
+        anyhow::ensure!(
+            (100..=10_000).contains(&self.mute.poll_ms),
+            "mute.poll_ms must be between 100 and 10000"
+        );
         for (i, r) in self.rules.iter().enumerate() {
             anyhow::ensure!(
                 r.trigger == "mute",
@@ -259,6 +295,18 @@ paired_at = 1
             "[[rules]]\ntrigger = \"mute\"\nbg = \"red\"\ntarget = { kind = \"key\", id = 1 }"
         )
         .is_err());
+    }
+
+    #[test]
+    fn mute_section() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.mute.target, MuteTarget::Mic);
+        assert_eq!(c.mute.poll_ms, 500);
+        let c = Config::parse("[mute]\ntarget = \"speaker\"\npoll_ms = 250").unwrap();
+        assert_eq!(c.mute.target, MuteTarget::Speaker);
+        assert!(Config::parse("[mute]\ntarget = \"headset\"").is_err());
+        assert!(Config::parse("[mute]\npoll_ms = 5").is_err());
+        assert!(Config::parse("[mute]\nbogus = 1").is_err());
     }
 
     #[test]

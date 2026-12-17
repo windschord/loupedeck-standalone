@@ -32,7 +32,7 @@ feature:
 | `tray` | 有効 | タスクトレイ / メニューバーの UI（`tray-icon` + `tao`） |
 | `uinput` | 無効 | Linux uinput バックエンド（**スタブ**。選ぶと `UNSUPPORTED` を返す） |
 
-`unsafe` は全 crate で禁止です（`[workspace.lints.rust] unsafe_code = "forbid"`）。OS 連携は、監査された依存ライブラリに任せています。
+`unsafe` は `ldp-agent` / `ldp-protocol` では禁止です（`[workspace.lints.rust] unsafe_code = "forbid"`）。唯一の例外は、OS のミュート状態を読む小さな別 crate `ldp-audio`（Windows: Core Audio の COM 呼び出し、macOS: CoreAudio の C 関数）で、`unsafe` はその 2 つのモジュール（`windows.rs` / `macos.rs`）だけに閉じ込め、安全性の根拠をコメントに書いています。`forbid` はモジュール単位では緩められないため、crate を分けています。Linux は `pactl` を呼ぶだけで `unsafe` はありません。
 
 ## 使い方
 
@@ -102,8 +102,23 @@ image = "/home/me/muted.png"    # 任意。PNG は PC 側で対象サイズに�
 ```
 
 - 本体との接続が切れると、本体が設定どおりの表示に戻します（仕様 §10.6）。
-- **MVP の制限:** OS のミュート状態の取得（CoreAudio / WASAPI / PulseAudio）は未実装で、現状は常に「不明」のため、ルールは自動では発火しません。ルールの評価・署名・送信の経路はテストされています。
-- `ldp-agent ui set` は、署名済みメッセージを**標準出力に表示するだけのスタブ**です（実行中のエージェントへの送信は未実装、TODO #35）。画像は 90×90（`--key`）または 60×90（`--knob`）に拡縮・切り抜きして RGB565 にします。透過部分は `--bg` の色で塗ります。
+- ミュート状態は `[mute]` で設定します。変化を検知すると `state` を push し、`[[rules]]` を評価して `ui` / `ui_clear` を、接続中のペアリング済み端末へ送ります。端末が後から接続したときは、現在の状態から再評価して送ります。
+
+```toml
+[mute]
+target = "mic"      # "mic"（既定。既定の録音デバイス）または "speaker"（既定の再生デバイス）
+poll_ms = 500       # 監視間隔（100-10000）
+```
+
+| OS | 取得方法 | 備考 |
+|---|---|---|
+| Windows | Core Audio `IAudioEndpointVolume::GetMute`（既定デバイス） | ポーリング |
+| macOS | CoreAudio `kAudioDevicePropertyMute`（既定の入力 / 出力デバイス、メイン要素。なければチャンネル 1・2） | ポーリング。ミュート制御を持たないデバイスは「不明」 |
+| Linux | `pactl get-source-mute @DEFAULT_SOURCE@`（speaker は `get-sink-mute @DEFAULT_SINK@`） | PulseAudio / PipeWire（pipewire-pulse）。`pactl` がなければ「不明」 |
+
+- 状態が「不明」のときは、直前の値のままにします（何も送りません）。
+- `ldp-agent ui set` は、**実行中のエージェント**にローカル IPC で渡し、エージェントが端末ごとのトークンで署名して送ります。IPC は `127.0.0.1` の乱数ポートで待ち受け、起動のたびに作る乱数トークンを `ipc.json`（設定ファイルと同じディレクトリ、Unix は 0600）に保存します。トークンのない・違う要求と、ループバック以外の相手、ブラウザ（`Origin` 付き）の要求は拒否します。エージェントが動いていない・端末が接続していないときはエラーになります。`--dry-run` を付けると、署名済みメッセージを標準出力に表示するだけです（エージェント不要）。
+- 画像は 90×90（`--key`）または 60×90（`--knob`）に拡縮・切り抜きして RGB565 にします。透過部分は `--bg` の色で塗ります。
 
 ## OS ごとの権限と注意
 
@@ -160,9 +175,9 @@ minisign -S -s minisign.key -m ldp-agent-linux-x86_64   # -> ldp-agent-linux-x86
 
 ## MVP で未実装・制限のもの
 
-- OS のミュート状態の取得（`state` push と `mute` ルールの自動発火）
+- ミュート状態の取得は実機で未確認（Windows / macOS は CI でのビルドのみ。CI に音声デバイスがないため）。イベント駆動ではなくポーリング
 - Linux の uinput バックエンド（スタブ）、Wayland での入力
-- `ldp-agent ui set` の実送信（メッセージの生成・署名・表示まで）
+- `ui set` の IPC は Windows で `ipc.json` をユーザープロファイル配下の既定 ACL に任せている（Unix のような 0600 の強制はない）
 - `mute` 以外のルールのトリガー（#35）
 - リリースのビルド・署名の自動化、deb / rpm / Flatpak
 - TLS

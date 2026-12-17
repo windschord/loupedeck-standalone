@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ldp-protocol", "crates/ldp-agent"]
+members = ["crates/ldp-protocol", "crates/ldp-audio", "crates/ldp-agent"]
 
 [workspace.package]
 version = "0.1.0"

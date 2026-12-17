@@ -1,15 +1,16 @@
-//! Agent-to-device state push (MVP: polling stub only).
+//! Agent-to-device state push: polls a [`MuteProbe`] and reports changes.
 
 use ldp_protocol::Event;
+use std::sync::Arc;
 
-/// Source of the current system mute state. The real per-OS implementations
-/// (CoreAudio / WASAPI / PulseAudio) are not part of the MVP.
+/// Source of the current system mute state. Real per-OS implementations are
+/// in [`crate::mute`].
 pub trait MuteProbe: Send + Sync {
     /// `Some(true)` when muted, `None` when the state cannot be determined.
     fn is_muted(&self) -> Option<bool>;
 }
 
-/// Always reports "unknown".
+/// Always reports "unknown" (placeholder for tests).
 pub struct StubMuteProbe;
 
 impl MuteProbe for StubMuteProbe {
@@ -20,18 +21,29 @@ impl MuteProbe for StubMuteProbe {
 
 /// Poll the probe and build a `state` event when the value changed.
 pub struct StatePoller {
-    probe: Box<dyn MuteProbe>,
+    probe: Arc<dyn MuteProbe>,
     last: Option<bool>,
 }
 
 impl StatePoller {
-    pub fn new(probe: Box<dyn MuteProbe>) -> Self {
+    pub fn new(probe: Arc<dyn MuteProbe>) -> Self {
         Self { probe, last: None }
+    }
+
+    /// Handle to the probe (to run it on a blocking thread).
+    pub fn probe(&self) -> Arc<dyn MuteProbe> {
+        self.probe.clone()
     }
 
     /// `("mute", "0"|"1")` when the value changed since the last call.
     pub fn changed(&mut self) -> Option<(&'static str, &'static str)> {
-        let cur = self.probe.is_muted()?;
+        let cur = self.probe.is_muted();
+        self.observe(cur)
+    }
+
+    /// Feed a probe result; `None` (unknown) keeps the last known value.
+    pub fn observe(&mut self, cur: Option<bool>) -> Option<(&'static str, &'static str)> {
+        let cur = cur?;
         if self.last == Some(cur) {
             return None;
         }
@@ -65,14 +77,23 @@ mod tests {
 
     #[test]
     fn stub_never_emits() {
-        let mut p = StatePoller::new(Box::new(StubMuteProbe));
+        let mut p = StatePoller::new(Arc::new(StubMuteProbe));
         assert!(p.poll(&[0; 32], 1).is_none());
+    }
+
+    #[test]
+    fn unknown_keeps_last_value() {
+        let mut p = StatePoller::new(Arc::new(StubMuteProbe));
+        assert_eq!(p.observe(Some(true)), Some(("mute", "1")));
+        assert_eq!(p.observe(None), None);
+        assert_eq!(p.observe(Some(true)), None); // still muted: no duplicate
+        assert_eq!(p.observe(Some(false)), Some(("mute", "0")));
     }
 
     #[test]
     fn emits_only_on_change() {
         let v = Arc::new(AtomicU8::new(0));
-        let mut p = StatePoller::new(Box::new(Fake(v.clone())));
+        let mut p = StatePoller::new(Arc::new(Fake(v.clone())));
         let tok = [3u8; 32];
         assert!(p.poll(&tok, 1).is_none());
         v.store(1, Ordering::SeqCst);

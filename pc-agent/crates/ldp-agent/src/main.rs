@@ -4,9 +4,9 @@ use ldp_agent::actions::{Executor, RealSystem};
 use ldp_agent::config::Config;
 use ldp_agent::handler::Core;
 use ldp_agent::input::{make_backend, BackendKind};
-use ldp_agent::state::{StatePoller, StubMuteProbe};
+use ldp_agent::state::StatePoller;
 use ldp_agent::tokens::LayeredStore;
-use ldp_agent::{autostart, mdns, now_ms, server};
+use ldp_agent::{autostart, ipc, mdns, mute, now_ms, server};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -54,8 +54,9 @@ enum Sub {
     Devices,
     /// Remove a paired device
     Unpair { id: String },
-    /// Change what the device shows (issue #35). MVP stub: builds and prints
-    /// the signed messages; delivery through the running agent is TODO(#35).
+    /// Change what the device shows (issue #35). The running agent signs and
+    /// forwards the update to the connected device (local IPC); with
+    /// `--dry-run` the signed messages are only printed.
     Ui {
         #[command(subcommand)]
         action: UiAction,
@@ -88,6 +89,9 @@ enum UiAction {
         /// Paired device id whose token signs the messages (default: the only paired device)
         #[arg(long)]
         device: Option<String>,
+        /// Only build and print the signed messages; do not contact the agent
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -199,19 +203,43 @@ fn run(cli: Cli, path: PathBuf) -> Result<()> {
             None
         }
     };
-    rt.spawn(server::serve(listener, core.clone(), stop_rx));
+    rt.spawn(server::serve(listener, core.clone(), stop_rx.clone()));
     rt.spawn(server::run_state_poller(
         core.clone(),
-        StatePoller::new(Box::new(StubMuteProbe)),
+        StatePoller::new(mute::make_probe(cfg.mute.target)),
+        std::time::Duration::from_millis(cfg.mute.poll_ms),
     ));
+
+    // local-only IPC for `ldp-agent ui set`
+    let ipc_path = ipc::info_path(&path);
+    match rt.block_on(ipc::bind()) {
+        Ok(l) => {
+            let token = ipc::new_token();
+            let info = ipc::IpcInfo {
+                port: l.local_addr()?.port(),
+                token: token.clone(),
+            };
+            match ipc::write_info(&ipc_path, &info) {
+                Ok(()) => {
+                    rt.spawn(ipc::serve(l, core.clone(), token, stop_rx.clone()));
+                }
+                Err(e) => {
+                    tracing::warn!("ui IPC disabled: cannot write {}: {e}", ipc_path.display())
+                }
+            }
+        }
+        Err(e) => tracing::warn!("ui IPC disabled: {e}"),
+    }
 
     #[cfg(feature = "tray")]
     if !cli.headless {
         let stop = stop_tx.clone();
         // never returns until Quit
-        return ldp_agent::tray::run(core, move || {
+        let r = ldp_agent::tray::run(core, move || {
             let _ = stop.send(true);
         });
+        let _ = std::fs::remove_file(&ipc_path);
+        return r;
     }
     #[cfg(not(feature = "tray"))]
     let _ = cli.headless;
@@ -223,6 +251,7 @@ fn run(cli: Cli, path: PathBuf) -> Result<()> {
         let _ = tokio::signal::ctrl_c().await;
     });
     let _ = stop_tx.send(true);
+    let _ = std::fs::remove_file(&ipc_path);
     Ok(())
 }
 
@@ -237,6 +266,7 @@ fn ui_set(path: &std::path::Path, action: UiAction) -> Result<()> {
         bg,
         image,
         device,
+        dry_run,
     } = action;
     let target = match (key, knob) {
         (Some(id), None) => Target {
@@ -249,6 +279,25 @@ fn ui_set(path: &std::path::Path, action: UiAction) -> Result<()> {
         },
         _ => anyhow::bail!("specify exactly one of --key N or --knob N"),
     };
+    let png = image.as_deref().map(read_png_file).transpose()?;
+    let fg = fg.as_deref().map(parse_cli_color).transpose()?;
+    let bg = bg.as_deref().map(parse_cli_color).transpose()?;
+    if !dry_run {
+        use base64::Engine;
+        let req = ipc::IpcUiRequest {
+            device,
+            target,
+            label,
+            fg: fg.map(ldp_protocol::ui::format_color),
+            bg: bg.map(ldp_protocol::ui::format_color),
+            image_png_b64: png
+                .as_deref()
+                .map(|p| base64::engine::general_purpose::STANDARD.encode(p)),
+        };
+        let n = ipc::send_ui(path, &req)?;
+        eprintln!("sent to {n} connected device(s)");
+        return Ok(());
+    }
     let cfg = Config::load_or_create(path)?;
     let dev = match device {
         Some(d) => d,
@@ -262,9 +311,6 @@ fn ui_set(path: &std::path::Path, action: UiAction) -> Result<()> {
     let token = core
         .token_for(&dev)
         .ok_or_else(|| anyhow::anyhow!("device {dev} is not paired"))?;
-    let png = image.as_deref().map(read_png_file).transpose()?;
-    let fg = fg.as_deref().map(parse_cli_color).transpose()?;
-    let bg = bg.as_deref().map(parse_cli_color).transpose()?;
     let args = SetArgs {
         target,
         label: label.as_deref(),
@@ -275,6 +321,6 @@ fn ui_set(path: &std::path::Path, action: UiAction) -> Result<()> {
     for m in build_set(&args, 1, now_ms(), &token)? {
         println!("{m}");
     }
-    eprintln!("note: messages were only printed; sending through the running agent is not implemented yet (TODO #35)");
+    eprintln!("dry run: messages were only printed");
     Ok(())
 }

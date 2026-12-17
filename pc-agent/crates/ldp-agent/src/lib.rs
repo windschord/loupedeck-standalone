@@ -1,16 +1,18 @@
 //! Loupedeck PC resident agent (library part).
 //!
-//! `#![forbid(unsafe_code)]` is enforced for the whole workspace through
-//! `[workspace.lints.rust] unsafe_code = "forbid"`; no crate in this workspace
-//! contains `unsafe`. OS integration is delegated to audited dependencies.
+//! `unsafe_code = "forbid"` is enforced for this crate through
+//! `[workspace.lints.rust]`. The only `unsafe` in the workspace lives in the
+//! separate `ldp-audio` crate (OS mute probes), behind a safe API.
 
 pub mod actions;
 pub mod autostart;
 pub mod config;
 pub mod handler;
 pub mod input;
+pub mod ipc;
 pub mod lan;
 pub mod mdns;
+pub mod mute;
 pub mod pairing;
 pub mod ratelimit;
 pub mod server;

@@ -31,6 +31,19 @@ pub const RATE_PER_SEC: u32 = 10;
 /// A connection is closed after this many authentication failures.
 pub const MAX_AUTH_FAILURES: u32 = 3;
 
+/// A display update requested through the local IPC (`ldp-agent ui set`);
+/// every matching connected device gets it signed with its own token.
+#[derive(Debug, Clone)]
+pub struct UiRequest {
+    /// `None` = all connected devices.
+    pub device: Option<String>,
+    pub target: ldp_protocol::ui::Target,
+    pub label: Option<String>,
+    pub fg: Option<[u8; 3]>,
+    pub bg: Option<[u8; 3]>,
+    pub image_png: Option<Vec<u8>>,
+}
+
 pub struct Core {
     pub config: RwLock<Config>,
     config_path: Option<PathBuf>,
@@ -41,6 +54,8 @@ pub struct Core {
     state: Mutex<BTreeMap<String, String>>,
     events: broadcast::Sender<(String, String)>,
     ui_seq: std::sync::atomic::AtomicU32,
+    ui_bus: broadcast::Sender<Arc<UiRequest>>,
+    online: Mutex<BTreeMap<String, usize>>,
 }
 
 /// Per-connection state.
@@ -79,6 +94,7 @@ impl Core {
         exec: Executor,
     ) -> Self {
         let (events, _) = broadcast::channel(32);
+        let (ui_bus, _) = broadcast::channel(16);
         Self {
             config: RwLock::new(config),
             config_path,
@@ -89,6 +105,8 @@ impl Core {
             state: Mutex::new(BTreeMap::new()),
             events,
             ui_seq: std::sync::atomic::AtomicU32::new(1),
+            ui_bus,
+            online: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -109,6 +127,70 @@ impl Core {
             s.insert(key.into(), value.into());
         }
         let _ = self.events.send((key.into(), value.into()));
+    }
+
+    pub fn subscribe_ui(&self) -> broadcast::Receiver<Arc<UiRequest>> {
+        self.ui_bus.subscribe()
+    }
+
+    pub fn next_ui_seq(&self) -> u32 {
+        self.ui_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A connection authenticated as `dev`.
+    pub fn mark_online(&self, dev: &str) {
+        if let Ok(mut m) = self.online.lock() {
+            *m.entry(dev.to_owned()).or_insert(0) += 1;
+        }
+    }
+
+    pub fn mark_offline(&self, dev: &str) {
+        if let Ok(mut m) = self.online.lock() {
+            if let Some(n) = m.get_mut(dev) {
+                *n -= 1;
+                if *n == 0 {
+                    m.remove(dev);
+                }
+            }
+        }
+    }
+
+    /// Devices with at least one authenticated connection.
+    pub fn online_devices(&self) -> Vec<String> {
+        self.online
+            .lock()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Validate `req` and hand it to the connected device(s). Returns the
+    /// number of devices it was dispatched to. The image is validated here
+    /// so that errors reach the caller instead of being logged per connection.
+    pub fn push_ui(&self, req: UiRequest) -> Result<usize, String> {
+        let spec = crate::ui_cli::SetArgs {
+            target: req.target,
+            label: req.label.as_deref(),
+            fg: req.fg,
+            bg: req.bg,
+            image_png: req.image_png.as_deref(),
+        };
+        // dry run with a throw-away token: surfaces every validation error
+        crate::ui_cli::build_set(&spec, 0, crate::now_ms(), &[0u8; TOKEN_BYTES])
+            .map_err(|e| e.to_string())?;
+        let online = self.online_devices();
+        let n = match &req.device {
+            Some(d) => usize::from(online.iter().any(|o| o == d)),
+            None => online.len(),
+        };
+        if n == 0 {
+            return Err(match &req.device {
+                Some(d) => format!("device {d} is not connected"),
+                None => "no device is connected".into(),
+            });
+        }
+        let _ = self.ui_bus.send(Arc::new(req));
+        Ok(n)
     }
 
     pub fn state_snapshot(&self) -> Vec<(String, String)> {
@@ -162,9 +244,7 @@ impl Core {
                     continue;
                 }
             };
-            let seq = self
-                .ui_seq
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let seq = self.next_ui_seq();
             let args = crate::ui_cli::SetArgs {
                 target: r.target,
                 label: r.label.as_deref(),

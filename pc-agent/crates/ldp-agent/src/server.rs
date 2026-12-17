@@ -1,6 +1,6 @@
 //! WebSocket server (agent = server, device = client).
 
-use crate::handler::{Core, Session};
+use crate::handler::{Core, Session, UiRequest};
 use crate::now_ms;
 use futures_util::{SinkExt, StreamExt};
 use ldp_protocol::{Event, MAX_MESSAGE_BYTES};
@@ -48,6 +48,14 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>, mut shutdown: watch::
 }
 
 async fn connection(stream: TcpStream, core: Arc<Core>) {
+    let mut online: Option<String> = None;
+    connection_inner(stream, &core, &mut online).await;
+    if let Some(dev) = online {
+        core.mark_offline(&dev);
+    }
+}
+
+async fn connection_inner(stream: TcpStream, core: &Arc<Core>, online: &mut Option<String>) {
     // Transport limit is a bit above the protocol limit so that oversize
     // messages get a proper MSG_TOO_LARGE answer instead of a dropped socket.
     let cfg = WebSocketConfig::default()
@@ -58,6 +66,7 @@ async fn connection(stream: TcpStream, core: Arc<Core>) {
         return;
     };
     let mut events = core.subscribe();
+    let mut ui_events = core.subscribe_ui();
     let mut session = Session::new(now_ms());
     let mut deadline = Instant::now() + FIRST_MESSAGE_TIMEOUT;
     let mut synced = false;
@@ -65,11 +74,13 @@ async fn connection(stream: TcpStream, core: Arc<Core>) {
         enum Ev {
             Msg(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
             State(Result<(String, String), broadcast::error::RecvError>),
+            Ui(Result<Arc<UiRequest>, broadcast::error::RecvError>),
             Timeout,
         }
         let ev = tokio::select! {
             m = ws.next() => Ev::Msg(m),
             e = events.recv(), if session.device().is_some() => Ev::State(e),
+            u = ui_events.recv(), if session.device().is_some() => Ev::Ui(u),
             _ = tokio::time::sleep_until(deadline) => Ev::Timeout,
         };
         match ev {
@@ -96,6 +107,8 @@ async fn connection(stream: TcpStream, core: Arc<Core>) {
                 if !synced && session.device().is_some() {
                     synced = true;
                     if let Some(dev) = session.device() {
+                        core.mark_online(dev);
+                        *online = Some(dev.to_owned());
                         if let Some(tok) = core.token_for(dev) {
                             for (k, v) in core.state_snapshot() {
                                 if send_event(&mut ws, &k, &v, &tok).await.is_err() {
@@ -139,6 +152,41 @@ async fn connection(stream: TcpStream, core: Arc<Core>) {
                     break;
                 }
             }
+            Ev::Ui(Ok(req)) => {
+                let Some(dev) = session.device() else {
+                    continue;
+                };
+                if req.device.as_deref().is_some_and(|d| d != dev) {
+                    continue;
+                }
+                let Some(tok) = core.token_for(dev) else {
+                    break;
+                };
+                let args = crate::ui_cli::SetArgs {
+                    target: req.target,
+                    label: req.label.as_deref(),
+                    fg: req.fg,
+                    bg: req.bg,
+                    image_png: req.image_png.as_deref(),
+                };
+                match crate::ui_cli::build_set(&args, core.next_ui_seq(), now_ms(), &tok) {
+                    Ok(msgs) => {
+                        let mut failed = false;
+                        for m in msgs {
+                            if ws.send(Message::text(m)).await.is_err() {
+                                failed = true;
+                                break;
+                            }
+                        }
+                        if failed {
+                            break;
+                        }
+                    }
+                    Err(e) => tracing::warn!("ui request: {e}"),
+                }
+            }
+            Ev::Ui(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            Ev::Ui(Err(_)) => break,
             Ev::State(Err(broadcast::error::RecvError::Lagged(_))) => {}
             Ev::State(Err(_)) => break,
         }
@@ -156,12 +204,22 @@ async fn send_event(
     ws.send(Message::text(json)).await
 }
 
-/// Poll the OS mute state and publish changes.
-pub async fn run_state_poller(core: Arc<Core>, mut poller: crate::state::StatePoller) {
-    let mut tick = tokio::time::interval(Duration::from_secs(2));
+/// Poll the mute probe every `interval` and publish changes. The probe runs
+/// on a blocking thread (it may spawn a process or call into the OS).
+pub async fn run_state_poller(
+    core: Arc<Core>,
+    mut poller: crate::state::StatePoller,
+    interval: Duration,
+) {
+    let mut tick = tokio::time::interval(interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Some((k, v)) = poller.changed() {
+        let probe = poller.probe();
+        let Ok(cur) = tokio::task::spawn_blocking(move || probe.is_muted()).await else {
+            continue;
+        };
+        if let Some((k, v)) = poller.observe(cur) {
             core.publish_state(k, v);
         }
     }
