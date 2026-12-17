@@ -64,6 +64,30 @@ bool config_icon_name_valid(const char *name)
     return true;
 }
 
+bool config_label_size_parse(const char *s, uint8_t *out)
+{
+    static const char *const names[] = { "small", "medium", "large" };
+    for (uint8_t i = 0; i < 3; i++) {
+        if (s && strcmp(s, names[i]) == 0) {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool config_label_pos_parse(const char *s, uint8_t *out)
+{
+    static const char *const names[] = { "top", "center", "bottom" };
+    for (uint8_t i = 0; i < 3; i++) {
+        if (s && strcmp(s, names[i]) == 0) {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
 {
     if (!a) {
@@ -150,9 +174,19 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
             const cJSON *bg = cJSON_GetObjectItem(k, "bg");
             const cJSON *icon = cJSON_GetObjectItem(k, "icon");
             const cJSON *label = cJSON_GetObjectItem(k, "label");
+            const cJSON *lcol = cJSON_GetObjectItem(k, "label_color");
+            const cJSON *lsize = cJSON_GetObjectItem(k, "label_size");
+            const cJSON *lpos = cJSON_GetObjectItem(k, "label_pos");
+            uint8_t tmp;
+            if ((lcol && (!cJSON_IsString(lcol) || !config_parse_color(lcol->valuestring, &r, &g, &b))) ||
+                (lsize && (!cJSON_IsString(lsize) || !config_label_size_parse(lsize->valuestring, &tmp))) ||
+                (lpos && (!cJSON_IsString(lpos) || !config_label_pos_parse(lpos->valuestring, &tmp)))) {
+                SET_ERR("%s[index %d]: bad label_color (#RRGGBB) / label_size (small|medium|large) / label_pos (top|center|bottom)", what, idx);
+                return ESP_ERR_INVALID_ARG;
+            }
             if ((bg && (!cJSON_IsString(bg) || !config_parse_color(bg->valuestring, &r, &g, &b))) ||
                 (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_name_valid(icon->valuestring)))) ||
-                (label && (!cJSON_IsString(label) || strlen(label->valuestring) > 31))) {
+                (label && (!cJSON_IsString(label) || strlen(label->valuestring) > 47))) {
                 SET_ERR("%s[index %d]: bad bg/icon/label", what, idx);
                 return ESP_ERR_INVALID_ARG;
             }
@@ -294,6 +328,7 @@ esp_err_t config_init(void)
         return err;
     }
     mkdir(CONFIG_ICON_DIR, 0755);
+    mkdir(CONFIG_FONT_DIR, 0755);
 
     cJSON *root = load_file();
     char e[96] = "";
@@ -465,6 +500,21 @@ bool config_get_key(int page, int key_index, config_key_t *out)
         const cJSON *lb = cJSON_GetObjectItem(k, "label");
         if (cJSON_IsString(lb)) {
             strlcpy(out->label, lb->valuestring, sizeof(out->label));
+        }
+        out->label_r = out->label_g = out->label_b = 0xff;
+        out->label_size = CONFIG_LABEL_MEDIUM;
+        out->label_pos = CONFIG_LABEL_CENTER;
+        const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
+        if (cJSON_IsString(lc)) {
+            config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
+        }
+        const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
+        if (cJSON_IsString(ls)) {
+            config_label_size_parse(ls->valuestring, &out->label_size);
+        }
+        const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
+        if (cJSON_IsString(lp)) {
+            config_label_pos_parse(lp->valuestring, &out->label_pos);
         }
     }
     xSemaphoreGive(s_lock);

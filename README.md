@@ -38,7 +38,7 @@ idf.py build                   # 初回は managed components をレジストリ
 idf.py -p /dev/ttyUSBx flash monitor
 ```
 
-managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwallet/littlefs`, `espressif/mdns`。
+managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwallet/littlefs`, `espressif/mdns`, `lvgl/lvgl` (^9.2, 9.2.2 でビルド確認)。
 パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。
 
 起動後、DHCP で IP を取得し、`http://loupedeck-standalone.local/` (mDNS) で Web UI にアクセスできる。
@@ -52,7 +52,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`, `script`=スタブ) とワーカータスク |
-| `components/render/` | 90x90 RGB565 キー画像の合成 (背景色 + アイコン) |
+| `components/render/` | 90x90 RGB565 キー画像の合成 (背景色 + アイコン + LVGL v9 によるラベル) |
 | `components/webui/` | REST API と埋め込み Web エディタ |
 | `docs/PROTOCOL.md` | プロトコルの調査結果 (上流 foxxyz/loupedeck の行番号つき) |
 
@@ -69,6 +69,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
     "name": "Home",
     "keys": [
       { "index": 0, "bg": "#0050A0", "icon": "lamp.rgb565", "label": "Lamp",
+        "label_color": "#FFFFFF", "label_size": "medium", "label_pos": "bottom",
         "action": { "type": "mqtt", "topic": "home/lamp", "payload": "toggle", "qos": 0, "retain": false } }
     ],
     "knobs": [
@@ -83,6 +84,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 
 * `brightness`: 0..10。`active_page` は起動時のページ (ページ切替は実行時のみでフラッシュには書かない)。
 * キー `index`: 0..11 (Live、行優先 4x3)。キーは**タップ(タッチ開始)**で `action` を実行。
+* キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
 * ボタン `index`: 0..7 (下の丸ボタン)。`color` で LED 色。
 * アクション `type`:
@@ -91,6 +93,29 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
   * `wol`: `{mac, broadcast?}` (UDP 9)
   * `page`: `{page: <index|name>}` または `{delta: +1|-1}`
   * `script`: スタブ (Phase 4)
+
+## ラベル描画と日本語フォント
+
+ラベルは LVGL v9 でオフスクリーン描画する (表示ドライバなし。90x90 の RGB565 バッファに FULL モードで描画し、そのまま `ld_draw_key()` へ渡す。LVGL の RGB565 はメモリ上リトルエンディアンで、スワップ不要)。
+LVGL は UI タスクからのみ、内部ミューテックス越しに同期的に呼ぶ (USB コールバックからは呼ばない)。LVGL のタイマ/タスクは使わず `lv_refr_now()` を直接呼ぶ。
+再描画は**変更のあったキーだけ**: キーごとに (背景/アイコン名/ラベル/色/サイズ/位置) の署名を持ち、一致すれば描画も USB 転送もしない。再接続、アイコン・フォントの更新時は全キーを再描画する。
+
+内蔵フォント (Montserrat 14/20/28) は **ASCII のみ**。日本語を表示するには TTF をアップロードする:
+
+```sh
+# 例: M PLUS 1p / Noto Sans JP を使う文字だけにサブセット化 (pyftsubset)
+pyftsubset NotoSansJP-Regular.ttf --text-file=used_chars.txt --output-file=label.ttf
+curl -X POST --data-binary @label.ttf http://loupedeck-standalone.local/api/fonts/label.ttf
+curl -X DELETE http://loupedeck-standalone.local/api/fonts/label.ttf   # 内蔵フォントに戻す
+```
+
+Web UI のキー編集パネルからもアップロード/削除できる。`/data/fonts/label.ttf` が存在すればそれを (LVGL tiny_ttf で、14/20/28px の 3 サイズとして) 使い、無ければ内蔵フォントを使う。TTF に無い文字は内蔵 Montserrat にフォールバックする。
+
+* **メモリ**: TTF ファイル全体を PSRAM に読み込んで保持する (tiny_ttf はデータポインタを直接参照する)。さらにグリフキャッシュが 3 サイズ分 PSRAM に確保される。フル版の Noto Sans JP (数MB) は上限 (3MB) を超えるので、使う文字のサブセットを作ること (数十〜数百KB が目安)。サブセットは LittleFS (4MB) も消費する。
+* **対応フォーマット**: TrueType アウトライン (`glyf`+`loca`) の `.ttf` のみ。OpenType-CFF (`OTTO` / `CFF ` / `CFF2`) は拒否される。cmap は Unicode サブテーブル (format 0/4/6/12) が必要。カーニングは無効化している。
+* **アップロード時の検証** (`render_ttf_check`): stb_truetype が参照するオフセット (sfnt テーブルディレクトリ、cmap の全エンコードレコードと選択サブテーブルの内部カウント・glyphIdArray の到達範囲・参照グリフ ID < numGlyphs、maxp、head の indexToLocFormat、loca の長さ・単調性・glyf 長以内、hhea/hmtx の長さ) がすべて範囲内かを確認し、不正なら拒否する。
+* **残存リスク**: 検証は `glyf` 内の個々のグリフデータ (輪郭点数・フラグ・座標) までは解析しない。stb_truetype は悪意あるフォントを想定した設計ではないため、描画時の範囲外読み出しを完全には防げない。**信頼できるフォントだけをアップロードすること** (Web UI/API は認証なしの LAN 内利用前提)。
+* フォントのアップロード/削除後は自動で全キーを再描画する。
 
 ## REST API
 
@@ -101,6 +126,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ |
 | GET | `/api/icons` | アイコン一覧 |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは **16200バイト** の RGB565 LE 90x90 生データ) / 削除 |
+| GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証して同期実行 |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
@@ -123,10 +149,11 @@ ld_vibrate(0x01);
 ## ステータス / 未検証事項
 
 * **実機未検証**。プロトコルは上流ソースとテストベクタから実装 (`docs/PROTOCOL.md`)。ソース中の `// VERIFY:` を参照。
+* ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
 * 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS) と VBUS、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
 
 ## ロードマップ
 
-* **Phase 3**: LVGL でキーのラベル描画 (`render_key` に TODO あり。現状ラベルは Web UI でのみ表示)
+* ~~Phase 3: LVGL でキーのラベル描画~~ (実装済み。実機未検証)
 * **Phase 4**: Berry / Lua 等の組み込みスクリプト (`components/actions/act_script.c` に拡張ポイント。別コンポーネントで `type:"script"` を `actions_register()` すれば置換される)
 * OTA (パーティションは余白あり)、Web UI 認証、複数アクション/マクロ、Live S 向けグリッド編集、ノブ画面

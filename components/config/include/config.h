@@ -8,7 +8,8 @@
  *   "mqtt": { "uri": "mqtt://host:1883" },
  *   "pages": [ {
  *     "name": "Home",
- *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "action": {..} } ],
+ *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
+ *                 "label_pos": "top|center|bottom", "action": {..} } ],
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..} } ],
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
  *   } ]
@@ -30,6 +31,9 @@ extern "C" {
 #define CONFIG_MOUNT_POINT   "/data"
 #define CONFIG_FILE_PATH     CONFIG_MOUNT_POINT "/config.json"
 #define CONFIG_ICON_DIR      CONFIG_MOUNT_POINT "/icons"
+#define CONFIG_FONT_DIR      CONFIG_MOUNT_POINT "/fonts"
+#define CONFIG_FONT_PATH     CONFIG_FONT_DIR "/label.ttf"
+#define CONFIG_FONT_MAX_BYTES (3 * 1024 * 1024)
 #define CONFIG_MAX_BYTES     (32 * 1024)
 #define CONFIG_MAX_PAGES     16
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
@@ -41,11 +45,17 @@ typedef enum {
     CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index */
 } config_event_id_t;
 
+typedef enum { CONFIG_LABEL_SMALL = 0, CONFIG_LABEL_MEDIUM, CONFIG_LABEL_LARGE } config_label_size_t;
+typedef enum { CONFIG_LABEL_TOP = 0, CONFIG_LABEL_CENTER, CONFIG_LABEL_BOTTOM } config_label_pos_t;
+
 typedef struct {
     bool present;
     uint16_t bg565;
     char icon[48];
-    char label[32];
+    char label[48];             /* UTF-8, <= 47 bytes */
+    uint8_t label_r, label_g, label_b;  /* default white */
+    uint8_t label_size;         /* config_label_size_t, default medium */
+    uint8_t label_pos;          /* config_label_pos_t, default center */
 } config_key_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;
@@ -86,6 +96,8 @@ static inline uint16_t config_rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
     return (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
 }
+bool config_label_size_parse(const char *s, uint8_t *out);
+bool config_label_pos_parse(const char *s, uint8_t *out);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
 bool config_icon_name_valid(const char *name);
 

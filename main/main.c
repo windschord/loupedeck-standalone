@@ -24,6 +24,12 @@ static const char *TAG = "main";
 
 #define UI_REDRAW (1u << 0)
 #define UI_MQTT   (1u << 1)
+#define UI_FORCE  (1u << 2)   /* redraw every key even if unchanged (reconnect / icon or font change) */
+
+#define MAX_KEYS 15
+static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
+static bool s_sig_valid[MAX_KEYS];
+static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 
 static TaskHandle_t s_ui_task;
 
@@ -48,7 +54,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     (void)arg; (void)base;
     switch (id) {
     case LD_EVT_CONNECTED:
-        ui_notify(UI_REDRAW);
+        ui_notify(UI_REDRAW | UI_FORCE);
         break;
     case LD_EVT_DISCONNECTED:
         ESP_LOGW(TAG, "Loupedeck disconnected");
@@ -102,7 +108,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
-static void redraw_all(uint16_t *buf)
+static void redraw_all(uint16_t *buf, bool force)
 {
     ld_info_t info;
     if (ld_get_info(&info) != ESP_OK) {
@@ -115,16 +121,39 @@ static void redraw_all(uint16_t *buf)
         ld_set_button_color(i, r, g, b);
     }
     int nkeys = info.key_cols * info.key_rows;
+    if (nkeys > MAX_KEYS) {
+        nkeys = MAX_KEYS;
+    }
+    int drawn = 0;
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
         config_get_key(-1, i, &k);
-        render_key(&k, buf);
+        uint32_t sig = render_key_sig(&k);
+        if (!force && s_sig_valid[i] && s_sig[i] == sig) {
+            continue; /* unchanged: skip LVGL render and USB transfer */
+        }
+        if (render_key(&k, buf) != ESP_OK) {
+            ESP_LOGW(TAG, "render key %d failed", i);
+            continue;
+        }
+        s_sig_valid[i] = false; /* only trusted once the device accepted the frame */
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
+            memset(s_sig_valid, 0, sizeof(s_sig_valid)); /* unknown device state: redraw everything next time */
             return;
         }
+        s_sig[i] = sig;
+        s_sig_valid[i] = true;
+        drawn++;
     }
-    ld_refresh(); /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    if (drawn == 0 && !s_draw_pending) {
+        return;
+    }
+    /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    s_draw_pending = ld_refresh() != ESP_OK;
+    if (s_draw_pending) {
+        ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
+    }
 }
 
 static void ui_task(void *arg)
@@ -144,7 +173,7 @@ static void ui_task(void *arg)
             actions_mqtt_set_uri(uri);
         }
         if (bits & UI_REDRAW) {
-            redraw_all(buf);
+            redraw_all(buf, bits & UI_FORCE);
         }
     }
 }
@@ -161,7 +190,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(actions_init());
     config_set_action_validator(actions_validate);
-    if (xTaskCreate(ui_task, "ui", 6144, NULL, 4, &s_ui_task) != pdPASS) {
+    if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {
         ESP_LOGE(TAG, "ui task");
         return;
     }

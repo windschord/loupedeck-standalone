@@ -14,6 +14,9 @@
 #include "actions.h"
 #include "loupedeck.h"
 #include "netif_eth.h"
+#include "esp_event.h"
+#include "esp_littlefs.h"
+#include "render.h"
 #include "webui.h"
 
 static const char *TAG = "webui";
@@ -135,6 +138,12 @@ static esp_err_t h_state(httpd_req_t *req)
     return r;
 }
 
+static void request_redraw(void)
+{
+    render_invalidate(); /* drop cached font, change all key signatures */
+    esp_event_post(CONFIG_EVENT, CONFIG_EVT_PAGE_CHANGED, NULL, 0, 0); /* UI task redraws all keys */
+}
+
 static esp_err_t h_list_icons(httpd_req_t *req)
 {
     cJSON *arr = cJSON_CreateArray();
@@ -207,6 +216,7 @@ static esp_err_t h_post_icon(httpd_req_t *req)
         unlink(tmp);
         return send_error(req, "500 Internal Server Error", "write failed");
     }
+    request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
@@ -246,7 +256,93 @@ static esp_err_t h_delete_icon(httpd_req_t *req)
     if (unlink(path) != 0) {
         return send_error(req, "404 Not Found", "no such icon");
     }
+    request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+/* ---- label font: /api/fonts/label.ttf (TrueType, <= CONFIG_FONT_MAX_BYTES) ---- */
+
+/* Keep this much LittleFS free after a font upload so config saves (tmp file + rename) still fit. */
+#define FONT_FREE_RESERVE (64 * 1024)
+
+static esp_err_t h_post_font(httpd_req_t *req)
+{
+    size_t total = req->content_len;
+    if (total < 1024 || total > CONFIG_FONT_MAX_BYTES) {
+        return send_error(req, "400 Bad Request", "body must be a TTF file of 1KB..3MB");
+    }
+    size_t fs_total = 0, fs_used = 0;
+    if (esp_littlefs_info("littlefs", &fs_total, &fs_used) == ESP_OK && fs_used <= fs_total &&
+        total + FONT_FREE_RESERVE > fs_total - fs_used) { /* old font is only freed after the rename */
+        return send_error(req, "507 Insufficient Storage", "not enough free flash (64KB must stay free for settings)");
+    }
+    mkdir(CONFIG_FONT_DIR, 0755);
+    const char *tmp = CONFIG_FONT_PATH ".tmp";
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        return send_error(req, "500 Internal Server Error", "cannot open file");
+    }
+    char *chunk = malloc(2048);
+    bool ok = chunk != NULL;
+    size_t got = 0;
+    uint8_t magic[4] = { 0 };
+    while (ok && got < total) {
+        int r = httpd_req_recv(req, chunk, total - got < 2048 ? total - got : 2048);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            ok = false;
+            break;
+        }
+        if (got < 4) {
+            memcpy(magic + got, chunk, (size_t)r < 4 - got ? (size_t)r : 4 - got);
+        }
+        ok = fwrite(chunk, 1, r, f) == (size_t)r;
+        got += r;
+    }
+    free(chunk);
+    ok = (fclose(f) == 0) && ok;
+    /* TrueType (0x00010000 / 'true') or OpenType-CFF ('OTTO', not supported by stb_truetype CFF? accepted by magic only) */
+    static const uint8_t ttf1[4] = { 0, 1, 0, 0 };
+    if (ok && memcmp(magic, ttf1, 4) != 0 && memcmp(magic, "true", 4) != 0 && memcmp(magic, "OTTO", 4) != 0) {
+        unlink(tmp);
+        return send_error(req, "400 Bad Request", "not a TrueType/OpenType font");
+    }
+    if (!ok || rename(tmp, CONFIG_FONT_PATH) != 0) {
+        unlink(tmp);
+        return send_error(req, "500 Internal Server Error", "write failed (flash full?)");
+    }
+    request_redraw();
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_delete_font(httpd_req_t *req)
+{
+    if (unlink(CONFIG_FONT_PATH) != 0) {
+        return send_error(req, "404 Not Found", "no font uploaded");
+    }
+    request_redraw();
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_get_font_info(httpd_req_t *req)
+{
+    struct stat st;
+    bool have = stat(CONFIG_FONT_PATH, &st) == 0;
+    const char *reason = NULL;
+    render_font_state_t fs = render_font_status(&reason);
+    static const char *const names[] = { "none", "pending", "loaded", "failed" };
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "present", have);
+    cJSON_AddNumberToObject(j, "size", have ? (double)st.st_size : 0.0);
+    cJSON_AddStringToObject(j, "state", names[fs]); /* adoption result of the last redraw */
+    cJSON_AddStringToObject(j, "reason", reason ? reason : "");
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
+    free(t);
+    cJSON_Delete(j);
+    return r;
 }
 
 /* POST /api/actions/test   body: {"action":{...}} or the action object itself */
@@ -283,7 +379,7 @@ esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 10240;
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 20;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
@@ -303,6 +399,9 @@ esp_err_t webui_start(void)
         { .uri = "/api/icons/*",        .method = HTTP_GET,    .handler = h_get_icon },
         { .uri = "/api/icons/*",        .method = HTTP_POST,   .handler = h_post_icon },
         { .uri = "/api/icons/*",        .method = HTTP_DELETE, .handler = h_delete_icon },
+        { .uri = "/api/fonts/label.ttf", .method = HTTP_GET,    .handler = h_get_font_info },
+        { .uri = "/api/fonts/label.ttf", .method = HTTP_POST,   .handler = h_post_font },
+        { .uri = "/api/fonts/label.ttf", .method = HTTP_DELETE, .handler = h_delete_font },
         { .uri = "/api/actions/test",   .method = HTTP_POST,   .handler = h_test_action },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
