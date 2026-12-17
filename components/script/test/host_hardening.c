@@ -441,14 +441,23 @@ static void test_http_gc_abort(void)
     script_vm_close();
     size_t largest = 0;
     size_t live = script_alloc_host_live(&largest);
-    printf("      (blocks left after the VM was deleted: %zu, largest %zu bytes; written off the counter: %zu)\n",
+    printf("      (blocks left after the VM was deleted: %zu, largest %zu bytes; still counted as used: %zu)\n",
            live, largest, script_alloc_orphaned());
     expect("exactly one block survived the VM (the object under construction), no other leak", live == 1);
     expect("... and it is at most a 16KB string (not some other, bigger allocation)", largest <= SCRIPT_HTTP_MAX_BODY + 1024);
-    expect("its bytes are written off the usage counter (the next VM gets its whole heap)",
-           script_alloc_used() == 0 && script_alloc_orphaned() > largest && script_alloc_orphaned() <= largest + 64);
+    expect("its bytes stay on the usage counter (they are really still allocated, issue #30) and are reported as orphaned",
+           script_alloc_used() == script_alloc_orphaned() && script_alloc_orphaned() > largest && script_alloc_orphaned() <= largest + 64);
+    size_t reported = script_alloc_orphaned();
+    {   /* the limit keeps counting the orphan: a fresh VM has that much less room */
+        size_t lim = script_alloc_limit();
+        script_alloc_set_limit(reported + 1);   /* fits() refuses anything beyond the orphan itself */
+        void *p = ld_be_malloc(64);
+        expect("the orphan still counts against the limit (allocation refused)", p == NULL);
+        script_alloc_set_limit(lim);
+    }
     size_t orphaned = script_alloc_host_reclaim();
-    expect("reclaimed what the counter had written off", orphaned == script_alloc_orphaned());
+    expect("host reclaim frees exactly the orphaned bytes", orphaned == reported);
+    expect("... and only then they leave the usage counter", script_alloc_used() == 0 && script_alloc_orphaned() == 0);
     fresh();
     expect("a fresh VM works afterwards", vm_alive());
 }
@@ -822,6 +831,14 @@ static void test_safe_mode(void)
     expect("... and only that once", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
     script_safe_force_next_boot(&r);
     expect("power-on does not trust the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.force_safe == 0);
+    {   /* quarantine latch: once the supervisor committed to a restart, a Web UI "clear" must be refused */
+        script_latch_t l = { 0 };
+        expect("latch: clear allowed while no restart is committed", !script_latch_is_set(&l) && script_safe_clear_allowed(&l));
+        script_latch_set(&l);
+        expect("latch: clear refused once the restart into safe mode is committed", script_latch_is_set(&l) && !script_safe_clear_allowed(&l));
+        script_latch_set(&l);
+        expect("latch: stays set (idempotent, never cleared during this boot)", !script_safe_clear_allowed(&l));
+    }
 
     /* hard-stop streak: an unrelated handler that keeps succeeding must not end it */
     script_streak_t st = { 0, "" };

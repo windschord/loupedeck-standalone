@@ -457,6 +457,10 @@ static esp_err_t h_test_action(httpd_req_t *req)
     if (cJSON_IsString(type) && !strcmp(type->valuestring, "script")) {
         /* A script action only queues the call for the script task, so running it on the worker would "succeed" even
          * when the function does not exist or raises. Wait (same bound as the other types) for the real result. */
+        if (!script_available()) {
+            cJSON_Delete(j);
+            return send_error(req, "503 Service Unavailable", "scripting unavailable");
+        }
         r = script_action_test(a, TEST_WAIT_MS, serr, sizeof(serr));
     } else {
         r = actions_execute_bounded(a, TEST_WAIT_MS);
@@ -525,13 +529,19 @@ static esp_err_t send_cjson(httpd_req_t *req, cJSON *j)
     return r;
 }
 
+/* Scripting failed to initialise (script_init): every script API answers 503, the rest of the Web UI is unaffected. */
+#define REQUIRE_SCRIPTING(req) \
+    do { if (!script_available()) return send_error((req), "503 Service Unavailable", "scripting unavailable"); } while (0)
+
 static esp_err_t h_list_scripts(httpd_req_t *req)
 {
+    REQUIRE_SCRIPTING(req);
     return send_cjson(req, script_store_list());
 }
 
 static esp_err_t h_get_script(httpd_req_t *req)
 {
+    REQUIRE_SCRIPTING(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
         return send_error(req, "400 Bad Request", "invalid script name (use [A-Za-z0-9_-]{1,32}.be)");
@@ -553,6 +563,7 @@ static esp_err_t h_get_script(httpd_req_t *req)
 static esp_err_t h_put_script(httpd_req_t *req)
 {
     CSRF_GUARD(req);
+    REQUIRE_SCRIPTING(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
         return send_error(req, "400 Bad Request", "invalid script name (use [A-Za-z0-9_-]{1,32}.be)");
@@ -574,6 +585,7 @@ static esp_err_t h_put_script(httpd_req_t *req)
 static esp_err_t h_delete_script(httpd_req_t *req)
 {
     CSRF_GUARD(req);
+    REQUIRE_SCRIPTING(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
         return send_error(req, "400 Bad Request", "invalid script name");
@@ -588,6 +600,7 @@ static esp_err_t h_delete_script(httpd_req_t *req)
 static esp_err_t h_reload_scripts(httpd_req_t *req)
 {
     CSRF_GUARD(req);
+    REQUIRE_SCRIPTING(req);
     char err[160] = "";
     esp_err_t r = script_reload(err, sizeof(err), 8000);
     if (r == ESP_ERR_TIMEOUT || r == ESP_ERR_NO_MEM || r == ESP_ERR_INVALID_STATE) {
@@ -604,7 +617,12 @@ static esp_err_t h_reload_scripts(httpd_req_t *req)
 /* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
 static esp_err_t h_clear_safe_mode(httpd_req_t *req)
 {
-    if (script_safe_mode_clear() != ESP_OK) {
+    REQUIRE_SCRIPTING(req);
+    esp_err_t cr = script_safe_mode_clear();
+    if (cr == ESP_ERR_INVALID_STATE) {
+        return send_error(req, "409 Conflict", "the device is restarting into safe mode; clear it after the restart");
+    }
+    if (cr != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "safe mode could not be cleared (NVS write failed)");
     }
     cJSON *j = cJSON_CreateObject();
@@ -615,6 +633,7 @@ static esp_err_t h_clear_safe_mode(httpd_req_t *req)
 /* GET /api/scripts/log?since=<seq> : {"next","safe_mode","lines"} */
 static esp_err_t h_script_log(httpd_req_t *req)
 {
+    REQUIRE_SCRIPTING(req);
     uint32_t since = 0;
     char q[32], v[16];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "since", v, sizeof(v)) == ESP_OK) {

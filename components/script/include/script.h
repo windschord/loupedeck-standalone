@@ -21,6 +21,9 @@ extern "C" {
 
 /** Create queue + task + supervisor and register the "script" action type. Call after actions_init(), before config_init(). */
 esp_err_t script_init(void);
+/** False when script_init() failed (or was not called): scripting is unavailable. The script_on_* hooks are then no-ops,
+ *  script_start()/script_reload()/script_action_test() return ESP_ERR_INVALID_STATE and the Web UI answers 503. */
+bool script_available(void);
 /** Load /data/scripts/main.be (asynchronously). Call after config_init() (needs /data). */
 esp_err_t script_start(void);
 /** Fresh VM + overlay reset + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */

@@ -30,9 +30,10 @@ size_t script_alloc_failures(void);
 size_t script_alloc_stack_refusals(void);    /* allocations refused by the stack guard (a subset of failures) */
 /* To be called right after the Berry VM was deleted: every block of that VM is freed by then, except the object that
  * upstream Berry orphans when a hard stop escapes an automatic collection inside be_newgcobj() (allocated, not yet
- * linked into the GC list). Its bytes are written off the usage counter, so they do not shrink the next VM's heap. */
+ * linked into the GC list; tracked in issue #30). Those bytes stay allocated on the device, so they remain in
+ * script_alloc_used() and keep counting against the limit; script_alloc_orphaned() reports them. */
 void script_alloc_vm_deleted(void);
-size_t script_alloc_orphaned(void);          /* bytes written off by the last script_alloc_vm_deleted() */
+size_t script_alloc_orphaned(void);          /* bytes still allocated although no VM is open (leaked orphans) */
 #ifdef LD_BERRY_HOST
 /** Host tests only: number of blocks that are still live (with no VM open: the orphans) and the size of the largest. */
 size_t script_alloc_host_live(size_t *largest);
