@@ -25,13 +25,14 @@ requirements:
     title: 対象デバイスの VID/PID 識別
     statement: USB デバイスが接続された時、システムは VID 0x2ec2 かつ PID 0x0004（Live）または 0x0006（Live S）のデバイスを対象として扱わなければならない
     type: constraint
-    status: active
+    status: superseded
     priority: must
     stories: [US-001]
     rationale:
       why: PROTOCOL.md が CT、CT v2、Razer 系を表示 ID やプロトコルの違いにより本プロジェクトの対象外と整理しており、対象外機種を誤って制御しないため
       source: docs/PROTOCOL.md 1章・6章
       decided_at: 2026-12-16
+      retired_why: 対応機種を Loupedeck Live（PID 0x0004）のみに絞り、Live S（PID 0x0006）を対象外とする決定をしたため REQ-0026 に置き換えた（所有しているのが Live だけで実機検証できないため）
     asserts:
       - key: device.usb.vid
         value: "0x2ec2"
@@ -369,3 +370,67 @@ requirements:
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/17
       - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0026
+    title: 対象デバイスは Loupedeck Live のみ
+    statement: USB デバイスが接続された時、システムは VID 0x2ec2 かつ PID 0x0004（Live）のデバイスだけを対象として扱い、PID 0x0006（Live S）を含むそれ以外のデバイスを対象として扱ってはならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-001]
+    supersedes: [REQ-0002]
+    rationale:
+      why: 所有しているのが Loupedeck Live だけで Live S を実機で検証できないため、検証できない機種を対応対象に含めず、対象外機種を誤って制御しないようにするため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 6）
+      decided_at: 2026-12-17
+    asserts:
+      - key: device.usb.vid
+        value: "0x2ec2"
+      - key: device.usb.pid
+        value: "0x0004"
+    forbids:
+      - key: device.usb.pid
+        value: "0x0006"
+    verification:
+      - kind: review
+        ref: components/loupedeck/loupedeck.c のデバイス表（s_devs）と docs/PROTOCOL.md 1章の突き合わせ（Live S の行を除く）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/16
+      - https://github.com/windschord/loupedeck-standalone/pull/28
+
+  - id: REQ-0027
+    title: PSRAM の速度とモード
+    statement: システムは、PSRAM を 200MHz の HEX モード（ESP-IDF の初期設定）で動作させ、Waveshare ESP32-P4-ETH（チップリビジョン v1.3）に合わせて CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y と CONFIG_ESP32P4_REV_MIN_100=y を設定しなければならない
+    type: constraint
+    status: draft
+    priority: should
+    stories: [US-012]
+    rationale:
+      why: 同じボード（Waveshare ESP32-P4-ETH、rev v1.3）で quad-ipkvm が 200MHz の HEX モードを 48 時間以上安定して動かしており、20MHz の既定より描画とスクリプトに余裕を持たせられるため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 7、tsk の報告）
+      decided_at: 2026-12-17
+    asserts:
+      - key: device.psram.speed
+        value: 200MHz
+    verification:
+      - kind: manual
+        ref: hw-verify（本ファームで 200MHz HEX を有効にして 48 時間以上の連続動作を確認する。Issue #10）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/10
+
+  - id: REQ-0028
+    title: ノブ横の画面への表示
+    statement: システムは、Loupedeck Live のノブ左右の画面（幅 60 ピクセルの列。60x90 の領域を単位とする）に、キーと同様に画像、ラベル、色を表示できなければならない
+    type: functional
+    status: draft
+    priority: must
+    stories: [US-003]
+    rationale:
+      why: ノブ横の画面を、ダイヤルの現在の役割や値の表示に今すぐ使えるようにしたいという要望があり、現行スコープに入れると決定したため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）
+      decided_at: 2026-12-17
+    verification:
+      - kind: manual
+        ref: hw-verify（左右の画面への画像、ラベル、色の表示。Issue #31）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/31

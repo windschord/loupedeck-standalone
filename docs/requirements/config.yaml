@@ -90,3 +90,115 @@ requirements:
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/11
       - https://github.com/windschord/loupedeck-standalone/pull/16
+
+  - id: REQ-0206
+    title: 設定の原子的保存
+    statement: 設定を保存する時、システムは一時ファイルへ書き込んで同期した後に config.json へ置き換え、書き込み中に電源断や再起動が起きても設定ファイルを壊してはならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-004]
+    rationale:
+      why: 書き込み中の停電や再起動でも設定が壊れて起動不能にならないようにするため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 3。README の components/config の記載に由来）
+      decided_at: 2026-12-17
+    verification:
+      - kind: review
+        ref: components/config/config.c の保存処理（一時ファイルへの書き込み、fsync、rename）
+      - kind: manual
+        ref: hw-verify（保存中の電源断後に起動できること）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0207
+    title: 頻繁に変わる状態は SD カードに保存する
+    statement: システムは、頻繁に変わる状態（現在のページ、スクリプトのオーバーレイとラベル、スクリプトの保存データ、ログ）を SD カード（SDMMC 4bit）に保存し、config.json とスクリプトは内蔵フラッシュ（LittleFS）に保存したままにしなければならない
+    type: constraint
+    status: draft
+    priority: should
+    stories: [US-004]
+    rationale:
+      why: 内蔵フラッシュの書き込み寿命を守りつつ、再起動後も状態が戻る利便性を得るため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1 の見直しと 4）
+      decided_at: 2026-12-17
+    asserts:
+      - key: storage.frequent_state.medium
+        value: sd
+      - key: storage.config.medium
+        value: littlefs
+    forbids:
+      - key: storage.frequent_state.medium
+        value: internal_flash
+    verification:
+      - kind: manual
+        ref: hw-verify（Waveshare ESP32-P4-ETH で SD に状態が保存され、内蔵フラッシュに書かれないこと。Issue #29）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/29
+      - https://github.com/windschord/loupedeck-standalone/issues/15
+
+  - id: REQ-0208
+    title: 現在のページの保存と復元
+    statement: ページが切り替わった時（スクリプトによる切り替えを含む）、システムは現在のページを SD カードに保存し、再起動後はそのページから再開しなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-001]
+    depends_on: [REQ-0207]
+    rationale:
+      why: 利用者が選んだページで再起動後も再開できるようにし、フラッシュの書き込み寿命は SD カード側に保存することで守るため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1）
+      decided_at: 2026-12-17
+    verification:
+      - kind: manual
+        ref: hw-verify（ボタン操作とスクリプトによるページ切り替え後の再起動で、同じページから再開すること。Issue #15）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/15
+      - https://github.com/windschord/loupedeck-standalone/issues/29
+
+  - id: REQ-0209
+    title: SD カード未挿入時の案内
+    statement: SD カードが挿入されていない時、システムは内蔵フラッシュへ状態を書き込まず、本体の画面と Web UI に「SDカードを挿入してください」と表示しなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-004]
+    depends_on: [REQ-0207]
+    rationale:
+      why: SD カードがないときに内蔵フラッシュへ書き込むと書き込み寿命を消費するため、書き込まずに利用者へ挿入を促すため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1 の見直し）
+      decided_at: 2026-12-17
+    forbids:
+      - key: storage.frequent_state.medium
+        value: internal_flash
+    verification:
+      - kind: manual
+        ref: hw-verify（SD カード未挿入で起動し、本体の画面と Web UI の表示と、内蔵フラッシュに書かれないことを確認する。Issue #29）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/29
+
+  - id: REQ-0210
+    title: SD カードへの書き込みの原子性とまとめ書き
+    statement: SD カードへ状態を書き込む時、システムは一時ファイルを経由して原子的に置き換え、1 秒から 2 秒の間の変更を 1 回の書き込みにまとめなければならない
+    type: quality
+    status: draft
+    priority: should
+    stories: [US-004]
+    depends_on: [REQ-0207]
+    rationale:
+      why: 書き込み中の電源断で状態が壊れないようにしつつ、短時間に連続する変更で SD カードへの書き込み回数が増えるのを避けるため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4）
+      decided_at: 2026-12-17
+    measures:
+      - subject: storage.sd.write.coalesce
+        op: ">="
+        value: 1
+        unit: s
+      - subject: storage.sd.write.coalesce
+        op: "<="
+        value: 2
+        unit: s
+    verification:
+      - kind: manual
+        ref: hw-verify（連続した変更が 1 秒から 2 秒でまとまり、書き込み中の電源断後も状態が壊れないこと。Issue #29）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/29

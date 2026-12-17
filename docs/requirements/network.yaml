@@ -278,3 +278,20 @@ requirements:
         ref: "無効化時にスクリプトの実行と API が利用できないことを確認する。Issue #21"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/21
+
+  - id: REQ-0116
+    title: ネットワーク越しのファームウェア更新（OTA）
+    statement: システムは、ネットワーク越しにファームウェアを更新できなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-002]
+    rationale:
+      why: 本体を PC に接続し直さなくてもファームウェアを更新できるようにするため。ロードマップの機能として「やる」と決定したため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）
+      decided_at: 2026-12-17
+    verification:
+      - kind: review
+        ref: 受け入れ条件は実装時に定義する（Issue #33。パーティションに約 9MB の余白がある）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/33

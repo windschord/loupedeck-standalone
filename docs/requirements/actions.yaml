@@ -124,3 +124,20 @@ requirements:
         ref: "components/actions の actions_init 実装レビュー（PR #20）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0308
+    title: マクロ（複数アクションの順次実行）
+    statement: システムは、1 つのボタンやキーの操作で複数のアクションを順に実行するマクロを設定できなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-001]
+    rationale:
+      why: 1 回の操作で複数の機器や処理を続けて実行したいため。ロードマップの機能として「やる」と決定したため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）
+      decided_at: 2026-12-17
+    verification:
+      - kind: review
+        ref: 受け入れ条件は実装時に定義する（Issue #32）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/32

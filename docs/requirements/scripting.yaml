@@ -130,13 +130,14 @@ requirements:
     title: json.dump と json.load の事前走査による制限
     statement: スクリプトが json.dump を呼ぶ時、システムは事前に値の木を走査してネスト 32 段超（循環を含む）、走査 8192 値超、list と map 以外のインスタンスを value_error で拒否し、json.load の文字列もネスト 32 段超を value_error で拒否しなければならない
     type: constraint
-    status: active
+    status: superseded
     priority: must
     stories: [US-009]
     rationale:
       why: 循環や深いネストによる無限再帰を避け、ユーザー定義 tostring がダンプ中に走るのを防ぎ、HTTP 応答など外部入力の深いネストから保護するため
       source: README.md スクリプト（スタック/再帰対策）
       decided_at: 2026-12-16
+      retired_why: json.dump の第 2 引数も文字列か数値に限定する仕様変更を採用し、対象範囲が広がったため REQ-0422 に置き換えた
     measures:
       - subject: scripting.json.nest
         op: "<="
@@ -181,7 +182,7 @@ requirements:
     stories: [US-009]
     rationale:
       why: try/except で timeout_error を握り潰して回り続けるスクリプトでも本体を操作不能にしないため。命令境界でのみ停止し、ロック保持中に止まらないようにするため
-      source: "README.md スクリプト（暴走対策 2） / PR #18 本文（暴走対策）"
+      source: "README.md スクリプト（暴走対策 2） / PR #18 本文（暴走対策）。強制停止で取り残されるメモリは Issue #30 に回して後回しとした（PR #28 での決定）"
       decided_at: 2026-12-16
     verification:
       - kind: test
@@ -190,6 +191,7 @@ requirements:
         ref: hw-verify（強制停止からの復帰。README のステータス節の実機未検証項目）
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/18
+      - https://github.com/windschord/loupedeck-standalone/issues/30
 
   - id: REQ-0410
     title: 監視タイマーによる再起動フォールバック
@@ -385,5 +387,67 @@ requirements:
     verification:
       - kind: test
         ref: components/script/test/run_host_test.sh
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/18
+
+  - id: REQ-0420
+    title: Berry のサンドボックス
+    statement: システムは、スクリプトから file、os、sys、共有ライブラリ、バイトコードの読み書きを使えないようにし、使えるモジュールを限定しなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-007, US-009]
+    rationale:
+      why: 安全のため。LAN 経由で配置されたスクリプトが、本体のファイルや OS の機能に触れられないようにするため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4。確認済み）
+      decided_at: 2026-12-17
+    verification:
+      - kind: test
+        ref: components/script/test/host_hardening.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/18
+      - https://github.com/windschord/loupedeck-standalone/issues/21
+
+  - id: REQ-0421
+    title: スクリプトの状態とログの SD カード保存
+    statement: システムは、スクリプトのオーバーレイとラベル、スクリプトの保存データ、ログを SD カードに保存し、内蔵フラッシュへは書き込まないようにしなければならない（スクリプト本体は内蔵フラッシュに置く）
+    type: constraint
+    status: draft
+    priority: should
+    stories: [US-008]
+    depends_on: [REQ-0207]
+    rationale:
+      why: フラッシュの書き込み寿命を守りつつ、再起動後もスクリプトの状態が戻る利便性を得るため
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4）
+      decided_at: 2026-12-17
+    forbids:
+      - key: storage.frequent_state.medium
+        value: internal_flash
+    verification:
+      - kind: manual
+        ref: hw-verify（オーバーレイ、保存データ、ログが SD に残り、内蔵フラッシュに書かれないこと。Issue #29）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/29
+
+  - id: REQ-0422
+    title: json.dump と json.load の事前走査による制限（第 2 引数を含む）
+    statement: スクリプトが json.dump を呼ぶ時、システムは事前に値の木を走査してネスト 32 段超（循環を含む）、走査 8192 値超、list、map、スカラー以外のインスタンスを value_error で拒否し、第 2 引数が文字列か数値でない場合も value_error で拒否し、json.load の文字列もネスト 32 段超を value_error で拒否しなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-009]
+    supersedes: [REQ-0407]
+    rationale:
+      why: 循環や深いネストによる無限再帰を避け、ユーザー定義 tostring がダンプ中に走るのを防ぎ、HTTP 応答など外部入力の深いネストから保護するため。第 2 引数も型を限定して予期しない値の処理を避ける
+      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 2）
+      decided_at: 2026-12-17
+    measures:
+      - subject: scripting.json.nest
+        op: "<="
+        value: 32
+        unit: level
+    verification:
+      - kind: test
+        ref: components/script/test/host_hardening.c
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/18
