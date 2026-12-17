@@ -1,0 +1,371 @@
+# ドメイン: デバイス（USB / Loupedeck Live / ディスプレイ描画）
+requirements:
+  - id: REQ-0001
+    title: USB CDC-ACM ホストとしての接続
+    statement: Loupedeck Live が USB-A ホストポートに接続された時、システムは USB CDC-ACM（ボーレート 256000）のホストとして接続し、切断後も自動で再接続しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: PC もデスクトップソフトも使わずに、本体が Loupedeck Live を直接制御する構成を成立させるため
+      source: README.md 概要 / docs/PROTOCOL.md 1章
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/loupedeck/test/test_proto.c
+      - kind: manual
+        ref: "hw-verify（実機での CDC-ACM 接続確認。インターフェース番号は Issue #1、line coding は Issue #2、DTR/RTS は Issue #3）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/1
+      - https://github.com/windschord/loupedeck-standalone/issues/2
+      - https://github.com/windschord/loupedeck-standalone/issues/3
+
+  - id: REQ-0002
+    title: 対象デバイスの VID/PID 識別
+    statement: USB デバイスが接続された時、システムは VID 0x2ec2 かつ PID 0x0004（Live）または 0x0006（Live S）のデバイスを対象として扱わなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: PROTOCOL.md が CT、CT v2、Razer 系を表示 ID やプロトコルの違いにより本プロジェクトの対象外と整理しており、対象外機種を誤って制御しないため
+      source: docs/PROTOCOL.md 1章・6章
+      decided_at: 2026-12-16
+    asserts:
+      - key: device.usb.vid
+        value: "0x2ec2"
+    verification:
+      - kind: review
+        ref: components/loupedeck/loupedeck.c のデバイス表（s_devs）と docs/PROTOCOL.md 1章の突き合わせ
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/16
+
+  - id: REQ-0003
+    title: ハンドシェイクの成立判定
+    statement: USB 接続の確立後、システムは疑似 WebSocket Upgrade を送信し、最初の受信チャンクが HTTP/1.1 で始まる場合にのみ接続成功としなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: デバイスが上流実装（foxxyz/loupedeck）と同じハンドシェイクを要求し、応答が HTTP/1.1 で始まるかで成否を判定する仕様であるため
+      source: docs/PROTOCOL.md 1章
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/loupedeck/test/test_proto.c
+      - kind: manual
+        ref: "hw-verify（応答が複数 USB パケットに分割される場合は Issue #4）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/4
+
+  - id: REQ-0004
+    title: 送信フレームの長形式プレフィックス
+    statement: ペイロード長が 125 バイトを超える送信の時、システムは 14 バイトの長形式 WebSocket 風プレフィックスを付与しなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-001, US-011]
+    rationale:
+      why: 上流の短形式は 0x80+len を 1 バイトに格納するため 128 バイト以上で桁あふれし、127 は 0xff と衝突して 126 から 255 バイトのペイロードが壊れるため
+      source: "docs/PROTOCOL.md 2章 / Issue #5"
+      decided_at: 2026-12-16
+    measures:
+      - subject: device.proto.long_prefix_threshold
+        op: ">"
+        value: 125
+        unit: byte
+    verification:
+      - kind: test
+        ref: components/loupedeck/test/test_proto.c
+      - kind: manual
+        ref: "hw-verify（デバイスが 126 から 255 バイトの長形式を受け付けるか。Issue #5）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/5
+
+  - id: REQ-0005
+    title: 受信ストリームの再構成
+    statement: USB からの受信データが任意のチャンクに分割されて届く時、システムは 0x82 区切りのフレームを正しく再構成し、先頭のゴミを破棄しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: 受信はストリームを 0x82 で区切る方式であり、USB パケット境界とフレーム境界が一致する保証がなく、0x82 以前のゴミは捨てる仕様であるため
+      source: docs/PROTOCOL.md 2章 / docs/TESTING.md 2章
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/loupedeck/test/test_proto.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+
+  - id: REQ-0006
+    title: キー画像の転送
+    statement: キー画像を描画する時、システムは RGB565 リトルエンディアンの 90x90 バッファを 1 回の FRAMEBUFF あたり 16200 バイト以下に分割して送り、最後に DRAW を 1 回だけ送らなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001, US-003]
+    rationale:
+      why: Live の表示は 480x270 の 1 枚の物理ディスプレイで、キーは 90x90 の RGB565 LE として FRAMEBUFF と DRAW で更新する仕様であるため
+      source: docs/PROTOCOL.md 4章
+      decided_at: 2026-12-16
+    measures:
+      - subject: device.display.framebuff_max
+        op: "<="
+        value: 16200
+        unit: byte
+    verification:
+      - kind: test
+        ref: components/loupedeck/test/test_proto.c
+      - kind: manual
+        ref: "hw-verify（複数 FRAMEBUFF 後の単一 DRAW で全て反映されるか。Issue #6）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/6
+
+  - id: REQ-0007
+    title: 入力イベントの検出
+    statement: Loupedeck Live でキーのタッチ、ノブの回転と押し込み、ボタンの押下が起きた時、システムはそれぞれをイベントとしてデコードしなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001, US-008]
+    rationale:
+      why: キー、ノブ、ボタンの操作をアクションやスクリプトに変換する入口であり、ノブの回転は符号付き delta、タッチは start・move・end の 3 相で扱うため
+      source: README.md 設定 / docs/PROTOCOL.md 3章・5章
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/loupedeck/test/test_proto.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+
+  - id: REQ-0008
+    title: USB 受信コールバックの非ブロッキング
+    statement: USB の受信コールバックが呼ばれた時、システムはイベントを esp_event_post に待ち時間 0 で投入するだけとし、ブロックしてはならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: README のスレッド方針が、USB の受信コールバックをブロックせず、アクションをワーカータスク、描画を UI タスクで実行すると定めているため
+      source: README.md 構成（スレッド方針）
+      decided_at: 2026-12-16
+    terms: [ワーカータスク]
+    verification:
+      - kind: review
+        ref: components/loupedeck/loupedeck.c のコールバック実装レビュー（ブロッキング呼び出しがないこと）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/18
+
+  - id: REQ-0009
+    title: USB 障害時の切断扱いと再接続
+    statement: CDC_ACM_HOST_ERROR が発生した時、または ack のタイムアウトや送信失敗が 3 回連続した時、システムは接続を切断扱いにして再接続しなければならない
+    type: functional
+    status: active
+    priority: should
+    stories: [US-011]
+    rationale:
+      why: USB リンクの障害から人手なしで復帰するための堅牢化として、独立レビュー指摘に対応して追加されたため
+      source: "PR #20 本文（実機要: CDC エラー）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（CDC_ACM_HOST_ERROR と ack 連続失敗後の close から再 open の復帰。PR #20 の実機未検証リスク）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0010
+    title: ack の transaction id 厳密一致
+    statement: コマンドの応答を受けた時、システムは transaction id が一致する ack のみを受理し、遅れて届いた古い ack を破棄しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: 遅れて届いた古い ack を受理すると、次のコマンドが誤って成功と判定されるため
+      source: "PR #20 本文（m5 loupedeck ack）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: hw-verify（遅延 ack の誤マッチ防止。README の堅牢化の実機未検証項目）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0011
+    title: USB-A ポートの VBUS 5V 供給
+    statement: システムは、USB-A ホストポートの VBUS に 5V が供給され、Loupedeck と基板で 1A を目安とする電流を確保できる電源構成で動作しなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: Loupedeck Live を駆動するには VBUS の 5V が必要であり、基板によっては USB 5V 出力が電源経路やジャンパやスイッチ経由で、PoE ではなく USB-C 等からの十分な電流が要るため
+      source: README.md ハードウェア
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（回路図での OTG の HS/FS 結線と VBUS 5V の確認。Issue #7）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/7
+
+  - id: REQ-0012
+    title: ESP-IDF v5.4.1 以上でのビルド
+    statement: システムは、ESP-IDF v5.4.1 以上を使い、ターゲット esp32p4 でビルドできなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-010]
+    rationale:
+      why: README が ESP-IDF v5.4.1 以上を前提とし、CI も espressif/idf:v5.4.1 コンテナで esp32p4 をビルドして検証しているため
+      source: "README.md ビルド / PR #16 本文"
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: "CI の firmware ジョブ（.github/workflows/build.yml、PR #16）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/16
+
+  - id: REQ-0013
+    title: チップリビジョンと ESP-IDF バージョンの対応
+    statement: システムは、チップリビジョン v3.x の ESP32-P4 で動作させる場合に ESP-IDF 5.5 以降でビルドできることを確認しなければならない
+    type: constraint
+    status: draft
+    priority: should
+    stories: [US-012]
+    rationale:
+      why: ESP-IDF 5.4.x は P4 のリビジョン v1.x のみ対応しており、v3.x チップ（量産品）では 5.5 以降が必要になるため
+      source: "Issue #9 / README.md ハードウェア"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（使用チップのリビジョン確認と ESP-IDF 5.5 でのビルド確認。Issue #9）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/9
+
+  # ------------------------------------------------------------------
+  # ディスプレイ描画（LVGL）
+  # ------------------------------------------------------------------
+  - id: REQ-0020
+    title: キー画像の合成
+    statement: キーを描画する時、システムは背景色、アイコン、ラベルの順に合成した 90x90 の RGB565 画像を LVGL v9 でオフスクリーン描画しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-003]
+    rationale:
+      why: キーごとに背景、アイコン、ラベルを組み合わせて表示する機能（Phase 3）が求められたため
+      source: "Issue #12 / PR #17 本文"
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: "CI の firmware ジョブでのビルド確認（PR #17）。描画結果の目視は未実施（hw-verify）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/12
+      - https://github.com/windschord/loupedeck-standalone/pull/17
+
+  - id: REQ-0021
+    title: LVGL の呼び出しスレッド制限
+    statement: システムは、LVGL を UI タスクからのみ内部ミューテックス経由で同期的に呼び出し、USB コールバックから呼び出してはならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: USB コールバックをブロックしないスレッド方針を守りつつ、LVGL を単一タスクから排他的に使うため
+      source: "README.md ラベル描画 / PR #17 本文"
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: "components/render/render.c の呼び出し元レビュー（PR #17）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/17
+
+  - id: REQ-0022
+    title: キーラベルの属性
+    statement: キーに label が設定された時、システムは UTF-8 で 47 バイトまでのラベルを、label_color（#RRGGBB、既定は白）、label_size（small、medium、large が Montserrat 14、20、28 ピクセル、既定は medium）、label_pos（top、center、bottom、既定は center）に従って描画しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-003]
+    rationale:
+      why: 日本語を含むラベルを色、大きさ、位置を変えて表示するために追加され、日本語向けに上限が 31 から 47 バイトへ拡大されたため
+      source: "PR #17 本文"
+      decided_at: 2026-12-16
+    measures:
+      - subject: display.label.max_bytes
+        op: "<="
+        value: 47
+        unit: byte
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+      - kind: manual
+        ref: "hw-verify（色、バイト順、位置、折り返しの目視確認。PR #17 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/17
+
+  - id: REQ-0023
+    title: 変更のあったキーだけの再描画
+    statement: 再描画を要求された時、システムは背景、アイコン名、ラベル、色、サイズ、位置の署名が変化したキーだけを描画し、署名が同じキーは描画も USB 転送もしてはならない
+    type: functional
+    status: active
+    priority: should
+    stories: [US-003]
+    rationale:
+      why: 変更のないキーの LVGL 描画と USB 転送を省くため
+      source: "PR #17 本文 / README.md ラベル描画"
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: "components/render/render.c の署名比較レビュー（PR #17）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/17
+
+  - id: REQ-0024
+    title: 日本語 TTF フォントのアップロードと適用
+    statement: /data/fonts/label.ttf が存在する時、システムはそれを LVGL tiny_ttf で 14、20、28 ピクセルの 3 サイズに使い、フォントにない文字は内蔵 Montserrat にフォールバックしなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-003]
+    rationale:
+      why: 内蔵フォント（Montserrat 14、20、28）は ASCII のみで、日本語を表示するにはユーザーが TTF を追加できる必要があるため
+      source: "README.md ラベル描画と日本語フォント / PR #17 本文"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（tiny_ttf での日本語表示、PSRAM 使用量、描画時間。PR #17 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/17
+
+  - id: REQ-0025
+    title: TTF アップロード時の検証
+    statement: フォントがアップロードされた時、システムはサイズが 1KB 以上 3MB 以下であること、TrueType アウトライン（glyf と loca）であること、参照オフセットがすべて範囲内であること、描画と同じローダで試行パースが通ることを確認し、通らなければ 400 を返さなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-007, US-011]
+    rationale:
+      why: tiny_ttf がデータポインタを直接参照し、stb_truetype は悪意あるフォントを想定した設計ではないため、描画時の範囲外読み出しをアップロード時点で可能な限り防ぐ必要があるため
+      source: "README.md ラベル描画と日本語フォント（アップロード時の検証、残存リスク） / PR #20 本文（M5 TTF）"
+      decided_at: 2026-12-16
+    measures:
+      - subject: display.font.upload_size
+        op: ">="
+        value: 1
+        unit: KB
+      - subject: display.font.upload_size
+        op: "<="
+        value: 3072
+        unit: KB
+    verification:
+      - kind: test
+        ref: components/render/test/test_ttf_check.c
+      - kind: test
+        ref: components/webui/test/test_webui_util.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/17
+      - https://github.com/windschord/loupedeck-standalone/pull/20

@@ -1,0 +1,148 @@
+# ドメイン: 品質（CI / テスト / 非機能）
+requirements:
+  - id: REQ-0501
+    title: ファームウェアのビルドと成果物
+    statement: プッシュまたはプルリクエストが行われた時、システムは、CI で espressif/idf:v5.4.1 コンテナで esp32p4 向けにビルドし、bin、bootloader、partition table を artifact として保存しなければならない
+    type: quality
+    status: active
+    priority: must
+    stories: [US-010]
+    rationale:
+      why: コンポーネントレジストリの依存解決を含むビルドの成否を継続的に検証し、書き込み可能な成果物を得るため
+      source: PR #16 本文
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: .github/workflows/build.yml の firmware ジョブ
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/16
+
+  - id: REQ-0502
+    title: 自前コンポーネントの警告をエラー扱い
+    statement: システムは、自前コンポーネント（main、loupedeck、netif_eth、config、actions、render、webui、script）を -Wall -Wextra -Werror と、-Werror=deprecated-declarations、-Werror=unused-function、-Werror=unused-variable、-Werror=unused-but-set-variable でビルドしなければならない（Berry 本体、LVGL、managed components は対象外）
+    type: quality
+    status: active
+    priority: must
+    stories: [US-010]
+    rationale:
+      why: ESP-IDF が既定で 4 種類の警告に -Wno-error を付けるため、-Wall -Wextra -Werror を足すだけではエラーにならず警告のまま通ってしまうため
+      source: docs/TESTING.md 1章（-Werror の正確な範囲） / PR #19 本文
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: cmake/ld_strict.cmake と CI の firmware ジョブ（PR #19）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+
+  - id: REQ-0503
+    title: ビルドログの警告 grep
+    statement: システムは、CI のビルドログに自前ソースパスの warning が含まれる場合に失敗しなければならない
+    type: quality
+    status: active
+    priority: should
+    stories: [US-010]
+    rationale:
+      why: -Werror の適用漏れに備えた安全網とするため
+      source: docs/TESTING.md 1章（警告 grep） / PR #19 本文
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: .github/workflows/build.yml の「Fail on warnings from our sources」ステップ（PR #19）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+
+  - id: REQ-0504
+    title: ホストテストの厳格ビルドとサニタイザ
+    statement: ホストテストを実行する時、システムは、CI で全テストを -Wall -Wextra -Werror でビルドし、config と web UI の堅牢化テストおよびスクリプトの悪性スクリプトテストを ASan と UBSan 付きでも実行しなければならない
+    type: quality
+    status: active
+    priority: must
+    stories: [US-010, US-011]
+    rationale:
+      why: メモリ破壊や未定義動作をホストで検出し、警告を見逃さないため。Berry の悪性スクリプトテストは firmware と同じ 32KB の pthread スタックでも実行する
+      source: docs/TESTING.md 1章・2章・6章 / PR #19 本文 / PR #20 本文
+      decided_at: 2026-12-17
+    verification:
+      - kind: review
+        ref: .github/workflows/build.yml の host-tests ジョブと scripts/host_tests_hardening.sh（PR #20）
+      - kind: test
+        ref: scripts/host_tests_hardening.sh
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0505
+    title: ホストテストの行カバレッジゲート
+    statement: ホストテストのカバレッジを計測する時、システムは、loupedeck と script の対象ファイルの合計行カバレッジが LD_COV_MIN_LINE（既定 92%）未満であれば CI を失敗させなければならない
+    type: quality
+    status: active
+    priority: must
+    stories: [US-010]
+    rationale:
+      why: 計測値（導入時点で 94.1%）に余裕を見た下限を設け、カバレッジの低下を検出するため。向上したら値を引き上げ、通すために下げない運用とする
+      source: docs/TESTING.md 1章（品質ゲート） / PR #19 本文（閾値ゲートは当初未導入）
+      decided_at: 2026-12-17
+    measures:
+      - subject: quality.coverage.line_min
+        op: ">="
+        value: 92
+        unit: percent
+    verification:
+      - kind: test
+        ref: scripts/host_coverage.sh
+      - kind: review
+        ref: CI の host-tests ジョブ（gcovr の HTML は artifact coverage-html に保存）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0506
+    title: 解決済み依存の artifact 保存
+    statement: システムは、CI が解決した dependencies.lock を artifact dependencies-lock として保存しなければならない
+    type: quality
+    status: active
+    priority: should
+    stories: [US-010]
+    rationale:
+      why: 開発サンドボックスからコンポーネントレジストリに到達できずロックを生成、検証できないため、CI が実際に解決した版を記録して更新時に参照できるようにするため
+      source: docs/TESTING.md 1章（依存の固定）
+      decided_at: 2026-12-17
+    verification:
+      - kind: review
+        ref: .github/workflows/build.yml の「Collect dependency lock」ステップ（PR #19）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+
+  - id: REQ-0507
+    title: プロトコル層の境界値テスト
+    statement: システムは、プロトコル層（ld_proto.c）を WebSocket プレフィックスの境界長、不正パケット、全チャンク分割、混在ストリームの表駆動テストで検証しなければならない
+    type: quality
+    status: active
+    priority: must
+    stories: [US-010, US-011]
+    rationale:
+      why: プロトコル層は純 C でホストの gcc でテストでき、境界長（125 から 256 バイトなど）で桁あふれが起きた経緯があるため
+      source: docs/TESTING.md 2章 / docs/PROTOCOL.md 2章
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/loupedeck/test/test_proto.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/19
+
+  - id: REQ-0508
+    title: 実機未検証項目の追跡
+    statement: システムは、実機でしか確認できない項目を README の「ステータス / 未検証事項」と、ソース中の VERIFY コメントおよび GitHub Issue（hw-verify）に記録し続けなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-012]
+    rationale:
+      why: ホストテストで担保できない範囲（USB、Ethernet、LittleFS、描画結果、スクリプトの強制停止など）を明示し、検証漏れを防ぐため
+      source: README.md ステータス / 未検証事項 / Issue #1 から #10
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: README.md の未検証事項節と Issue #1 から #10 の棚卸し（リリース前）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/1

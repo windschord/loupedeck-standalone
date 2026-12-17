@@ -1,0 +1,61 @@
+# 用語集と検査ポリシー
+terms:
+  - name: 本体
+    definition: Loupedeck Live を USB ホストとして接続する ESP32-P4 搭載ボード上で動作するファームウェア（本リポジトリの主成果物）。
+    aliases: [ファーム本体]
+  - name: Loupedeck Live
+    definition: Logitech 製の USB 接続コントローラ（VID 0x2ec2、PID 0x0004）。本プロジェクトは非公式であり、Loupedeck は Logitech の商標である。
+    aliases: []
+  - name: キー
+    definition: Loupedeck Live のタッチ画面上の 90x90 ピクセルの領域（index 0 から 11、4 列 x 3 行）。タップでアクションを実行する。
+    aliases: [タッチキー]
+  - name: ノブ
+    definition: Loupedeck Live のダイヤル。ハードウェア ID 1 から 6（TL、CL、BL、TR、CR、BR）を持ち、回転（cw/ccw）と押し込み（press）を検出する。
+    aliases: [ダイヤル]
+  - name: ボタン
+    definition: Loupedeck Live 下部の丸ボタン（index 0 から 7）。LED 色を設定できる。
+    aliases: []
+  - name: ページ
+    definition: キー、ノブ、ボタンの割り当てをまとめた単位。config.json の pages 配列の要素で、実行時に切り替える。
+    aliases: []
+  - name: アクション
+    definition: キー、ノブ、ボタンの操作に割り当てる実行内容。type は http、mqtt、wol、page、script（および計画中の pc）。
+    aliases: []
+  - name: ワーカータスク
+    definition: アクションを実行する専用の FreeRTOS タスク。USB 受信コールバックやイベントループをブロックしないために使う。
+    aliases: []
+  - name: スクリプト
+    definition: 本体上の Berry VM で実行されるユーザー記述のプログラム（/data/scripts/main.be など）。
+    aliases: []
+  - name: セーフモード
+    definition: 前回起動がスクリプト実行中の panic またはウォッチドッグで終了した場合や、強制停止が繰り返された場合に、main.be の自動読み込みを行わない起動状態。
+    aliases: [安全モード]
+  - name: オーバーレイ
+    definition: スクリプトがラベル、背景色、ボタン色、明るさを実行時だけ設定に重ねる仕組み。フラッシュには書き込まない。
+    aliases: []
+  - name: PCエージェント
+    definition: PC 上に常駐し、本体からのコマンド（hotkey、text、launch、media、run）を受け付ける Rust 製プログラム（計画中。pc-agent/ に置く）。
+    aliases: [PCアプリ, 常駐アプリ]
+  - name: ペアリング
+    definition: 本体と PC エージェントの間で共有トークンを発行して登録する手順。以後のメッセージの HMAC 認証に使う。
+    aliases: []
+
+policy:
+  ambiguous_words:
+    - 適切に
+    - 適宜
+    - 必要に応じて
+    - なるべく
+    - 可能な限り
+    - 高速
+    - 十分
+    - 柔軟
+    - 簡単に
+    - 素早く
+    - 使いやすい
+    - ユーザーフレンドリー
+    - 基本的に
+    - 原則として
+    - 極力
+  multi_value_keys: []
+  stale_days: 365

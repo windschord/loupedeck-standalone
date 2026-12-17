@@ -1,0 +1,126 @@
+# ドメイン: アクション（http / mqtt / wol / page）
+requirements:
+  - id: REQ-0301
+    title: 操作からアクションへの変換
+    statement: キーのタップ、ノブの回転（cw、ccw）と押し込み（press）、ボタンの押下が起きた時、システムは割り当てられたアクションをワーカータスクで実行しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: PC もデスクトップソフトも使わず、キー、ノブ、ボタンの操作を HTTP、MQTT、Wake-on-LAN などのアクションに変換することが本プロジェクトの中心機能であるため
+      source: README.md 概要・設定
+      decided_at: 2026-12-16
+    terms: [ワーカータスク, アクション]
+    verification:
+      - kind: manual
+        ref: hw-verify（実機でのキー、ノブ、ボタン操作からのアクション実行。README の実機未検証）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/12
+
+  - id: REQ-0302
+    title: http アクション
+    statement: type が http のアクションを実行する時、システムは method、url、body、headers、timeout_ms に従って HTTP リクエストを送り、https の場合は証明書バンドルで検証しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: Home Assistant など LAN 内の機器やサービスの HTTP API をキー操作から呼び出すため。README の例が https を使うよう求めるのは、トークンが平文で LAN に流れるのを避けるため
+      source: README.md 設定・スクリプトの例 1
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（実機での http と https の実通信。PR #18 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/18
+
+  - id: REQ-0303
+    title: http アクションのタイムアウト上限
+    statement: http アクションに timeout_ms が指定された時、システムは最大 10000 ミリ秒に丸め、未指定の場合は 5000 ミリ秒を使わなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: 以前は待ち時間が無制限でワーカーや httpd を塞ぎ得たため、実行時間に上限を設けて占有を避けるため
+      source: "README.md リクエストの制限 / PR #20 本文（m4）"
+      decided_at: 2026-12-16
+    measures:
+      - subject: actions.http.timeout
+        op: "<="
+        value: 10000
+        unit: ms
+    verification:
+      - kind: manual
+        ref: "hw-verify（アクションワーカーでの実行。PR #20 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0304
+    title: mqtt アクション
+    statement: type が mqtt のアクションを実行する時、システムは mqtt.uri のブローカーへ topic、payload、qos、retain に従って送信しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: MQTT 経由のホームオートメーション機器（例えば照明）をキー操作で制御するため
+      source: README.md 概要・設定・スクリプトの例 2
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（実機での MQTT 送信。PR #18 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0305
+    title: wol アクション
+    statement: type が wol のアクションを実行する時、システムは指定した MAC アドレスの Wake-on-LAN マジックパケットを UDP ポート 9 で送らなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: 本体から LAN 内の PC を起動する操作を、キー操作で実行できるようにするため
+      source: README.md 概要・設定
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（実機での WoL 送信。PR #18 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/18
+
+  - id: REQ-0306
+    title: page アクション
+    statement: type が page のアクションを実行する時、システムは page（index または名前）または delta（+1 または -1）に従ってアクティブなページを実行時に切り替えなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: 1 枚のページに収まらない数の操作を、ノブやキーでページを切り替えて割り当てられるようにするため
+      source: README.md 設定
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: hw-verify（実機でのページ切替）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/15
+
+  - id: REQ-0307
+    title: mqtt アクション用ミューテックスの初期化時生成
+    statement: システムは、mqtt アクション用のミューテックスを遅延生成せず actions_init で生成しなければならない
+    type: constraint
+    status: active
+    priority: should
+    stories: [US-011]
+    rationale:
+      why: 遅延生成は初回の同時呼び出しで競合するため、独立レビュー指摘（m5 act_mqtt）に対応して初期化時に作成するため
+      source: "PR #20 本文（m5 act_mqtt）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: "components/actions の actions_init 実装レビュー（PR #20）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20

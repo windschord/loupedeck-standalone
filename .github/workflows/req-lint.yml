@@ -1,0 +1,42 @@
+# 要求台帳（docs/requirements）の検査
+# 注: --check-tests は付けていない。verification が参照するテストの一部が、
+#     未マージのスタック PR（#17 から #20）上にのみ存在するため。
+#     スタックが main にマージされた後に --check-tests を追加する。
+name: req-lint
+
+on:
+  pull_request:
+    paths:
+      - "docs/requirements/**"
+      - "scripts/reqctl.py"
+      - ".github/workflows/req-lint.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs/requirements/**"
+      - "scripts/reqctl.py"
+      - ".github/workflows/req-lint.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Validate requirements
+        run: python3 scripts/reqctl.py validate --strict
+
+      - name: Check generated docs are up to date
+        run: |
+          python3 scripts/reqctl.py generate
+          if ! git diff --exit-code -- docs/requirements/generated; then
+            echo "::error::generated/ が最新ではありません。python3 scripts/reqctl.py generate を実行してコミットしてください"
+            exit 1
+          fi

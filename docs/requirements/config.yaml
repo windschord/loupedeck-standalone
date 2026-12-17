@@ -1,0 +1,92 @@
+# ドメイン: 設定（config.json / LittleFS / 永続化）
+requirements:
+  - id: REQ-0201
+    title: 設定の構造と範囲
+    statement: システムは、/data/config.json に brightness（0 から 10）、active_page、mqtt.uri、pages（キー index 0 から 11、ノブのハードウェア ID 1 から 6 の cw、ccw、press、ボタン index 0 から 7 の LED 色）を保持しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001, US-002]
+    rationale:
+      why: Loupedeck Live の物理構成（4x3 のキー、6 個のノブ、8 個の丸ボタン）に対して、操作とアクションの割り当てを JSON で表現し、Web UI で編集できるようにするため
+      source: README.md 設定
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0202
+    title: 設定の検証
+    statement: 設定を保存または読み込む時、システムは色、アイコン名、ラベル、ページ数（最大 16）、index の重複を検証し、不正な設定を適用してはならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: PUT /api/config は検証して保存し不正なら 400 を返す仕様であり、不正な設定が表示やアクションの実行に使われるのを防ぐため
+      source: README.md REST API / docs/TESTING.md 6章
+      decided_at: 2026-12-17
+    measures:
+      - subject: config.pages.count
+        op: "<="
+        value: 16
+        unit: page
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0203
+    title: 不正な設定の退避
+    statement: config.json がパースまたは検証に失敗した時、システムは旧ファイルを /data/config.json.bad に退避（最新の 1 つだけ保持）してから初期設定を書かなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-004]
+    rationale:
+      why: 以前は不正な設定をバックアップなしで上書きしており、利用者の設定が失われたため
+      source: "README.md フラッシュの扱い / PR #20 本文（M6）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（.bad の退避。LittleFS 経路は PR #20 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0204
+    title: LittleFS マウント失敗時の非破壊デグレード
+    statement: LittleFS のマウントに失敗した時、システムは自動フォーマットせず 1 回リトライし、なお失敗した場合は初期設定を RAM 上だけで使って起動を続けなければならない（完全に未書き込みの初回起動パーティションだけは自動でフォーマットする）
+    type: functional
+    status: active
+    priority: must
+    stories: [US-004]
+    rationale:
+      why: 一時的なマウント失敗でも保存済みの設定、アイコン、フォント、スクリプトが全消去されないようにするため
+      source: "README.md フラッシュの扱い / PR #20 本文（M6）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（マウント失敗時のデグレード動作と空パーティション判定。PR #20 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0205
+    title: managed component のバージョン固定
+    statement: システムは、managed component を idf_component.yml で CI が解決した版に ~x.y.z（パッチ範囲）で固定しなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-010]
+    rationale:
+      why: 当初の pin が推測値で解決できるか不明だったため CI で確定させ、ビルドの再現性を保つため
+      source: "Issue #11 / docs/TESTING.md 1章（依存の固定）"
+      decided_at: 2026-12-17
+    verification:
+      - kind: review
+        ref: "CI の firmware ジョブでのコンポーネント解決（PR #16）と dependencies-lock artifact（PR #19）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/11
+      - https://github.com/windschord/loupedeck-standalone/pull/16

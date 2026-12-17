@@ -1,0 +1,280 @@
+# ドメイン: ネットワーク（Ethernet / mDNS / Web UI / REST API / 認証）
+requirements:
+  - id: REQ-0101
+    title: Ethernet と DHCP によるネットワーク接続
+    statement: 起動した時、システムは内蔵 EMAC と IP101 PHY で Ethernet リンクを確立し、DHCP で IP アドレスを取得しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001, US-002]
+    rationale:
+      why: 本体が Ethernet 経由で LAN の機器へアクションを送り、Web UI を提供するための前提であるため（対象ボードは Waveshare ESP32-P4-ETH）
+      source: README.md 概要・ハードウェア
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（実機での Ethernet リンクと DHCP 取得。ピン照合は Issue #8）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/8
+
+  - id: REQ-0102
+    title: Ethernet ピン配置の menuconfig 変更
+    statement: システムは、Ethernet の MDC、MDIO、PHY RST、PHY アドレス、RMII REF_CLK の既定値（GPIO31、GPIO52、GPIO51、アドレス 1、GPIO50）を menuconfig で変更できなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-001]
+    rationale:
+      why: 既定値は ESP32-P4-Function-EV-Board の値で Waveshare ボードの回路図との照合が未実施であり、リンクが上がらない場合に利用者がビルド設定で合わせる必要があるため
+      source: "README.md ハードウェア / Issue #8"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（Waveshare ESP32-P4-ETH の回路図との照合と REF_CLK の入出力方向。Issue #8）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/8
+
+  - id: REQ-0103
+    title: mDNS ホスト名
+    statement: 起動してネットワークが利用可能になった時、システムは mDNS で既定のホスト名 loupedeck-standalone を告知し、menuconfig の LDP_HOSTNAME で変更できなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-002]
+    rationale:
+      why: "Web UI に http://loupedeck-standalone.local/ で到達できるようにするため。名称は PR #16 で loupedeck-p4 から loupedeck-standalone に統一された"
+      source: "README.md ビルド（ホスト名について） / PR #16 本文"
+      decided_at: 2026-12-16
+    asserts:
+      - key: network.mdns.default_hostname
+        value: loupedeck-standalone
+    verification:
+      - kind: manual
+        ref: hw-verify（実機で http://loupedeck-standalone.local/ に到達できること）
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/16
+
+  - id: REQ-0104
+    title: 単一 HTML の Web UI
+    statement: ブラウザが / にアクセスした時、システムは埋め込みの単一 HTML による Web UI を返し、設定、アイコン、フォント、スクリプトを編集できなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-002]
+    rationale:
+      why: PC もデスクトップソフトも使わず、設定をブラウザだけで編集できるようにするため
+      source: README.md 概要・REST API
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（実ブラウザでの Web UI 動作。PR #18 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/18
+
+  - id: REQ-0105
+    title: 設定 API の検証と保存後の再描画
+    statement: PUT /api/config を受けた時、システムは設定を検証し、不正であれば 400 とエラー内容を返し、有効であれば保存して画面を再描画しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-002]
+    rationale:
+      why: Web UI から編集した設定を、不正値を適用せずに保存し、保存後すぐ表示へ反映するため
+      source: README.md REST API
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0106
+    title: 状態 API
+    statement: GET /api/state を受けた時、システムは IP、Loupedeck の接続状態、モデル、ファームウェア、ページ、ヒープ、および storage の状態を返さなければならない
+    type: functional
+    status: active
+    priority: should
+    stories: [US-002, US-004]
+    rationale:
+      why: 設定ストレージが復旧またはデグレードした状態（config_recovered、degraded など）を Web UI とユーザーが把握できるようにするため
+      source: "README.md フラッシュの扱い / PR #20 本文（M6）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（LittleFS のデグレード時の storage 表示。PR #20 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0107
+    title: アクションのテスト実行 API
+    statement: POST /api/actions/test を受けた時、システムはアクションを httpd 上で同期実行せずアクションワーカーに投入し、最大 11 秒だけ結果を待ち、超過した場合は 504 を返さなければならない
+    type: functional
+    status: active
+    priority: should
+    stories: [US-002, US-011]
+    rationale:
+      why: 以前は待ち時間が無制限で httpd の単一ワーカーを塞ぎ得たため、待機に上限を設けて占有を限定するため
+      source: "PR #20 本文（m4） / README.md REST API・リクエストの制限"
+      decided_at: 2026-12-16
+    measures:
+      - subject: network.api.action_test_wait
+        op: "<="
+        value: 11
+        unit: s
+    verification:
+      - kind: manual
+        ref: "hw-verify（ワーカー待ちと 504 応答。PR #20 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0108
+    title: アイコン API
+    statement: POST /api/icons/{name} を受けた時、システムは名前が [A-Za-z0-9_-]{1,32}.rgb565 の規則に合い、ボディが 16200 バイトの RGB565 LE 90x90 生データである場合にだけ保存しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-002, US-011]
+    rationale:
+      why: キー画像が 90x90 の RGB565 で固定長（16200 バイト）であり、TESTING.md がパストラバーサルや非 ASCII の名前を拒否するケースを持つことから、不正な名前や長さの入力を保存領域に持ち込ませないため
+      source: README.md REST API / docs/TESTING.md 6章
+      decided_at: 2026-12-17
+    measures:
+      - subject: network.api.icon_body
+        op: "=="
+        value: 16200
+        unit: byte
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0109
+    title: ストレージ初期化 API の明示確認
+    statement: POST /api/storage/format を受けた時、システムはボディが {"confirm":"FORMAT"} であり CSRF ヘッダがある場合にだけフラッシュ（LittleFS）を全消去して初期設定で作り直さなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-004]
+    rationale:
+      why: LittleFS のマウントは自動フォーマットしない方針のため、復旧には利用者が明示的に実行する手段が必要で、設定、アイコン、フォント、スクリプトが全て消えるため誤操作を防ぐ必要があるため
+      source: "README.md REST API・フラッシュの扱い / PR #20 本文（M6）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: manual
+        ref: "hw-verify（esp_littlefs_format の再マウント挙動。PR #20 の実機未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0110
+    title: 状態変更リクエストの CSRF 対策
+    statement: POST、PUT、DELETE を受けた時、システムは X-LD-Request ヘッダ（値 1）を必須とし、無い場合は 403 を返し、さらに Origin ヘッダがある場合は Host と一致しなければ（Origin が null の場合を含め）403 を返さなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-007]
+    rationale:
+      why: LAN 内の他サイトの悪意あるページから text/plain などの単純リクエストでアクションの実行、スクリプト、アイコン、フォントの書き換え、scripts/reload を操作されるのを防ぐため
+      source: "README.md REST API（状態変更リクエストの CSRF 対策） / PR #20 本文（M5 CSRF）"
+      decided_at: 2026-12-16
+    verification:
+      - kind: test
+        ref: components/webui/test/test_webui_util.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0111
+    title: JSON ボディと config.json のネスト深さ制限
+    statement: JSON ボディ（/api/config、/api/actions/test、/api/storage/format）または起動時の config.json を読む時、システムはパース前に括弧のネスト深さを反復的に走査し、16 段を超える場合は 400 を返さなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: 深くネストした JSON によって httpd タスクのスタックが枯渇するのを防ぐため
+      source: "README.md リクエストの制限 / PR #20 本文（M3）"
+      decided_at: 2026-12-16
+    measures:
+      - subject: network.api.json_depth
+        op: "<="
+        value: 16
+        unit: level
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0112
+    title: ボディ受信のタイムアウトと 408 応答
+    statement: ボディの受信中に無通信が 10 秒を 3 回連続した時、またはボディ全体が 30 秒（フォントは 120 秒）を超えた時、システムは受信を中断して 408 と Connection close を返さなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-011]
+    rationale:
+      why: 低速または無言の接続 1 本が httpd（単一ワーカー）を占有し続けるのを防ぐため
+      source: "README.md リクエストの制限 / PR #20 本文（M2）"
+      decided_at: 2026-12-16
+    measures:
+      - subject: network.api.body_total_timeout
+        op: "<="
+        value: 30
+        unit: s
+    verification:
+      - kind: test
+        ref: components/webui/test/test_webui_util.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/20
+
+  - id: REQ-0113
+    title: Web UI と API の認証
+    statement: システムは、Web UI と API に Basic 認証またはトークン認証を導入し、認証のない LAN 内の他者による設定変更を拒否しなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-013, US-007]
+    rationale:
+      why: 現在は LAN 内から誰でも設定変更でき、スクリプトに書いたトークンも API に到達できる誰でも読めるため
+      source: "Issue #14 / README.md REST API"
+      decided_at: 2026-12-16
+    verification:
+      - kind: review
+        ref: "認証方式（Basic 認証またはトークン認証）の決定後に検証手段を定義する。Issue #14"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0114
+    title: スクリプト操作の認証必須化
+    statement: 認証が導入された時、システムはスクリプトの保存、削除、リロードと safe mode の解除を認証必須にしなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-013, US-007]
+    rationale:
+      why: 認証がないと同じ LAN の誰でも Berry スクリプトを置いて実行でき、LAN からコードを配置できる権限がそのまま開いているため
+      source: "Issue #21（PR #18 の CodeRabbit レビュー指摘）"
+      decided_at: 2026-12-17
+    depends_on: [REQ-0113]
+    verification:
+      - kind: review
+        ref: "認証導入後に未認証でのスクリプト保存・削除・リロード・safe mode 解除が拒否されることを確認する。Issue #21"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/21
+
+  - id: REQ-0115
+    title: スクリプト機能の無効化設定
+    statement: システムは、スクリプト機能を Kconfig（LDP_SCRIPT_ENABLE など）と実行時のフラグで無効にできなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-013]
+    rationale:
+      why: LAN からコードを配置できるリスクを、スクリプトを使わない利用者が構造的に避けられるようにするため
+      source: "Issue #21"
+      decided_at: 2026-12-17
+    verification:
+      - kind: review
+        ref: "無効化時にスクリプトの実行と API が利用できないことを確認する。Issue #21"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/21
