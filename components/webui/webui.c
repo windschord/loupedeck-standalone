@@ -617,6 +617,7 @@ static esp_err_t h_reload_scripts(httpd_req_t *req)
 /* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
 static esp_err_t h_clear_safe_mode(httpd_req_t *req)
 {
+    CSRF_GUARD(req);
     REQUIRE_SCRIPTING(req);
     esp_err_t cr = script_safe_mode_clear();
     if (cr == ESP_ERR_INVALID_STATE) {
