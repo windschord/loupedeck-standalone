@@ -28,10 +28,12 @@ typedef struct hdr {
 #endif
 } hdr_t;
 
+static volatile size_t s_used;       /* live bytes incl. headers (also the orphans: see script_alloc_vm_deleted) */
+static volatile size_t s_orphaned;   /* bytes still allocated although no VM is open */
+static void account(size_t add, size_t sub);
+
 #ifdef LD_BERRY_HOST
 static hdr_t *s_live;
-static void account(size_t add, size_t sub);
-static volatile size_t s_orphaned;
 static void live_link(hdr_t *h)
 {
     h->prev = NULL;
@@ -87,7 +89,6 @@ size_t script_alloc_host_reclaim(void)
 static volatile size_t s_limit;
 static volatile size_t s_headroom;   /* kept free for Berry's own garbage collector (see script_alloc_gc) */
 static volatile int s_in_gc;
-static volatile size_t s_used;
 static volatile size_t s_peak;
 static volatile size_t s_fail;
 static volatile size_t s_stack_fail;

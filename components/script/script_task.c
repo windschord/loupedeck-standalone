@@ -214,16 +214,21 @@ static script_boot_kind_t boot_kind(void)
 bool script_safe_mode(void) { return s_safe; }
 bool script_available(void) { return s_ready; }
 
-/* Monotonic "enter generation": safe_enter() bumps it BEFORE it writes anything. safe_enter() must never block the
- * reboot path, so when it cannot get s_safe_mtx within 5 s it writes anyway -- which can then interleave with a
- * script_safe_mode_clear() that was preempted while holding the lock (clear: NVS=false ... enter: s_safe=true, NVS=true
- * ... clear resumes: s_safe=false => NVS true / RAM false). The generation makes the order deterministic without a
- * lock: clear re-reads it after its last write; if it moved, an enter started during/after the clear began and enter
- * wins (clear re-asserts safe mode and reports failure). If it did not move at that point, any later enter bumps after
- * clear's final write, so all of that enter's writes (which follow its bump) come after clear's and win. */
+/* Monotonic "enter generation" + "enters in flight": safe_enter() must never block the reboot path, so when it cannot get
+ * s_safe_mtx within 5 s it writes anyway -- which can interleave with a script_safe_mode_clear() that stalled while
+ * holding the lock. Without a lock the order is made deterministic like this:
+ *   - safe_enter(): s_enters_active++, s_enter_gen++ (BEFORE any write), writes, s_enter_gen++ again (AFTER the writes),
+ *     s_enters_active--.
+ *   - clear: snapshots s_enter_gen BEFORE it takes the lock, refuses to start while an enter is in flight, and after its
+ *     last write re-checks: gen moved at any point (before or after the enter's writes), an enter still in flight, or
+ *     the reboot latch set => an enter overlapped (or is about to win): clear re-asserts safe mode and fails.
+ * An enter that starts after that check performs all of its writes after clear's, so it wins on its own. */
 static atomic_uint s_enter_gen;
+static atomic_uint s_enters_active;
 /* A restart into safe mode is committed (supervisor path): script_safe_mode_clear() refuses from here on. */
 static script_latch_t s_reboot_latch;
+
+static void safe_assert_ram(void) { s_safe = true; }
 
 static void safe_assert(void)
 {
@@ -240,10 +245,14 @@ static void safe_assert(void)
 static void safe_enter(const char *why)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
+    atomic_fetch_add(&s_enters_active, 1);
     atomic_fetch_add(&s_enter_gen, 1);   /* before any write (see s_enter_gen) */
     bool locked = safe_lock();   /* (if it cannot be had in 5 s, entering safe mode still wins: it is the safe direction) */
     safe_assert();
     safe_unlock(locked);
+    atomic_fetch_add(&s_enter_gen, 1);   /* after the writes: a clear that stalled meanwhile sees that an enter overlapped it */
+    safe_assert_ram();                   /* (a clear that resumed in between may have dropped the RAM flag again) */
+    atomic_fetch_sub(&s_enters_active, 1);
 }
 
 /* safe_enter() for a path that restarts the device right afterwards. The latch is set BEFORE the state is written (and
@@ -262,16 +271,15 @@ esp_err_t script_safe_mode_clear(void)
         script_log("ERROR: safe mode not cleared: the device is restarting into safe mode");
         return ESP_ERR_INVALID_STATE;
     }
+    if (atomic_load(&s_enters_active) != 0) {
+        script_log("ERROR: safe mode not cleared: it is being entered right now");
+        return ESP_ERR_INVALID_STATE;
+    }
+    unsigned gen = atomic_load(&s_enter_gen);   /* BEFORE the lock: an enter that bumped while we waited is seen too */
     if (!safe_lock()) {
         script_log("ERROR: safe mode not cleared: state is busy");
         return ESP_ERR_TIMEOUT;   /* nothing changed: still in safe mode */
     }
-    if (!script_safe_clear_allowed(&s_reboot_latch)) {   /* decided while we waited for the lock */
-        safe_unlock(true);
-        script_log("ERROR: safe mode not cleared: the device is restarting into safe mode");
-        return ESP_ERR_INVALID_STATE;
-    }
-    unsigned gen = atomic_load(&s_enter_gen);
     esp_err_t e = nvs_safe_set(false);
     if (e != ESP_OK) {
         safe_unlock(true);
@@ -281,8 +289,9 @@ esp_err_t script_safe_mode_clear(void)
     s_safe = false;
     s_rtc.crashes = 0;
     s_rtc.force_safe = 0;
-    if (atomic_load(&s_enter_gen) != gen) {
-        /* a safe_enter() (lock-less after a 5 s timeout) overlapped this clear: it wins */
+    /* last, after every write: did a (lock-less) enter overlap us, or is a restart into safe mode committed? */
+    if (atomic_load(&s_enter_gen) != gen || atomic_load(&s_enters_active) != 0 ||
+        !script_safe_clear_allowed(&s_reboot_latch)) {
         safe_assert();
         safe_unlock(true);
         script_log("ERROR: safe mode not cleared: it was entered again meanwhile");
