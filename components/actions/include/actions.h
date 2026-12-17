@@ -7,6 +7,7 @@
  * component and call actions_register() once at startup. Registering an existing type name replaces it.
  */
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include "esp_err.h"
 #include "cJSON.h"
@@ -23,7 +24,8 @@ typedef struct {
     esp_err_t (*execute)(const cJSON *action);
 } action_type_t;
 
-/** Create the worker task/queue and register built-in types: http, mqtt, wol, page, script(stub). */
+/** Create the worker task/queue and register built-in types: http, mqtt, wol, page.
+ *  The "script" type is registered by the script component (script_init()); until then it is a stub. */
 esp_err_t actions_init(void);
 esp_err_t actions_register(const action_type_t *t);
 esp_err_t actions_validate(const cJSON *action, char *err, size_t err_len);
@@ -34,6 +36,10 @@ esp_err_t actions_execute_sync(const cJSON *action);
 
 /** (Re)configure the shared MQTT client; empty/NULL uri disables it. Safe to call repeatedly. */
 esp_err_t actions_mqtt_set_uri(const char *uri);
+/** Queue a publish on the shared MQTT client (non-blocking). ESP_ERR_INVALID_STATE if no client. */
+esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain);
+/** Send a Wake-on-LAN magic packet (UDP 9). broadcast may be NULL (255.255.255.255). */
+esp_err_t actions_wol_send(const char *mac, const char *broadcast);
 
 /* built-in type descriptors (registered by actions_init) */
 extern const action_type_t ACTION_TYPE_HTTP;

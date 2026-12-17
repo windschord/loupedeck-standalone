@@ -73,26 +73,29 @@ static esp_err_t validate(const cJSON *a, char *err, size_t n)
     return ESP_OK;
 }
 
-static esp_err_t execute(const cJSON *a)
+esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain)
 {
-    const cJSON *t = cJSON_GetObjectItem(a, "topic");
-    const cJSON *p = cJSON_GetObjectItem(a, "payload");
-    const cJSON *q = cJSON_GetObjectItem(a, "qos");
-    const cJSON *r = cJSON_GetObjectItem(a, "retain");
-    const char *payload = cJSON_IsString(p) ? p->valuestring : "";
     lock();
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (s_client) {
         /* enqueue() is non-blocking: the message is stored and sent once connected. */
-        int id = esp_mqtt_client_enqueue(s_client, t->valuestring, payload, 0,
-                                         cJSON_IsNumber(q) ? (int)q->valuedouble : 0,
-                                         cJSON_IsTrue(r), true);
+        int id = esp_mqtt_client_enqueue(s_client, topic, payload ? payload : "", 0, qos, retain, true);
         err = id >= 0 ? ESP_OK : ESP_FAIL;
     } else {
         ESP_LOGW(TAG, "no mqtt uri configured");
     }
     xSemaphoreGive(s_lock);
     return err;
+}
+
+static esp_err_t execute(const cJSON *a)
+{
+    const cJSON *t = cJSON_GetObjectItem(a, "topic");
+    const cJSON *p = cJSON_GetObjectItem(a, "payload");
+    const cJSON *q = cJSON_GetObjectItem(a, "qos");
+    const cJSON *r = cJSON_GetObjectItem(a, "retain");
+    return actions_mqtt_publish(t->valuestring, cJSON_IsString(p) ? p->valuestring : "",
+                                cJSON_IsNumber(q) ? (int)q->valuedouble : 0, cJSON_IsTrue(r));
 }
 
 const action_type_t ACTION_TYPE_MQTT = { .type = "mqtt", .validate = validate, .execute = execute };

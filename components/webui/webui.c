@@ -17,6 +17,7 @@
 #include "esp_event.h"
 #include "esp_littlefs.h"
 #include "render.h"
+#include "script.h"
 #include "webui.h"
 
 static const char *TAG = "webui";
@@ -367,6 +368,26 @@ static esp_err_t h_test_action(httpd_req_t *req)
         cJSON_Delete(j);
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid action");
     }
+    const cJSON *type = cJSON_GetObjectItem(a, "type");
+    if (cJSON_IsString(type) && !strcmp(type->valuestring, "script")) {
+        /* A script action only queues the call for the script task, so executing it would "succeed" even when the
+         * function does not exist or raises. The test waits (bounded) for the real result instead. */
+        if (!script_available()) {
+            cJSON_Delete(j);
+            return send_error(req, "503 Service Unavailable", "scripting unavailable");
+        }
+        char serr[96];
+        r = script_action_test(a, 5000, serr, sizeof(serr));
+        cJSON_Delete(j);
+        if (r == ESP_OK) {
+            return send_json(req, "200 OK", "{\"ok\":true}");
+        }
+        if (r == ESP_ERR_TIMEOUT) {
+            return send_json(req, "202 Accepted",
+                             "{\"ok\":true,\"queued\":true,\"message\":\"script is still running; see /api/scripts/log for the result\"}");
+        }
+        return send_error(req, "502 Bad Gateway", serr[0] ? serr : esp_err_to_name(r));
+    }
     r = actions_execute_sync(a);
     cJSON_Delete(j);
     if (r != ESP_OK) {
@@ -375,11 +396,148 @@ static esp_err_t h_test_action(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
+/* ---- scripts: /api/scripts, /api/scripts/{name}.be, /api/scripts/reload, /api/scripts/log ---- */
+
+static bool script_name_from_uri(httpd_req_t *req, char *name, size_t len)
+{
+    const char *prefix = "/api/scripts/";
+    if (strncmp(req->uri, prefix, strlen(prefix)) != 0) {
+        return false;
+    }
+    strlcpy(name, req->uri + strlen(prefix), len);
+    char *q = strchr(name, '?');
+    if (q) {
+        *q = 0;
+    }
+    return script_name_valid(name);
+}
+
+static esp_err_t send_cjson(httpd_req_t *req, cJSON *j)
+{
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
+    free(t);
+    cJSON_Delete(j);
+    return r;
+}
+
+/* Scripting failed to initialise (script_init): every script API answers 503, the rest of the Web UI is unaffected. */
+#define REQUIRE_SCRIPTING(req) \
+    do { if (!script_available()) return send_error((req), "503 Service Unavailable", "scripting unavailable"); } while (0)
+
+static esp_err_t h_list_scripts(httpd_req_t *req)
+{
+    REQUIRE_SCRIPTING(req);
+    return send_cjson(req, script_store_list());
+}
+
+static esp_err_t h_get_script(httpd_req_t *req)
+{
+    REQUIRE_SCRIPTING(req);
+    char name[40];
+    if (!script_name_from_uri(req, name, sizeof(name))) {
+        return send_error(req, "400 Bad Request", "invalid script name (use [A-Za-z0-9_-]{1,32}.be)");
+    }
+    char *buf = NULL;
+    esp_err_t rr = script_store_read(name, &buf, NULL);
+    if (rr != ESP_OK) {
+        if (rr != ESP_ERR_NOT_FOUND) {
+            return send_error(req, "500 Internal Server Error", "script could not be read");
+        }
+        return send_error(req, "404 Not Found", "no such script");
+    }
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    esp_err_t r = httpd_resp_sendstr(req, buf);
+    free(buf);
+    return r;
+}
+
+static esp_err_t h_put_script(httpd_req_t *req)
+{
+    REQUIRE_SCRIPTING(req);
+    char name[40];
+    if (!script_name_from_uri(req, name, sizeof(name))) {
+        return send_error(req, "400 Bad Request", "invalid script name (use [A-Za-z0-9_-]{1,32}.be)");
+    }
+    size_t n = 0;
+    char *body = read_body(req, SCRIPT_MAX_BYTES, &n);
+    if (!body) {
+        return send_error(req, "400 Bad Request", "empty, oversized (>32KB) or unreadable body");
+    }
+    esp_err_t r = script_store_write(name, body, n);
+    free(body);
+    if (r != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "write failed (flash full?)");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_delete_script(httpd_req_t *req)
+{
+    REQUIRE_SCRIPTING(req);
+    char name[40];
+    if (!script_name_from_uri(req, name, sizeof(name))) {
+        return send_error(req, "400 Bad Request", "invalid script name");
+    }
+    if (script_store_delete(name) != ESP_OK) {
+        return send_error(req, "404 Not Found", "no such script");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+/* POST /api/scripts/reload : fresh VM, overlays cleared, main.be re-run. 200 {"ok":true} or 200 {"ok":false,"error":..} on a script error */
+static esp_err_t h_reload_scripts(httpd_req_t *req)
+{
+    REQUIRE_SCRIPTING(req);
+    char err[160] = "";
+    esp_err_t r = script_reload(err, sizeof(err), 8000);
+    if (r == ESP_ERR_TIMEOUT || r == ESP_ERR_NO_MEM || r == ESP_ERR_INVALID_STATE) {
+        return send_error(req, "503 Service Unavailable", err[0] ? err : "script engine busy");
+    }
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "ok", r == ESP_OK);
+    if (r != ESP_OK) {
+        cJSON_AddStringToObject(j, "error", err);
+    }
+    return send_cjson(req, j);
+}
+
+/* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
+static esp_err_t h_clear_safe_mode(httpd_req_t *req)
+{
+    REQUIRE_SCRIPTING(req);
+    esp_err_t cr = script_safe_mode_clear();
+    if (cr == ESP_ERR_INVALID_STATE) {   /* restart into safe mode committed: clearing now is pointless */
+        return send_error(req, "409 Conflict", "the device is restarting into safe mode; clear it after the restart");
+    }
+    if (cr == ESP_ERR_NOT_FINISHED) {    /* raced with a safe-mode entry that does not restart: retry right away */
+        return send_error(req, "409 Conflict", "safe mode was being entered at the same moment; try clearing again");
+    }
+    if (cr != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "safe mode could not be cleared (NVS write failed)");
+    }
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "ok", true);
+    return send_cjson(req, j);
+}
+
+/* GET /api/scripts/log?since=<seq> : {"next","safe_mode","lines"} */
+static esp_err_t h_script_log(httpd_req_t *req)
+{
+    REQUIRE_SCRIPTING(req);
+    uint32_t since = 0;
+    char q[32], v[16];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "since", v, sizeof(v)) == ESP_OK) {
+        since = (uint32_t)strtoul(v, NULL, 10);
+    }
+    return send_cjson(req, script_log_json(since));
+}
+
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 10240;
-    cfg.max_uri_handlers = 20;
+    cfg.max_uri_handlers = 24;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
@@ -403,6 +561,14 @@ esp_err_t webui_start(void)
         { .uri = "/api/fonts/label.ttf", .method = HTTP_POST,   .handler = h_post_font },
         { .uri = "/api/fonts/label.ttf", .method = HTTP_DELETE, .handler = h_delete_font },
         { .uri = "/api/actions/test",   .method = HTTP_POST,   .handler = h_test_action },
+        /* specific script URIs first: the wildcard below would also match them */
+        { .uri = "/api/scripts",        .method = HTTP_GET,    .handler = h_list_scripts },
+        { .uri = "/api/scripts/reload", .method = HTTP_POST,   .handler = h_reload_scripts },
+        { .uri = "/api/scripts/log",    .method = HTTP_GET,    .handler = h_script_log },
+        { .uri = "/api/scripts/safe_mode/clear", .method = HTTP_POST, .handler = h_clear_safe_mode },
+        { .uri = "/api/scripts/*",      .method = HTTP_GET,    .handler = h_get_script },
+        { .uri = "/api/scripts/*",      .method = HTTP_PUT,    .handler = h_put_script },
+        { .uri = "/api/scripts/*",      .method = HTTP_DELETE, .handler = h_delete_script },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         err = httpd_register_uri_handler(srv, &uris[i]);

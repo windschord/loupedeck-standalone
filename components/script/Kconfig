@@ -1,0 +1,36 @@
+menu "Loupedeck-Standalone Script (Berry)"
+
+    config LDP_SCRIPT_TICK_MS
+        int "Default on_tick() period in ms (0 = disabled)"
+        default 1000
+        range 0 600000
+        help
+            Scripts can change it at runtime with ld.tick(ms). Minimum effective period is 100 ms.
+
+    config LDP_SCRIPT_BUDGET_MS
+        int "Max VM run time per event handler / script load (ms)"
+        default 3000
+        range 100 60000
+        help
+            Wall-clock budget for pure Berry execution. Time spent inside net.http() is not counted.
+            When exceeded the VM raises "timeout_error" in the running script.
+
+    config LDP_SCRIPT_TASK_STACK
+        int "Script task stack size (bytes)"
+        default 32768
+        range 32768 131072
+        help
+            Berry re-enters its VM on the C stack (tostring/json/include of nested data). 32 KB is the minimum that
+            the host hardening test (components/script/test/host_hardening.c) proves safe together with
+            BE_STACK_TOTAL_MAX in components/berry/port/berry_conf.h and the allocator stack guard. The last 8 KB of
+            the stack are kept free: Berry gets memory_error instead of overflowing it.
+
+    config LDP_SCRIPT_HEAP_MAX_KB
+        int "Max Berry VM heap (KB, PSRAM only)"
+        default 2048
+        range 64 16384
+        help
+            Hard cap for everything a script allocates (strings, lists, maps, functions, the value stack).
+            There is no fallback to internal RAM. When the cap is reached, Berry raises memory_error in the script.
+
+endmenu

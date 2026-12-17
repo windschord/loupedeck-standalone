@@ -30,10 +30,11 @@
 <header>
  <b>Loupedeck P4</b>
  <span id="state">...</span>
+ <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button>
  <button id="save">保存 (PUT /api/config)</button>
  <span id="msg"></span>
 </header>
-<main>
+<main id="mainCfg">
  <div>
   <div class="row">
    <select id="page"></select>
@@ -74,9 +75,23 @@
   <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
   <textarea id="action" spellcheck="false"></textarea>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
-  <p style="color:#888">type: http / mqtt / wol / page / script(未実装)。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
+  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
  </div>
 </main>
+<section id="mainScr" style="display:none;padding:12px">
+ <div class="row">
+  <select id="scrSel"></select>
+  <input id="scrName" size="14" placeholder="新規: name.be">
+  <button id="scrNew">新規</button>
+  <button id="scrSave">保存</button>
+  <button id="scrReload">保存して再読込 (main.be 再実行)</button>
+  <button id="scrDel">削除</button>
+ </div>
+ <textarea id="scrText" spellcheck="false" style="height:320px;margin-top:8px"></textarea>
+ <h3>ログ (直近の print / エラー)</h3>
+ <pre id="scrLog" style="background:#000;color:#cfc;height:200px;overflow:auto;margin:0;padding:6px"></pre>
+ <p style="color:#888">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
+</section>
 <script>
 const $=id=>document.getElementById(id);
 let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
@@ -127,7 +142,7 @@ $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
-$('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
+$('test').onclick=async()=>{try{const r=await api('/api/actions/test',{method:'POST',body:$('action').value});msg(r&&r.queued?'スクリプト実行中です (結果はスクリプトのログで確認)':'実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
  await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
@@ -146,6 +161,74 @@ $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').val
   delete iconCache[n+'.rgb565'];await loadIcons();$('icon').value=n+'.rgb565';msg('アップロード完了');drawGrid();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
 $('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
+/* ---- scripts tab ---- */
+/* scrLoaded = the file whose text is in the editor (null: none), scrClean = that text as loaded/saved. Saving always
+ * targets scrLoaded, never the select box, and every response is checked against scrGen so a slow GET for a file the
+ * user already left cannot overwrite the editor or be saved under another name. */
+let scrLogNext=0, scrTimer=null, scrGen=0, scrLoaded=null, scrClean='', scrBusyFlag=false;
+const scrDirty=()=>scrLoaded!==null&&$('scrText').value!==scrClean;
+function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=b;$('scrReload').disabled=b;$('scrDel').disabled=b;}
+function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
+function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
+ if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
+ $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
+ if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
+$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
+/* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
+async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
+ if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
+ const s=$('scrSel');const cur=keep||scrLoaded||s.value||'main.be';s.innerHTML='';
+ const names=l.map(x=>x.name);if(!names.includes('main.be'))names.unshift('main.be');
+ names.forEach(scrOption);
+ s.value=names.includes(cur)?cur:'main.be';
+ if(scrDirty()){ /* never throw away an edit here: keep showing (and saving to) the file being edited */
+  if(s.value!==scrLoaded){if(!names.includes(scrLoaded))scrOption(scrLoaded);s.value=scrLoaded;}
+  return;}
+ await loadScript();}
+async function loadScript(){const n=$('scrSel').value;const g=++scrGen;scrBusy(true);const snap=$('scrText').value;
+ try{const r=await fetch('/api/scripts/'+n);if(g!==scrGen)return;
+  /* the editor is read-only while loading; if its text changed anyway, never overwrite it */
+  if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);
+   if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;return;}
+  if(r.ok){const t=await r.text();if(g!==scrGen)return;if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);if(scrLoaded!==null)$('scrSel').value=scrLoaded;return;}$('scrText').value=t;scrClean=t;scrLoaded=n;}
+  else if(r.status===404){$('scrText').value='';scrClean='';scrLoaded=n;}   /* not on the device yet (e.g. a new main.be) */
+  else throw new Error(r.status);}
+ catch(e){if(g!==scrGen)return;msg('読込失敗: '+e.message,1);
+  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;}   /* the editor still shows scrLoaded */
+ finally{if(g===scrGen)scrBusy(false);}}
+$('scrSel').onchange=()=>{if(scrDirty()&&!confirm('未保存の編集があります。破棄して切り替えますか?')){$('scrSel').value=scrLoaded;return;}loadScript();};
+$('scrNew').onclick=()=>{const n=$('scrName').value.trim();if(!/^[A-Za-z0-9_-]{1,32}\.be$/.test(n)){msg('名前は [A-Za-z0-9_-]{1,32}.be',1);return;}
+ if([...$('scrSel').options].some(o=>o.value===n)){msg(n+' は既にあります (一覧から選択してください)',1);return;}
+ if(scrDirty()&&!confirm('未保存の編集があります。破棄して新規作成しますか?'))return;
+ ++scrGen;scrBusy(false);scrOption(n);$('scrSel').value=n;$('scrText').value='';scrClean='';scrLoaded=n;};
+/* Saves are serialized (a chain of PUTs, so the device sees them in order). EVERY successful PUT marks its own body as
+ * the last saved text (scrClean) as soon as it completes, provided the user is still editing that same file: a later
+ * request that fails (or a DELETE that fails) then leaves scrClean at the body the device really has, never at an older
+ * one. scrGen/scrLoaded guard against the user having moved to another file meanwhile. */
+let scrSaveChain=Promise.resolve();
+async function saveScript(){if(scrLoaded===null)throw new Error('読み込み済みのスクリプトがありません');
+ const n=scrLoaded;const g=scrGen;const cur=$('scrText').value;const t=cur||'\n';
+ const job=scrSaveChain.catch(()=>{}).then(async()=>{await api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t});
+  if(g===scrGen&&scrLoaded===n)scrClean=cur;});   /* the device now holds cur, whichever request is still queued behind this one */
+ scrSaveChain=job;await job;
+ return n;}
+$('scrSave').onclick=async()=>{if(scrBusyFlag)return;try{const n=await saveScript();msg('保存しました: '+n);}catch(e){msg(e.message,1);}};
+$('scrReload').onclick=async()=>{if(scrBusyFlag)return;scrBusy(true);try{await saveScript();const r=await api('/api/scripts/reload',{method:'POST'});
+ msg(r.ok?'再読込しました':'スクリプトエラー: '+r.error,!r.ok);pollLog();}catch(e){msg(e.message,1);}finally{scrBusy(false);}};
+$('scrDel').onclick=async()=>{if(scrBusyFlag||scrLoaded===null)return;const n=scrLoaded;if(!confirm(n+' を削除?'))return;
+ const g=scrGen;const snap=$('scrText').value;scrBusy(true);   /* read-only while the DELETE is pending */
+ try{await scrSaveChain.catch(()=>{});await api('/api/scripts/'+n,{method:'DELETE'});msg('削除しました');
+  if(scrLoaded===n){
+   if($('scrText').value===snap){scrLoaded=null;scrClean='';$('scrText').value='';await loadScripts('main.be');}
+   else{scrClean=null;msg('削除中に編集されたため、本文を未保存として保持しました',1);await loadScripts(n);}   /* the file is gone, the typed text stays (unsaved) */
+  }
+  else await loadScripts(scrLoaded);}   /* another file is being edited now: keep its text and unsaved state */
+ catch(e){msg(e.message,1);}
+ finally{if(g===scrGen)scrBusy(false);}};
+window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.returnValue='';}});
+async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
+ if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
+  p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
 async function pollState(){try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;}catch(e){$('state').textContent='offline';}}
 (async()=>{try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
  await loadIcons();fillPages();fillForm();drawGrid();pollState();setInterval(pollState,3000);})();
