@@ -50,10 +50,10 @@ void script_rl_cancel(script_rl_t *rl, uint32_t gen);
  * Consecutive hard stops count towards safe mode. Only the handler that was stopped returning normally later ends the
  * streak: an unrelated handler that keeps succeeding (on_tick, the on_page that recovery itself triggers) must not hide
  * a script that hangs on every knob turn. */
+#define SCRIPT_FN_NAME_MAX 63   /* longest handler / action function name (act_validate rejects longer ones) */
 typedef struct {
     int count;
-    char what[32];      /* (truncated) name, for display only */
-    uint32_t what_hash; /* hash of the FULL name: what the streak is matched with (a long name is never truncated to a prefix) */
+    char what[SCRIPT_FN_NAME_MAX + 1];   /* the full name of the stopped handler, compared as a whole string */
 } script_streak_t;
 
 int script_streak_abort(script_streak_t *st, const char *what);    /* a handler was stopped: new count */
