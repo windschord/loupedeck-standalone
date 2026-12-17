@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -211,18 +212,33 @@ static script_boot_kind_t boot_kind(void)
 
 bool script_safe_mode(void) { return s_safe; }
 
-/* Persistently enter safe mode (also used before a deliberate esp_restart()). If NVS refuses the write, the RTC
- * marker still carries it over a software restart (a power cycle then starts normally -- nothing more can be done). */
-static void safe_enter(const char *why)
+/* Monotonic "enter generation": safe_enter() bumps it BEFORE it writes anything. safe_enter() must never block the
+ * reboot path, so when it cannot get s_safe_mtx within 5 s it writes anyway -- which can then interleave with a
+ * script_safe_mode_clear() that was preempted while holding the lock (clear: NVS=false ... enter: s_safe=true, NVS=true
+ * ... clear resumes: s_safe=false => NVS true / RAM false). The generation makes the order deterministic without a
+ * lock: clear re-reads it after its last write; if it moved, an enter started during/after the clear began and enter
+ * wins (clear re-asserts safe mode and reports failure). If it did not move at that point, any later enter bumps after
+ * clear's final write, so all of that enter's writes (which follow its bump) come after clear's and win. */
+static atomic_uint s_enter_gen;
+
+static void safe_assert(void)
 {
-    ESP_LOGE(TAG, "SAFE MODE: %s", why);
-    bool locked = safe_lock();   /* (if it cannot be had in 5 s, entering safe mode still wins: it is the safe direction) */
     s_safe = true;
     esp_err_t e = nvs_safe_set(true);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "safe mode flag not stored in NVS (%s): using the RTC marker for the next boot", esp_err_to_name(e));
         script_safe_force_next_boot(&s_rtc);
     }
+}
+
+/* Persistently enter safe mode (also used before a deliberate esp_restart()). If NVS refuses the write, the RTC
+ * marker still carries it over a software restart (a power cycle then starts normally -- nothing more can be done). */
+static void safe_enter(const char *why)
+{
+    ESP_LOGE(TAG, "SAFE MODE: %s", why);
+    atomic_fetch_add(&s_enter_gen, 1);   /* before any write (see s_enter_gen) */
+    bool locked = safe_lock();   /* (if it cannot be had in 5 s, entering safe mode still wins: it is the safe direction) */
+    safe_assert();
     safe_unlock(locked);
 }
 
@@ -233,6 +249,7 @@ esp_err_t script_safe_mode_clear(void)
         script_log("ERROR: safe mode not cleared: state is busy");
         return ESP_ERR_TIMEOUT;   /* nothing changed: still in safe mode */
     }
+    unsigned gen = atomic_load(&s_enter_gen);
     esp_err_t e = nvs_safe_set(false);
     if (e != ESP_OK) {
         safe_unlock(true);
@@ -242,6 +259,13 @@ esp_err_t script_safe_mode_clear(void)
     s_safe = false;
     s_rtc.crashes = 0;
     s_rtc.force_safe = 0;
+    if (atomic_load(&s_enter_gen) != gen) {
+        /* a safe_enter() (lock-less after a 5 s timeout) overlapped this clear: it wins */
+        safe_assert();
+        safe_unlock(true);
+        script_log("ERROR: safe mode not cleared: it was entered again meanwhile");
+        return ESP_ERR_INVALID_STATE;
+    }
     safe_unlock(true);
     script_log("safe mode cleared (main.be will load on the next reload / boot)");
     return ESP_OK;
@@ -792,6 +816,10 @@ static esp_err_t act_validate(const cJSON *a, char *err, size_t n)
     const cJSON *args = cJSON_GetObjectItem(a, "args");
     if (!cJSON_IsString(fn) || !ident_ok(fn->valuestring)) {
         strlcpy(err, "script: \"fn\" (global function name) required", n);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (strlen(fn->valuestring) > SCRIPT_FN_NAME_MAX) {
+        strlcpy(err, "script: \"fn\" is too long (max 63 characters)", n);
         return ESP_ERR_INVALID_ARG;
     }
     if (args && (!cJSON_IsArray(args) || cJSON_GetArraySize(args) > 8)) {
