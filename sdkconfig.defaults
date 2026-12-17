@@ -12,8 +12,15 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 # CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESP32P4_REV_MIN_100=y
 
-# PSRAM: keep the IDF defaults (200MHz, HEX mode). Verified stable for >48h on this board in quad-ipkvm.
+# PSRAM: 200MHz, HEX (16-line) mode, set explicitly. ESP-IDF v5.4.1 (components/esp_psram/esp32p4/Kconfig.spiram):
+#  - SPIRAM_MODE has the single choice SPIRAM_MODE_HEX (default), so the mode is HEX regardless;
+#  - SPIRAM_SPEED defaults to SPIRAM_SPEED_20M, and SPIRAM_SPEED_200M `depends on IDF_EXPERIMENTAL_FEATURES`,
+#    so 200MHz is NOT the IDF default and needs the experimental-features switch below.
+# 200MHz was chosen by the product owner; the same board runs it stably for >48h in quad-ipkvm.
 CONFIG_SPIRAM=y
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
 
 # Tasks / stacks
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
