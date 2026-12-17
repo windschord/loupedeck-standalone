@@ -23,7 +23,8 @@ jobs:
       - name: Assert chip revision / PSRAM config in generated sdkconfig
         shell: bash
         run: |
-          for l in CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y; do
+          # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not in IDF v5.4.1; add it here when upgrading IDF.
+          for l in CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y; do
             if ! grep -qx "$l" sdkconfig; then
               echo "::error::$l missing from generated sdkconfig"
               exit 1

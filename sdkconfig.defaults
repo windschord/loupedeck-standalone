@@ -7,7 +7,9 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
 # Chip revision: Waveshare ESP32-P4-ETH ships rev v1.3 (same settings as quad-ipkvm). v3.x chips need IDF >= 5.5.
-CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 does not exist in IDF v5.4.1 (Kconfig drops it); enable it when moving to an IDF
+# that provides it (quad-ipkvm uses it):
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESP32P4_REV_MIN_100=y
 
 # PSRAM: keep the IDF defaults (200MHz, HEX mode). Verified stable for >48h on this board in quad-ipkvm.
