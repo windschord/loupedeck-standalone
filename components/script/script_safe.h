@@ -58,3 +58,13 @@ typedef struct {
 
 int script_streak_abort(script_streak_t *st, const char *what);    /* a handler was stopped: new count */
 void script_streak_ok(script_streak_t *st, const char *what);      /* a handler returned normally */
+
+/* ---- quarantine latch ----
+ * Set (never cleared during this boot) as soon as a path has decided to enter safe mode AND restart the device (the
+ * supervisor timer). From then on script_safe_mode_clear() must refuse: the NVS flag / RTC marker it would erase is
+ * exactly what makes the next boot quarantine the script that hung. */
+typedef struct { volatile uint32_t pending; } script_latch_t;
+void script_latch_set(script_latch_t *l);
+bool script_latch_is_set(const script_latch_t *l);
+/** Whether script_safe_mode_clear() may proceed (false while a restart into safe mode is committed). */
+bool script_safe_clear_allowed(const script_latch_t *l);

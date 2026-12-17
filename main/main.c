@@ -221,7 +221,13 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
     ESP_ERROR_CHECK(actions_init());
-    ESP_ERROR_CHECK(script_init());   /* replaces the "script" action stub; main.be is loaded after config_init() */
+    /* Scripting is optional: if it cannot start (queue / task / memory), the device I/O, actions, config and the Web UI
+     * still come up; script_* then report "unavailable". It replaces the "script" action stub; main.be is loaded after
+     * config_init(). */
+    err = script_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "script_init: %s (continuing without scripting)", esp_err_to_name(err));
+    }
     config_set_action_validator(actions_validate);
     if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {
         ESP_LOGE(TAG, "ui task");
@@ -250,9 +256,11 @@ void app_main(void)
     /* Scripts are loaded last: after the Web UI is up (if main.be ever crashes the firmware, the API is already there
      * on the next boot -- which comes up in safe mode -- to fix or delete it) and after ld_init(), because a main.be
      * that calls ld.vibrate() at top level would otherwise take a mutex that ld_init() has not created yet. */
-    err = script_start();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
+    if (script_available()) {
+        err = script_start();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
+        }
     }
     ESP_LOGI(TAG, "ready");
 }

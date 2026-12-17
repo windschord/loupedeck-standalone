@@ -71,3 +71,7 @@ void script_streak_ok(script_streak_t *st, const char *what)
         st->what[0] = 0;
     }
 }
+
+void script_latch_set(script_latch_t *l) { __atomic_store_n(&l->pending, 1u, __ATOMIC_SEQ_CST); }
+bool script_latch_is_set(const script_latch_t *l) { return __atomic_load_n(&l->pending, __ATOMIC_SEQ_CST) != 0; }
+bool script_safe_clear_allowed(const script_latch_t *l) { return !script_latch_is_set(l); }
