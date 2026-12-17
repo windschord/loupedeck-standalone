@@ -620,8 +620,11 @@ static esp_err_t h_clear_safe_mode(httpd_req_t *req)
     CSRF_GUARD(req);
     REQUIRE_SCRIPTING(req);
     esp_err_t cr = script_safe_mode_clear();
-    if (cr == ESP_ERR_INVALID_STATE) {
+    if (cr == ESP_ERR_INVALID_STATE) {   /* restart into safe mode committed: clearing now is pointless */
         return send_error(req, "409 Conflict", "the device is restarting into safe mode; clear it after the restart");
+    }
+    if (cr == ESP_ERR_NOT_FINISHED) {    /* raced with a safe-mode entry that does not restart: retry right away */
+        return send_error(req, "409 Conflict", "safe mode was being entered at the same moment; try clearing again");
     }
     if (cr != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "safe mode could not be cleared (NVS write failed)");

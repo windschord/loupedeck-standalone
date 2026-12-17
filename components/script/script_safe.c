@@ -5,11 +5,12 @@ bool script_safe_on_boot(script_safe_rtc_t *rtc, script_boot_kind_t kind)
 {
     bool trusted = kind != SCRIPT_BOOT_COLD && rtc->magic == SCRIPT_SAFE_MAGIC;
     bool crashed = trusted && kind == SCRIPT_BOOT_CRASH && rtc->running;
-    bool forced = trusted && rtc->force_safe;
+    bool forced = trusted && (rtc->force_safe || rtc->commit_safe);
     uint32_t crashes = trusted ? rtc->crashes : 0;
     rtc->magic = SCRIPT_SAFE_MAGIC;
     rtc->running = 0;
     rtc->force_safe = 0;
+    rtc->commit_safe = 0;
     rtc->crashes = crashes + (crashed ? 1u : 0u);
     return crashed || forced;
 }
@@ -23,6 +24,12 @@ void script_safe_force_next_boot(script_safe_rtc_t *rtc)
 {
     rtc->magic = SCRIPT_SAFE_MAGIC;
     rtc->force_safe = 1;
+}
+
+void script_safe_commit_next_boot(script_safe_rtc_t *rtc)
+{
+    rtc->magic = SCRIPT_SAFE_MAGIC;
+    rtc->commit_safe = 1;
 }
 
 uint32_t script_rl_request(script_rl_t *rl)
@@ -88,10 +95,11 @@ static void assert_all(const script_safe_ops_t *o)
     }
 }
 
+uint32_t script_safe_ctl_word(const script_safe_ctl_t *c) { return LD(c->w); }
+
 void script_safe_ctl_enter(script_safe_ctl_t *c, const script_safe_ops_t *o)
 {
-    __atomic_add_fetch(&c->gen, 1u, __ATOMIC_SEQ_CST);      /* before any write */
-    __atomic_add_fetch(&c->active, 1u, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&c->w, SCRIPT_SAFE_W_ENTER, __ATOMIC_SEQ_CST);   /* gen++ and active++ in ONE step, before any write */
     STEP(o, SCRIPT_SAFE_STEP_ENTER_BUMPED);
     bool locked = o->lock(o->ctx);   /* not obtainable in time: write lock-free, the reboot path is never blocked */
     STEP(o, SCRIPT_SAFE_STEP_ENTER_LOCKED);
@@ -104,15 +112,29 @@ void script_safe_ctl_enter(script_safe_ctl_t *c, const script_safe_ops_t *o)
         o->unlock(o->ctx);
     }
     STEP(o, SCRIPT_SAFE_STEP_ENTER_WRITTEN);
-    __atomic_sub_fetch(&c->active, 1u, __ATOMIC_SEQ_CST);   /* after every write */
+    __atomic_fetch_sub(&c->w, 1u, __ATOMIC_SEQ_CST);   /* active--, after every write */
     STEP(o, SCRIPT_SAFE_STEP_ENTER_DONE);
+}
+
+void script_safe_ctl_commit_reboot(script_safe_ctl_t *c, const script_safe_ops_t *o)
+{
+    script_latch_set(&c->latch);                       /* before anything else */
+    STEP(o, SCRIPT_SAFE_STEP_COMMIT_LATCHED);
+    if (o->rtc_commit) {
+        o->rtc_commit(o->ctx);                         /* survives the restart; a clear never erases it */
+    }
+    STEP(o, SCRIPT_SAFE_STEP_COMMIT_MARKED);
+    script_safe_ctl_enter(c, o);
 }
 
 script_safe_clear_t script_safe_ctl_clear(script_safe_ctl_t *c, const script_safe_ops_t *o, int *nvs_err)
 {
-    uint32_t g = LD(c->gen);   /* FIRST: before the active check, so an enter's bump cannot slip between the two reads */
+    uint32_t s = LD(c->w);   /* FIRST: gen and active in one read */
     STEP(o, SCRIPT_SAFE_STEP_CLEAR_SNAPSHOT);
-    if (LD(c->active) != 0 || !script_safe_clear_allowed(&c->latch)) {
+    if (!script_safe_clear_allowed(&c->latch)) {
+        return SCRIPT_CLEAR_REBOOT;
+    }
+    if (SCRIPT_SAFE_ACTIVE(s) != 0) {
         return SCRIPT_CLEAR_REFUSED;
     }
     STEP(o, SCRIPT_SAFE_STEP_CLEAR_CHECKED);
@@ -132,12 +154,14 @@ script_safe_clear_t script_safe_ctl_clear(script_safe_ctl_t *c, const script_saf
     o->ram_set(o->ctx, false);
     o->rtc_force(o->ctx, false);
     STEP(o, SCRIPT_SAFE_STEP_CLEAR_RAM);
-    /* after every write; the latch is read last */
-    if (LD(c->gen) != g || LD(c->active) != 0 || !script_safe_clear_allowed(&c->latch)) {
+    /* after every write; the word first, the latch LAST */
+    bool raced = LD(c->w) != s;
+    bool latched = !script_safe_clear_allowed(&c->latch);
+    if (raced || latched) {
         assert_all(o);
         o->rtc_force(o->ctx, true);
         o->unlock(o->ctx);
-        return SCRIPT_CLEAR_RACED;
+        return latched ? SCRIPT_CLEAR_REBOOT : SCRIPT_CLEAR_RACED;
     }
     o->unlock(o->ctx);
     return SCRIPT_CLEAR_OK;

@@ -908,11 +908,13 @@ typedef struct {
 
 /* ---- safe-mode enter/clear interleavings (single-threaded replay: a step hook runs the other side at a chosen point) */
 typedef struct {
-    bool nvs, ram, rtc_force, held, nvs_fail;
+    bool nvs, ram, rtc_force, commit, held, nvs_fail;
+    int invariant_bad;           /* >0: a state with gen>0 but active==0 was observable while an enter was in flight */
     int hook_at;                 /* step to inject at (-1: none) */
     int inject_enter;            /* 1: inject an enter, 0: inject a clear */
     int inject_latch;            /* 1: set the reboot latch instead */
-    bool fired;
+    int inject_commit;           /* 1: run the whole supervisor commit_reboot path */
+    bool fired, watch_inv;
     int inner_result;
     script_safe_ctl_t *ctl;
     const script_safe_ops_t *ops;
@@ -921,17 +923,26 @@ typedef struct {
 static int r_nvs(void *c, bool on) { race_t *r = c; if (r->nvs_fail) { return 1; } r->nvs = on; return 0; }
 static void r_ram(void *c, bool on) { ((race_t *)c)->ram = on; }
 static void r_rtc(void *c, bool on) { ((race_t *)c)->rtc_force = on; }
+static void r_commit(void *c) { ((race_t *)c)->commit = true; }
 /* non-reentrant: a second taker "times out" (that is the lock-free enter) */
 static bool r_lock(void *c) { race_t *r = c; if (r->held) { return false; } r->held = true; return true; }
 static void r_unlock(void *c) { ((race_t *)c)->held = false; }
 static void r_step(void *c, script_safe_step_t s)
 {
     race_t *r = c;
+    if (r->watch_inv && s >= SCRIPT_SAFE_STEP_ENTER_BUMPED && s <= SCRIPT_SAFE_STEP_ENTER_WRITTEN) {
+        uint32_t w = script_safe_ctl_word(r->ctl);
+        if (SCRIPT_SAFE_GEN(w) != 0 && SCRIPT_SAFE_ACTIVE(w) == 0) {
+            r->invariant_bad++;
+        }
+    }
     if (r->fired || (int)s != r->hook_at) {
         return;
     }
     r->fired = true;
-    if (r->inject_latch) {
+    if (r->inject_commit) {
+        script_safe_ctl_commit_reboot(r->ctl, r->ops);
+    } else if (r->inject_latch) {
         script_latch_set(&r->ctl->latch);
     } else if (r->inject_enter) {
         script_safe_ctl_enter(r->ctl, r->ops);
@@ -946,9 +957,9 @@ static void test_safe_race(void)
     int bad = 0, cases = 0;
     /* a clear interrupted at every step by an enter (taking the lock-free path when the clear holds the lock) */
     for (int at = SCRIPT_SAFE_STEP_CLEAR_SNAPSHOT; at <= SCRIPT_SAFE_STEP_CLEAR_RAM; at++) {
-        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        script_safe_ctl_t ctl = { 0, { 0 } };
         race_t r = { .nvs = true, .ram = true, .hook_at = at, .inject_enter = 1, .ctl = &ctl };
-        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
         r.ops = &ops;
         script_safe_clear_t res = script_safe_ctl_clear(&ctl, &ops, NULL);
         cases++;
@@ -960,9 +971,9 @@ static void test_safe_race(void)
     /* an enter interrupted at every step by a clear: the clear must not leave NVS != RAM, and while the enter is in
      * flight it must refuse (nothing changed) */
     for (int at = SCRIPT_SAFE_STEP_ENTER_BUMPED; at <= SCRIPT_SAFE_STEP_ENTER_DONE; at++) {
-        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        script_safe_ctl_t ctl = { 0, { 0 } };
         race_t r = { .nvs = false, .ram = false, .hook_at = at, .ctl = &ctl };
-        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
         r.ops = &ops;
         script_safe_ctl_enter(&ctl, &ops);
         cases++;
@@ -976,35 +987,123 @@ static void test_safe_race(void)
 
     {   /* CodeRabbit round 3: clear passed active==0, enter wrote NVS=true and bumped, clear writes false, enter sets RAM
          * and finishes. Replayed as: clear paused after its pre-check, enter runs entirely (it can take the lock) */
-        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        script_safe_ctl_t ctl = { 0, { 0 } };
         race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_CHECKED, .inject_enter = 1, .ctl = &ctl };
-        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
         r.ops = &ops;
         expect("enter completing between the pre-check and the writes: clear fails, safe mode kept",
                script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_RACED && r.nvs && r.ram && r.rtc_force);
     }
     {   /* enter's bump lands after clear's pre-check read but its writes finish before clear's NVS write */
-        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        script_safe_ctl_t ctl = { 0, { 0 } };
         race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_LOCKED, .inject_enter = 1, .ctl = &ctl };
-        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
         r.ops = &ops;
         expect("lock-free enter completes while clear holds the lock: still safe afterwards",
                script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_RACED && r.nvs && r.ram);
     }
     {   /* reboot latch set mid-clear (the last check) */
-        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        script_safe_ctl_t ctl = { 0, { 0 } };
         race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_RAM, .inject_latch = 1, .ctl = &ctl };
-        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_step };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
         r.ops = &ops;
-        expect("latch set during a clear: re-asserted and refused",
-               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_RACED && r.nvs && r.ram && r.rtc_force);
+        expect("latch set during a clear: re-asserted and reported as a committed restart",
+               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_REBOOT && r.nvs && r.ram && r.rtc_force);
         expect("latch set: a later clear is refused without touching anything",
-               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_REFUSED && r.nvs && r.ram);
+               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_REBOOT && r.nvs && r.ram);
+    }
+    {   /* CodeRabbit 4958679758: enter used to do gen++ then (later) active++; a clear reading in between saw the new gen with
+         * active==0, wrote NVS=false while the enter wrote true, and returned OK with NVS=true / RAM=false. gen and active
+         * are now one word: no step of an enter can be observed with gen>0 and active==0. */
+        script_safe_ctl_t ctl = { 0, { 0 } };
+        race_t r = { .hook_at = -1, .watch_inv = true, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
+        r.ops = &ops;
+        script_safe_ctl_enter(&ctl, &ops);
+        expect("enter: gen and active move together (never gen>0 with active==0 before the enter finishes)",
+               r.invariant_bad == 0 && SCRIPT_SAFE_GEN(script_safe_ctl_word(&ctl)) == 1 && SCRIPT_SAFE_ACTIVE(script_safe_ctl_word(&ctl)) == 0);
+        ctl.w = (0xFFFFu << 16);
+        uint32_t before = script_safe_ctl_word(&ctl);
+        script_safe_ctl_enter(&ctl, &ops);
+        expect("gen wraps without touching active", SCRIPT_SAFE_GEN(script_safe_ctl_word(&ctl)) == 0 && SCRIPT_SAFE_ACTIVE(script_safe_ctl_word(&ctl)) == 0 &&
+               script_safe_ctl_word(&ctl) != before);
+    }
+    {   /* the exact interleaving of 4958679758, replayed: clear starts (snapshot), an enter bumps, clear's writes overlap the
+         * enter's writes (the lock is taken by the clear, so the enter runs lock-free), clear ends: must not report OK */
+        script_safe_ctl_t ctl = { 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_NVS, .inject_enter = 1, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
+        r.ops = &ops;
+        expect("4958679758: enter between clear's NVS=false and RAM=false: RACED, NVS == RAM == true",
+               script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_RACED && r.nvs && r.ram);
+    }
+    {   /* CodeRabbit 4958838627: the supervisor committed; the restart completes while a stalled clear still has to write.
+         * Whatever the clear writes afterwards, the RTC commit marker (never touched by clear) already quarantines the
+         * next boot; the clear itself reports REBOOT. Hook at every clear step and at both commit steps. */
+        int ok = 1;
+        for (int at = SCRIPT_SAFE_STEP_CLEAR_SNAPSHOT; at <= SCRIPT_SAFE_STEP_CLEAR_RAM; at++) {
+            script_safe_ctl_t ctl = { 0, { 0 } };
+            race_t r = { .nvs = false, .ram = false, .hook_at = at, .inject_commit = 1, .ctl = &ctl };
+            script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
+            r.ops = &ops;
+            script_safe_clear_t res = script_safe_ctl_clear(&ctl, &ops, NULL);
+            script_safe_rtc_t rtc;
+            memset(&rtc, 0, sizeof(rtc));
+            rtc.magic = SCRIPT_SAFE_MAGIC;
+            rtc.commit_safe = r.commit ? 1u : 0u;
+            rtc.force_safe = r.rtc_force ? 1u : 0u;
+            if (!(r.commit && res == SCRIPT_CLEAR_REBOOT && r.nvs && r.ram && script_safe_on_boot(&rtc, SCRIPT_BOOT_OTHER))) {
+                printf("  clear interrupted at step %d by commit_reboot: res=%d nvs=%d ram=%d commit=%d\n", at, (int)res, r.nvs, r.ram, r.commit);
+                ok = 0;
+            }
+        }
+        expect("commit_reboot during a clear at every step: REBOOT, state re-asserted, RTC commit marker set, next boot quarantines", ok);
+        /* clear's last write lands after the restart: model "restart completed" right after the clear's RAM step by
+         * looking at the persistent state only (RTC marker): it survives rtc_force(false) */
+        script_safe_ctl_t ctl = { 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_CLEAR_RAM, .inject_commit = 1, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
+        r.ops = &ops;
+        script_safe_clear_t res = script_safe_ctl_clear(&ctl, &ops, NULL);
+        expect("commit marker survives the clear's rtc_force(false) even if the restart wins the race",
+               r.commit && res == SCRIPT_CLEAR_REBOOT);
+        /* commit_reboot interrupted at its own steps by a clear */
+        script_safe_ctl_t c3 = { 0, { 0 } };
+        race_t r3 = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_COMMIT_LATCHED, .ctl = &c3 };
+        script_safe_ops_t o3 = { &r3, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
+        r3.ops = &o3;
+        script_safe_ctl_commit_reboot(&c3, &o3);
+        expect("a clear right after the latch (before anything else) is refused as REBOOT, nothing changed, then enter wins",
+               r3.inner_result == SCRIPT_CLEAR_REBOOT && r3.nvs && r3.ram && r3.commit);
+        script_safe_ctl_t c4 = { 0, { 0 } };
+        race_t r4 = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_COMMIT_MARKED, .ctl = &c4 };
+        script_safe_ops_t o4 = { &r4, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
+        r4.ops = &o4;
+        script_safe_ctl_commit_reboot(&c4, &o4);
+        expect("a clear between marker and enter is refused as REBOOT too", r4.inner_result == SCRIPT_CLEAR_REBOOT && r4.nvs && r4.ram);
+    }
+    {   /* distinct codes: an enter that does not restart is retriable (REFUSED / RACED), a committed restart is REBOOT */
+        script_safe_ctl_t ctl = { 0, { 0 } };
+        race_t r = { .nvs = true, .ram = true, .hook_at = SCRIPT_SAFE_STEP_ENTER_NVS, .ctl = &ctl };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, r_step };
+        r.ops = &ops;
+        script_safe_ctl_enter(&ctl, &ops);
+        expect("clear during a plain enter: REFUSED (retriable), not REBOOT", r.inner_result == SCRIPT_CLEAR_REFUSED && !r.commit);
+    }
+    {   /* boot side: the commit marker alone forces safe mode once; not on power-on */
+        script_safe_rtc_t rtc;
+        memset(&rtc, 0, sizeof(rtc));
+        script_safe_on_boot(&rtc, SCRIPT_BOOT_COLD);
+        script_safe_commit_next_boot(&rtc);
+        expect("commit marker: next software restart boots in safe mode", script_safe_on_boot(&rtc, SCRIPT_BOOT_OTHER) && rtc.commit_safe == 0);
+        expect("... once", !script_safe_on_boot(&rtc, SCRIPT_BOOT_OTHER));
+        script_safe_commit_next_boot(&rtc);
+        expect("power-on does not trust the commit marker", !script_safe_on_boot(&rtc, SCRIPT_BOOT_COLD) && rtc.commit_safe == 0);
     }
     {   /* no race: clear succeeds, a failing NVS keeps safe mode, a busy lock changes nothing, enter falls back to RTC */
-        script_safe_ctl_t ctl = { 0, 0, { 0 } };
+        script_safe_ctl_t ctl = { 0, { 0 } };
         race_t r = { .nvs = true, .ram = true, .rtc_force = true, .hook_at = -1, .ctl = &ctl };
-        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, NULL };
+        script_safe_ops_t ops = { &r, r_nvs, r_ram, r_rtc, r_lock, r_unlock, r_commit, NULL };
         r.ops = &ops;
         r.nvs_fail = true;
         int ne = 0;
@@ -1017,7 +1116,7 @@ static void test_safe_race(void)
         expect("uncontended clear succeeds", script_safe_ctl_clear(&ctl, &ops, NULL) == SCRIPT_CLEAR_OK && !r.nvs && !r.ram && !r.rtc_force);
         r.nvs_fail = true;
         script_safe_ctl_enter(&ctl, &ops);
-        expect("enter with failing NVS still sets RAM and the RTC marker", r.ram && r.rtc_force && !r.nvs && ctl.active == 0);
+        expect("enter with failing NVS still sets RAM and the RTC marker", r.ram && r.rtc_force && !r.nvs && SCRIPT_SAFE_ACTIVE(script_safe_ctl_word(&ctl)) == 0);
     }
 }
 
