@@ -30,6 +30,13 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 
   同じ Waveshare ESP32-P4-ETH 上で動作実績のある兄弟プロジェクト (quad-ipkvm) の値と一致させている (回路図との照合は未実施)。リンクが上がらない場合はまずここを疑う。
 * チップリビジョン: ESP-IDF 6.0.1 では rev v1.x (本ボードは v1.3) 向けに `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` + `CONFIG_ESP32P4_REV_MIN_100=y` が必要 (`sdkconfig.defaults` 設定済み)。rev v3.x チップ向けは SELECTS_REV_LESS_V3 を外す (v1.x とは排他、未検証)。
+  **このテスト用ブランチ (`test/p4-rev3`) は rev v3.x (最小 v3.01) 向けにビルドする。v1.x に必要な `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` / `CONFIG_ESP32P4_REV_MIN_100` は含まない。**
+* `CONFIG_LDP_TEST_DEFAULTS` (テスト用ブランチのみ `sdkconfig.defaults` で有効): 初期値に実機確認用のデータを入れる。キー12個とノブ6個 (キー 0/4/8/3/7/11 が N1〜N6)、下部ボタン8個のテスト用 config.json と、`/data/scripts/main.be` が無いときに書き込まれるテストスクリプト。
+  * キーに触れると緑になり、タッチ回数を表示する。
+  * ノブは回すと値を一番近いキーに表示し、押すと 0 に戻る。
+  * 下部ボタンは押すと LED の色が変わり、短く振動する。
+  * すべてのイベントはスクリプトログ (`GET /api/scripts/log`) に出力される。
+  * 既に config.json / main.be がある場合は効かない。ストレージ初期化 (`POST /api/storage/format`) の後にのみ適用される。
 
 ## ビルド / 書き込み
 
