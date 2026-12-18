@@ -42,6 +42,12 @@
    <button id="delPage">-ページ</button>
    <input id="pageName" size="12" placeholder="ページ名">
   </div>
+  <div class="row">
+   <label>ボタン色 <input id="pageBtnColor" type="color" value="#ffffff"></label>
+   <button id="pageBtnDefault" title="button_color を削除して既定のパレット色に戻す">既定色</button>
+   <span id="btnPreview" style="display:flex;gap:4px;align-items:center"></span>
+  </div>
+  <p style="color:#888;margin:2px 0">下の丸ボタン i はページ i を選択します (濃い=このページ / 薄い=他ページ / 黒=ページなし)。</p>
   <h3>キー (4x3)</h3>
   <div class="grid" id="grid"></div>
   <h3>設定全体 (JSON)</h3>
@@ -75,7 +81,7 @@
   <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
   <textarea id="action" spellcheck="false"></textarea>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
-  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
+  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ノブは設定JSONを直接編集 (README参照)。下の丸ボタンはページ切替専用です。</p>
  </div>
 </main>
 <section id="mainScr" style="display:none;padding:12px">
@@ -120,18 +126,30 @@ function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();$('icon').value=(k&&k.icon)||'';
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
+const BTN_PALETTE=['#ffffff','#ff0000','#00c800','#0064ff','#ffc800','#c800ff','#00c8c8','#ff6400'];
+const btnColor=i=>(cfg.pages[i]&&cfg.pages[i].button_color)||BTN_PALETTE[i];
+function dimHex(h){const c=[1,3,5].map(o=>parseInt(h.substr(o,2),16)).map(v=>v?Math.max(Math.floor(v*25/100),Math.min(v,16)):0);return '#'+c.map(v=>v.toString(16).padStart(2,'0')).join('');}
+/* preview of the 8 round buttons: button i selects page i; lit in the page colour (full when it is the page being edited, dimmed otherwise), black = no page */
+function drawBtnPreview(){const p=$('btnPreview');p.innerHTML='';
+ for(let i=0;i<8;i++){const d=document.createElement('div');const has=i<cfg.pages.length;
+  d.style.cssText='width:22px;height:22px;border-radius:50%;border:2px solid '+(i===pg?'#fff':'#444')+';box-sizing:border-box;font-size:10px;display:flex;align-items:center;justify-content:center;color:#888';
+  d.style.background=has?(i===pg?btnColor(i):dimHex(btnColor(i))):'#000';d.title=has?('ボタン'+i+' → ページ'+i+': '+cfg.pages[i].name):('ボタン'+i+': ページなし (消灯)');
+  if(!has)d.textContent=i;p.appendChild(d);}
+ $('pageBtnColor').value=btnColor(pg);}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
- s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
+ s.value=pg;drawBtnPreview();$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
 async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];}
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
+$('pageBtnColor').oninput=e=>{cfg.pages[pg].button_color=e.target.value;drawBtnPreview();};
+$('pageBtnDefault').onclick=()=>{delete cfg.pages[pg].button_color;drawBtnPreview();};
 $('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
 const utf8len=v=>new TextEncoder().encode(v).length;
 const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
 $('label').oninput=lbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
-$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
+$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
 $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
