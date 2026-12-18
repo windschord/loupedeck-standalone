@@ -341,10 +341,14 @@ pub async fn serve(
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
                     tracing::warn!("ipc: too many connections; dropping {peer}");
                     tokio::spawn(async move {
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(1),
-                            respond(&mut stream, 503, r#"{"ok":false,"error":"busy"}"#),
-                        )
+                        // read what the client sent first: closing a socket with
+                        // unread data makes some systems reset the connection
+                        // and the client would never see the 503
+                        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                            let mut sink = [0u8; 4096];
+                            let _ = stream.read(&mut sink).await;
+                            respond(&mut stream, 503, r#"{"ok":false,"error":"busy"}"#).await;
+                        })
                         .await;
                     });
                     continue;
