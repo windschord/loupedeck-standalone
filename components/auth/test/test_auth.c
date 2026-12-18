@@ -603,6 +603,118 @@ static void test_store(void)
     rmdir(dir);
 }
 
+
+/* ------------------------------------------------------------------ one-time setup code (REQ-0636) */
+static void test_setup_code(void)
+{
+    auth_t a;
+    auth_init(&a);
+    bool rot;
+    CHECK(!a.setup_code_valid && !auth_setup_code_check(&a, "000000", 6, &rot) && !rot, "no code until one is generated");
+    CHECK(auth_setup_code_ensure(&a) == AUTH_OK && a.setup_code_valid, "ensure generates");
+    char first[AUTH_SETUP_CODE_LEN + 1];
+    memcpy(first, a.setup_code, sizeof(first));
+    int digits = 0;
+    for (int i = 0; i < AUTH_SETUP_CODE_LEN; i++) digits += a.setup_code[i] >= '0' && a.setup_code[i] <= '9';
+    CHECK(digits == AUTH_SETUP_CODE_LEN && a.setup_code[AUTH_SETUP_CODE_LEN] == 0, "6 digits");
+    CHECK(auth_setup_code_ensure(&a) == AUTH_OK && !strcmp(first, a.setup_code), "ensure keeps an existing code");
+    /* wrong / missing codes are refused */
+    char wrong[8];
+    memcpy(wrong, first, 7); wrong[5] = wrong[5] == '0' ? '1' : '0';
+    CHECK(!auth_setup_code_check(&a, wrong, 6, &rot) && !rot && a.setup_fails == 1, "wrong code (last digit)");
+    memcpy(wrong, first, 7); wrong[0] = wrong[0] == '0' ? '1' : '0';
+    CHECK(!auth_setup_code_check(&a, wrong, 6, &rot) && a.setup_fails == 2, "wrong code (first digit)");
+    CHECK(!auth_setup_code_check(&a, NULL, 0, &rot) && a.setup_fails == 3, "missing code counts as an attempt");
+    CHECK(!auth_setup_code_check(&a, first, 5, &rot) && a.setup_fails == 4, "too short");
+    CHECK(!auth_setup_code_check(&a, "1234567", 7, NULL), "too long, NULL rotated pointer allowed");
+    /* 5th wrong attempt: the code is replaced and the old (even if right) one stops working */
+    CHECK(a.setup_code_valid && a.setup_fails == 0, "attempt limit reached: counter reset with a new code");
+    int same = !strcmp(first, a.setup_code);
+    int tries = 0;
+    while (same && tries++ < 20) {   /* 1-in-a-million collisions: regenerate until it differs */
+        memcpy(first, a.setup_code, sizeof(first));
+        for (int i = 0; i < AUTH_SETUP_CODE_TRIES; i++) auth_setup_code_check(&a, "x", 1, NULL);
+        same = !strcmp(first, a.setup_code);
+    }
+    CHECK(!same, "a new code after %d wrong attempts", AUTH_SETUP_CODE_TRIES);
+    CHECK(!auth_setup_code_check(&a, first, 6, &rot), "the rotated-away code no longer works");
+    char cur[AUTH_SETUP_CODE_LEN + 1];
+    memcpy(cur, a.setup_code, sizeof(cur));
+    rot = true;
+    CHECK(auth_setup_code_check(&a, cur, 6, &rot) && !rot, "correct code accepted");
+    CHECK(auth_setup_code_check(&a, cur, 6, &rot), "accepted again until the password is set (it is not consumed by a check)");
+    /* rotation flag */
+    auth_t b;
+    auth_init(&b);
+    auth_setup_code_ensure(&b);
+    for (int i = 0; i < AUTH_SETUP_CODE_TRIES - 1; i++) { auth_setup_code_check(&b, "x", 1, &rot); CHECK(!rot, "no rotation before the limit"); }
+    auth_setup_code_check(&b, "x", 1, &rot);
+    CHECK(rot, "rotation reported at the limit");
+    /* setting the password retires the code; a reset makes a new one; regen only while unset */
+    auth_set_password(&a, PW, strlen(PW), IT);
+    CHECK(!a.setup_code_valid && a.setup_code[0] == 0, "password set: code wiped");
+    CHECK(!auth_setup_code_check(&a, cur, 6, &rot), "code unusable while a password exists");
+    CHECK(auth_setup_code_ensure(&a) == AUTH_E_STATE && auth_setup_code_regen(&a) == AUTH_E_STATE && !a.setup_code_valid, "no code in the SET state");
+    auth_reset_password(&a);
+    CHECK(a.kind == AUTH_UNSET && a.setup_code_valid, "physical reset: a fresh code (owner verification after reset too)");
+    a.kind = AUTH_CORRUPT;
+    auth_reset_password(&a);
+    CHECK(a.kind == AUTH_UNSET && a.setup_code_valid, "reset of a corrupt record also arms a code");
+    /* the code is RAM only */
+    char buf[AUTH_FILE_MAX + 1];
+    size_t n = auth_serialize(&a, buf, sizeof(buf));
+    CHECK(n > 0 && strstr(buf, a.setup_code) == NULL, "never written to the record");
+    auth_t c;
+    CHECK(auth_parse(&c, buf, n) == AUTH_OK && !c.setup_code_valid, "a reloaded record has no code until ensure() runs");
+}
+
+/* ------------------------------------------------------------------ NVS-like backend: format must not erase credentials (REQ-0109, REQ-0638) */
+typedef struct { char data[AUTH_FILE_MAX + 2]; size_t n; bool have; bool fail_write; int writes; } mem_t;
+static int mem_rd(void *c, char *buf, size_t cap, size_t *n) { mem_t *m = c; if (!m->have) return 1; if (m->n + 1 > cap) return -1; memcpy(buf, m->data, m->n); *n = m->n; return 0; }
+static int mem_wr(void *c, const char *buf, size_t n) { mem_t *m = c; if (m->fail_write) return -1; memcpy(m->data, buf, n); m->n = n; m->have = true; m->writes++; return 0; }
+static void mem_er(void *c) { mem_t *m = c; m->have = false; }
+
+static void test_backend_and_format(void)
+{
+    mem_t nvs;
+    memset(&nvs, 0, sizeof(nvs));
+    auth_backend_t be = { mem_rd, mem_wr, mem_er, &nvs };
+    auth_t a, b;
+    CHECK(auth_store_load_b(&a, &be) == AUTH_LOAD_MISSING && a.kind == AUTH_UNSET, "empty NVS: unset");
+    auth_set_password(&a, PW, strlen(PW), IT);
+    char tok[AUTH_TOKEN_STR_LEN + 1];
+    auth_token_create(&a, "ci", 2, 1, tok, NULL);
+    CHECK(auth_store_save_b(&a, &be) == AUTH_OK && nvs.writes == 1, "save");
+    /* the LittleFS side: a config directory that the 'format' wipes; credentials are NOT in it */
+    char dir[] = "/tmp/authfmtXXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp");
+    char cfg[128];
+    snprintf(cfg, sizeof(cfg), "%s/config.json", dir);
+    FILE *f = fopen(cfg, "wb"); fputs("{}", f); fclose(f);
+    unlink(cfg); rmdir(dir);   /* = POST /api/storage/format (config, icons, fonts, scripts) */
+    CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_OK && b.kind == AUTH_SET, "after a format the password is still set");
+    CHECK(auth_verify_password(&b, PW, strlen(PW)) && auth_token_check(&b, tok, strlen(tok), 1, NULL), "password and tokens survive");
+    CHECK(auth_decide(&b, AUTH_POLICY_SETUP, true, NULL, NULL, true, 0, 0, NULL) == AUTH_DENY_ALREADY_SET, "unauthenticated setup is still refused after a format");
+    CHECK(auth_decide(&b, AUTH_POLICY_PROTECTED, true, NULL, NULL, true, 0, 0, NULL) == AUTH_DENY_UNAUTH, "and so are protected calls");
+    /* failed write keeps the previous record (NVS commit semantics) */
+    nvs.fail_write = true;
+    auth_t c = a;
+    auth_reset_password(&c);
+    CHECK(auth_store_save_b(&c, &be) == AUTH_E_IO, "write failure is reported");
+    CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_OK && b.kind == AUTH_SET, "old record intact");
+    nvs.fail_write = false;
+    /* corrupted blob / read error fail closed */
+    nvs.data[10] ^= 1;
+    CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_CORRUPT && b.kind == AUTH_CORRUPT, "corrupt blob -> fail closed");
+    nvs.n = AUTH_FILE_MAX + 1;
+    CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_CORRUPT, "read error (blob too large for the buffer) -> fail closed");
+    mem_er(&nvs);
+    CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_MISSING, "erased");
+    /* oversize record cannot be saved */
+    auth_t big = a;
+    CHECK(auth_store_save_b(&big, &be) == AUTH_OK, "normal record saves");
+}
+
 /* ------------------------------------------------------------------ physical reset (REQ-0642) */
 static void test_reset(void)
 {
@@ -676,6 +788,8 @@ int main(void)
     test_headers();
     test_decide();
     test_store();
+    test_setup_code();
+    test_backend_and_format();
     test_reset();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

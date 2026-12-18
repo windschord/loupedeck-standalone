@@ -46,6 +46,8 @@ extern "C" {
 #define AUTH_BO_GLOBAL_CAP_MS  60000u      /* 1 min */
 #define AUTH_BO_FORGET_MS      (3600ull * 1000)  /* idle entries are forgotten after 1 h */
 #define AUTH_FILE_MAX          4096
+#define AUTH_SETUP_CODE_LEN    6           /* one-time code shown on the Loupedeck screen while no password is set */
+#define AUTH_SETUP_CODE_TRIES  5           /* wrong codes before a new one is generated */
 
 typedef enum {
     AUTH_OK = 0,
@@ -63,6 +65,7 @@ typedef enum {
     AUTH_E_NAME = -12,
     AUTH_E_WAIT = -13,      /* service: login refused, backoff in force */
     AUTH_E_BADPW = -14,     /* service: wrong password */
+    AUTH_E_BADCODE = -15,   /* service: missing/wrong one-time setup code */
 } auth_err_t;
 
 typedef enum { AUTH_UNSET = 0, AUTH_SET, AUTH_CORRUPT } auth_kind_t;
@@ -103,6 +106,9 @@ typedef struct {
     auth_session_t sessions[AUTH_MAX_SESSIONS];   /* RAM only */
     auth_bo_t bo_ip[AUTH_BO_IPS];                 /* RAM only */
     auth_bo_t bo_global;                          /* RAM only */
+    char setup_code[AUTH_SETUP_CODE_LEN + 1];     /* RAM only; valid while kind == AUTH_UNSET and setup_code_valid */
+    bool setup_code_valid;
+    uint32_t setup_fails;
 } auth_t;
 
 /* ---- primitives ---- */
@@ -120,6 +126,15 @@ auth_err_t auth_password_check(const char *pw, size_t len);
 auth_err_t auth_set_password(auth_t *a, const char *pw, size_t len, uint32_t iterations);
 /** true iff the state is AUTH_SET and pw matches (constant-time compare of the derived hash). */
 bool auth_verify_password(const auth_t *a, const char *pw, size_t len);
+/* ---- one-time setup code (owner verification for the initial password, REQ-0636) ---- */
+/** Generate a code if the state is AUTH_UNSET and there is none (boot, after a physical reset). */
+auth_err_t auth_setup_code_ensure(auth_t *a);
+/** Always generate a fresh code (AUTH_UNSET only). */
+auth_err_t auth_setup_code_regen(auth_t *a);
+/** Constant-time compare. A wrong/missing code counts; after AUTH_SETUP_CODE_TRIES wrong ones a new code is generated
+ *  (*rotated = true). Never true unless AUTH_UNSET with a valid code. */
+bool auth_setup_code_check(auth_t *a, const char *code, size_t len, bool *rotated);
+
 /** The stored record uses fewer iterations than the current constant (re-hash on the next successful login). */
 bool auth_needs_rehash(const auth_t *a);
 /** Physical reset: forget the password and all sessions, KEEP the tokens. A corrupt state is cleared completely. */

@@ -48,6 +48,8 @@
  <p id="authHint" class="hint"></p>
  <label id="authPwLbl">パスワード <input id="authPw" type="password" autocomplete="current-password"></label>
  <label id="authPw2Row">パスワード（確認） <input id="authPw2" type="password" autocomplete="new-password"></label>
+ <label id="authCodeRow">セットアップコード（6桁） <input id="authCode" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="000000"></label>
+ <p id="authCodeHint" class="hint">本体の画面に表示されたコードを入力してください（Loupedeck の画面中段に表示されます。本体を操作できる人だけが設定できるようにするためのコードです）。</p>
  <p><button id="authGo"></button> <span id="authMsg" class="err"></span></p>
 </div>
 <main id="mainCfg">
@@ -267,7 +269,7 @@ function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角�
  if(p.length<12)return 'パスワードは12文字以上にしてください（現在 '+p.length+' 文字）';if(p.length>128)return 'パスワードは128文字以内にしてください';return '';}
 function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('locked');
  $('authPw').value='';$('authPw2').value='';$('authMsg').textContent='';
- const setup=mode==='setup';$('authPw2Row').style.display=setup?'':'none';$('authPw').autocomplete=setup?'new-password':'current-password';
+ const setup=mode==='setup';$('authPw2Row').style.display=setup?'':'none';$('authCodeRow').style.display=setup?'':'none';$('authCodeHint').style.display=setup?'':'none';$('authCode').value='';$('authPw').autocomplete=setup?'new-password':'current-password';
  $('authPwLbl').style.display=mode==='corrupt'?'none':'';$('authGo').style.display=mode==='corrupt'?'none':'';
  $('authTitle').textContent=setup?'初期設定: パスワードを決めてください':mode==='corrupt'?'認証情報ファイルが壊れています':'ログイン';
  $('authHint').textContent=setup?'この本体にはまだパスワードがありません。'+PW_RULE+'。忘れた場合は本体のボタン長押しで初期化できます（docs/AUTH.md）。':
@@ -279,14 +281,15 @@ async function checkAuth(){let st;
  if(st.state==='corrupt')showAuth('corrupt');else if(st.state==='unset')showAuth('setup');
  else if(!st.authenticated)showAuth('login');else{hideAuth();startApp();}}
 $('authGo').onclick=async()=>{const p=$('authPw').value;const m=$('authMsg');m.className='err';m.textContent='';
- if(authMode==='setup'){const e=pwCheck(p);if(e){m.textContent=e;return;}if(p!==$('authPw2').value){m.textContent='確認用のパスワードが一致しません';return;}}
+ if(authMode==='setup'){const e=pwCheck(p);if(e){m.textContent=e;return;}if(p!==$('authPw2').value){m.textContent='確認用のパスワードが一致しません';return;}
+  if(!/^[0-9]{6}$/.test($('authCode').value)){m.textContent='本体の画面に表示された6桁のコードを入力してください';return;}}
  else if(!p){m.textContent='パスワードを入力してください';return;}
  $('authGo').disabled=true;m.className='hint';m.textContent=authMode==='setup'?'設定中…（数秒かかります）':'確認中…（数秒かかります）';
- try{await api(authMode==='setup'?'/api/auth/setup':'/api/auth/login',{method:'POST',noRedirect:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p,now:Math.floor(Date.now()/1000)})});
-  $('authPw').value='';$('authPw2').value='';hideAuth();startApp();}
+ try{await api(authMode==='setup'?'/api/auth/setup':'/api/auth/login',{method:'POST',noRedirect:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p,code:authMode==='setup'?$('authCode').value:undefined,now:Math.floor(Date.now()/1000)})});
+  $('authPw').value='';$('authPw2').value='';$('authCode').value='';hideAuth();startApp();}
  catch(e){m.className='err';m.textContent=e.message;}
  finally{$('authGo').disabled=false;}};
-$('authPw').onkeydown=$('authPw2').onkeydown=e=>{if(e.key==='Enter')$('authGo').click();};
+$('authPw').onkeydown=$('authPw2').onkeydown=$('authCode').onkeydown=e=>{if(e.key==='Enter')$('authGo').click();};
 $('logout').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST',noRedirect:true});}catch(e){}checkAuth();};
 const fmtT=t=>t?new Date(t*1000).toLocaleString('ja-JP'):'-';
 async function loadAccount(){try{const l=await api('/api/auth/tokens');const b=$('tokList');b.innerHTML='';

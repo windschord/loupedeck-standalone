@@ -287,7 +287,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 |---|---|---|
 | GET | `/` | Web UI (単一HTML埋め込み。認証不要) |
 | GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via}` |
-| POST | `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout` | 初回パスワード設定 (未設定の間だけ) / ログイン / ログアウト (セッション Cookie)。ボディ `{"password":"..."}` |
+| POST | `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout` | 初回パスワード設定 (未設定の間だけ。ボディ `{"password","code"}`、`code` は本体画面の 6 桁) / ログイン `{"password"}` / ログアウト (セッション Cookie) |
 | POST | `/api/auth/password` | `{"current","new"}`。要ログイン (トークン不可)。全セッション破棄 |
 | GET / POST / DELETE | `/api/auth/tokens`, `/api/auth/tokens/{id}` | API トークンの一覧 / 発行 `{"name"}` (トークンは応答に 1 回だけ) / 無効化。要ログイン (トークン不可) |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画 |
@@ -301,10 +301,10 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
-| POST | `/api/storage/format` | フラッシュ (LittleFS) を全消去して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える |
+| POST | `/api/storage/format` | フラッシュ (LittleFS) を全消去して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える (認証情報は NVS にあり消えない) |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
-**認証 (#14, #21)**: `/` ・`/api/health`・`/api/auth/status`・ログイン系以外は**すべて認証必須** (読み取りの GET も)。ブラウザは Web UI でパスワードログイン (初回は設定画面。パスワードは 12 文字以上、半角英数字と記号のみ)、スクリプトや PC アプリは「アカウント」タブで名前付きトークンを発行して `Authorization: Bearer <token>` で呼ぶ。仕様・保存形式・パスワードを忘れたときの物理リセット手順は [docs/AUTH.md](docs/AUTH.md)。通信は当面 HTTP (LAN 内前提) なので、盗聴され得ることには変わりない。スクリプトに書いた外部サービスのトークンは、API にログインできる人だけが読める。
+**認証 (#14, #21)**: `/` ・`/api/health`・`/api/auth/status`・ログイン系以外は**すべて認証必須** (読み取りの GET も)。ブラウザは Web UI でパスワードログイン (初回は設定画面で、Loupedeck の画面に出る 6 桁のコードが必要。パスワードは 12 文字以上、半角英数字と記号のみ)、スクリプトや PC アプリは「アカウント」タブで名前付きトークンを発行して `Authorization: Bearer <token>` で呼ぶ。仕様・保存形式・パスワードを忘れたときの物理リセット手順は [docs/AUTH.md](docs/AUTH.md)。通信は当面 HTTP (LAN 内前提) なので、盗聴され得ることには変わりない。スクリプトに書いた外部サービスのトークンは、API にログインできる人だけが読める。
 
 ```sh
 curl -H 'Authorization: Bearer ldt_...' http://loupedeck-standalone.local/api/config

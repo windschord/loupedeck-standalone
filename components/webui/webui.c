@@ -578,7 +578,7 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }
-    auth_service_persist(); /* the format wiped /data/auth.dat too: write the live credentials back (a format must not reopen the setup page) */
+    /* credentials live in NVS (not LittleFS): a format leaves the password and API tokens untouched (REQ-0109) */
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -728,7 +728,7 @@ static esp_err_t h_script_log(httpd_req_t *req)
     return send_cjson(req, script_log_json(since));
 }
 
-/* ---- /api/auth/*: login, setup, logout, password, tokens ---- */
+/* ---- /api/auth/ endpoints: login, setup, logout, password, tokens ---- */
 
 #define AUTH_BODY_MAX 512
 #define MSG_PW_CHARS "パスワードは半角英数字と記号のみ使えます（スペース不可）"
@@ -884,14 +884,24 @@ static esp_err_t h_auth_setup(httpd_req_t *req)
         return ESP_OK;
     }
     const char *pw = json_str(a.j, "password");
+    const char *code = json_str(a.j, "code");   /* one-time code shown on the Loupedeck screen */
     esp_err_t r;
     if (!pw) {
         r = send_error(req, "400 Bad Request", "password required");
     } else {
         take_clock_hint(a.j);
         char sid[AUTH_SESSION_ID_LEN + 1];
-        auth_err_t e = auth_service_setup(pw, strlen(pw), sid);
-        r = e == AUTH_OK ? send_session_ok(req, sid) : send_pw_error(req, e);
+        uint32_t wait = 0;
+        auth_err_t e = auth_service_setup(pw, strlen(pw), code ? code : "", code ? strlen(code) : 0, client_ip(req), sid, &wait);
+        if (e == AUTH_OK) {
+            r = send_session_ok(req, sid);
+        } else if (e == AUTH_E_WAIT) {
+            r = send_wait(req, wait);
+        } else if (e == AUTH_E_BADCODE) {
+            r = send_error(req, "403 Forbidden", "本体の画面に表示されたコードが違います（入力し直してください）");
+        } else {
+            r = send_pw_error(req, e);
+        }
         auth_wipe(sid, sizeof(sid));
     }
     auth_json_free(&a);

@@ -152,6 +152,9 @@ auth_err_t auth_set_password(auth_t *a, const char *pw, size_t len, uint32_t ite
     }
     a->pw = rec;
     a->kind = AUTH_SET;
+    auth_wipe(a->setup_code, sizeof(a->setup_code));
+    a->setup_code_valid = false;
+    a->setup_fails = 0;
     auth_sessions_clear(a);
     return AUTH_OK;
 }
@@ -179,13 +182,71 @@ void auth_reset_password(auth_t *a)
 {
     if (a->kind == AUTH_CORRUPT) {
         auth_init(a);   /* nothing readable to keep */
-        return;
+    } else {
+        memset(&a->pw, 0, sizeof(a->pw));
+        a->kind = AUTH_UNSET;
+        auth_sessions_clear(a);
+        memset(a->bo_ip, 0, sizeof(a->bo_ip));
+        memset(&a->bo_global, 0, sizeof(a->bo_global));
     }
-    memset(&a->pw, 0, sizeof(a->pw));
-    a->kind = AUTH_UNSET;
-    auth_sessions_clear(a);
-    memset(a->bo_ip, 0, sizeof(a->bo_ip));
-    memset(&a->bo_global, 0, sizeof(a->bo_global));
+    auth_setup_code_regen(a);   /* a fresh owner-verification code for the next initial setup */
+}
+
+/* ------------------------------------------------------------------ setup code */
+
+auth_err_t auth_setup_code_regen(auth_t *a)
+{
+    a->setup_code_valid = false;
+    a->setup_fails = 0;
+    auth_wipe(a->setup_code, sizeof(a->setup_code));
+    if (a->kind != AUTH_UNSET) {
+        return AUTH_E_STATE;
+    }
+    for (int i = 0; i < AUTH_SETUP_CODE_LEN;) {
+        uint8_t r[16];
+        if (auth_random(r, sizeof(r)) != 0) {
+            auth_wipe(a->setup_code, sizeof(a->setup_code));
+            return AUTH_E_CRYPTO;
+        }
+        for (size_t k = 0; k < sizeof(r) && i < AUTH_SETUP_CODE_LEN; k++) {
+            if (r[k] < 250) {   /* rejection sampling: no modulo bias */
+                a->setup_code[i++] = (char)('0' + r[k] % 10);
+            }
+        }
+        auth_wipe(r, sizeof(r));
+    }
+    a->setup_code[AUTH_SETUP_CODE_LEN] = 0;
+    a->setup_code_valid = true;
+    return AUTH_OK;
+}
+
+auth_err_t auth_setup_code_ensure(auth_t *a)
+{
+    if (a->kind != AUTH_UNSET) {
+        return AUTH_E_STATE;
+    }
+    return a->setup_code_valid ? AUTH_OK : auth_setup_code_regen(a);
+}
+
+bool auth_setup_code_check(auth_t *a, const char *code, size_t len, bool *rotated)
+{
+    if (rotated) {
+        *rotated = false;
+    }
+    if (a->kind != AUTH_UNSET || !a->setup_code_valid) {
+        return false;
+    }
+    bool ok = code && len == AUTH_SETUP_CODE_LEN && auth_ct_equal(code, a->setup_code, AUTH_SETUP_CODE_LEN);
+    if (ok) {
+        return true;
+    }
+    if (++a->setup_fails >= AUTH_SETUP_CODE_TRIES) {
+        auth_setup_code_regen(a);
+        if (rotated) {
+            *rotated = true;
+        }
+    }
+    return false;
 }
 
 /* ------------------------------------------------------------------ persistence */

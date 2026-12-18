@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "auth_store.h"
+#include "nvs.h"
 
 static const char *TAG = "auth";
 
@@ -23,6 +24,63 @@ static uint64_t s_done_ms;
 static void (*s_notify)(void);
 static esp_timer_handle_t s_timer;
 static uint32_t s_last_view_key;
+
+/* ---- credential storage: NVS namespace "auth", key "rec" (not LittleFS: POST /api/storage/format must not erase it).
+ * One blob per commit: NVS keeps the old value until the new one is written, so a power cut leaves one complete record. */
+#define NVS_NS  "auth"
+#define NVS_KEY "rec"
+
+static int nvs_rd(void *ctx, char *buf, size_t cap, size_t *n)
+{
+    (void)ctx;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(NVS_NS, NVS_READONLY, &h);
+    if (e == ESP_ERR_NVS_NOT_FOUND) {
+        return 1;   /* namespace never written: first boot */
+    }
+    if (e != ESP_OK) {
+        return -1;
+    }
+    size_t sz = cap;
+    e = nvs_get_blob(h, NVS_KEY, buf, &sz);
+    nvs_close(h);
+    if (e == ESP_ERR_NVS_NOT_FOUND) {
+        return 1;
+    }
+    if (e != ESP_OK) {
+        return -1;
+    }
+    *n = sz;
+    return 0;
+}
+
+static int nvs_wr(void *ctx, const char *buf, size_t n)
+{
+    (void)ctx;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return -1;
+    }
+    esp_err_t e = nvs_set_blob(h, NVS_KEY, buf, n);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK ? 0 : -1;
+}
+
+static void nvs_er(void *ctx)
+{
+    (void)ctx;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, NVS_KEY);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static const auth_backend_t s_nvs = { .read = nvs_rd, .write = nvs_wr, .erase = nvs_er, .ctx = NULL };
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
@@ -47,7 +105,7 @@ void auth_service_clock_hint(uint32_t unix_s)
 /* Persist `cand` and, only if that worked, make it the live state. Called with the lock held. */
 static auth_err_t commit_locked(const auth_t *cand)
 {
-    if (auth_store_save(cand, AUTH_FILE_PATH) != AUTH_OK) {
+    if (auth_store_save_b(cand, &s_nvs) != AUTH_OK) {
         ESP_LOGE(TAG, "could not save the credential file");
         return AUTH_E_IO;
     }
@@ -65,7 +123,7 @@ static void do_reset(void)
     lock();
     memcpy(cand, &s_auth, sizeof(*cand));
     auth_reset_password(cand);
-    if (auth_store_save(cand, AUTH_FILE_PATH) != AUTH_OK) {
+    if (auth_store_save_b(cand, &s_nvs) != AUTH_OK) {
         ESP_LOGE(TAG, "reset: could not save; the password is cleared in RAM only");
     }
     memcpy(&s_auth, cand, sizeof(s_auth));   /* cleared in RAM regardless: the owner is physically present */
@@ -105,10 +163,11 @@ esp_err_t auth_service_init(void)
     if (!s_lock || !s_rlock) {
         return ESP_ERR_NO_MEM;
     }
-    auth_load_result_t r = auth_store_load(&s_auth, AUTH_FILE_PATH);
+    auth_load_result_t r = auth_store_load_b(&s_auth, &s_nvs);
     if (r == AUTH_LOAD_CORRUPT) {
-        ESP_LOGE(TAG, "credential file is corrupt: all protected endpoints are refused until the physical reset");
+        ESP_LOGE(TAG, "credential record is corrupt: all protected endpoints are refused until the physical reset");
     } else {
+        auth_setup_code_ensure(&s_auth);   /* only generates while no password is set */
         ESP_LOGI(TAG, "%s", s_auth.kind == AUTH_SET ? "password is set" : "no password set: setup page is shown");
     }
     auth_reset_init(&s_reset, now_ms());
@@ -174,9 +233,38 @@ static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bo
     return e;
 }
 
-auth_err_t auth_service_setup(const char *pw, size_t len, char sid[AUTH_SESSION_ID_LEN + 1])
+auth_err_t auth_service_setup(const char *pw, size_t len, const char *code, size_t code_len, uint32_t ip,
+                              char sid[AUTH_SESSION_ID_LEN + 1], uint32_t *wait_ms)
 {
-    return install_password(pw, len, sid, true);
+    lock();
+    if (s_auth.kind != AUTH_UNSET) {
+        unlock();
+        return AUTH_E_STATE;
+    }
+    uint32_t w = auth_login_wait_ms(&s_auth, ip, now_ms());
+    if (w) {
+        unlock();
+        *wait_ms = w;
+        return AUTH_E_WAIT;
+    }
+    bool rotated = false;
+    if (!auth_setup_code_check(&s_auth, code, code_len, &rotated)) {   /* a wrong code counts toward the backoff, too */
+        *wait_ms = auth_login_failed(&s_auth, ip, now_ms());
+        unlock();
+        if (rotated) {
+            notify_ui();   /* the screen shows the new code */
+        }
+        return AUTH_E_BADCODE;
+    }
+    unlock();
+    auth_err_t e = install_password(pw, len, sid, true);   /* bad password: the code stays valid */
+    if (e == AUTH_OK) {
+        lock();
+        auth_login_ok(&s_auth, ip);
+        unlock();
+        notify_ui();   /* the code disappears from the screen */
+    }
+    return e;
 }
 
 /* Backoff check + PBKDF2 outside the lock + bookkeeping. */
@@ -308,15 +396,6 @@ auth_err_t auth_service_token_revoke(uint32_t id)
     return e;
 }
 
-void auth_service_persist(void)
-{
-    lock();
-    if (s_auth.kind != AUTH_CORRUPT && auth_store_save(&s_auth, AUTH_FILE_PATH) != AUTH_OK) {
-        ESP_LOGE(TAG, "could not re-save the credential file");
-    }
-    unlock();
-}
-
 /* ---- physical reset ---- */
 
 bool auth_service_button(uint8_t id, bool pressed)
@@ -361,6 +440,10 @@ void auth_service_reset_view(auth_reset_view_t *v)
     v->confirm_left_ms = auth_reset_confirm_left_ms(&s_reset, t);
     v->done_recent = s_done_ms != 0 && t - s_done_ms < DONE_SHOW_MS;
     xSemaphoreGive(s_rlock);
+    lock();
+    v->setup_active = s_auth.kind == AUTH_UNSET && s_auth.setup_code_valid;
+    memcpy(v->setup_code, s_auth.setup_code, sizeof(v->setup_code));
+    unlock();
 }
 
 void auth_service_set_ui_notify(void (*fn)(void))

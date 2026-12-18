@@ -224,7 +224,8 @@ static void redraw_all(uint16_t *buf, bool force)
     }
 }
 
-/* ---- password-reset overlay: 4 keys of the middle row show the progress (ASCII only: no custom font needed) ---- */
+/* ---- auth overlay: 4 keys of the middle row show the password-reset progress, or the one-time setup code while no
+ * password is set (ASCII only: no custom font needed) ---- */
 static bool s_auth_overlay;   /* ui task only */
 
 static void auth_ui_notify(void)
@@ -232,7 +233,7 @@ static void auth_ui_notify(void)
     ui_notify(UI_AUTH);
 }
 
-static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg565)
+static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg565, uint8_t size)
 {
     config_key_t k;
     memset(&k, 0, sizeof(k));
@@ -240,7 +241,7 @@ static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg56
     k.bg565 = bg565;
     strlcpy(k.label, label, sizeof(k.label));
     k.label_r = k.label_g = k.label_b = 255;
-    k.label_size = CONFIG_LABEL_SMALL;
+    k.label_size = size;
     k.label_pos = CONFIG_LABEL_CENTER;
     if (render_key(&k, buf) == ESP_OK) {
         ld_draw_key_ex((uint8_t)idx, buf, false);
@@ -255,7 +256,7 @@ static void draw_auth_overlay(uint16_t *buf)
     }
     auth_reset_view_t v;
     auth_service_reset_view(&v);
-    bool show = v.state == AUTH_RST_HOLDING || v.state == AUTH_RST_CONFIRM || v.done_recent;
+    bool show = v.state == AUTH_RST_HOLDING || v.state == AUTH_RST_CONFIRM || v.done_recent || v.setup_active;
     if (!show) {
         if (s_auth_overlay) {   /* overlay just ended: restore the configured keys */
             s_auth_overlay = false;
@@ -270,24 +271,30 @@ static void draw_auth_overlay(uint16_t *buf)
     char l[48];
     if (v.state == AUTH_RST_HOLDING) {
         const uint16_t bg = 0xFC00;   /* orange */
-        overlay_key(buf, 4, "RESET PW", bg);
-        overlay_key(buf, 5, "KEEP HOLDING", bg);
+        overlay_key(buf, 4, "RESET PW", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "KEEP HOLDING", bg, CONFIG_LABEL_SMALL);
         snprintf(l, sizeof(l), "%u / %u s", (unsigned)(v.held_ms / 1000), (unsigned)(AUTH_RESET_HOLD_MS / 1000));
-        overlay_key(buf, 6, l, bg);
-        overlay_key(buf, 7, "RELEASE=CANCEL", bg);
+        overlay_key(buf, 6, l, bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "RELEASE=CANCEL", bg, CONFIG_LABEL_SMALL);
     } else if (v.state == AUTH_RST_CONFIRM) {
         const uint16_t bg = 0xC000;   /* red */
-        overlay_key(buf, 4, "RESET PW?", bg);
-        overlay_key(buf, 5, "PRESS BTN 8", bg);
-        overlay_key(buf, 6, "TO CONFIRM", bg);
+        overlay_key(buf, 4, "RESET PW?", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "PRESS BTN 8", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "TO CONFIRM", bg, CONFIG_LABEL_SMALL);
         snprintf(l, sizeof(l), "%u s LEFT", (unsigned)((v.confirm_left_ms + 999) / 1000));
-        overlay_key(buf, 7, l, bg);
+        overlay_key(buf, 7, l, bg, CONFIG_LABEL_SMALL);
+    } else if (!v.done_recent) {   /* no password yet: the one-time owner-verification code (REQ-0636) */
+        const uint16_t bg = 0x001F;   /* blue */
+        overlay_key(buf, 4, "SETUP CODE", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, v.setup_code, bg, CONFIG_LABEL_MEDIUM);
+        overlay_key(buf, 6, "ENTER IT IN", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "THE WEB UI", bg, CONFIG_LABEL_SMALL);
     } else {
         const uint16_t bg = 0x0400;   /* green */
-        overlay_key(buf, 4, "PASSWORD", bg);
-        overlay_key(buf, 5, "CLEARED", bg);
-        overlay_key(buf, 6, "SET A NEW ONE", bg);
-        overlay_key(buf, 7, "IN THE WEB UI", bg);
+        overlay_key(buf, 4, "PASSWORD", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "CLEARED", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "SET A NEW ONE", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "IN THE WEB UI", bg, CONFIG_LABEL_SMALL);
     }
     ld_refresh();
 }
@@ -349,7 +356,7 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
-    ESP_ERROR_CHECK(auth_service_init());   /* after config_init(): LittleFS is mounted; loads /data/auth.dat */
+    ESP_ERROR_CHECK(auth_service_init());   /* loads the credential record from NVS (nvs_flash_init() ran above) */
     auth_service_set_ui_notify(auth_ui_notify);
     err = netif_eth_start();
     if (err != ESP_OK) {
