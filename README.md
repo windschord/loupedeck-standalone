@@ -97,6 +97,13 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
   * `repeat` (省略可): `"step"` (既定) = 1 回の回転イベントが複数コマ (`|delta|` > 1) のとき `cw`/`ccw` を**コマ数だけ繰り返し実行**する / `"once"` = イベントごとに 1 回だけ実行する。暴走防止のため 1 イベントあたり最大 10 回。`press` には影響しない。Berry の `on_knob(id, delta)` には常に実際の `delta` が渡る。
 * **Web UI のダイヤル編集**: キーのグリッドの左右に、実機と同じ並びで細い枠 (60x90) が 3 つずつ出る (左: TL/CL/BL = 1〜3、右: TR/CR/BR = 4〜6)。枠には設定したラベル・背景色・アイコンが表示され、クリックで選択 (黄枠) すると右のパネルがダイヤル編集に切り替わる。ダイヤル横の画面の項目 (ラベル/文字色/サイズ/位置/背景色/アイコン (60x90, 画像から変換してアップロード可)/バー)、回転の実行回数 (`repeat`)、`cw` (右回し)・`ccw` (左回し)・`press` (押し込み) の action JSON を編集でき、各 action は「テスト実行」(`POST /api/actions/test`) で試せる。「ダイヤルに反映」で設定に入れ、「ダイヤル削除」でそのエントリを消す。どちらも「保存」を押すまでフラッシュには書かれない。Live S (横画面なし) では表示の項目を隠し、アクションだけ編集できる (`GET /api/state` の `loupedeck.side_screens` で判定。未接続のときは表示の項目も出す)。
+* **Web UI のアクション入力フォーム** (キーの action、ダイヤルの `cw` / `ccw` / `press` で共通): 「種類」(なし / http / mqtt / wol / page / script) を選ぶと種類ごとの入力欄が出る。
+  * `http`: method (GET/POST/PUT/PATCH/DELETE/HEAD)、URL (`http://` か `https://`)、body、headers (名前/値の行を追加・削除)、`timeout_ms` (最大 10000)。
+  * `mqtt`: topic (必須)、payload、qos (0〜2)、retain。 `wol`: MAC アドレス (`aa:bb:cc:dd:ee:ff`)、broadcast (省略可、IPv4)。
+  * `page`: 「ページを指定」(既存ページから選択) か「前後に移動」(+1 / -1)。 `script`: `fn` (関数名)、`args` (最大 8 個。文字列 / 数値 / 真偽 / null / JSON)。
+  * 「詳細 (JSON)」にチェックすると生の JSON を直接編集できる。フォームと JSON は相互に変換され、フォームに無いキー (将来の項目など) は消えずに保持される。JSON が不正、またはフォームで扱えない形式 (未知の `type` など) のときはエラーを出して JSON 表示のままになる。
+  * 入力はファームウェアの検証と同じ規則で画面上でも検査する (必須項目・範囲・MAC 形式・URL スキーム)。最終的な判定は本体側で、保存時のエラーは従来どおり表示される。各「テスト実行」ボタンは組み立てた action をそのまま `POST /api/actions/test` に送る。
+  * フォームの変換関数は `www/index.html` 内の純粋関数で、`components/webui/test/test_action_form.js` (Node) でテストできる (`scripts/host_tests_hardening.sh` から実行。node が無ければスキップ)。
 * **ダイヤル横の画面** (Loupedeck Live / Razer Stream Controller。Live S には無い): メイン画面 (480x270) の左端 `x=0..59` と右端 `x=420..479` の列を、ノブ 1 つにつき **60x90** の枠 3 つに分けて使う。左列は上から ノブ 1 (TL)・2 (CL)・3 (BL)、右列は 4 (TR)・5 (CR)・6 (BR)。ノブのエントリに次の項目を足すだけで表示される (すべて省略可。**全部省略した枠は黒のまま**で、既存の設定はそのまま使える)。
   * `label` (UTF-8, 47 バイトまで), `icon` (`name.rgb565`), `bg` (`#RRGGBB`), `label_color` (文字色 `#RRGGBB`, 既定 `#FFFFFF`), `label_size` (`small`/`medium`/`large`, 既定は幅 60px に合わせて `small`), `label_pos` (`top`/`center`/`bottom`, 既定 `center`)。キーと同じ検証・上限。
   * `icon` は **60x90 の RGB565 LE 生データ (10800 バイト)**。キー用 (16200 バイト) と同じアイコン置き場・同じ名前規則で、`POST /api/icons/{name}` はどちらのサイズも受け付ける。**ファイルサイズで用途を判別**し、サイズの合わないファイルは無視する (キー用アイコンを横画面に指定しても出ない)。
