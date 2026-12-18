@@ -190,6 +190,15 @@ static void test_validate(void)
         { "key label_size number", "{\"pages\":[{\"name\":\"A\",\"keys\":[{\"index\":0,\"label_size\":1}]}]}", false, "label_size" },
         { "key action not object", "{\"pages\":[{\"name\":\"A\",\"keys\":[{\"index\":0,\"action\":\"x\"}]}]}", false, "action must be an object" },
         { "key action any object", "{\"pages\":[{\"name\":\"A\",\"keys\":[{\"index\":0,\"action\":{\"type\":\"bad\"}}]}]}", true, NULL },
+        { "button_color ok", "{\"pages\":[{\"name\":\"A\",\"button_color\":\"#00ff80\"}]}", true, NULL },
+        { "button_color upper ok", "{\"pages\":[{\"name\":\"A\",\"button_color\":\"#AABBCC\"}]}", true, NULL },
+        { "button_color bad", "{\"pages\":[{\"name\":\"A\",\"button_color\":\"red\"}]}", false, "button_color" },
+        { "button_color short", "{\"pages\":[{\"name\":\"A\",\"button_color\":\"#fff\"}]}", false, "button_color" },
+        { "button_color no hash", "{\"pages\":[{\"name\":\"A\",\"button_color\":\"00ff80\"}]}", false, "button_color" },
+        { "button_color number", "{\"pages\":[{\"name\":\"A\",\"button_color\":5}]}", false, "button_color" },
+        { "button_color null", "{\"pages\":[{\"name\":\"A\",\"button_color\":null}]}", false, "button_color" },
+        { "button_color 2nd page bad", "{\"pages\":[{\"name\":\"A\"},{\"name\":\"B\",\"button_color\":\"#12345g\"}]}", false, "pages[1].button_color" },
+        { "legacy buttons still accepted", "{\"pages\":[{\"name\":\"A\",\"buttons\":[{\"index\":0,\"color\":\"#FF0000\",\"action\":{\"type\":\"x\"}}]}]}", true, NULL },
         { "knobs not array", "{\"pages\":[{\"name\":\"A\",\"knobs\":1}]}", false, "knobs must be an array" },
         { "knob idx 0", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":0}]}]}", true, NULL },
         { "knob idx 6", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":6}]}]}", true, NULL },
@@ -309,6 +318,95 @@ static void test_depth(void)
     CHECK(config_json_parse_limited("{oops", NULL, 0) == NULL, "NULL err buffer");
 }
 
+static bool led_is(const uint8_t led[3], uint8_t r, uint8_t g, uint8_t b)
+{
+    return led[0] == r && led[1] == g && led[2] == b;
+}
+
+static void test_page_buttons(void)
+{
+    uint8_t out[CONFIG_BUTTON_COUNT][3];
+    uint8_t r, g, b;
+
+    /* palette */
+    CHECK(config_default_button_color(0, &r, &g, &b) && led_is((uint8_t[]){ r, g, b }, 255, 255, 255), "page 0 default is white");
+    CHECK(!config_default_button_color(8, &r, &g, &b) && !config_default_button_color(-1, &r, &g, &b), "no default beyond 0..7");
+    for (int i = 0; i < CONFIG_BUTTON_COUNT; i++) {
+        for (int j = i + 1; j < CONFIG_BUTTON_COUNT; j++) {
+            uint8_t r2, g2, b2;
+            config_default_button_color(i, &r, &g, &b);
+            config_default_button_color(j, &r2, &g2, &b2);
+            CHECK(!(r == r2 && g == g2 && b == b2), "palette colours %d/%d distinct", i, j);
+        }
+    }
+
+    /* dimming: 25%, non-zero channels keep a minimum, zero stays zero */
+    r = 200; g = 100; b = 0;
+    config_button_dim(&r, &g, &b);
+    CHECK(r == 50 && g == 25 && b == 0, "dim 200,100,0 -> %d,%d,%d", r, g, b);
+    r = 20; g = 4; b = 0;
+    config_button_dim(&r, &g, &b);
+    CHECK(r == 16 && g == 4 && b == 0, "dark colour keeps a visible minimum: %d,%d,%d", r, g, b);
+    r = g = b = 0;
+    config_button_dim(&r, &g, &b);
+    CHECK(r == 0 && g == 0 && b == 0, "black stays black");
+
+    /* a single page: button 0 lit (active, full), the rest off */
+    config_page_button_leds(1, 0, NULL, NULL, out);
+    CHECK(led_is(out[0], 255, 255, 255), "1 page: button 0 full white");
+    for (int i = 1; i < CONFIG_BUTTON_COUNT; i++) {
+        CHECK(led_is(out[i], 0, 0, 0), "1 page: button %d off", i);
+    }
+
+    /* 3 pages, active 1: active full, others dimmed, no-page buttons off */
+    config_page_button_leds(3, 1, NULL, NULL, out);
+    CHECK(led_is(out[1], 255, 0, 0), "active page 1 full red");
+    CHECK(led_is(out[0], 63, 63, 63), "inactive page 0 dimmed white (255*25/100)");
+    CHECK(led_is(out[2], 0, 50, 0), "inactive page 2 dimmed green");
+    CHECK(led_is(out[3], 0, 0, 0) && led_is(out[7], 0, 0, 0), "buttons beyond the page count are off");
+
+    /* explicit colours, defaults for the missing ones */
+    config_rgb_opt_t pc[CONFIG_BUTTON_COUNT] = { { true, 10, 200, 40 }, { false, 0, 0, 0 }, { true, 0, 0, 255 } };
+    config_page_button_leds(3, 0, pc, NULL, out);
+    CHECK(led_is(out[0], 10, 200, 40), "explicit colour, active -> full");
+    CHECK(led_is(out[1], 63, 0, 0), "missing button_color -> default red, dimmed");
+    CHECK(led_is(out[2], 0, 0, 63), "explicit blue dimmed, zero channels stay zero");
+
+    /* more than 8 pages: only buttons 0..7 exist, the active page may be unreachable */
+    config_page_button_leds(12, 9, NULL, NULL, out);
+    for (int i = 0; i < CONFIG_BUTTON_COUNT; i++) {
+        config_default_button_color(i, &r, &g, &b);
+        config_button_dim(&r, &g, &b);
+        CHECK(led_is(out[i], r, g, b), "12 pages, active 9: button %d dimmed", i);
+    }
+    config_page_button_leds(12, 7, NULL, NULL, out);
+    CHECK(led_is(out[7], 255, 100, 0), "12 pages, active 7: button 7 full orange");
+    config_page_button_leds(8, 4, NULL, NULL, out);
+    CHECK(led_is(out[4], 255, 200, 0) && !led_is(out[3], 0, 0, 0), "exactly 8 pages");
+
+    /* script overlay wins: over an active page, an inactive page and a button without a page */
+    config_rgb_opt_t ov[CONFIG_BUTTON_COUNT] = { { true, 1, 2, 3 }, { 0 }, { true, 9, 9, 9 }, { 0 }, { true, 5, 6, 7 } };
+    config_page_button_leds(3, 0, NULL, ov, out);
+    CHECK(led_is(out[0], 1, 2, 3), "overlay over the active page");
+    CHECK(led_is(out[1], 63, 0, 0), "no overlay: dimmed page colour");
+    CHECK(led_is(out[2], 9, 9, 9), "overlay over an inactive page");
+    CHECK(led_is(out[4], 5, 6, 7), "overlay on a button without a page");
+    CHECK(led_is(out[3], 0, 0, 0), "no overlay, no page: off");
+    ov[0].has = false;
+    config_page_button_leds(3, 0, NULL, ov, out);
+    CHECK(led_is(out[0], 255, 255, 255), "clearing the overlay restores the page colour");
+    /* an overlay of black turns a lit button off */
+    config_rgb_opt_t ov2[CONFIG_BUTTON_COUNT] = { { true, 0, 0, 0 } };
+    config_page_button_leds(2, 0, NULL, ov2, out);
+    CHECK(led_is(out[0], 0, 0, 0), "black overlay switches the LED off");
+
+    /* degenerate: no pages (never valid) -> all off */
+    config_page_button_leds(0, 0, NULL, NULL, out);
+    for (int i = 0; i < CONFIG_BUTTON_COUNT; i++) {
+        CHECK(led_is(out[i], 0, 0, 0), "0 pages: off");
+    }
+}
+
 int main(void)
 {
     test_color();
@@ -317,6 +415,7 @@ int main(void)
     test_label_enums();
     test_validate();
     test_depth();
+    test_page_buttons();
     printf("test_config: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

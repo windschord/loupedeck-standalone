@@ -11,8 +11,10 @@
  *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
  *                 "label_pos": "top|center|bottom", "action": {..} } ],
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..} } ],
- *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
+ *     "button_color": "#RRGGBB",   (optional: LED colour of this page's round button, default: palette by page index)
+ *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]   (legacy: accepted, but IGNORED)
  *   } ]
+ * The 8 round buttons are page selectors: button i switches to page i (see config_page_button_leds()).
  * }
  * An {..} action is an object with a "type" string, validated through the registered validator.
  */
@@ -36,6 +38,7 @@ extern "C" {
 #define CONFIG_FONT_MAX_BYTES (3 * 1024 * 1024)
 #define CONFIG_MAX_BYTES     (32 * 1024)
 #define CONFIG_MAX_PAGES     16
+#define CONFIG_BUTTON_COUNT  8    /* round buttons under the screen = page selectors */
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
 #define CONFIG_ICON_BYTES    (90 * 90 * 2)
 #define CONFIG_JSON_MAX_DEPTH 16  /* nesting limit enforced before every cJSON_Parse of a request/file (stack safety) */
@@ -116,12 +119,32 @@ bool config_get_key(int page, int key_index, config_key_t *out);
 /** Deep copies (caller cJSON_Delete()s). NULL if nothing configured. */
 cJSON *config_dup_key_action(int page, int key_index);
 cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which);
-cJSON *config_dup_button_action(int page, int button_index);
-bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g, uint8_t *b);
+/** The 8 round-button LED colours for the current state (page colours, active page, script overlays). */
+void config_get_button_leds(uint8_t out[CONFIG_BUTTON_COUNT][3]);
+
+/* ---- page buttons: pure mapping (config_validate.c, host tested) ---- */
+#define CONFIG_BUTTON_DIM_PERCENT 25   /* inactive page buttons: each channel scaled to this ... */
+#define CONFIG_BUTTON_DIM_MIN 16       /* ... but a non-zero channel keeps at least min(value, this) */
+typedef struct {
+    bool has;
+    uint8_t r, g, b;
+} config_rgb_opt_t;
+/** Default button colour of page index 0..7 (palette: white, red, green, blue, yellow, purple, cyan, orange). */
+bool config_default_button_color(int page_index, uint8_t *r, uint8_t *g, uint8_t *b);
+/** Dim a colour for an inactive page button. */
+void config_button_dim(uint8_t *r, uint8_t *g, uint8_t *b);
+/**
+ * Button i selects page i. Button i is off when i >= page_count (pages beyond 8 are not reachable), otherwise it shows
+ * page_color[i] (has == false: the default palette colour), at full brightness for the active page and dimmed for the
+ * others. overlay[i].has (script ld.button_color) replaces the result, also for a button without a page.
+ * page_color / overlay may be NULL (= nothing set).
+ */
+void config_page_button_leds(int page_count, int active_page, const config_rgb_opt_t page_color[CONFIG_BUTTON_COUNT],
+                             const config_rgb_opt_t overlay[CONFIG_BUTTON_COUNT], uint8_t out[CONFIG_BUTTON_COUNT][3]);
 
 /*
  * Runtime overlays (used by the script engine). They sit ON TOP of the loaded config, are never written to
- * flash and are dropped on reboot / config_overlay_clear(). config_get_key(), config_get_button_color() and
+ * flash and are dropped on reboot / config_overlay_clear(). config_get_key(), config_get_button_leds() and
  * config_brightness() return the overlaid values, so the normal render signature path picks changes up.
  * Key overlays are per page index (page < 0 = active page); button colours and brightness are global.
  * A config save (PUT /api/config) keeps the overlays.

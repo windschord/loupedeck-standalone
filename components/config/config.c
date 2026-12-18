@@ -44,9 +44,9 @@ static cJSON *make_default(void)
         "{\"brightness\":6,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\","
         "\"keys\":[{\"index\":0,\"bg\":\"#0050A0\",\"label\":\"Page 2\",\"action\":{\"type\":\"page\",\"page\":1}},"
         "{\"index\":1,\"bg\":\"#A03000\",\"label\":\"HTTP\",\"action\":{\"type\":\"http\",\"method\":\"GET\",\"url\":\"http://example.com/\"}}],"
-        "\"knobs\":[],\"buttons\":[{\"index\":0,\"color\":\"#FF0000\"}]},"
+        "\"knobs\":[]},"
         "{\"name\":\"Second\",\"keys\":[{\"index\":0,\"bg\":\"#00A050\",\"label\":\"Back\",\"action\":{\"type\":\"page\",\"page\":0}}],"
-        "\"knobs\":[],\"buttons\":[]}]}";
+        "\"knobs\":[]}]}";
     return cJSON_Parse(def);
 }
 
@@ -462,31 +462,34 @@ cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which)
     return a;
 }
 
-cJSON *config_dup_button_action(int page, int button_index)
+void config_get_button_leds(uint8_t out[CONFIG_BUTTON_COUNT][3])
 {
+    config_rgb_opt_t pc[CONFIG_BUTTON_COUNT] = { 0 }, ov[CONFIG_BUTTON_COUNT] = { 0 };
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    cJSON *a = dup_item(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "action"));
-    xSemaphoreGive(s_lock);
-    return a;
-}
-
-bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g, uint8_t *b)
-{
-    bool ok = false;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (button_index >= 0 && button_index < 8 && s_btn_has[button_index]) {
-        *r = s_btn_rgb[button_index][0];
-        *g = s_btn_rgb[button_index][1];
-        *b = s_btn_rgb[button_index][2];
-        ok = true;
-    } else {
-        const cJSON *c = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "color");
+    const cJSON *pages = s_root ? cJSON_GetObjectItem(s_root, "pages") : NULL;
+    int n = cJSON_GetArraySize(pages);
+    for (int i = 0; i < CONFIG_BUTTON_COUNT && i < n; i++) {
+        const cJSON *c = cJSON_GetObjectItem(cJSON_GetArrayItem(pages, i), "button_color");
         if (cJSON_IsString(c)) {
-            ok = config_parse_color(c->valuestring, r, g, b);
+            pc[i].has = config_parse_color(c->valuestring, &pc[i].r, &pc[i].g, &pc[i].b);
+        }
+        if (s_btn_has[i]) {
+            ov[i].has = true;
+            ov[i].r = s_btn_rgb[i][0];
+            ov[i].g = s_btn_rgb[i][1];
+            ov[i].b = s_btn_rgb[i][2];
         }
     }
+    for (int i = n; i < CONFIG_BUTTON_COUNT; i++) {   /* overlays also apply to buttons without a page */
+        if (s_btn_has[i]) {
+            ov[i].has = true;
+            ov[i].r = s_btn_rgb[i][0];
+            ov[i].g = s_btn_rgb[i][1];
+            ov[i].b = s_btn_rgb[i][2];
+        }
+    }
+    config_page_button_leds(n, s_active_page, pc, ov, out);
     xSemaphoreGive(s_lock);
-    return ok;
 }
 
 /* ---------------------------------------------------------------- runtime overlays */

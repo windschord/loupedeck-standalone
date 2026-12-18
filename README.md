@@ -84,7 +84,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
                     "ccw": { "type": "http", "method": "POST", "url": "http://host/vol/down" },
                     "press": { "type": "page", "delta": 1 } }
     ],
-    "buttons": [ { "index": 0, "color": "#FF0000", "action": { "type": "wol", "mac": "aa:bb:cc:dd:ee:ff" } } ]
+    "button_color": "#00A0FF"
   }]
 }
 ```
@@ -93,7 +93,11 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 * キー `index`: 0..11 (Live、行優先 4x3)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
-* ボタン `index`: 0..7 (下の丸ボタン)。`color` で LED 色。
+* **下の丸ボタン (8 個) はページ切替専用**: ボタン `i` (0..7) を押すと、ページ `i` (0 始まり) が存在すればそのページへ切り替える (`page` アクションと同じ実行時の切替で、フラッシュには書かない)。ページが無いボタンを押しても何もしない (ログのみ)。9 ページ目以降には丸ボタンでは行けない (キーの `page` アクションで切り替える)。
+  * LED: ページが存在するボタンはそのページの色で点灯する。**アクティブなページのボタンは全輝度、それ以外は 25% に減光** (各チャンネル。点灯チャンネルは暗い色でも消えないよう最低 16 を保つ)。ページが無いボタンは**消灯** (`#000000`)。ページ切替・設定保存・スクリプト再読込・Loupedeck 再接続のたびに更新される。
+  * ページの `button_color` (`#RRGGBB`, 省略可): そのページのボタンの色。省略時はページ番号ごとの固定パレット: 0=白 `#FFFFFF`, 1=赤 `#FF0000`, 2=緑 `#00C800`, 3=青 `#0064FF`, 4=黄 `#FFC800`, 5=紫 `#C800FF`, 6=シアン `#00C8C8`, 7=橙 `#FF6400`。Web UI のページ設定で色を選べる (8 個のボタンのプレビュー付き)。
+  * 旧 `buttons[]` (`index`/`color`/`action`) は後方互換のため検証には通るが、**アクションも色も無視される**。Web UI では編集できない。
+  * スクリプトの `ld.button_color(id, "#RRGGBB")` は実行時オーバーレイとして上に重なる (ページの有無に関係なくその色になる)。`on_button` イベントは従来どおりスクリプトにも届く。
 * アクション `type`:
   * `http`: `{method, url, body?, headers?{}, timeout_ms?}` (https は証明書バンドルで検証)
   * `mqtt`: `{topic, payload?, qos?, retain?}` (ブローカーは `mqtt.uri`)
