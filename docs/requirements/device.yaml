@@ -403,14 +403,15 @@ requirements:
 
   - id: REQ-0027
     title: PSRAM の速度とモード
-    statement: "システムは、PSRAM を 200MHz の HEX モードで動作させ（ESP-IDF v5.4.1 では CONFIG_IDF_EXPERIMENTAL_FEATURES=y と CONFIG_SPIRAM_SPEED_200M=y を明示する。v6.0.1 では 200MHz が既定）、Waveshare ESP32-P4-ETH（チップリビジョン v1.3）に合わせて CONFIG_ESP32P4_REV_MIN_100=y を設定し、CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y はそれを持つ IDF（v6.0.1。PR #40 で更新中、未マージ）への更新時に設定しなければならない"
+    statement: "システムは、PSRAM を 200MHz の HEX モードで動作させ（ESP-IDF v5.4.1 では CONFIG_IDF_EXPERIMENTAL_FEATURES=y と CONFIG_SPIRAM_SPEED_200M=y を明示する。v6.0.1 では 200MHz が既定）、チップリビジョンの下限は REQ-0029 に従い CONFIG_ESP32P4_REV_MIN_301=y（ESP-IDF v6.0.1 の既定。PR #40 で更新中、未マージ）としなければならない"
     type: constraint
     status: draft
     priority: should
     stories: [US-012]
+    depends_on: [REQ-0029]
     rationale:
-      why: 同じボード（Waveshare ESP32-P4-ETH、rev v1.3）で quad-ipkvm が 200MHz の HEX モードを 48 時間以上安定して動かしており、v5.4.1 の既定（20MHz）より描画とスクリプトに余裕を持たせられるため
-      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 7、tsk の報告）"
+      why: 同じ型番のボード（Waveshare ESP32-P4-ETH。quad-ipkvm 側の個体は rev v1.3）で quad-ipkvm が 200MHz の HEX モードを 48 時間以上安定して動かしており、v5.4.1 の既定（20MHz）より描画とスクリプトに余裕を持たせられるため。チップリビジョンの扱いは 2026-12-18 の決定（REQ-0029）で rev v3.x のみに改めた
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 7、tsk の報告）、チップリビジョンについては 2026-12-18 のプロダクトオーナー決定（REQ-0029）"
       decided_at: 2026-12-17
     asserts:
       - key: device.psram.speed
@@ -440,3 +441,29 @@ requirements:
         ref: "hw-verify（左右の画面への画像、ラベル、色の表示。Issue #31）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/31
+
+  - id: REQ-0029
+    title: 対応チップリビジョンは ESP32-P4 v3.x のみ
+    statement: システムは、チップリビジョン v3.x（最小 v3.01）の ESP32-P4 だけを対応対象とし、リビジョン v1.x の ESP32-P4（旧型の Waveshare ESP32-P4-ETH に搭載された rev v1.3 を含む）を対応対象としてはならない。フラッシュ構成は 16MB のままとする
+    type: constraint
+    status: draft
+    priority: must
+    stories: [US-012]
+    rationale:
+      why: 手元の実機が rev v3.2 であること、ESP-IDF 6.0.1 では v3.0 未満と v3.0 以上の両対応が Kconfig 上で排他的で 1 つのイメージを作れないこと、2 系統のビルドを維持すると実機検証の工数が倍になることのため。実機のフラッシュは 32MB だが、残りの 16MB は当面使わず、構成は 16MB のままにする
+      source: "プロダクトオーナー（tsk）の決定（2026-12-18）。実装は PR #40（chore/idf-v6.0.1、commit 085f22c）"
+      decided_at: 2026-12-18
+      tradeoff: 旧型ボード（rev v1.x）の利用者はこのファームウェアを使えない。2 系統のビルドを持たない代わりに、対応範囲を狭める
+    asserts:
+      - key: device.chip.min_revision
+        value: "3.01"
+    forbids:
+      - key: device.chip.revision
+        value: "1.x"
+    verification:
+      - kind: review
+        ref: ".github/workflows/build.yml の「Assert chip revision / PSRAM config」ステップで、生成された sdkconfig に CONFIG_ESP32P4_REV_MIN_301=y があり、CONFIG_ESP32P4_SELECTS_REV_LESS_V3 が無いことを確認する（PR #40 で更新中、未マージ）"
+      - kind: manual
+        ref: "hw-verify（実機（rev v3.2）の起動ログでチップリビジョンが v3.x と表示され、正常に起動すること）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/40
