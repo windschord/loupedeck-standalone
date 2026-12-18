@@ -70,7 +70,7 @@ esp_err_t netif_eth_start(void)
 #else
     emac_cfg.clock_config.rmii.clock_mode = EMAC_CLK_OUT;
 #endif
-    emac_cfg.clock_config.rmii.clock_gpio = (emac_rmii_clock_gpio_t)CONFIG_LDP_ETH_RMII_CLK_GPIO;
+    emac_cfg.clock_config.rmii.clock_gpio = CONFIG_LDP_ETH_RMII_CLK_GPIO;  /* int in IDF v6 (emac_rmii_clock_gpio_t removed) */
 
     esp_eth_mac_t *mac = esp_eth_mac_new_esp32(&emac_cfg, &mac_cfg);
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
