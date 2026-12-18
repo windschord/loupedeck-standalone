@@ -227,6 +227,10 @@ bool config_bar_parse(const char *s, uint8_t *out);
 bool config_repeat_parse(const char *s, bool *once);
 /** How many times to run cw/ccw for one knob event of `delta` steps: 0 for 0, 1 if `once`, else |delta| capped at CONFIG_KNOB_REPEAT_MAX. */
 int config_knob_repeat_count(int delta, bool once);
+/** Repeat count and the action copies for one knob event, all from ONE config snapshot (one lock): fills acts[0..n-1]
+ *  with deep copies of the knob's cw/ccw/press action (entries may be NULL if unconfigured; caller cJSON_Delete()s) and
+ *  returns n = config_knob_repeat_count(delta, repeat=="once") capped at `max` (page < 0: active page). */
+int config_dup_knob_turn(int page, int knob_id, int delta, config_knob_act_t which, cJSON **acts, int max);
 /** The knob's configured "repeat" is "once" (page < 0: active page). */
 bool config_knob_repeat_once(int page, int knob_id);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
