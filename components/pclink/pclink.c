@@ -796,8 +796,16 @@ static void do_pair(void)
         return;
     }
     LOCK(s_lock);
-    s_pair_fd = fd;
+    bool stale = s_generation != s_run_gen;     /* unpair / format ran while we were connecting */
+    if (!stale) {
+        s_pair_fd = fd;                         /* check and registration are one step: from here unpair can cut the socket */
+    }
     UNLOCK(s_lock);
+    if (stale) {
+        close(fd);                              /* never registered, nothing was sent */
+        ESP_LOGI(TAG, "stale pairing job ended before the handshake");
+        return;
+    }
     pl_ws_rx_t *rx = calloc(1, sizeof(*rx));
     io_t *io = calloc(1, sizeof(*io));
     uint8_t *scratch = malloc(PL_CANON_MAX);
@@ -893,7 +901,16 @@ static void do_pair(void)
                 pair_fail("the agent sent no valid id");
                 goto out;
             }
-            /* step 5: signed pair_confirm on the same connection (it doubles as hello) */
+            /* step 5: signed pair_confirm on the same connection (it doubles as hello). Not for a cancelled job: the agent would
+             * persist a pairing the device has already forgotten. */
+            LOCK(s_lock);
+            bool cancelled = s_generation != s_run_gen;
+            UNLOCK(s_lock);
+            if (cancelled) {
+                pl_wipe(&keys, sizeof(keys));
+                pair_fail("pairing cancelled");     /* dropped as stale */
+                goto out;
+            }
             char cfb[48];
             pl_b64_encode(keys.confirm_device, 32, cfb, sizeof(cfb));
             pl_arg_t carg = { .key = "confirm", .str = cfb };
