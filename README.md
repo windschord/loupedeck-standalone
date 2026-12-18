@@ -70,6 +70,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 ```json
 {
   "brightness": 6,
+  "haptic": { "enabled": true, "strength": "short" },
   "active_page": 0,
   "mqtt": { "uri": "mqtt://192.168.1.10:1883" },
   "pages": [{
@@ -89,6 +90,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 }
 ```
 
+* `haptic`: 押したときの振動 (省略可。**既定はオン**: `haptic` キー自体が無い場合や `enabled` を省略した場合もオン、`enabled: false` を明示したときだけオフ)。オンのとき、キーのタップ (タッチ開始)・ノブの押し込み・下のボタンを**押した瞬間**に振動する (離したとき・ノブの回転では鳴らない。キー外のタッチも対象外)。`strength` は `short`/`medium`/`long` (= `ld.vibrate` のパターン 1/10/15、既定 `short`)。保存後、次の操作からすぐ反映される。Web UI の「押したときの振動」チェックボックスと「強さ」で設定できる。
 * `brightness`: 0..10。`active_page` は起動時のページ (ページ切替は実行時のみでフラッシュには書かない)。
 * キー `index`: 0..11 (Live、行優先 4x3)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
