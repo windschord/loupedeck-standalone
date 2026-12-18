@@ -600,7 +600,8 @@ esp_err_t ld_init(void)
 
     /*
      * VERIFY (P4): which USB-OTG controller (HS vs FS) the Waveshare board routes to the USB-A host
-     * port, and that VBUS 5V is supplied. IDF 5.4 usb_host_config_t has no peripheral selector.
+     * port, and that VBUS 5V is supplied. usb_host_config_t.peripheral_map selects the controller:
+     * 0 (default) = High-Speed OTG on P4, BIT1 = Full-Speed OTG. Set it below if the port is wired to FS.
      */
     const usb_host_config_t host_cfg = {
         .skip_phy_setup = false,

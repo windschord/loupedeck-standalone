@@ -6,7 +6,7 @@
 
 | ゲート | 内容 |
 |---|---|
-| ファームウェアビルド | ESP-IDF v5.4.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
+| ファームウェアビルド | ESP-IDF v6.0.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
 | 警告 grep (安全網) | ビルドログに自前ソースパスの `warning:` があれば失敗 |
 | ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 92%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
 | 依存ロック artifact | CI が解決した `dependencies.lock` を artifact `dependencies-lock` として保存 |
@@ -19,11 +19,15 @@ ESP-IDF は既定で `-Wno-error=unused-function` / `-Wno-error=unused-variable`
 
 ### 依存の固定 (再現性)
 
-managed component は全て `idf_component.yml` で CI が解決した版に `~x.y.z` (パッチ範囲) で固定している (2026-12-17 時点):
+managed component は全て `idf_component.yml` で CI が解決した版に `~x.y.z` (パッチ範囲) で固定している (2026-12-18 時点、ESP-IDF v6.0.1 の CI で解決):
 
 | 依存 | 固定 |
 |---|---|
-| espressif/mdns | ~1.16.0 (解決: 1.16.0) |
+| espressif/cjson | ~1.7.19 (解決: 1.7.19~2) — IDF v6 で組み込み `json` が削除されたため追加 |
+| espressif/mqtt | ~1.2.0 (解決: 1.2.0) — IDF v6 でレジストリへ移動 |
+| espressif/usb | ~1.7.0 (解決: 1.7.0) — IDF v6 でレジストリへ移動 |
+| espressif/ip101 | ~1.0.0 (解決: 1.0.0) — IDF v6 で PHY ドライバが esp-eth-drivers へ移動 |
+| espressif/mdns | ~1.16.0 (解決: 1.16.1) |
 | espressif/usb_host_cdc_acm | ~2.4.1 (解決: 2.4.1) |
 | joltwallet/littlefs | ~1.23.4 (解決: 1.23.4) |
 | lvgl/lvgl | ~9.2.2 (解決: 9.2.2) |
