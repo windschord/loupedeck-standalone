@@ -11,8 +11,8 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 # exclusive. ESP32P4_SELECTS_REV_LESS_V3 (default n) must be y to support rev 0.x/1.x chips, and ESP32P4_REV_MIN_100
 # `depends on ESP32P4_SELECTS_REV_LESS_V3` (without it the default minimum is REV_MIN_301, which would refuse to boot
 # on v1.3). Max supported revision is then v1.99.
-CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
-CONFIG_ESP32P4_REV_MIN_100=y
+# TEST BRANCH: built for rev v3.x (the board on hand reports ESP32-P4 rev v3.2). Rev-less-v3 options removed;
+# IDF default minimum revision (v3.01) applies.
 
 # PSRAM: 200MHz, HEX (16-line) mode, set explicitly. ESP-IDF v6.0.1 (components/esp_psram/esp32p4/Kconfig.spiram):
 #  - SPIRAM_MODE has the single choice SPIRAM_MODE_HEX (default);
@@ -64,3 +64,4 @@ CONFIG_LV_TINY_TTF_FILE_SUPPORT=n
 # that address would serve stale icons.
 CONFIG_LV_CACHE_DEF_SIZE=0
 CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=0
+CONFIG_LDP_TEST_DEFAULTS=y

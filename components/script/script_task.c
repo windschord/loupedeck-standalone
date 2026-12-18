@@ -480,6 +480,22 @@ static void do_reload(bool autoload_allowed)
     char *src = NULL;
     size_t len = 0;
     esp_err_t rd = script_store_read(SCRIPT_MAIN, &src, &len);
+#ifdef CONFIG_LDP_TEST_DEFAULTS
+    if (rd == ESP_ERR_NOT_FOUND) {   /* test build: seed the hardware-test script once, then load it as usual */
+        extern const char test_main_be_start[] asm("_binary_main_be_start");
+        extern const char test_main_be_end[] asm("_binary_main_be_end");
+        size_t tlen = (size_t)(test_main_be_end - test_main_be_start);
+        while (tlen > 0 && test_main_be_start[tlen - 1] == '\0') {
+            tlen--;   /* EMBED_TXTFILES appends a NUL */
+        }
+        if (script_store_write(SCRIPT_MAIN, test_main_be_start, tlen) == ESP_OK) {
+            ESP_LOGI(TAG, "seeded hardware-test script %s/%s (LDP_TEST_DEFAULTS)", SCRIPT_DIR, SCRIPT_MAIN);
+            rd = script_store_read(SCRIPT_MAIN, &src, &len);
+        } else {
+            ESP_LOGW(TAG, "could not seed hardware-test script");
+        }
+    }
+#endif
     if (rd == ESP_ERR_NOT_FOUND) {   /* no file: a deliberate "no script" */
         script_log("no %s/%s (script engine idle)", SCRIPT_DIR, SCRIPT_MAIN);
         return;
