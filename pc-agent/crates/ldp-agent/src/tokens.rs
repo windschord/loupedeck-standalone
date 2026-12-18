@@ -57,24 +57,7 @@ impl FileStore {
     }
 
     fn write(&self, m: &BTreeMap<String, String>) -> anyhow::Result<()> {
-        use std::io::Write;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(serde_json::to_string_pretty(m)?.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
+        crate::fsutil::write_private(&self.path, serde_json::to_string_pretty(m)?.as_bytes())
     }
 }
 

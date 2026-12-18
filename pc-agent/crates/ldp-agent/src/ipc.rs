@@ -14,7 +14,7 @@
 //! Wire format: `POST /v1/ui` with a JSON body ([`IpcUiRequest`]); answer
 //! `{"ok":true,"delivered":N}` or `{"ok":false,"error":"..."}`.
 
-use crate::handler::{Core, UiRequest};
+use crate::handler::{Core, PushRequest};
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use ldp_protocol::ui::Target;
@@ -31,6 +31,8 @@ use tokio::sync::watch;
 pub const MAX_BODY_BYTES: usize = 12 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Simultaneous IPC connections; further ones are dropped.
+pub const MAX_IPC_CONNECTIONS: usize = 4;
 
 /// JSON body of `POST /v1/ui`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +54,7 @@ pub struct IpcUiRequest {
 }
 
 impl IpcUiRequest {
-    fn into_request(self) -> Result<UiRequest> {
+    fn into_request(self) -> Result<PushRequest> {
         let color =
             |c: Option<String>| c.as_deref().map(crate::ui_cli::parse_cli_color).transpose();
         let image_png = self
@@ -61,7 +63,7 @@ impl IpcUiRequest {
             .map(|b| base64::engine::general_purpose::STANDARD.decode(b))
             .transpose()
             .context("image_png_b64 is not valid base64")?;
-        Ok(UiRequest {
+        Ok(PushRequest {
             device: self.device,
             target: self.target,
             label: self.label,
@@ -86,24 +88,7 @@ pub fn info_path(config_path: &Path) -> PathBuf {
 
 /// Write `ipc.json` atomically with owner-only permissions.
 pub fn write_info(path: &Path, info: &IpcInfo) -> Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(&tmp)?;
-    f.write_all(serde_json::to_string(info)?.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::fsutil::write_private(path, serde_json::to_string(info)?.as_bytes())
 }
 
 pub fn new_token() -> String {
@@ -169,7 +154,58 @@ fn parse_head(text: &str) -> Option<Head> {
     Some(h)
 }
 
-/// Handle a request already read from the socket. Returns `(status, json)`.
+fn err_json(code: u16, m: &str) -> (u16, String) {
+    (
+        code,
+        serde_json::json!({"ok": false, "error": m}).to_string(),
+    )
+}
+
+/// Everything that can be decided from the request head alone. This runs
+/// *before* the body is read, so an unauthenticated local process cannot make
+/// the agent buffer megabytes.
+pub fn check_head(
+    token: &str,
+    method: &str,
+    path: &str,
+    auth: Option<&str>,
+    from_browser: bool,
+) -> Result<(), (u16, String)> {
+    if !authorized(auth, token) {
+        return Err(err_json(401, "missing or wrong token"));
+    }
+    if from_browser {
+        return Err(err_json(403, "browser requests are not allowed"));
+    }
+    if path != "/v1/ui" {
+        return Err(err_json(404, "not found"));
+    }
+    if method != "POST" {
+        return Err(err_json(405, "use POST"));
+    }
+    Ok(())
+}
+
+/// Handle the body of an already checked request. Returns `(status, json)`.
+pub fn process_body(core: &Core, body: &[u8]) -> (u16, String) {
+    let req: IpcUiRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return err_json(400, &format!("bad request: {e}")),
+    };
+    let req = match req.into_request() {
+        Ok(r) => r,
+        Err(e) => return err_json(400, &e.to_string()),
+    };
+    match core.push_ui(req) {
+        Ok(n) => (
+            200,
+            serde_json::json!({"ok": true, "delivered": n}).to_string(),
+        ),
+        Err(e) => err_json(422, &e),
+    }
+}
+
+/// Head check followed by body handling (for callers that already hold the body).
 pub fn process(
     core: &Core,
     token: &str,
@@ -179,42 +215,15 @@ pub fn process(
     from_browser: bool,
     body: &[u8],
 ) -> (u16, String) {
-    let err = |code: u16, m: &str| {
-        (
-            code,
-            serde_json::json!({"ok": false, "error": m}).to_string(),
-        )
-    };
-    if !authorized(auth, token) {
-        return err(401, "missing or wrong token");
-    }
-    if from_browser {
-        return err(403, "browser requests are not allowed");
-    }
-    if path != "/v1/ui" {
-        return err(404, "not found");
-    }
-    if method != "POST" {
-        return err(405, "use POST");
-    }
-    let req: IpcUiRequest = match serde_json::from_slice(body) {
-        Ok(r) => r,
-        Err(e) => return err(400, &format!("bad request: {e}")),
-    };
-    let req = match req.into_request() {
-        Ok(r) => r,
-        Err(e) => return err(400, &e.to_string()),
-    };
-    match core.push_ui(req) {
-        Ok(n) => (
-            200,
-            serde_json::json!({"ok": true, "delivered": n}).to_string(),
-        ),
-        Err(e) => err(422, &e),
+    match check_head(token, method, path, auth, from_browser) {
+        Ok(()) => process_body(core, body),
+        Err(r) => r,
     }
 }
 
-async fn read_request(s: &mut TcpStream) -> Option<(Head, Vec<u8>)> {
+/// Read up to the end of the request head. Returns the parsed head and the
+/// body bytes that arrived together with it.
+async fn read_head(s: &mut TcpStream) -> Option<(Head, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -231,11 +240,13 @@ async fn read_request(s: &mut TcpStream) -> Option<(Head, Vec<u8>)> {
         buf.extend_from_slice(&chunk[..n]);
     };
     let head = parse_head(std::str::from_utf8(&buf[..end]).ok()?)?;
-    if head.content_length > MAX_BODY_BYTES {
-        return None;
-    }
-    let mut body = buf[end + 4..].to_vec();
-    while body.len() < head.content_length {
+    Some((head, buf[end + 4..].to_vec()))
+}
+
+/// Read the rest of the body (`early` is what came with the head).
+async fn read_body(s: &mut TcpStream, mut body: Vec<u8>, len: usize) -> Option<Vec<u8>> {
+    let mut chunk = [0u8; 4096];
+    while body.len() < len {
         let n = s.read(&mut chunk).await.ok()?;
         if n == 0 {
             return None;
@@ -245,46 +256,63 @@ async fn read_request(s: &mut TcpStream) -> Option<(Head, Vec<u8>)> {
             return None;
         }
     }
-    body.truncate(head.content_length);
-    Some((head, body))
+    body.truncate(len);
+    Some(body)
 }
 
-async fn handle_conn(mut s: TcpStream, core: Arc<Core>, token: Arc<str>) {
-    let Ok(Some((head, body))) = tokio::time::timeout(IO_TIMEOUT, read_request(&mut s)).await
-    else {
-        let _ = s
-            .write_all(
-                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            )
-            .await;
-        return;
-    };
-    let (status, json) = tokio::task::block_in_place(|| {
-        process(
-            &core,
-            &token,
-            &head.method,
-            &head.path,
-            head.auth.as_deref(),
-            head.origin,
-            &body,
-        )
-    });
-    let reason = match status {
+fn reason(status: u16) -> &'static str {
+    match status {
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        503 => "Service Unavailable",
         _ => "Unprocessable Entity",
-    };
+    }
+}
+
+async fn respond(s: &mut TcpStream, status: u16, json: &str) {
     let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+        reason(status),
         json.len()
     );
     let _ = s.write_all(resp.as_bytes()).await;
     let _ = s.shutdown().await;
+}
+
+async fn handle_conn(mut s: TcpStream, core: Arc<Core>, token: Arc<str>) {
+    let Ok(Some((head, early))) = tokio::time::timeout(IO_TIMEOUT, read_head(&mut s)).await else {
+        respond(&mut s, 400, r#"{"ok":false,"error":"bad request"}"#).await;
+        return;
+    };
+    // authenticate and route before looking at the body
+    if let Err((status, json)) = check_head(
+        &token,
+        &head.method,
+        &head.path,
+        head.auth.as_deref(),
+        head.origin,
+    ) {
+        respond(&mut s, status, &json).await;
+        return;
+    }
+    if head.content_length > MAX_BODY_BYTES {
+        let (status, json) = err_json(413, "request body is too large");
+        respond(&mut s, status, &json).await;
+        return;
+    }
+    let Ok(Some(body)) =
+        tokio::time::timeout(IO_TIMEOUT, read_body(&mut s, early, head.content_length)).await
+    else {
+        respond(&mut s, 400, r#"{"ok":false,"error":"bad request"}"#).await;
+        return;
+    };
+    let (status, json) = tokio::task::block_in_place(|| process_body(&core, &body));
+    respond(&mut s, status, &json).await;
 }
 
 /// Bind the loopback listener (random port).
@@ -300,16 +328,32 @@ pub async fn serve(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let token: Arc<str> = token.into();
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_IPC_CONNECTIONS));
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
             acc = listener.accept() => {
-                let Ok((stream, peer)) = acc else { continue };
+                let Ok((mut stream, peer)) = acc else { continue };
                 if !peer_allowed(peer.ip()) {
                     tracing::warn!("ipc: rejected non-loopback peer {peer}");
                     continue;
                 }
-                tokio::spawn(handle_conn(stream, core.clone(), token.clone()));
+                let Ok(permit) = permits.clone().try_acquire_owned() else {
+                    tracing::warn!("ipc: too many connections; dropping {peer}");
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            respond(&mut stream, 503, r#"{"ok":false,"error":"busy"}"#),
+                        )
+                        .await;
+                    });
+                    continue;
+                };
+                let (core, token) = (core.clone(), token.clone());
+                tokio::spawn(async move {
+                    handle_conn(stream, core, token).await;
+                    drop(permit);
+                });
             }
         }
     }
@@ -521,6 +565,118 @@ mod tests {
         )
         .await;
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn head_is_checked_without_a_body() {
+        assert_eq!(
+            check_head(TOK, "POST", "/v1/ui", None, false)
+                .unwrap_err()
+                .0,
+            401
+        );
+        let a = Some("Bearer secret-token");
+        assert_eq!(
+            check_head(TOK, "POST", "/v1/ui", a, true).unwrap_err().0,
+            403
+        );
+        assert_eq!(check_head(TOK, "POST", "/x", a, false).unwrap_err().0, 404);
+        assert_eq!(
+            check_head(TOK, "GET", "/v1/ui", a, false).unwrap_err().0,
+            405
+        );
+        assert!(check_head(TOK, "POST", "/v1/ui", a, false).is_ok());
+    }
+
+    async fn raw_head_only(addr: SocketAddr, head: &str) -> String {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(head.as_bytes()).await.unwrap();
+        // the body is never sent: the answer must not wait for it
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(3), s.read_to_string(&mut out))
+            .await
+            .expect("agent waited for the body")
+            .unwrap();
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auth_and_limits_are_decided_before_the_body_is_read() {
+        let (c, _) = core();
+        let l = bind().await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (stop, rx) = watch::channel(false);
+        tokio::spawn(serve(l, Arc::new(c), TOK.into(), rx));
+        let big = MAX_BODY_BYTES;
+        // no token: 401 although 12 MB were announced and none sent
+        let r = raw_head_only(
+            addr,
+            &format!("POST /v1/ui HTTP/1.1\r\nHost: x\r\nContent-Length: {big}\r\n\r\n"),
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+        // wrong token, browser, wrong path: same
+        let r = raw_head_only(
+            addr,
+            &format!(
+                "POST /v1/ui HTTP/1.1\r\nAuthorization: Bearer no\r\nContent-Length: {big}\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+        let r = raw_head_only(
+            addr,
+            &format!("POST /nope HTTP/1.1\r\nAuthorization: Bearer {TOK}\r\nContent-Length: {big}\r\n\r\n"),
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 404"), "{r}");
+        // authorized but too large: 413 before any body is accepted
+        let r = raw_head_only(
+            addr,
+            &format!(
+                "POST /v1/ui HTTP/1.1\r\nAuthorization: Bearer {TOK}\r\nContent-Length: {}\r\n\r\n",
+                big + 1
+            ),
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 413"), "{r}");
+        let _ = stop.send(true);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_connections_are_capped() {
+        let (c, _) = core();
+        let l = bind().await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (stop, rx) = watch::channel(false);
+        tokio::spawn(serve(l, Arc::new(c), TOK.into(), rx));
+        // idle connections occupy the slots (the agent waits for a request head)
+        let mut idle = Vec::new();
+        for _ in 0..MAX_IPC_CONNECTIONS {
+            idle.push(TcpStream::connect(addr).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let r = raw_head_only(
+            addr,
+            &format!(
+                "POST /v1/ui HTTP/1.1\r\nAuthorization: Bearer {TOK}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 503"), "{r}");
+        // once a slot is free the agent answers normally again
+        drop(idle.pop());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let r = raw_head_only(
+            addr,
+            &format!("POST /v1/ui HTTP/1.1\r\nAuthorization: Bearer {TOK}\r\nContent-Length: 2\r\n\r\n{{}}"),
+        )
+        .await;
+        assert!(
+            r.starts_with("HTTP/1.1 400") || r.starts_with("HTTP/1.1 422"),
+            "{r}"
+        );
         let _ = stop.send(true);
     }
 }

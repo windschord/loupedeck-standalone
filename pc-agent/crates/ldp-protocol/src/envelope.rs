@@ -1,8 +1,19 @@
 //! JSON envelope types and sign / verify helpers.
 
-use crate::{canonical, error::ErrorCode, mac, MAX_MESSAGE_BYTES, NONCE_BYTES, PROTOCOL_VERSION};
+use crate::{
+    canonical, error::ErrorCode, link::AgentLink, mac, MAX_MESSAGE_BYTES, NONCE_BYTES,
+    PROTOCOL_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+/// `dev` / `id` syntax: 1..=64 characters of `[A-Za-z0-9_.:-]`.
+pub fn valid_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+}
 
 /// Request envelope (device -> agent).
 ///
@@ -33,7 +44,7 @@ impl Envelope {
         if env.v != PROTOCOL_VERSION {
             return Err(ErrorCode::UnsupportedVersion);
         }
-        if env.id.is_empty() || env.id.len() > 64 || env.dev.is_empty() || env.dev.len() > 64 {
+        if !valid_ident(&env.id) || !valid_ident(&env.dev) {
             return Err(ErrorCode::BadRequest);
         }
         env.nonce_bytes()?;
@@ -126,11 +137,14 @@ impl Response {
     }
 }
 
-/// Agent-to-device state push, e.g. `{event:"state", key:"mute", value:"1"}`.
+/// Agent-to-device state push, e.g. `{event:"state", n:1, key:"mute", value:"1"}`.
+/// `n` is the per-connection counter; the MAC also covers the connection's
+/// `cnonce` (see [`AgentLink`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
     pub event: String,
+    pub n: u64,
     pub key: String,
     pub value: String,
     pub ts: u64,
@@ -138,10 +152,12 @@ pub struct Event {
 }
 
 impl Event {
-    pub fn state(key: &str, value: &str, ts: u64, token: &[u8]) -> Self {
-        let bytes = canonical::event_bytes("state", key, value, ts);
+    pub fn state(key: &str, value: &str, ts: u64, token: &[u8], link: &mut AgentLink) -> Self {
+        let n = link.next_n();
+        let bytes = canonical::event_bytes("state", key, value, ts, link.cnonce(), n);
         Self {
             event: "state".into(),
+            n,
             key: key.into(),
             value: value.into(),
             ts,
@@ -149,13 +165,14 @@ impl Event {
         }
     }
 
-    pub fn verify(&self, token: &[u8]) -> bool {
+    /// MAC check only (no `ts` / `n` check; see `ui::Reassembler::accept_state`).
+    pub fn verify(&self, token: &[u8], cnonce: &[u8; NONCE_BYTES]) -> bool {
         let Some(given) = mac::b64_decode(&self.mac) else {
             return false;
         };
         mac::verify(
             token,
-            &canonical::event_bytes(&self.event, &self.key, &self.value, self.ts),
+            &canonical::event_bytes(&self.event, &self.key, &self.value, self.ts, cnonce, self.n),
             &given,
         )
     }
@@ -289,6 +306,36 @@ mod tests {
             Envelope::parse(&serde_json::to_string(&e).unwrap()),
             Err(ErrorCode::BadRequest)
         );
+        // control characters, whitespace and other punctuation in dev / id
+        for bad in [
+            "a\u{1b}[31mb\nc",
+            "a b",
+            "a/b",
+            "a\u{0}",
+            "日本",
+            "a\"b",
+            &"x".repeat(65),
+        ] {
+            let mut e = sample();
+            e.dev = bad.into();
+            assert_eq!(
+                Envelope::parse(&serde_json::to_string(&e).unwrap()),
+                Err(ErrorCode::BadRequest),
+                "dev {bad:?}"
+            );
+            let mut e = sample();
+            e.id = bad.into();
+            assert_eq!(
+                Envelope::parse(&serde_json::to_string(&e).unwrap()),
+                Err(ErrorCode::BadRequest),
+                "id {bad:?}"
+            );
+        }
+        for good in ["ld-1234", "A_b.c:d-9", &"x".repeat(64)] {
+            let mut e = sample();
+            e.dev = good.into();
+            assert!(Envelope::parse(&serde_json::to_string(&e).unwrap()).is_ok());
+        }
         // unknown top-level field
         let mut j = serde_json::to_value(sample()).unwrap();
         j["extra"] = json!(1);
@@ -328,15 +375,42 @@ mod tests {
         );
     }
 
+    const CNONCE: [u8; 16] = [0xcd; 16];
+
     #[test]
     fn state_event_sign_verify() {
-        let ev = Event::state("mute", "1", 1_700_000_000_000, &token());
-        assert!(ev.verify(&token()));
+        let mut link = AgentLink::new(CNONCE);
+        let ev = Event::state("mute", "1", 1_700_000_000_000, &token(), &mut link);
+        assert_eq!(ev.n, 1);
+        assert!(ev.verify(&token(), &CNONCE));
         let mut bad = ev.clone();
         bad.value = "0".into();
-        assert!(!bad.verify(&token()));
-        assert!(!ev.verify(&[0u8; 32]));
+        assert!(!bad.verify(&token(), &CNONCE));
+        let mut bad = ev.clone();
+        bad.n = 2;
+        assert!(!bad.verify(&token(), &CNONCE));
+        assert!(!ev.verify(&[0u8; 32], &CNONCE));
+        // a message recorded on another connection (other cnonce) is rejected
+        assert!(!ev.verify(&token(), &[0xce; 16]));
         let j = serde_json::to_string(&ev).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), ev);
+        assert_eq!(Event::state("mute", "0", 1, &token(), &mut link).n, 2);
+    }
+
+    // Also in docs/PC_AGENT_PROTOCOL.md §8.1 (generated with Python).
+    #[test]
+    fn test_vector_state() {
+        let mut link = AgentLink::new(CNONCE);
+        for _ in 0..6 {
+            link.next_n();
+        }
+        let ev = Event::state("mute", "1", 1_700_000_000_000, &token(), &mut link);
+        assert_eq!(ev.n, 7);
+        let canon = canonical::event_bytes("state", "mute", "1", ev.ts, &CNONCE, 7);
+        assert_eq!(
+            hex(&canon),
+            "000000126c64702d6167656e742f76312f6576656e74cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd0000000000000007000000057374617465000000046d75746500000001310000018bcfe56800"
+        );
+        assert_eq!(ev.mac, "yZBDgYBJaq7UIDdg0FACp9Ngm/BRpeh1TxEcUa7s/mA=");
     }
 }

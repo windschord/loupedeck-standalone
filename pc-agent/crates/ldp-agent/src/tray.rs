@@ -6,6 +6,7 @@
 
 use crate::handler::Core;
 use crate::now_ms;
+use crate::pairing::PairingStatus;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::event::Event;
@@ -27,6 +28,29 @@ fn icon() -> anyhow::Result<Icon> {
         }
     }
     Ok(Icon::from_rgba(rgba, 16, 16)?)
+}
+
+/// Text of the (disabled) pairing status line. A lock and the source
+/// addresses of rejected attempts are shown so that an attack on the
+/// pairing window does not go unnoticed.
+fn pairing_line(st: &PairingStatus) -> String {
+    match st {
+        PairingStatus::Closed => "(コード未発行 / no active code)".into(),
+        PairingStatus::Active { code, blocked } if blocked.is_empty() => {
+            format!("コード / Code: {code}")
+        }
+        PairingStatus::Active { code, blocked } => {
+            let ips: Vec<String> = blocked.iter().map(|i| i.to_string()).collect();
+            format!(
+                "コード / Code: {code}  (拒否中の接続元 / blocked: {})",
+                ips.join(", ")
+            )
+        }
+        PairingStatus::Locked { last_source } => format!(
+            "ロック中: 誤ったコードが多すぎます。再発行してください / Locked: re-issue the code (last source: {})",
+            last_source.map_or_else(|| "?".into(), |i| i.to_string())
+        ),
+    }
 }
 
 /// Run the tray event loop until "Quit" is chosen. Never returns normally.
@@ -67,6 +91,7 @@ pub fn run(core: Arc<Core>, on_quit: impl Fn() + 'static) -> anyhow::Result<()> 
         quit.id().clone(),
     );
     let menu_rx = MenuEvent::receiver();
+    let mut shown = String::new();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(250));
         if let Event::NewEvents(_) = event {
@@ -74,7 +99,9 @@ pub fn run(core: Arc<Core>, on_quit: impl Fn() + 'static) -> anyhow::Result<()> 
                 if ev.id == pair_id {
                     let code = core.open_pairing(now_ms());
                     tracing::info!("pairing code: {code}");
-                    code_line.set_text(format!("コード / Code: {code}"));
+                    let text = pairing_line(&core.pairing_status(now_ms()));
+                    code_line.set_text(&text);
+                    shown = text;
                 } else if ev.id == auto_id {
                     if let Err(e) = crate::autostart::set_enabled(autostart.is_checked()) {
                         tracing::error!("autostart: {e}");
@@ -90,8 +117,10 @@ pub fn run(core: Arc<Core>, on_quit: impl Fn() + 'static) -> anyhow::Result<()> 
                     *flow = ControlFlow::Exit;
                 }
             }
-            if core.current_pairing_code(now_ms()).is_none() {
-                code_line.set_text("(コード未発行 / no active code)");
+            let text = pairing_line(&core.pairing_status(now_ms()));
+            if text != shown {
+                code_line.set_text(&text);
+                shown = text;
             }
         }
     });

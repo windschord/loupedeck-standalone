@@ -6,6 +6,12 @@
 //!
 //! Release convention (see README): tag `pc-agent-vX.Y.Z`, assets
 //! `ldp-agent-<os>-<arch>[.exe]` and `ldp-agent-<os>-<arch>[.exe].minisig`.
+//!
+//! The signature is bound to the artifact: the signed *trusted comment* must
+//! be exactly `file:<asset> version:<x.y.z>` ([`trusted_comment`]), and it is
+//! compared with the asset and version the update was selected for. A
+//! genuinely signed old (or other-platform) binary attached to a new tag is
+//! therefore refused.
 
 use anyhow::{anyhow, bail, Context, Result};
 use minisign_verify::{PublicKey, Signature};
@@ -17,6 +23,9 @@ use serde::Deserialize;
 /// signed release. While the placeholder is in place every update is refused.
 pub const PUBLIC_KEY: &str = "RWQ_PLACEHOLDER_REPLACE_WITH_RELEASE_PUBLIC_KEY";
 pub const TAG_PREFIX: &str = "pc-agent-v";
+/// GitHub repository the updater reads releases from (fixed on purpose: the
+/// embedded public key pins the publisher, and a config file cannot redirect it).
+pub const UPDATE_REPO: &str = "windschord/loupedeck-standalone";
 const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -60,6 +69,8 @@ pub fn asset_name(os: &str, arch: &str) -> String {
 pub struct Candidate {
     pub version: (u64, u64, u64),
     pub tag: String,
+    /// Name of the binary asset (what the signature must name).
+    pub asset: String,
     pub binary_url: String,
     pub sig_url: String,
 }
@@ -80,6 +91,7 @@ pub fn select(releases: &[Release], current: &str, os: &str, arch: &str) -> Opti
             (v > cur).then(|| Candidate {
                 version: v,
                 tag: r.tag_name.clone(),
+                asset: bin.clone(),
                 binary_url: b.browser_download_url.clone(),
                 sig_url: s.browser_download_url.clone(),
             })
@@ -87,15 +99,45 @@ pub fn select(releases: &[Release], current: &str, os: &str, arch: &str) -> Opti
         .max_by_key(|c| c.version)
 }
 
-/// Verify `data` against a minisign signature file text.
-pub fn verify_signature(public_key_b64: &str, data: &[u8], signature_text: &str) -> Result<()> {
+/// The trusted comment a release signature must carry.
+pub fn trusted_comment(asset: &str, version: (u64, u64, u64)) -> String {
+    format!(
+        "file:{asset} version:{}.{}.{}",
+        version.0, version.1, version.2
+    )
+}
+
+/// Refuse to continue while the build still embeds the placeholder key.
+pub fn check_public_key(public_key_b64: &str) -> Result<()> {
     if public_key_b64.contains("PLACEHOLDER") {
         bail!("no release public key is embedded in this build; refusing to update");
     }
+    Ok(())
+}
+
+/// Verify `data` against a minisign signature file text, and that the signed
+/// trusted comment names exactly this `asset` and `version`.
+pub fn verify_signature(
+    public_key_b64: &str,
+    data: &[u8],
+    signature_text: &str,
+    asset: &str,
+    version: (u64, u64, u64),
+) -> Result<()> {
+    check_public_key(public_key_b64)?;
     let pk = PublicKey::from_base64(public_key_b64).map_err(|e| anyhow!("bad public key: {e}"))?;
     let sig = Signature::decode(signature_text).map_err(|e| anyhow!("bad signature file: {e}"))?;
+    // verifies the global signature over the trusted comment as well
     pk.verify(data, &sig, false)
-        .map_err(|e| anyhow!("signature verification failed: {e}"))
+        .map_err(|e| anyhow!("signature verification failed: {e}"))?;
+    let want = trusted_comment(asset, version);
+    if sig.trusted_comment() != want {
+        bail!(
+            "signature is for a different artifact (signed: {:?}, expected: {want:?})",
+            sig.trusted_comment()
+        );
+    }
+    Ok(())
 }
 
 /// Network access, abstracted for tests.
@@ -152,21 +194,16 @@ pub struct SelfReplaceInstaller;
 impl Installer for SelfReplaceInstaller {
     fn install(&self, bytes: &[u8]) -> Result<()> {
         use std::io::Write;
-        let tmp = std::env::temp_dir().join(format!("ldp-agent-update-{}", std::process::id()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o700);
-        }
-        let mut f = opts.open(&tmp).context("create temp file")?;
+        // Next to the running executable (same file system, directory that
+        // only the owner of the installation can write), exclusive random name.
+        let exe = std::env::current_exe().context("locate the running executable")?;
+        let dir = exe.parent().context("executable has no parent directory")?;
+        let mut f = tempfile::NamedTempFile::new_in(dir)
+            .with_context(|| format!("create a temporary file in {}", dir.display()))?;
         f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        let r = self_replace::self_replace(&tmp);
-        let _ = std::fs::remove_file(&tmp);
-        r.context("replace executable")
+        f.as_file().sync_all()?;
+        // the temporary file is removed when `f` is dropped
+        self_replace::self_replace(f.path()).context("replace executable")
     }
 }
 
@@ -211,10 +248,12 @@ pub fn run_update(
     if !apply {
         return Ok(UpdateOutcome::Available(c.tag));
     }
+    // before downloading up to 64 MiB that could never be verified
+    check_public_key(public_key)?;
     let bin = http.get_bytes(&c.binary_url, MAX_BINARY_BYTES)?;
     let sig = http.get_bytes(&c.sig_url, 16 * 1024)?;
     let sig = String::from_utf8(sig).context("signature is not UTF-8")?;
-    verify_signature(public_key, &bin, &sig)?;
+    verify_signature(public_key, &bin, &sig, &c.asset, c.version)?;
     installer.install(&bin)?;
     Ok(UpdateOutcome::Installed(c.tag))
 }
@@ -241,23 +280,81 @@ mod tests {
         }
     }
 
-    fn sign(k: &Keys, data: &[u8]) -> String {
+    const ASSET: &str = "ldp-agent-linux-x86_64";
+    const V2: (u64, u64, u64) = (0, 2, 0);
+
+    /// Sign with an arbitrary trusted comment.
+    fn sign_with(k: &Keys, data: &[u8], comment: &str) -> String {
         minisign::sign(
             Some(&k.pk_obj),
             &k.sk,
             data,
-            Some("trusted"),
+            Some(comment),
             Some("untrusted"),
         )
         .unwrap()
         .into_string()
     }
 
+    /// Sign the way the release process does (`minisign -S -t ...`).
+    fn sign(k: &Keys, data: &[u8]) -> String {
+        sign_with(k, data, &trusted_comment(ASSET, V2))
+    }
+
+    fn verify(k: &Keys, data: &[u8], sig: &str) -> Result<()> {
+        verify_signature(&k.pk, data, sig, ASSET, V2)
+    }
+
     #[test]
     fn accepts_valid_signature() {
         let k = keys();
         let data = b"new binary";
-        verify_signature(&k.pk, data, &sign(&k, data)).unwrap();
+        verify(&k, data, &sign(&k, data)).unwrap();
+        assert_eq!(
+            trusted_comment("ldp-agent-windows-x86_64.exe", (1, 20, 3)),
+            "file:ldp-agent-windows-x86_64.exe version:1.20.3"
+        );
+    }
+
+    #[test]
+    fn signature_is_bound_to_asset_and_version() {
+        let k = keys();
+        let data = b"binary";
+        // properly signed, but for an older version (rollback attempt)
+        let old = sign_with(&k, data, &trusted_comment(ASSET, (0, 1, 0)));
+        assert!(verify(&k, data, &old).is_err());
+        let err = verify(&k, data, &old).unwrap_err().to_string();
+        assert!(err.contains("different artifact"), "{err}");
+        // properly signed, but for another platform
+        let other = sign_with(&k, data, &trusted_comment("ldp-agent-linux-aarch64", V2));
+        assert!(verify(&k, data, &other).is_err());
+        let win = sign_with(
+            &k,
+            data,
+            &trusted_comment("ldp-agent-windows-x86_64.exe", V2),
+        );
+        assert!(verify(&k, data, &win).is_err());
+        // no / generic / near-miss trusted comments
+        for c in [
+            "",
+            "trusted",
+            "file:ldp-agent-linux-x86_64",
+            "version:0.2.0",
+            "file:ldp-agent-linux-x86_64 version:0.2.0 ",
+            "file:ldp-agent-linux-x86_64  version:0.2.0",
+            "file:ldp-agent-linux-x86_64 version:0.2.00",
+            "file:ldp-agent-linux-x86_64 version:v0.2.0",
+        ] {
+            assert!(verify(&k, data, &sign_with(&k, data, c)).is_err(), "{c:?}");
+        }
+        // the trusted comment cannot be edited without breaking the signature
+        let good = sign(&k, data);
+        let forged = good.replace(
+            "file:ldp-agent-linux-x86_64 version:0.2.0",
+            "file:ldp-agent-linux-x86_64 version:0.9.0",
+        );
+        assert_ne!(good, forged);
+        assert!(verify_signature(&k.pk, data, &forged, ASSET, (0, 9, 0)).is_err());
     }
 
     #[test]
@@ -265,13 +362,13 @@ mod tests {
         let k = keys();
         let data = b"new binary";
         let sig = sign(&k, data);
-        assert!(verify_signature(&k.pk, b"new binarY", &sig).is_err());
+        assert!(verify(&k, b"new binarY", &sig).is_err());
         let other = keys();
-        assert!(verify_signature(&other.pk, data, &sig).is_err());
-        assert!(verify_signature(&k.pk, data, "garbage").is_err());
-        assert!(verify_signature(&k.pk, data, "").is_err());
-        assert!(verify_signature("not base64!", data, &sig).is_err());
-        assert!(verify_signature(PUBLIC_KEY, data, &sig).is_err());
+        assert!(verify(&other, data, &sig).is_err());
+        assert!(verify(&k, data, "garbage").is_err());
+        assert!(verify(&k, data, "").is_err());
+        assert!(verify_signature("not base64!", data, &sig, ASSET, V2).is_err());
+        assert!(verify_signature(PUBLIC_KEY, data, &sig, ASSET, V2).is_err());
     }
 
     #[test]
@@ -328,12 +425,13 @@ mod tests {
         assert!(select(&rels, "0.1.0", "windows", "x86_64").is_none());
     }
 
-    struct FakeHttp(HashMap<String, Vec<u8>>);
+    struct FakeHttp(HashMap<String, Vec<u8>>, RefCell<usize>);
     impl Http for FakeHttp {
         fn get_text(&self, url: &str) -> Result<String> {
             Ok(String::from_utf8(self.0[url].clone())?)
         }
         fn get_bytes(&self, url: &str, _max: u64) -> Result<Vec<u8>> {
+            *self.1.borrow_mut() += 1;
             self.0.get(url).cloned().ok_or_else(|| anyhow!("404"))
         }
     }
@@ -362,7 +460,7 @@ mod tests {
             format!("https://example.invalid/pc-agent-v0.2.0/{b}.minisig"),
             sig.as_bytes().to_vec(),
         );
-        FakeHttp(m)
+        FakeHttp(m, RefCell::new(0))
     }
 
     fn params<'a>(current: &'a str, key: &'a str, apply: bool) -> UpdateParams<'a> {
@@ -414,6 +512,37 @@ mod tests {
         // placeholder key refuses even a "valid" signature
         let h = world(bin, &sign(&k, bin));
         assert!(go(&h, &i, PUBLIC_KEY, true).is_err());
+        assert!(i.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn placeholder_key_is_refused_before_downloading() {
+        let k = keys();
+        let h = world(b"bin", &sign(&k, b"bin"));
+        let i = FakeInstaller::default();
+        assert!(go(&h, &i, PUBLIC_KEY, true).is_err());
+        assert_eq!(*h.1.borrow(), 0, "nothing may be downloaded");
+        // a real key downloads binary and signature
+        go(&h, &i, &k.pk, true).unwrap();
+        assert_eq!(*h.1.borrow(), 2);
+    }
+
+    #[test]
+    fn old_signed_binary_under_new_tag_is_refused() {
+        let k = keys();
+        let old = b"\x7fELF vulnerable 0.1.0";
+        // the attacker publishes tag 0.2.0 with the genuinely signed 0.1.0 artifacts
+        let h = world(old, &sign_with(&k, old, &trusted_comment(ASSET, (0, 1, 0))));
+        let i = FakeInstaller::default();
+        let e = go(&h, &i, &k.pk, true).unwrap_err().to_string();
+        assert!(e.contains("different artifact"), "{e}");
+        assert!(i.0.borrow().is_empty(), "installer must not run");
+        // ... or with the signed binary of another architecture
+        let h = world(
+            old,
+            &sign_with(&k, old, &trusted_comment("ldp-agent-linux-aarch64", V2)),
+        );
+        assert!(go(&h, &i, &k.pk, true).is_err());
         assert!(i.0.borrow().is_empty());
     }
 

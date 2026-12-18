@@ -36,9 +36,17 @@ impl MediaAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Ping,
+    /// Authenticates a connection (`cnonce` = this message's nonce).
+    Hello,
     Pair {
         code: String,
         name: String,
+        /// Device's ephemeral X25519 public key.
+        pk: [u8; 32],
+    },
+    /// Final pairing step carrying `confirm_device`.
+    PairConfirm {
+        confirm: [u8; 32],
     },
     Hotkey {
         keys: Vec<String>,
@@ -73,8 +81,19 @@ impl Command {
                 only(args, &[])?;
                 Ok(Self::Ping)
             }
+            "hello" => {
+                only(args, &[])?;
+                Ok(Self::Hello)
+            }
+            "pair_confirm" => {
+                only(args, &["confirm"])?;
+                let confirm = crate::mac::b64_decode(&string(args, "confirm")?)
+                    .and_then(|b| b.try_into().ok())
+                    .ok_or(ErrorCode::BadRequest)?;
+                Ok(Self::PairConfirm { confirm })
+            }
             "pair" => {
-                only(args, &["code", "name"])?;
+                only(args, &["code", "name", "pk"])?;
                 let code = string(args, "code")?;
                 if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(ErrorCode::BadRequest);
@@ -83,7 +102,9 @@ impl Command {
                 if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
                     return Err(ErrorCode::BadRequest);
                 }
-                Ok(Self::Pair { code, name })
+                let pk = crate::pair::decode_public_key(&string(args, "pk")?)
+                    .ok_or(ErrorCode::BadRequest)?;
+                Ok(Self::Pair { code, name, pk })
             }
             "hotkey" => {
                 only(args, &["keys"])?;
@@ -212,6 +233,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// base64 of 32 x 0x07
+    const PK: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
     fn p(cmd: &str, a: Value) -> Result<Command, ErrorCode> {
         Command::parse(cmd, a.as_object().unwrap())
     }
@@ -250,11 +274,21 @@ mod tests {
             }
         );
         assert_eq!(
-            p("pair", json!({"code": "012345", "name": "Loupedeck"})).unwrap(),
+            p(
+                "pair",
+                json!({"code": "012345", "name": "Loupedeck", "pk": PK})
+            )
+            .unwrap(),
             Command::Pair {
                 code: "012345".into(),
-                name: "Loupedeck".into()
+                name: "Loupedeck".into(),
+                pk: [7; 32]
             }
+        );
+        assert_eq!(p("hello", json!({})).unwrap(), Command::Hello);
+        assert_eq!(
+            p("pair_confirm", json!({"confirm": PK})).unwrap(),
+            Command::PairConfirm { confirm: [7; 32] }
         );
     }
 
@@ -344,17 +378,36 @@ mod tests {
         assert_eq!(p("run", json!({"id": ""})), Err(ErrorCode::BadRequest));
         assert_eq!(p("ping", json!({"a": "b"})), Err(ErrorCode::BadRequest));
         assert_eq!(
-            p("pair", json!({"code": "12345", "name": "x"})),
+            p("pair", json!({"code": "12345", "name": "x", "pk": PK})),
             Err(ErrorCode::BadRequest)
         );
         assert_eq!(
-            p("pair", json!({"code": "12345a", "name": "x"})),
+            p("pair", json!({"code": "12345a", "name": "x", "pk": PK})),
             Err(ErrorCode::BadRequest)
         );
         assert_eq!(
-            p("pair", json!({"code": "123456", "name": ""})),
+            p("pair", json!({"code": "123456", "name": "", "pk": PK})),
             Err(ErrorCode::BadRequest)
         );
+    }
+
+    #[test]
+    fn pair_requires_valid_public_key() {
+        for pk in [json!("short"), json!("!!!!"), json!(5)] {
+            assert_eq!(
+                p("pair", json!({"code": "123456", "name": "x", "pk": pk})),
+                Err(ErrorCode::BadRequest)
+            );
+        }
+        assert_eq!(
+            p("pair", json!({"code": "123456", "name": "x"})),
+            Err(ErrorCode::BadRequest)
+        );
+        assert_eq!(
+            p("pair_confirm", json!({"confirm": "AAAA"})),
+            Err(ErrorCode::BadRequest)
+        );
+        assert_eq!(p("hello", json!({"a": "b"})), Err(ErrorCode::BadRequest));
     }
 
     #[test]

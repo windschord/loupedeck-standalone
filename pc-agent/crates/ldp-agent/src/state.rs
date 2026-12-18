@@ -1,6 +1,6 @@
 //! Agent-to-device state push: polls a [`MuteProbe`] and reports changes.
 
-use ldp_protocol::Event;
+use ldp_protocol::{AgentLink, Event};
 use std::sync::Arc;
 
 /// Source of the current system mute state. Real per-OS implementations are
@@ -52,9 +52,9 @@ impl StatePoller {
     }
 
     /// Like [`changed`](Self::changed) but returns a signed event.
-    pub fn poll(&mut self, token: &[u8], now_ms: u64) -> Option<Event> {
+    pub fn poll(&mut self, token: &[u8], now_ms: u64, link: &mut AgentLink) -> Option<Event> {
         let (k, v) = self.changed()?;
-        Some(Event::state(k, v, now_ms, token))
+        Some(Event::state(k, v, now_ms, token, link))
     }
 }
 
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn stub_never_emits() {
         let mut p = StatePoller::new(Arc::new(StubMuteProbe));
-        assert!(p.poll(&[0; 32], 1).is_none());
+        assert!(p.poll(&[0; 32], 1, &mut AgentLink::new([0; 16])).is_none());
     }
 
     #[test]
@@ -95,13 +95,15 @@ mod tests {
         let v = Arc::new(AtomicU8::new(0));
         let mut p = StatePoller::new(Arc::new(Fake(v.clone())));
         let tok = [3u8; 32];
-        assert!(p.poll(&tok, 1).is_none());
+        let mut l = AgentLink::new([5; 16]);
+        assert!(p.poll(&tok, 1, &mut l).is_none());
         v.store(1, Ordering::SeqCst);
-        let e = p.poll(&tok, 2).unwrap();
+        let e = p.poll(&tok, 2, &mut l).unwrap();
         assert_eq!((e.key.as_str(), e.value.as_str()), ("mute", "0"));
-        assert!(e.verify(&tok));
-        assert!(p.poll(&tok, 3).is_none());
+        assert!(e.verify(&tok, &[5; 16]));
+        assert!(p.poll(&tok, 3, &mut l).is_none());
         v.store(2, Ordering::SeqCst);
-        assert_eq!(p.poll(&tok, 4).unwrap().value, "1");
+        let e = p.poll(&tok, 4, &mut l).unwrap();
+        assert_eq!((e.value.as_str(), e.n), ("1", 2));
     }
 }

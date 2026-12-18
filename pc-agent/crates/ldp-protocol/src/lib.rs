@@ -8,13 +8,16 @@ pub mod canonical;
 pub mod command;
 pub mod envelope;
 pub mod error;
+pub mod link;
 pub mod mac;
+pub mod pair;
 pub mod replay;
 pub mod ui;
 
 pub use command::{Command, MediaAction};
-pub use envelope::{Envelope, Event, Response};
+pub use envelope::{valid_ident, Envelope, Event, Response};
 pub use error::ErrorCode;
+pub use link::AgentLink;
 
 /// Protocol version carried in `v`.
 pub const PROTOCOL_VERSION: u32 = 1;

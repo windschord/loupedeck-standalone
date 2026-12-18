@@ -184,6 +184,7 @@ fn run(cli: Cli, path: PathBuf) -> Result<()> {
     };
     let listen = cfg.listen;
     let core = Arc::new(make_core(cfg.clone(), &path, kind, true)?);
+    core.warm_rule_images();
     if cli.pair {
         println!("Pairing code: {}", core.open_pairing(now_ms()));
     }
@@ -311,14 +312,20 @@ fn ui_set(path: &std::path::Path, action: UiAction) -> Result<()> {
     let token = core
         .token_for(&dev)
         .ok_or_else(|| anyhow::anyhow!("device {dev} is not paired"))?;
+    let rgb = png
+        .as_deref()
+        .map(|p| ldp_agent::ui_cli::png_to_rgb565(p, target, bg.unwrap_or([0, 0, 0])))
+        .transpose()?;
     let args = SetArgs {
         target,
         label: label.as_deref(),
         fg,
         bg,
-        image_png: png.as_deref(),
+        image: rgb.as_deref(),
     };
-    for m in build_set(&args, 1, now_ms(), &token)? {
+    // Illustration only: a real connection signs with its own cnonce (§8.1).
+    let mut link = ldp_protocol::AgentLink::new([0; 16]);
+    for m in build_set(&args, 1, now_ms(), &token, &mut link)? {
         println!("{m}");
     }
     eprintln!("dry run: messages were only printed");

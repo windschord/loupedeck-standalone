@@ -105,8 +105,6 @@ pub struct Config {
     pub rules: Vec<Rule>,
     /// Mute state source.
     pub mute: MuteConfig,
-    /// GitHub repository used by the updater.
-    pub update_repo: String,
 }
 
 impl Default for Config {
@@ -121,7 +119,6 @@ impl Default for Config {
             devices: Vec::new(),
             rules: Vec::new(),
             mute: MuteConfig::default(),
-            update_repo: "windschord/loupedeck-standalone".into(),
         }
     }
 }
@@ -201,15 +198,9 @@ impl Config {
         }
     }
 
-    /// Atomic save (write temp file, rename).
+    /// Atomic save (random temporary file, then rename; owner-only).
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        crate::fsutil::write_private(path, toml::to_string_pretty(self)?.as_bytes())
     }
 
     pub fn display_name(&self) -> String {

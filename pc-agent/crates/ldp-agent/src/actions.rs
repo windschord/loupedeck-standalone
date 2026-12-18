@@ -48,7 +48,9 @@ impl Executor {
 
     pub fn execute(&self, cmd: &Command, cfg: &Config) -> Result<(), ErrorCode> {
         match cmd {
-            Command::Ping | Command::Pair { .. } => Ok(()),
+            Command::Ping | Command::Hello | Command::Pair { .. } | Command::PairConfirm { .. } => {
+                Ok(())
+            }
             Command::UiAck { seq, ok, err } => {
                 tracing::debug!("ui_ack seq={seq} ok={ok} err={err:?}");
                 Ok(())

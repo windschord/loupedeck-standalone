@@ -76,10 +76,17 @@ pub fn request_bytes(
     Ok(out)
 }
 
-/// Canonical bytes of an agent-to-device `state` event (without `mac`).
-pub fn event_bytes(event: &str, key: &str, value: &str, ts: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
-    put_lp(&mut out, EVENT_DOMAIN.as_bytes());
+/// Canonical bytes of an agent-to-device `state` event (without `mac`):
+/// `lp(domain) || cnonce || u64be(n) || lp(event) || lp(key) || lp(value) || u64be(ts)`.
+pub fn event_bytes(
+    event: &str,
+    key: &str,
+    value: &str,
+    ts: u64,
+    cnonce: &[u8; 16],
+    n: u64,
+) -> Vec<u8> {
+    let mut out = crate::link::prefix(EVENT_DOMAIN, cnonce, n);
     put_lp(&mut out, event.as_bytes());
     put_lp(&mut out, key.as_bytes());
     put_lp(&mut out, value.as_bytes());
@@ -167,10 +174,12 @@ mod tests {
 
     #[test]
     fn event_layout() {
-        let got = event_bytes("state", "mute", "1", 5);
+        let got = event_bytes("state", "mute", "1", 5, &[0xee; 16], 9);
         let mut want = Vec::new();
         want.extend([0, 0, 0, 18]);
         want.extend(b"ldp-agent/v1/event");
+        want.extend([0xee; 16]);
+        want.extend([0, 0, 0, 0, 0, 0, 0, 9]);
         want.extend([0, 0, 0, 5]);
         want.extend(b"state");
         want.extend([0, 0, 0, 4]);

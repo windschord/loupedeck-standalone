@@ -7,6 +7,7 @@
 pub mod actions;
 pub mod autostart;
 pub mod config;
+pub mod fsutil;
 pub mod handler;
 pub mod input;
 pub mod ipc;
@@ -43,12 +44,11 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
 /// human readable message. Blocking.
 pub fn updater_cli(apply: bool) -> anyhow::Result<String> {
     use updater::UpdateOutcome::*;
-    let repo = config::Config::default().update_repo;
     let r = updater::run_update(
         &updater::UreqHttp,
         &updater::SelfReplaceInstaller,
         &updater::UpdateParams {
-            repo: &repo,
+            repo: updater::UPDATE_REPO,
             current: env!("CARGO_PKG_VERSION"),
             public_key: updater::PUBLIC_KEY,
             os: std::env::consts::OS,
