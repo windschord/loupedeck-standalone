@@ -148,7 +148,8 @@ async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign
  if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
- const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const ab=await r.arrayBuffer();if(ab.byteLength!==16200)return null;/* 60x90 side-screen icon: not a key icon */const b=new Uint16Array(ab);
+ let ab;try{const r=await fetch('/api/icons/'+name);if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
+ if(ab.byteLength!==16200)return null;/* 60x90 side-screen icon: not a key icon */const b=new Uint16Array(ab);
  const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');const d=x.createImageData(90,90);
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
@@ -165,16 +166,19 @@ async function drawGrid(){
 }
 function knob(i){return (cfg.pages[pg].knobs||[]).find(k=>k.index===i);}
 async function loadSideIcon(name){ if(sideCache[name])return sideCache[name];
- const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const ab=await r.arrayBuffer();if(ab.byteLength!==10800)return null;/* 90x90 key icon: not a side-screen icon */const b=new Uint16Array(ab);
+ let ab;try{const r=await fetch('/api/icons/'+name);if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
+ if(ab.byteLength!==10800)return null;/* 90x90 key icon: not a side-screen icon */const b=new Uint16Array(ab);
  const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');const d=x.createImageData(60,90);
  for(let i=0;i<5400;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);sideCache[name]=c;return c;}
 const KNOB_TAG={1:'TL',2:'CL',3:'BL',4:'TR',5:'CR',6:'BR'};
+let knobGen=0;
 async function drawKnobs(){
+ const gen=++knobGen;/* a newer redraw supersedes this one: stale slots must not be appended after the awaits */
  for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const g=$(col);g.innerHTML='';
   for(const i of ids){const k=knob(i);const d=document.createElement('div');d.className='knob'+(i===ksel?' sel':'');
    d.style.background=(k&&k.bg)||'#111';
-   if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+   if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
    const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
    const s=document.createElement('span');s.textContent=(k&&k.label)||'';
    if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'11px',medium:'14px',large:'18px'}[k.label_size||'small'];
@@ -226,7 +230,8 @@ $('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
  if($('krepeat').value!=='step')k.repeat=$('krepeat').value;
  if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
   if($('kbg').value!=='#000000')k.bg=$('kbg').value;
-  if(l){k.label=l;if($('klcolor').value!=='#ffffff')k.label_color=$('klcolor').value;if($('klsize').value!=='small')k.label_size=$('klsize').value;if($('klpos').value!=='center')k.label_pos=$('klpos').value;}
+  if(l)k.label=l;/* style fields are independent of the label (label_color also colours the value/bar) */
+  if($('klcolor').value!=='#ffffff')k.label_color=$('klcolor').value;if($('klsize').value!=='small')k.label_size=$('klsize').value;if($('klpos').value!=='center')k.label_pos=$('klpos').value;
   if($('kbar').value!=='horizontal')k.bar=$('kbar').value;const ic=$('kicon').value;if(ic)k.icon=ic;}
  else{const o=knob(ksel);if(o)for(const f of ['bg','label','label_color','label_size','label_pos','bar','icon'])if(o[f]!==undefined)k[f]=o[f];}/* keep display fields already in the config */
  const ks=cfg.pages[pg].knobs=cfg.pages[pg].knobs||[];const i=ks.findIndex(x=>x.index===ksel);if(i>=0)ks[i]=k;else ks.push(k);
@@ -330,7 +335,7 @@ window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.r
 async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
-async function pollState(){try{const s=await api('/api/state');const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;fillKnob();drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
+async function pollState(){try{const s=await api('/api/state');const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
 (async()=>{try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
  await loadIcons();fillPages();fillForm();fillKnob();drawGrid();drawKnobs();pollState();setInterval(pollState,3000);})();
 </script>
