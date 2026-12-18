@@ -1,0 +1,56 @@
+# 要求台帳（docs/requirements）の検査
+# --check-tests で、verification の kind: test が指すファイルの存在も確認する。
+# 参照先のテストが変わる PR でも起動するよう、paths に components/**/test/** と scripts/** を含める。
+name: req-lint
+
+on:
+  pull_request:
+    paths:
+      - "docs/requirements/**"
+      - "scripts/**"
+      - "components/**/test/**"
+      - ".github/workflows/req-lint.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs/requirements/**"
+      - "scripts/**"
+      - "components/**/test/**"
+      - ".github/workflows/req-lint.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: pip install "pyyaml==6.0.3"
+
+      - name: Validate requirements
+        run: python3 scripts/reqctl.py validate --strict --check-tests
+
+      - name: Check generated docs are up to date
+        run: |
+          for f in index.md traceability.md graph.md; do
+            if ! git ls-files --error-unmatch "docs/requirements/generated/$f" >/dev/null 2>&1; then
+              echo "::error::docs/requirements/generated/$f がコミットされていません"
+              exit 1
+            fi
+          done
+          python3 scripts/reqctl.py generate
+          if [ -n "$(git status --porcelain -- docs/requirements/generated)" ]; then
+            git status --porcelain -- docs/requirements/generated
+            echo "::error::generated/ が最新ではありません（差分または未追跡ファイルあり）。python3 scripts/reqctl.py generate を実行してコミットしてください"
+            exit 1
+          fi
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
