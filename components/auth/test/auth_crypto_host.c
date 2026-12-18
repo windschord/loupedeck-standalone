@@ -125,6 +125,11 @@ int auth_pbkdf2_sha256(const uint8_t *pw, size_t pl, const uint8_t *salt, size_t
     return 0;
 }
 
+int auth_crypto_init(void)
+{
+    return 0;
+}
+
 int auth_random(uint8_t *buf, size_t n)
 {
     FILE *f = fopen("/dev/urandom", "rb");

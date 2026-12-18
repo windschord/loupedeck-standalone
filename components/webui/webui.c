@@ -106,7 +106,6 @@ static bool csrf_ok_req(httpd_req_t *req)
     if (webui_csrf_ok(ld[0] ? ld : NULL, have_origin ? origin : NULL, host)) {
         return true;
     }
-    ESP_LOGW(TAG, "CSRF guard rejected %s (X-LD-Request='%s' Origin='%s')", req->uri, ld, origin);
     return false;
 }
 
@@ -155,6 +154,7 @@ static bool require_auth(httpd_req_t *req, auth_policy_t policy, auth_who_t *who
     }
     switch (d) {
     case AUTH_DENY_CSRF:
+        ESP_LOGW(TAG, "CSRF guard rejected %s", req->uri);   /* only here: a valid Bearer request never needs the CSRF header */
         send_error(req, "403 Forbidden", "missing X-LD-Request: 1 header or cross-origin request");
         break;
     case AUTH_DENY_SETUP_REQUIRED:
@@ -889,16 +889,18 @@ static esp_err_t h_auth_setup(httpd_req_t *req)
     if (!pw) {
         r = send_error(req, "400 Bad Request", "password required");
     } else {
-        take_clock_hint(a.j);
         char sid[AUTH_SESSION_ID_LEN + 1];
         uint32_t wait = 0;
         auth_err_t e = auth_service_setup(pw, strlen(pw), code ? code : "", code ? strlen(code) : 0, client_ip(req), sid, &wait);
         if (e == AUTH_OK) {
+            take_clock_hint(a.j);   /* only after the code and password were accepted */
             r = send_session_ok(req, sid);
         } else if (e == AUTH_E_WAIT) {
             r = send_wait(req, wait);
         } else if (e == AUTH_E_BADCODE) {
             r = send_error(req, "403 Forbidden", "本体の画面に表示されたコードが違います（入力し直してください）");
+        } else if (e == AUTH_E_LOCKED) {
+            r = send_error(req, "423 Locked", "セットアップは失敗が続いたため停止しました。本体の右端の丸ボタンを押すと再開できます");
         } else {
             r = send_pw_error(req, e);
         }
@@ -921,11 +923,11 @@ static esp_err_t h_auth_login(httpd_req_t *req)
     if (!pw) {
         r = send_error(req, "400 Bad Request", "password required");
     } else {
-        take_clock_hint(a.j);
         char sid[AUTH_SESSION_ID_LEN + 1];
         uint32_t wait = 0;
         auth_err_t e = auth_service_login(pw, strlen(pw), client_ip(req), sid, &wait);
         if (e == AUTH_OK) {
+            take_clock_hint(a.j);   /* only after the password was verified */
             r = send_session_ok(req, sid);
         } else if (e == AUTH_E_WAIT) {
             r = send_wait(req, wait);

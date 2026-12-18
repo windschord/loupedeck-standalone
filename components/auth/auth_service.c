@@ -24,6 +24,8 @@ static uint64_t s_done_ms;
 static void (*s_notify)(void);
 static esp_timer_handle_t s_timer;
 static uint32_t s_last_view_key;
+static bool s_crypto_ok;      /* RNG seeded and PBKDF2 self-test passed; otherwise every credential operation is refused */
+static bool s_creds_lost;     /* nvs_flash_erase() ran at boot: the credential record (if any) was wiped */
 
 /* ---- credential storage: NVS namespace "auth", key "rec" (not LittleFS: POST /api/storage/format must not erase it).
  * One blob per commit: NVS keeps the old value until the new one is written, so a power cut leaves one complete record. */
@@ -115,6 +117,10 @@ static auth_err_t commit_locked(const auth_t *cand)
 
 static void do_reset(void)
 {
+    if (!s_crypto_ok) {
+        ESP_LOGE(TAG, "reset refused: crypto self-test/RNG failed, credentials stay disabled");
+        return;
+    }
     auth_t *cand = malloc(sizeof(*cand));
     if (!cand) {
         ESP_LOGE(TAG, "reset: out of memory");
@@ -127,6 +133,7 @@ static void do_reset(void)
         ESP_LOGE(TAG, "reset: could not save; the password is cleared in RAM only");
     }
     memcpy(&s_auth, cand, sizeof(s_auth));   /* cleared in RAM regardless: the owner is physically present */
+    s_creds_lost = false;
     unlock();
     free(cand);
     ESP_LOGW(TAG, "password reset by the physical button (API tokens kept)");
@@ -156,15 +163,32 @@ static void timer_cb(void *arg)
     }
 }
 
-esp_err_t auth_service_init(void)
+esp_err_t auth_service_init(bool nvs_was_erased)
 {
     s_lock = xSemaphoreCreateMutex();
     s_rlock = xSemaphoreCreateMutex();
     if (!s_lock || !s_rlock) {
         return ESP_ERR_NO_MEM;
     }
-    auth_load_result_t r = auth_store_load_b(&s_auth, &s_nvs);
-    if (r == AUTH_LOAD_CORRUPT) {
+    s_creds_lost = nvs_was_erased;
+    if (nvs_was_erased) {
+        ESP_LOGE(TAG, "CREDENTIALS LOST: the NVS partition had to be erased at boot (no free pages / new NVS version); "
+                      "the password and all API tokens are gone and the device is back in first-time setup");
+    }
+    /* Seed the RNG first (before anything that could use the ADC), then prove the PBKDF2 backend. Either failing
+     * disables all credential handling (fail closed): the state becomes AUTH_CORRUPT and the physical reset is refused. */
+    s_crypto_ok = auth_crypto_init() == 0;
+    if (!s_crypto_ok) {
+        ESP_LOGE(TAG, "RNG seeding failed: authentication is disabled (all protected endpoints refuse)");
+    } else if (auth_crypto_selftest() != AUTH_OK) {
+        s_crypto_ok = false;
+        ESP_LOGE(TAG, "PBKDF2 self-test FAILED: authentication is disabled (all protected endpoints refuse)");
+    }
+    auth_load_result_t r = s_crypto_ok ? auth_store_load_b(&s_auth, &s_nvs) : AUTH_LOAD_CORRUPT;
+    if (!s_crypto_ok) {
+        auth_init(&s_auth);
+        s_auth.kind = AUTH_CORRUPT;
+    } else if (r == AUTH_LOAD_CORRUPT) {
         ESP_LOGE(TAG, "credential record is corrupt: all protected endpoints are refused until the physical reset");
     } else {
         auth_setup_code_ensure(&s_auth);   /* only generates while no password is set */
@@ -199,6 +223,9 @@ auth_decision_t auth_service_decide(auth_policy_t policy, bool mutating, const c
 /* Hash `pw` into a fresh record, then (lock) install it into a copy of the live state, save, commit. */
 static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bool require_unset)
 {
+    if (!s_crypto_ok) {
+        return AUTH_E_CRYPTO;
+    }
     auth_err_t e = auth_password_check(pw, len);
     if (e != AUTH_OK) {
         return e;
@@ -223,7 +250,12 @@ static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bo
     neu->next_token_id = s_auth.next_token_id;
     memcpy(neu->bo_ip, s_auth.bo_ip, sizeof(neu->bo_ip));
     neu->bo_global = s_auth.bo_global;
+    memcpy(neu->trusted_ip, s_auth.trusted_ip, sizeof(neu->trusted_ip));
+    neu->trusted_next = s_auth.trusted_next;
     e = commit_locked(neu);            /* sessions are not copied: every session is dropped */
+    if (e == AUTH_OK) {
+        s_creds_lost = false;
+    }
     if (e == AUTH_OK && sid_out) {
         e = auth_session_create(&s_auth, now_ms(), sid_out);
     }
@@ -241,6 +273,10 @@ auth_err_t auth_service_setup(const char *pw, size_t len, const char *code, size
         unlock();
         return AUTH_E_STATE;
     }
+    if (auth_setup_is_locked(&s_auth)) {   /* too many wrong codes since boot: only the physical button reopens setup */
+        unlock();
+        return AUTH_E_LOCKED;
+    }
     uint32_t w = auth_login_wait_ms(&s_auth, ip, now_ms());
     if (w) {
         unlock();
@@ -250,11 +286,15 @@ auth_err_t auth_service_setup(const char *pw, size_t len, const char *code, size
     bool rotated = false;
     if (!auth_setup_code_check(&s_auth, code, code_len, &rotated)) {   /* a wrong code counts toward the backoff, too */
         *wait_ms = auth_login_failed(&s_auth, ip, now_ms());
+        bool locked = auth_setup_is_locked(&s_auth);
         unlock();
         if (rotated) {
-            notify_ui();   /* the screen shows the new code */
+            notify_ui();   /* the screen shows the new code, or SETUP LOCKED */
         }
-        return AUTH_E_BADCODE;
+        if (locked) {
+            ESP_LOGW(TAG, "setup closed after %d wrong codes: press the round button on the device to reopen it", AUTH_SETUP_CODE_MAX_FAILS);
+        }
+        return locked ? AUTH_E_LOCKED : AUTH_E_BADCODE;
     }
     unlock();
     auth_err_t e = install_password(pw, len, sid, true);   /* bad password: the code stays valid */
@@ -400,6 +440,18 @@ auth_err_t auth_service_token_revoke(uint32_t id)
 
 bool auth_service_button(uint8_t id, bool pressed)
 {
+    if (pressed && id == AUTH_RESET_BUTTON_ID) {
+        /* Setup locked after too many wrong codes: this physical press (never reachable from the network) reopens it
+         * with a fresh code and a cleared counter. It does not also start a password reset. */
+        lock();
+        bool unlocked = auth_setup_is_locked(&s_auth) && auth_setup_unlock(&s_auth) == AUTH_OK;
+        unlock();
+        if (unlocked) {
+            ESP_LOGW(TAG, "setup reopened by the physical button (new code)");
+            notify_ui();
+            return true;
+        }
+    }
     xSemaphoreTake(s_rlock, portMAX_DELAY);
     uint64_t t = now_ms();
     bool claim = auth_reset_claims(&s_reset, id, t);
@@ -441,6 +493,8 @@ void auth_service_reset_view(auth_reset_view_t *v)
     v->done_recent = s_done_ms != 0 && t - s_done_ms < DONE_SHOW_MS;
     xSemaphoreGive(s_rlock);
     lock();
+    v->setup_locked = auth_setup_is_locked(&s_auth);
+    v->creds_lost = s_creds_lost;
     v->setup_active = s_auth.kind == AUTH_UNSET && s_auth.setup_code_valid;
     memcpy(v->setup_code, s_auth.setup_code, sizeof(v->setup_code));
     unlock();

@@ -427,6 +427,38 @@ static void test_backoff(void)
     CHECK(auth_login_wait_ms(&a, 9999, t) == 1000, "global wait applies to a new IP too");
     for (int i = 0; i < 30; i++) { t += 100 * SEC; auth_login_failed(&a, (uint32_t)(300 + i), t); }
     CHECK(auth_login_wait_ms(&a, 12345, t) == AUTH_BO_GLOBAL_CAP_MS, "global bounded at 1 min");
+    /* an anonymous attacker keeps failing: an IP that logged in before is not delayed by the global wait */
+    auth_init(&a);
+    t = 20000 * SEC;
+    const uint32_t owner = 0x0a0000f0, stranger = 0x0a0000f2;
+    auth_login_ok(&a, owner);
+    CHECK(auth_ip_trusted(&a, owner) && !auth_ip_trusted(&a, stranger), "trusted only after a successful login");
+    uint32_t owner_wait_max = 0, stranger_waited = 0;
+    int attacker_attempts = 0;
+    for (int i = 0; i < 400; i++) {   /* as in the review: one wrong password the moment the global wait ends, from a rotating IP */
+        t += (i < 40 ? 200 : AUTH_BO_GLOBAL_CAP_MS + 1);
+        uint32_t w = auth_login_wait_ms(&a, owner, t);
+        if (w > owner_wait_max) owner_wait_max = w;
+        uint32_t atk = (uint32_t)(0x0b000000 + i);
+        if (auth_login_wait_ms(&a, atk, t) == 0) { auth_login_failed(&a, atk, t); attacker_attempts++; }
+        if (auth_login_wait_ms(&a, stranger, t) > stranger_waited) stranger_waited = auth_login_wait_ms(&a, stranger, t);
+    }
+    CHECK(attacker_attempts >= 300, "the attacker got a counted attempt in nearly every round (%d)", attacker_attempts);
+    CHECK(stranger_waited >= AUTH_BO_GLOBAL_CAP_MS - 1, "an unknown IP is held back by the global backoff the whole time (%u ms)", (unsigned)stranger_waited);
+    CHECK(owner_wait_max == 0, "trusted IP is never delayed by the global backoff (max wait %u ms)", (unsigned)owner_wait_max);
+    auth_login_failed(&a, owner, t); auth_login_failed(&a, owner, t); auth_login_failed(&a, owner, t);
+    CHECK(auth_login_wait_ms(&a, owner, t) == 1000, "trusted IP: per-IP backoff still applies to its own failures");
+    CHECK(auth_login_wait_ms(&a, 0x0c000002, t) > 0, "a fresh IP waits on the global backoff");
+    /* the trusted table is bounded: the oldest is replaced; a reset forgets it */
+    auth_init(&a);
+    for (uint32_t i = 0; i < AUTH_TRUSTED_IPS + 1; i++) auth_login_ok(&a, 500 + i);
+    CHECK(!auth_ip_trusted(&a, 500) && auth_ip_trusted(&a, 501) && auth_ip_trusted(&a, 500 + AUTH_TRUSTED_IPS), "4 trusted IPs, oldest dropped");
+    auth_login_ok(&a, 501);
+    CHECK(auth_ip_trusted(&a, 501) && a.trusted_ip[0] != 0, "a repeat login does not consume a slot");
+    auth_login_ok(&a, 0);
+    CHECK(!auth_ip_trusted(&a, 0), "IP 0 (unknown) is never trusted");
+    auth_reset_password(&a);
+    CHECK(!auth_ip_trusted(&a, 501), "the physical reset forgets trusted IPs");
     /* old state is forgotten */
     t += AUTH_BO_FORGET_MS + AUTH_BO_IP_CAP_MS;
     auth_login_failed(&a, 1, t);
@@ -605,6 +637,11 @@ static void test_store(void)
 
 
 /* ------------------------------------------------------------------ one-time setup code (REQ-0636) */
+static void test_selftest(void)
+{
+    CHECK(auth_crypto_selftest() == AUTH_OK, "PBKDF2 known-answer self-test passes on the host backend");
+}
+
 static void test_setup_code(void)
 {
     auth_t a;
@@ -660,6 +697,27 @@ static void test_setup_code(void)
     a.kind = AUTH_CORRUPT;
     auth_reset_password(&a);
     CHECK(a.kind == AUTH_UNSET && a.setup_code_valid, "reset of a corrupt record also arms a code");
+    /* cumulative cap: AUTH_SETUP_CODE_MAX_FAILS wrong codes in total (rotations do not reset it) close setup */
+    auth_init(&b);
+    auth_setup_code_ensure(&b);
+    bool seen_rot = false;
+    for (int i = 0; i < AUTH_SETUP_CODE_MAX_FAILS - 1; i++) { auth_setup_code_check(&b, "x", 1, &rot); seen_rot |= rot; }
+    CHECK(seen_rot && !auth_setup_is_locked(&b) && b.setup_code_valid && b.setup_fails_total == AUTH_SETUP_CODE_MAX_FAILS - 1, "below the cap: still open (rotated meanwhile)");
+    char good[AUTH_SETUP_CODE_LEN + 1];
+    memcpy(good, b.setup_code, sizeof(good));
+    CHECK(!auth_setup_code_check(&b, "x", 1, &rot) && rot, "the cap-th wrong code");
+    CHECK(auth_setup_is_locked(&b) && !b.setup_code_valid && b.setup_code[0] == 0, "setup locked, code wiped");
+    CHECK(!auth_setup_code_check(&b, good, 6, &rot) && !rot, "even the right (old) code is refused while locked");
+    CHECK(auth_setup_code_ensure(&b) == AUTH_OK && !b.setup_code_valid && auth_setup_is_locked(&b), "ensure() does not reopen it (boot-time logic cannot)");
+    CHECK(auth_decide(&b, AUTH_POLICY_SETUP, true, NULL, NULL, true, 0, 0, NULL) == AUTH_ALLOW, "(policy layer is unchanged: the lock is in the code check)");
+    CHECK(auth_setup_unlock(&b) == AUTH_OK && !auth_setup_is_locked(&b) && b.setup_code_valid && b.setup_fails_total == 0 && b.setup_fails == 0, "physical button: reopened with a fresh code and a cleared counter");
+    CHECK(auth_setup_code_check(&b, b.setup_code, 6, &rot), "the new code works");
+    for (int i = 0; i < AUTH_SETUP_CODE_MAX_FAILS; i++) auth_setup_code_check(&b, "x", 1, NULL);
+    CHECK(auth_setup_is_locked(&b), "locks again after another cap");
+    auth_reset_password(&b);
+    CHECK(!auth_setup_is_locked(&b) && b.setup_code_valid && b.setup_fails_total == 0, "reset also clears the lock");
+    auth_set_password(&b, PW, strlen(PW), IT);
+    CHECK(auth_setup_unlock(&b) == AUTH_E_STATE && !auth_setup_is_locked(&b), "no unlock in the SET state");
     /* the code is RAM only */
     char buf[AUTH_FILE_MAX + 1];
     size_t n = auth_serialize(&a, buf, sizeof(buf));
@@ -668,13 +726,15 @@ static void test_setup_code(void)
     CHECK(auth_parse(&c, buf, n) == AUTH_OK && !c.setup_code_valid, "a reloaded record has no code until ensure() runs");
 }
 
-/* ------------------------------------------------------------------ NVS-like backend: format must not erase credentials (REQ-0109, REQ-0638) */
+/* ------------------------------------------------------------------ NVS-like backend: save/load round trip, failure modes.
+ * That "POST /api/storage/format" does not touch the credentials is NOT tested here (it is a property of the firmware's
+ * storage code): see scripts/check_auth_storage.sh (CI) and the device procedure in docs/TESTING.md. */
 typedef struct { char data[AUTH_FILE_MAX + 2]; size_t n; bool have; bool fail_write; int writes; } mem_t;
 static int mem_rd(void *c, char *buf, size_t cap, size_t *n) { mem_t *m = c; if (!m->have) return 1; if (m->n + 1 > cap) return -1; memcpy(buf, m->data, m->n); *n = m->n; return 0; }
 static int mem_wr(void *c, const char *buf, size_t n) { mem_t *m = c; if (m->fail_write) return -1; memcpy(m->data, buf, n); m->n = n; m->have = true; m->writes++; return 0; }
 static void mem_er(void *c) { mem_t *m = c; m->have = false; }
 
-static void test_backend_and_format(void)
+static void test_backend_roundtrip(void)
 {
     mem_t nvs;
     memset(&nvs, 0, sizeof(nvs));
@@ -685,16 +745,9 @@ static void test_backend_and_format(void)
     char tok[AUTH_TOKEN_STR_LEN + 1];
     auth_token_create(&a, "ci", 2, 1, tok, NULL);
     CHECK(auth_store_save_b(&a, &be) == AUTH_OK && nvs.writes == 1, "save");
-    /* the LittleFS side: a config directory that the 'format' wipes; credentials are NOT in it */
-    char dir[] = "/tmp/authfmtXXXXXX";
-    CHECK(mkdtemp(dir) != NULL, "mkdtemp");
-    char cfg[128];
-    snprintf(cfg, sizeof(cfg), "%s/config.json", dir);
-    FILE *f = fopen(cfg, "wb"); fputs("{}", f); fclose(f);
-    unlink(cfg); rmdir(dir);   /* = POST /api/storage/format (config, icons, fonts, scripts) */
-    CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_OK && b.kind == AUTH_SET, "after a format the password is still set");
-    CHECK(auth_verify_password(&b, PW, strlen(PW)) && auth_token_check(&b, tok, strlen(tok), 1, NULL), "password and tokens survive");
-    CHECK(auth_decide(&b, AUTH_POLICY_SETUP, true, NULL, NULL, true, 0, 0, NULL) == AUTH_DENY_ALREADY_SET, "unauthenticated setup is still refused after a format");
+    CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_OK && b.kind == AUTH_SET, "reload: the password is set");
+    CHECK(auth_verify_password(&b, PW, strlen(PW)) && auth_token_check(&b, tok, strlen(tok), 1, NULL), "password and tokens survive a save/load round trip");
+    CHECK(auth_decide(&b, AUTH_POLICY_SETUP, true, NULL, NULL, true, 0, 0, NULL) == AUTH_DENY_ALREADY_SET, "unauthenticated setup is refused while a password is stored");
     CHECK(auth_decide(&b, AUTH_POLICY_PROTECTED, true, NULL, NULL, true, 0, 0, NULL) == AUTH_DENY_UNAUTH, "and so are protected calls");
     /* failed write keeps the previous record (NVS commit semantics) */
     nvs.fail_write = true;
@@ -710,9 +763,23 @@ static void test_backend_and_format(void)
     CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_CORRUPT, "read error (blob too large for the buffer) -> fail closed");
     mem_er(&nvs);
     CHECK(auth_store_load_b(&b, &be) == AUTH_LOAD_MISSING, "erased");
-    /* oversize record cannot be saved */
-    auth_t big = a;
-    CHECK(auth_store_save_b(&big, &be) == AUTH_OK, "normal record saves");
+    /* a serialisation that does not fit its buffer reports 0 (this is what auth_store_save_b turns into AUTH_E_IO) */
+    char small[64];
+    CHECK(auth_serialize(&a, small, sizeof(small)) == 0 && auth_serialize(&a, small, 1) == 0 && auth_serialize(&a, small, 0) == 0, "too-small buffer -> 0");
+    /* the largest possible record (8 tokens with maximal names, large ids) still fits AUTH_FILE_MAX and saves */
+    auth_t big;
+    auth_init(&big);
+    auth_set_password(&big, PW, strlen(PW), IT);
+    char nm[AUTH_TOKEN_NAME_MAX + 1];
+    memset(nm, 'n', AUTH_TOKEN_NAME_MAX);
+    for (int i = 0; i < AUTH_MAX_TOKENS; i++) CHECK(auth_token_create(&big, nm, AUTH_TOKEN_NAME_MAX, 4000000000u, tok, NULL) == AUTH_OK, "token %d", i);
+    big.next_token_id = 4000000000u;
+    char *bb = malloc(AUTH_FILE_MAX + 2);
+    size_t bn = auth_serialize(&big, bb, AUTH_FILE_MAX + 1);
+    CHECK(bn > 0 && bn < AUTH_FILE_MAX, "maximal record fits with room to spare (%zu of %d)", bn, AUTH_FILE_MAX);
+    free(bb);
+    mem_er(&nvs);
+    CHECK(auth_store_save_b(&big, &be) == AUTH_OK && auth_store_load_b(&b, &be) == AUTH_LOAD_OK && auth_token_count(&b) == AUTH_MAX_TOKENS, "maximal record round-trips");
 }
 
 /* ------------------------------------------------------------------ physical reset (REQ-0642) */
@@ -789,7 +856,8 @@ int main(void)
     test_decide();
     test_store();
     test_setup_code();
-    test_backend_and_format();
+    test_selftest();
+    test_backend_roundtrip();
     test_reset();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

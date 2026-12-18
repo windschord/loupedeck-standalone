@@ -105,6 +105,28 @@ bool auth_utf8_valid(const char *s, size_t n)
 
 /* ------------------------------------------------------------------ state / password */
 
+auth_err_t auth_crypto_selftest(void)
+{
+    static const char kat1[] = "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+                               "49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783";
+    static const char kat2[] = "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43";
+    uint8_t out[64], want[64];
+    auth_err_t r = AUTH_E_SELFTEST;
+    if (auth_pbkdf2_sha256((const uint8_t *)"passwd", 6, (const uint8_t *)"salt", 4, 1, out, 64) != 0 ||
+        !auth_hex_decode(kat1, 128, want, 64) || !auth_ct_equal(out, want, 64)) {
+        goto done;
+    }
+    if (auth_pbkdf2_sha256((const uint8_t *)"password", 8, (const uint8_t *)"salt", 4, 2, out, 32) != 0 ||
+        !auth_hex_decode(kat2, 64, want, 32) || !auth_ct_equal(out, want, 32)) {
+        goto done;
+    }
+    r = AUTH_OK;
+done:
+    auth_wipe(out, sizeof(out));
+    auth_wipe(want, sizeof(want));
+    return r;
+}
+
 void auth_init(auth_t *a)
 {
     memset(a, 0, sizeof(*a));
@@ -189,6 +211,10 @@ void auth_reset_password(auth_t *a)
         memset(a->bo_ip, 0, sizeof(a->bo_ip));
         memset(&a->bo_global, 0, sizeof(a->bo_global));
     }
+    memset(a->trusted_ip, 0, sizeof(a->trusted_ip));
+    a->trusted_next = 0;
+    a->setup_fails_total = 0;
+    a->setup_locked = false;
     auth_setup_code_regen(a);   /* a fresh owner-verification code for the next initial setup */
 }
 
@@ -225,7 +251,25 @@ auth_err_t auth_setup_code_ensure(auth_t *a)
     if (a->kind != AUTH_UNSET) {
         return AUTH_E_STATE;
     }
+    if (a->setup_locked) {
+        return AUTH_OK;   /* stays closed until the physical button */
+    }
     return a->setup_code_valid ? AUTH_OK : auth_setup_code_regen(a);
+}
+
+bool auth_setup_is_locked(const auth_t *a)
+{
+    return a->kind == AUTH_UNSET && a->setup_locked;
+}
+
+auth_err_t auth_setup_unlock(auth_t *a)
+{
+    if (a->kind != AUTH_UNSET) {
+        return AUTH_E_STATE;
+    }
+    a->setup_fails_total = 0;
+    a->setup_locked = false;
+    return auth_setup_code_regen(a);
 }
 
 bool auth_setup_code_check(auth_t *a, const char *code, size_t len, bool *rotated)
@@ -233,14 +277,22 @@ bool auth_setup_code_check(auth_t *a, const char *code, size_t len, bool *rotate
     if (rotated) {
         *rotated = false;
     }
-    if (a->kind != AUTH_UNSET || !a->setup_code_valid) {
+    if (a->kind != AUTH_UNSET || !a->setup_code_valid || a->setup_locked) {
         return false;
     }
     bool ok = code && len == AUTH_SETUP_CODE_LEN && auth_ct_equal(code, a->setup_code, AUTH_SETUP_CODE_LEN);
     if (ok) {
         return true;
     }
-    if (++a->setup_fails >= AUTH_SETUP_CODE_TRIES) {
+    if (++a->setup_fails_total >= AUTH_SETUP_CODE_MAX_FAILS) {
+        a->setup_locked = true;   /* cumulative cap: no code at all until the physical button (auth_setup_unlock) */
+        a->setup_code_valid = false;
+        a->setup_fails = 0;
+        auth_wipe(a->setup_code, sizeof(a->setup_code));
+        if (rotated) {
+            *rotated = true;   /* the screen changes (SETUP LOCKED) */
+        }
+    } else if (++a->setup_fails >= AUTH_SETUP_CODE_TRIES) {
         auth_setup_code_regen(a);
         if (rotated) {
             *rotated = true;
@@ -638,9 +690,21 @@ static uint32_t bo_remaining(const auth_bo_t *b, uint64_t now)
     return r > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)r;
 }
 
+bool auth_ip_trusted(const auth_t *a, uint32_t ip)
+{
+    for (int i = 0; i < AUTH_TRUSTED_IPS; i++) {
+        if (a->trusted_ip[i] != 0 && a->trusted_ip[i] == ip) {
+            return true;
+        }
+    }
+    return false;
+}
+
 uint32_t auth_login_wait_ms(const auth_t *a, uint32_t ip, uint64_t now_ms)
 {
-    uint32_t w = bo_remaining(&a->bo_global, now_ms);
+    /* The global wait exists against guessing from many addresses. An anonymous client can keep it raised forever, so
+     * it must not also lock out the owner: an IP that has logged in since boot only gets its own per-IP wait. */
+    uint32_t w = auth_ip_trusted(a, ip) ? 0 : bo_remaining(&a->bo_global, now_ms);
     for (int i = 0; i < AUTH_BO_IPS; i++) {
         if (a->bo_ip[i].used && a->bo_ip[i].ip == ip) {
             uint32_t r = bo_remaining(&a->bo_ip[i], now_ms);
@@ -693,6 +757,10 @@ uint32_t auth_login_failed(auth_t *a, uint32_t ip, uint64_t now_ms)
 
 void auth_login_ok(auth_t *a, uint32_t ip)
 {
+    if (ip != 0 && !auth_ip_trusted(a, ip)) {
+        a->trusted_ip[a->trusted_next % AUTH_TRUSTED_IPS] = ip;   /* oldest entry is replaced */
+        a->trusted_next = (a->trusted_next + 1) % AUTH_TRUSTED_IPS;
+    }
     for (int i = 0; i < AUTH_BO_IPS; i++) {
         if (a->bo_ip[i].used && a->bo_ip[i].ip == ip) {
             memset(&a->bo_ip[i], 0, sizeof(a->bo_ip[i]));

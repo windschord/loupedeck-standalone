@@ -48,6 +48,8 @@ extern "C" {
 #define AUTH_FILE_MAX          4096
 #define AUTH_SETUP_CODE_LEN    6           /* one-time code shown on the Loupedeck screen while no password is set */
 #define AUTH_SETUP_CODE_TRIES  5           /* wrong codes before a new one is generated */
+#define AUTH_SETUP_CODE_MAX_FAILS 20       /* wrong codes in total (since boot / the last physical unlock) before setup is closed */
+#define AUTH_TRUSTED_IPS       4           /* IPs that logged in since boot: only the per-IP backoff applies to them */
 
 typedef enum {
     AUTH_OK = 0,
@@ -66,6 +68,8 @@ typedef enum {
     AUTH_E_WAIT = -13,      /* service: login refused, backoff in force */
     AUTH_E_BADPW = -14,     /* service: wrong password */
     AUTH_E_BADCODE = -15,   /* service: missing/wrong one-time setup code */
+    AUTH_E_LOCKED = -16,    /* service: setup closed after too many wrong codes (physical button reopens it) */
+    AUTH_E_SELFTEST = -17,  /* crypto known-answer test failed */
 } auth_err_t;
 
 typedef enum { AUTH_UNSET = 0, AUTH_SET, AUTH_CORRUPT } auth_kind_t;
@@ -108,7 +112,11 @@ typedef struct {
     auth_bo_t bo_global;                          /* RAM only */
     char setup_code[AUTH_SETUP_CODE_LEN + 1];     /* RAM only; valid while kind == AUTH_UNSET and setup_code_valid */
     bool setup_code_valid;
-    uint32_t setup_fails;
+    uint32_t setup_fails;                         /* wrong codes since the current code was generated */
+    uint32_t setup_fails_total;                   /* wrong codes since boot / the last physical unlock */
+    bool setup_locked;                            /* setup_fails_total reached AUTH_SETUP_CODE_MAX_FAILS */
+    uint32_t trusted_ip[AUTH_TRUSTED_IPS];        /* RAM only: IPs with a successful login since boot (0 = free slot) */
+    uint32_t trusted_next;
 } auth_t;
 
 /* ---- primitives ---- */
@@ -117,6 +125,10 @@ bool auth_ct_equal(const void *a, const void *b, size_t n);     /* constant time
 size_t auth_hex_encode(const uint8_t *in, size_t n, char *out, size_t cap);  /* NUL-terminates; returns chars or 0 */
 bool auth_hex_decode(const char *hex, size_t hex_len, uint8_t *out, size_t n);  /* exactly 2n hex digits */
 bool auth_utf8_valid(const char *s, size_t n);
+
+/** Known-answer test of the PBKDF2 backend (RFC 7914 c=1, 64 bytes; RFC 6070-style SHA-256 c=2). The firmware runs it
+ *  at boot and refuses all credentials (AUTH_CORRUPT) if it fails. AUTH_OK or AUTH_E_SELFTEST. */
+auth_err_t auth_crypto_selftest(void);
 
 /* ---- state ---- */
 void auth_init(auth_t *a);                                       /* AUTH_UNSET, empty */
@@ -132,8 +144,13 @@ auth_err_t auth_setup_code_ensure(auth_t *a);
 /** Always generate a fresh code (AUTH_UNSET only). */
 auth_err_t auth_setup_code_regen(auth_t *a);
 /** Constant-time compare. A wrong/missing code counts; after AUTH_SETUP_CODE_TRIES wrong ones a new code is generated
- *  (*rotated = true). Never true unless AUTH_UNSET with a valid code. */
+ *  (*rotated = true); after AUTH_SETUP_CODE_MAX_FAILS in total setup is locked (no code, nothing accepted) until
+ *  auth_setup_unlock(). Never true unless AUTH_UNSET with a valid code. */
 bool auth_setup_code_check(auth_t *a, const char *code, size_t len, bool *rotated);
+
+bool auth_setup_is_locked(const auth_t *a);
+/** Physical button: clear the cumulative counter and the lock, generate a fresh code (AUTH_UNSET only). */
+auth_err_t auth_setup_unlock(auth_t *a);
 
 /** The stored record uses fewer iterations than the current constant (re-hash on the next successful login). */
 bool auth_needs_rehash(const auth_t *a);
@@ -164,11 +181,14 @@ auth_err_t auth_token_revoke(auth_t *a, uint32_t id);
 int auth_token_count(const auth_t *a);
 
 /* ---- login backoff ---- */
-/** Milliseconds the client must still wait (0 = may try). Check BEFORE verifying; a refused attempt is not counted. */
+/** Milliseconds the client must still wait (0 = may try). Check BEFORE verifying; a refused attempt is not counted.
+ *  The global backoff is not applied to an IP that logged in successfully since boot (so an anonymous client cannot
+ *  keep the owner out); the per-IP backoff always is. */
 uint32_t auth_login_wait_ms(const auth_t *a, uint32_t ip, uint64_t now_ms);
 /** Record a failure; returns the wait now in force. */
 uint32_t auth_login_failed(auth_t *a, uint32_t ip, uint64_t now_ms);
-void auth_login_ok(auth_t *a, uint32_t ip);
+void auth_login_ok(auth_t *a, uint32_t ip);          /* also remembers ip as trusted (last AUTH_TRUSTED_IPS) */
+bool auth_ip_trusted(const auth_t *a, uint32_t ip);
 uint32_t auth_backoff_delay_ms(uint32_t fails, uint32_t free_fails, uint32_t base_ms, uint32_t cap_ms);
 
 /* ---- request decision ---- */

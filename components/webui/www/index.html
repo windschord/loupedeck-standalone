@@ -267,7 +267,11 @@ let locked=true, authMode='', appStarted=false;
 const PW_RULE='12文字以上、半角英数字と記号のみ（スペース不可）';
 function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角英数字と記号のみ使えます（スペース不可）';
  if(p.length<12)return 'パスワードは12文字以上にしてください（現在 '+p.length+' 文字）';if(p.length>128)return 'パスワードは128文字以内にしてください';return '';}
+function clearSensitive(){   /* shown-once token, editor text and the loaded config must not outlive the session */
+ $('newTokVal').textContent='';$('newTok').style.display='none';$('scrText').value='';scrClean='';scrLoaded=null;
+ cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0};}
 function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('locked');
+ clearSensitive();
  $('authPw').value='';$('authPw2').value='';$('authMsg').textContent='';
  const setup=mode==='setup';$('authPw2Row').style.display=setup?'':'none';$('authCodeRow').style.display=setup?'':'none';$('authCodeHint').style.display=setup?'':'none';$('authCode').value='';$('authPw').autocomplete=setup?'new-password':'current-password';
  $('authPwLbl').style.display=mode==='corrupt'?'none':'';$('authGo').style.display=mode==='corrupt'?'none':'';
@@ -290,7 +294,7 @@ $('authGo').onclick=async()=>{const p=$('authPw').value;const m=$('authMsg');m.c
  catch(e){m.className='err';m.textContent=e.message;}
  finally{$('authGo').disabled=false;}};
 $('authPw').onkeydown=$('authPw2').onkeydown=$('authCode').onkeydown=e=>{if(e.key==='Enter')$('authGo').click();};
-$('logout').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST',noRedirect:true});}catch(e){}checkAuth();};
+$('logout').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST',noRedirect:true});}catch(e){}location.reload();};
 const fmtT=t=>t?new Date(t*1000).toLocaleString('ja-JP'):'-';
 async function loadAccount(){try{const l=await api('/api/auth/tokens');const b=$('tokList');b.innerHTML='';
  l.forEach(t=>{const tr=document.createElement('tr');

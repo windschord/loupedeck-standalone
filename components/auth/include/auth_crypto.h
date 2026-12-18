@@ -12,6 +12,10 @@ extern "C" {
 
 #define AUTH_HASH_LEN 32
 
+/** Seed the random generator (firmware: mbedTLS CTR_DRBG seeded once from the hardware entropy source). Call once,
+ *  before any auth_random(). 0 on success; on failure auth_random() keeps failing (fail closed). Host: no-op. */
+int auth_crypto_init(void);
+
 /** SHA-256 of in[0..n). */
 void auth_sha256(const uint8_t *in, size_t n, uint8_t out[AUTH_HASH_LEN]);
 /** PBKDF2-HMAC-SHA256 (RFC 8018). 0 on success. May yield the CPU periodically on the firmware (long iteration counts). */

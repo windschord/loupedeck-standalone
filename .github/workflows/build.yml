@@ -59,6 +59,8 @@ jobs:
           gcc -Wall -Wextra -Werror -Icomponents/render/include \
             components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
           /tmp/test_ttf_check
+      - name: Auth storage guard (format must not touch the credentials in NVS)
+        run: scripts/check_auth_storage.sh
       - name: Config / web UI / auth hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev

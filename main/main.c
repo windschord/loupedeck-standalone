@@ -256,7 +256,7 @@ static void draw_auth_overlay(uint16_t *buf)
     }
     auth_reset_view_t v;
     auth_service_reset_view(&v);
-    bool show = v.state == AUTH_RST_HOLDING || v.state == AUTH_RST_CONFIRM || v.done_recent || v.setup_active;
+    bool show = v.state == AUTH_RST_HOLDING || v.state == AUTH_RST_CONFIRM || v.done_recent || v.setup_active || v.setup_locked;
     if (!show) {
         if (s_auth_overlay) {   /* overlay just ended: restore the configured keys */
             s_auth_overlay = false;
@@ -283,9 +283,16 @@ static void draw_auth_overlay(uint16_t *buf)
         overlay_key(buf, 6, "TO CONFIRM", bg, CONFIG_LABEL_SMALL);
         snprintf(l, sizeof(l), "%u s LEFT", (unsigned)((v.confirm_left_ms + 999) / 1000));
         overlay_key(buf, 7, l, bg, CONFIG_LABEL_SMALL);
+    } else if (v.setup_locked) {   /* too many wrong codes since boot: only the physical button reopens setup */
+        const uint16_t bg = 0xC000;   /* red */
+        overlay_key(buf, 4, "SETUP LOCKED", bg, CONFIG_LABEL_SMALL);
+        /* ASCII only: the on-device font has no Japanese glyphs (the Web UI says 右端の丸ボタンを押す) */
+        overlay_key(buf, 5, "PRESS ROUND", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "BUTTON AT", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "RIGHT END", bg, CONFIG_LABEL_SMALL);
     } else if (!v.done_recent) {   /* no password yet: the one-time owner-verification code (REQ-0636) */
         const uint16_t bg = 0x001F;   /* blue */
-        overlay_key(buf, 4, "SETUP CODE", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 4, v.creds_lost ? "CREDENTIALS LOST" : "SETUP CODE", bg, CONFIG_LABEL_SMALL);
         overlay_key(buf, 5, v.setup_code, bg, CONFIG_LABEL_MEDIUM);
         overlay_key(buf, 6, "ENTER IT IN", bg, CONFIG_LABEL_SMALL);
         overlay_key(buf, 7, "THE WEB UI", bg, CONFIG_LABEL_SMALL);
@@ -327,7 +334,10 @@ static void ui_task(void *arg)
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
+    bool nvs_was_erased = false;   /* the credential record lives in NVS: an erase is not silent (auth_service_init) */
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "nvs_flash_init: %s: erasing NVS (stored password and API tokens, if any, are lost)", esp_err_to_name(err));
+        nvs_was_erased = true;
         ESP_ERROR_CHECK(nvs_flash_erase());
         err = nvs_flash_init();
     }
@@ -356,7 +366,7 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
-    ESP_ERROR_CHECK(auth_service_init());   /* loads the credential record from NVS (nvs_flash_init() ran above) */
+    ESP_ERROR_CHECK(auth_service_init(nvs_was_erased));   /* loads the credential record from NVS (nvs_flash_init() ran above) */
     auth_service_set_ui_notify(auth_ui_notify);
     err = netif_eth_start();
     if (err != ESP_OK) {
