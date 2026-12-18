@@ -4,6 +4,7 @@
  * Wiring:  Loupedeck (USB) -> ld_* events -> actions (worker task) + script (Berry task)
  *          config/webui   -> CONFIG_EVENT  -> ui task (redraw)
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -20,12 +21,14 @@
 #include "render.h"
 #include "script.h"
 #include "webui.h"
+#include "auth_service.h"
 
 static const char *TAG = "main";
 
 #define UI_REDRAW (1u << 0)
 #define UI_MQTT   (1u << 1)
 #define UI_FORCE  (1u << 2)   /* redraw every key even if unchanged (reconnect / icon or font change) */
+#define UI_AUTH   (1u << 3)   /* password-reset progress overlay changed (components/auth) */
 
 #define MAX_KEYS 15
 static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
@@ -62,13 +65,19 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     (void)arg; (void)base;
     switch (id) {
     case LD_EVT_CONNECTED:
+        auth_service_ld_connected(true);   /* (re)opens the 60 s window for the physical password reset */
         ui_notify(UI_REDRAW | UI_FORCE);
         break;
     case LD_EVT_DISCONNECTED:
         ESP_LOGW(TAG, "Loupedeck disconnected");
+        auth_service_ld_connected(false);
         break;
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
+        /* Physical password reset (REQ-0642): the reset button is swallowed during its 60 s window and while a reset is in progress. */
+        if (auth_service_button(e->id, e->pressed)) {
+            break;
+        }
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
         /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
          * hook is queued (the script task may switch the page right after and, on the other core, before this thread
@@ -231,6 +240,88 @@ static void redraw_all(uint16_t *buf, bool force)
     }
 }
 
+/* ---- auth overlay: 4 keys of the middle row show the password-reset progress, or the one-time setup code while no
+ * password is set (ASCII only: no custom font needed) ---- */
+static bool s_auth_overlay;   /* ui task only */
+
+static void auth_ui_notify(void)
+{
+    ui_notify(UI_AUTH);
+}
+
+static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg565, uint8_t size)
+{
+    config_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.present = true;
+    k.bg565 = bg565;
+    strlcpy(k.label, label, sizeof(k.label));
+    k.label_r = k.label_g = k.label_b = 255;
+    k.label_size = size;
+    k.label_pos = CONFIG_LABEL_CENTER;
+    if (render_key(&k, buf) == ESP_OK) {
+        ld_draw_key_ex((uint8_t)idx, buf, false);
+    }
+}
+
+static void draw_auth_overlay(uint16_t *buf)
+{
+    ld_info_t info;
+    if (ld_get_info(&info) != ESP_OK) {
+        return;
+    }
+    auth_reset_view_t v;
+    auth_service_reset_view(&v);
+    bool show = v.state == AUTH_RST_HOLDING || v.state == AUTH_RST_CONFIRM || v.done_recent || v.setup_active || v.setup_locked;
+    if (!show) {
+        if (s_auth_overlay) {   /* overlay just ended: restore the configured keys */
+            s_auth_overlay = false;
+            redraw_all(buf, true);
+        }
+        return;
+    }
+    if (info.key_cols * info.key_rows < 8) {
+        return;
+    }
+    s_auth_overlay = true;
+    char l[48];
+    if (v.state == AUTH_RST_HOLDING) {
+        const uint16_t bg = 0xFC00;   /* orange */
+        overlay_key(buf, 4, "RESET PW", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "KEEP HOLDING", bg, CONFIG_LABEL_SMALL);
+        snprintf(l, sizeof(l), "%u / %u s", (unsigned)(v.held_ms / 1000), (unsigned)(AUTH_RESET_HOLD_MS / 1000));
+        overlay_key(buf, 6, l, bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "RELEASE=CANCEL", bg, CONFIG_LABEL_SMALL);
+    } else if (v.state == AUTH_RST_CONFIRM) {
+        const uint16_t bg = 0xC000;   /* red */
+        overlay_key(buf, 4, "RESET PW?", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "PRESS BTN 8", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "TO CONFIRM", bg, CONFIG_LABEL_SMALL);
+        snprintf(l, sizeof(l), "%u s LEFT", (unsigned)((v.confirm_left_ms + 999) / 1000));
+        overlay_key(buf, 7, l, bg, CONFIG_LABEL_SMALL);
+    } else if (v.setup_locked) {   /* too many wrong codes since boot: only the physical button reopens setup */
+        const uint16_t bg = 0xC000;   /* red */
+        overlay_key(buf, 4, "SETUP LOCKED", bg, CONFIG_LABEL_SMALL);
+        /* ASCII only: the on-device font has no Japanese glyphs (the Web UI says 右端の丸ボタンを押す) */
+        overlay_key(buf, 5, "PRESS ROUND", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "BUTTON AT", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "RIGHT END", bg, CONFIG_LABEL_SMALL);
+    } else if (!v.done_recent) {   /* no password yet: the one-time owner-verification code (REQ-0636) */
+        const uint16_t bg = 0x001F;   /* blue */
+        overlay_key(buf, 4, v.creds_lost ? "CREDENTIALS LOST" : "SETUP CODE", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, v.setup_code, bg, CONFIG_LABEL_MEDIUM);
+        overlay_key(buf, 6, "ENTER IT IN", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "THE WEB UI", bg, CONFIG_LABEL_SMALL);
+    } else {
+        const uint16_t bg = 0x0400;   /* green */
+        overlay_key(buf, 4, "PASSWORD", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "CLEARED", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "SET A NEW ONE", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "IN THE WEB UI", bg, CONFIG_LABEL_SMALL);
+    }
+    ld_refresh();
+}
+
 static void ui_task(void *arg)
 {
     (void)arg;
@@ -250,13 +341,19 @@ static void ui_task(void *arg)
         if (bits & UI_REDRAW) {
             redraw_all(buf, bits & UI_FORCE);
         }
+        if (bits & (UI_REDRAW | UI_AUTH)) {
+            draw_auth_overlay(buf);
+        }
     }
 }
 
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
+    bool nvs_was_erased = false;   /* the credential record lives in NVS: an erase is not silent (auth_service_init) */
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "nvs_flash_init: %s: erasing NVS (stored password and API tokens, if any, are lost)", esp_err_to_name(err));
+        nvs_was_erased = true;
         ESP_ERROR_CHECK(nvs_flash_erase());
         err = nvs_flash_init();
     }
@@ -285,6 +382,8 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
+    ESP_ERROR_CHECK(auth_service_init(nvs_was_erased));   /* loads the credential record from NVS (nvs_flash_init() ran above) */
+    auth_service_set_ui_notify(auth_ui_notify);
     err = netif_eth_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ethernet: %s (continuing without network)", esp_err_to_name(err));

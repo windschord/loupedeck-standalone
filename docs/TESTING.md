@@ -40,8 +40,8 @@ managed component は全て `idf_component.yml` で CI が解決した版に `~x
 components/loupedeck/test/run_host_test.sh      # プロトコルテスト
 components/script/test/run_host_test.sh         # Berry スモークテスト
 gcc -Icomponents/render/include components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/t && /tmp/t   # TTF 検証
-scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト
-scripts/host_coverage.sh [出力先]               # loupedeck+script+config(config_validate.c) + gcovr (pip install gcovr)
+scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト + 認証 (components/auth/test)
+scripts/host_coverage.sh [出力先]               # loupedeck+script+config(config_validate.c)+auth + gcovr (pip install gcovr)
 ```
 
 ## 2. 既存テストの内容
@@ -51,6 +51,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script+config(con
 | `components/loupedeck/test/test_proto.c` | `ld_proto.c` | 表駆動の境界・異常系 (約 1000 チェック、`NDEBUG` でも有効な CHECK マクロ): ダイヤル横画面の座標 (`ld_side_slot` 全 ID と範囲外)・バー長 (`ld_bar_fill` の丸め/クランプ/NaN/逆順範囲)・値の整形 (`ld_format_value`)、 WS プレフィックス (payload 0/1/125/126/127/128/255/256/4000/64KiB+/32bit)、`ld_pkt_header` の長さ飽和、`ld_pkt_parse` (len<3、内側 len が 0〜2 / 短い / 長い)、button/knob (符号付き delta)/touch (start・move・end の 4 コマンド、0/65535 の端)、tick (ignore)、受信: ゼロ長フレーム、NULL コールバック、先頭ゴミ、ペイロード内/フレーム間の 0x82、最大長 255 の受信 (連続 2 フレーム)、1..N バイトの全チャンク分割と混在ストリームの全バイト位置での 2 分割 |
 | `components/script/test/host_smoke.c` (21 チェック) | `script_vm.c`, `script_mods.c` | Berry VM をホストでビルドし ld/net モジュールをスタブ化。ロード、tick、`on_knob`/`on_button` 呼び出し、http+json+label/bg/redraw、mqtt/button/page/brightness/wol、混在引数、未定義関数、構文/実行時エラー、不正な色、無限ループの時間予算による中断と VM 再利用、file/os の遮断、README の例 |
 | `components/script/test/host_hardening.c` | `script_vm.c`, `script_mods.c`, `script_alloc.c`, `script_logbuf.c`, `script_safe.c` | 悪性/壊れたスクリプトを実 Berry VM + 実アロケータ (上限・スタックガード) で実行。**firmware と同じ 32KB の pthread スタック** (ガードページ付き、使用量の最大値を測定) と、ASan+UBSan (リーク検出込み) の両方。内容: `ld.include` の自己/相互再帰、`tostring` の自己/相互再帰、深くネストしたデータの `str`/`json.dump`/`==`、深い `json.load` 入力 (45 段/10 万段/32 段境界)、上限までのメモリ増加 (list/文字列倍々/map) と回復、ld/net 全関数の引数不足・型違い (古いスタック値がホストに届かないこと)、**`try/except` で握り潰す無限ループ (spin2) の強制停止** (通常/`ld.include` 内/`tostring` 内/読み込み中、停止後のヒープ解放)、`deinit` のある VM の破棄、コンパイラの深いネスト、5000 バイトの引数。加えてアロケータ (上限・失敗した realloc)、ログリング (再起動後の `since` > head)、セーフモード状態遷移の単体テスト |
+| `components/auth/test/test_auth.c` (約 400 チェック) | `auth_core.c`, `auth_store.c`, `auth_reset.c` | 認証 (REQ-0113, 0636〜0642)。暗号バックエンドはホスト用 (`auth_crypto_host.c`) で、SHA-256 / PBKDF2 (RFC 7914 他と 100,000 回の値) を既知ベクタで確認。パスワード規則 (11/12/128/129 文字、スペース・非 ASCII・制御文字、複雑さ無検査)、設定・検証・物理リセット (トークン保持)、レコードの直列化と 25 種超の壊れた入力 (チェックサム、重複 ID、反復回数の範囲、名前の UTF-8 など。対象は無変更)、平文が含まれないこと、セッション (期限・最長寿命・ログアウト・LRU 追い出し・パスワード変更で全破棄)、トークン (発行・最終使用・無効化・満杯)、バックオフ (指数・上限・IP 別/全体・リセット・忘却、攻撃者が失敗を続けてもログイン済み IP は待たされない・信頼 IP 表の上限と物理リセットでの消去)、Cookie/Bearer の解析、リクエスト判定の全組み合わせ (未設定/設定済み/Bearer+Cookie の CSRF/session 限定/破損=fail closed)、保存 (tmp 作成失敗・rename 失敗でも旧ファイル無傷、破損・空・巨大ファイルは fail closed)、物理リセット状態機械 (60 秒窓・10 秒長押し・15 秒確認・取り消し・再接続)、セットアップコード (6 桁、欠落/誤り、5 回で入れ替え、累計 20 回で閉鎖・物理ボタン相当の解除・リセットで解除、設定後・リセット後の再生成、レコードに出ない)、PBKDF2 の起動時自己テスト関数 (ホスト実装に対して)、NVS 相当のバックエンドの保存と再読込 (書き込み失敗で旧レコード維持、破損・読み取りエラーは fail closed、バッファ不足は 0、最大サイズのレコードが収まる)。**「フォーマットで認証情報が消えない」はホストテストでは検証していない** (ソース検査と実機手順、下記) |
 | `components/render/test/test_ttf_check.c` | `render_ttf.c` (`render_ttf_check`) | 最小の有効な TrueType (cmap format 4、loca 短形式) と、拒否ケースごとの細工ブロブ: sfnt ディレクトリ/テーブル範囲、CFF/OTTO、maxp numGlyphs、head indexToLocFormat、loca の長さ/単調性/glyf 超過、hhea/hmtx、cmap の encoding record・サブテーブル範囲・format 0/4/6/12 の内部カウントと glyphIdArray 到達範囲・グリフ ID 範囲。ASan+UBSan 付きでも実行して確認 (CI は `-Wall -Wextra -Werror`)。アップロード経路は `render_font_probe` がこれを呼ぶ (旧 `webui_ttf_check` は重複のため削除) |
 
 `script_task.c` (FreeRTOS キュー/タスク/NVS/esp_timer) を FreeRTOS POSIX port でテストすることはしていない: port には IDF の FreeRTOS ソース一式と config/actions/loupedeck/NVS/esp_timer のスタブが必要で、証明できることに対してコストが大きい。代わりに停止ロジックの本体 (予算超過 → `timeout_error` → 握り潰されたら強制停止して VM 破棄) を `script_vm.c` に置き、ホストで直接テストしている。`script_task.c` は `SCRIPT_VM_ABORTED` を受けて再読込/セーフモードにするだけの制御フローで、ファームウェアビルド (`-Werror`) と実機確認で担保する。
@@ -66,6 +67,8 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script+config(con
 | components/script/script_safe.c | 46 / 46 | 100% | 41 / 46 | 89% |
 | components/script/script_vm.c | 239 / 263 | 90% | 117 / 175 | 66% |
 | **合計 (計測対象 = ゲートの対象)** | **764 / 812** | **94.1%** | **390 / 507** | **76.9%** |
+
+`components/auth/` (auth_core.c / auth_store.c / auth_reset.c、行 97%) もゲートの集計対象に追加した (`auth_service.c` と `auth_crypto_esp.c` は ESP-IDF / FreeRTOS / mbedTLS 依存でホストに載せず、ファームウェアビルドと実機で担保)。
 
 行カバレッジの下限ゲートは 92% (上表の合計 94.1% から余裕を見た値。ゲートは上表の 6 ファイル全てを集計する `scripts/host_coverage.sh` の gcovr フィルタ (`components/loupedeck/` と `components/script/`、テスト除く) と一致)。
 
@@ -107,3 +110,10 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script+config(con
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
 
 未テスト (実機/ESP-IDF が必要): `config.c` の LittleFS 経路 (`.bad` 退避、マウント失敗のデグレード、空パーティション判定、format)、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+
+## 7. 認証: ホストテストで検証できないこと
+
+* **フォーマットで認証情報が消えない (REQ-0109 / 0638)**: CI の `scripts/check_auth_storage.sh` (`host-tests` ジョブ) が、`components/config` と `h_storage_format` が NVS の API・`"auth"` 名前空間を参照しないこと、NVS の消去 API が `main/main.c` と `components/auth` 以外に無いことをソース検査する。実機の手順: パスワード設定と API トークン発行 → `POST /api/storage/format` (`{"confirm":"FORMAT"}`) → 再起動 → 旧パスワードでログインでき、トークンが有効で、未認証の `POST /api/auth/setup` が 409。
+* **実機の PBKDF2 (mbedTLS) と乱数**: 起動時自己テスト (`auth_crypto_selftest()`、失敗すると AUTH_CORRUPT) に任せる。起動ログに `PBKDF2 self-test FAILED` / `RNG seeding failed` が出ないこと。乱数の統計検査は未実施 (docs/AUTH.md §6)。
+* **NVS 消去フォールバック**: NVS を壊した状態 (パーティションを空き無しにする、または NVS バージョン不一致) で起動すると、ログに `CREDENTIALS LOST` が出てセットアップコード画面の見出しが `CREDENTIALS LOST` になること。
+* **セットアップ閉鎖**: 誤ったコードで `POST /api/auth/setup` を 20 回 (待ち時間を挟みながら) → 423 と画面の `SETUP LOCKED`。右端の丸ボタンを押すと新しいコードが表示され、設定できること。
