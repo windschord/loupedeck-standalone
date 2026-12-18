@@ -2,32 +2,29 @@
 var BG = '#303030'
 var touch = [0,0,0,0,0,0,0,0,0,0,0,0]
 var knob = {1:0, 2:0, 3:0, 4:0, 5:0, 6:0}
-# ノブの位置に近いキー: 左列 TL/CL/BL = キー 0/4/8、右列 TR/CR/BR = キー 3/7/11
-var knob_key = {1:0, 2:4, 3:8, 4:3, 5:7, 6:11}
 
-def show_knob(id, pressed)
-  var k = knob_key[id]
-  ld.label(k, 'N' + str(id) + ' ' + str(knob[id]))
-  ld.bg(k, pressed ? '#806000' : '#000060')
-end
+# キーはキーとしてのみ動かす (ノブとは連動しない)。保存済み config.json の古い表示を上書きする
+for i: 0..11 ld.label(i, 'K' + str(i)) ld.bg(i, BG) end
 
 def on_knob(id, delta)
   knob[id] += delta
-  print('knob ' + str(id) + ' delta=' + str(delta) + ' value=' + str(knob[id]))
+  var cw = delta > 0
+  var dir = cw ? 'CW' : 'CCW'
+  var amount = delta < 0 ? -delta : delta
+  print('knob ' + str(id) + ' dir=' + dir + ' amount=' + str(amount) + ' total=' + str(knob[id]))
+  ld.knob_label(id, dir + ' ' + (cw ? '+' : '-') + str(amount), {'bg': cw ? '#206020' : '#602020'})
   ld.knob_value(id, knob[id], -50, 50)
-  show_knob(id, false)
 end
 
 def on_knob_press(id, pressed)
-  print('knob_press ' + str(id) + (pressed ? ' down' : ' up'))
-  if pressed knob[id] = 0 end
+  print('knob ' + str(id) + ' click ' + (pressed ? 'down' : 'up'))
   if pressed
-    ld.knob_label(id, 'N' + str(id) + ' PUSH', {'bg': '#806000'})
+    knob[id] = 0
+    ld.knob_label(id, 'CLICK', {'bg': '#806000'})
   else
-    ld.knob_label(id, nil, {'bg': '#000060'})
+    ld.knob_label(id, 'N' + str(id), {'bg': '#000060'})
   end
   ld.knob_value(id, knob[id], -50, 50)
-  show_knob(id, pressed)
 end
 
 def on_button(id, pressed)
@@ -44,9 +41,7 @@ def on_touch(key, kind)
     ld.bg(key, '#008000')
     ld.label(key, 'K' + str(key) + ' x' + str(touch[key]))
   elif kind == 'end'
-    var is_knob = false
-    for id: knob_key.keys() if knob_key[id] == key is_knob = true end end
-    ld.bg(key, is_knob ? '#000060' : BG)
+    ld.bg(key, BG)
   end
 end
 
@@ -54,6 +49,6 @@ def on_page(name, index)
   print('page ' + name + ' index=' + str(index))
 end
 
-for id: 1..6 show_knob(id, false) ld.knob_value(id, 0, -50, 50) end
+for id: 1..6 ld.knob_label(id, 'N' + str(id), {'bg': '#000060'}) ld.knob_value(id, 0, -50, 50) end
 print('test script loaded')
 ld.redraw()

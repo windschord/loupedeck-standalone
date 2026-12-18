@@ -48,16 +48,7 @@ static cJSON *make_default(void)
 #ifdef CONFIG_LDP_TEST_DEFAULTS
     static const char def[] =
         "{\"brightness\":6,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Test\",\"keys\":["
-        "{\"index\":0,\"bg\":\"#000060\",\"label\":\"N1\",\"label_size\":\"medium\"},{\"index\":1,\"bg\":\"#3"
-        "03030\",\"label\":\"K1\",\"label_size\":\"medium\"},{\"index\":2,\"bg\":\"#303030\",\"label\":\"K2\""
-        ",\"label_size\":\"medium\"},{\"index\":3,\"bg\":\"#000060\",\"label\":\"N4\",\"label_size\":\"medium"
-        "\"},{\"index\":4,\"bg\":\"#000060\",\"label\":\"N2\",\"label_size\":\"medium\"},{\"index\":5,\"bg\":"
-        "\"#303030\",\"label\":\"K5\",\"label_size\":\"medium\"},{\"index\":6,\"bg\":\"#303030\",\"label\":\""
-        "K6\",\"label_size\":\"medium\"},{\"index\":7,\"bg\":\"#000060\",\"label\":\"N5\",\"label_size\":\"me"
-        "dium\"},{\"index\":8,\"bg\":\"#000060\",\"label\":\"N3\",\"label_size\":\"medium\"},{\"index\":9,\"b"
-        "g\":\"#303030\",\"label\":\"K9\",\"label_size\":\"medium\"},{\"index\":10,\"bg\":\"#303030\",\"label"
-        "\":\"K10\",\"label_size\":\"medium\"},{\"index\":11,\"bg\":\"#000060\",\"label\":\"N6\",\"label_size"
-        "\":\"medium\"}],\"button_color\":\"#00A0FF\",\"knobs\":["
+        "{\"index\":0,\"bg\":\"#303030\",\"label\":\"K0\",\"label_size\":\"medium\"},{\"index\":1,\"bg\":\"#303030\",\"label\":\"K1\",\"label_size\":\"medium\"},{\"index\":2,\"bg\":\"#303030\",\"label\":\"K2\",\"label_size\":\"medium\"},{\"index\":3,\"bg\":\"#303030\",\"label\":\"K3\",\"label_size\":\"medium\"},{\"index\":4,\"bg\":\"#303030\",\"label\":\"K4\",\"label_size\":\"medium\"},{\"index\":5,\"bg\":\"#303030\",\"label\":\"K5\",\"label_size\":\"medium\"},{\"index\":6,\"bg\":\"#303030\",\"label\":\"K6\",\"label_size\":\"medium\"},{\"index\":7,\"bg\":\"#303030\",\"label\":\"K7\",\"label_size\":\"medium\"},{\"index\":8,\"bg\":\"#303030\",\"label\":\"K8\",\"label_size\":\"medium\"},{\"index\":9,\"bg\":\"#303030\",\"label\":\"K9\",\"label_size\":\"medium\"},{\"index\":10,\"bg\":\"#303030\",\"label\":\"K10\",\"label_size\":\"medium\"},{\"index\":11,\"bg\":\"#303030\",\"label\":\"K11\",\"label_size\":\"medium\"}],\"button_color\":\"#00A0FF\",\"knobs\":["
         "{\"index\":1,\"label\":\"N1\",\"bg\":\"#802020\",\"bar\":\"horizontal\"},{\"index\":2,\"label\":\"N2\",\"bg\":\"#206020\",\"bar\":\"horizontal\"},{\"index\":3,\"label\":\"N3\",\"bg\":\"#202080\",\"bar\":\"horizontal\"},{\"index\":4,\"label\":\"N4\",\"bg\":\"#806020\",\"bar\":\"horizontal\"},{\"index\":5,\"label\":\"N5\",\"bg\":\"#602080\",\"bar\":\"horizontal\"},{\"index\":6,\"label\":\"N6\",\"bg\":\"#207070\",\"bar\":\"horizontal\"}"
         "]},"
         "{\"name\":\"Test2\",\"button_color\":\"#FF8000\",\"keys\":["
