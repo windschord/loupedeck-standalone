@@ -121,6 +121,18 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
         SET_ERR("brightness must be 0..10");
         return ESP_ERR_INVALID_ARG;
     }
+    const cJSON *hp = cJSON_GetObjectItem(root, "haptic");
+    if (hp) {
+        const cJSON *en = cJSON_GetObjectItem(hp, "enabled");
+        const cJSON *st = cJSON_GetObjectItem(hp, "strength");
+        bool st_ok = !st || (cJSON_IsString(st) && (strcmp(st->valuestring, "short") == 0 ||
+                                                    strcmp(st->valuestring, "medium") == 0 ||
+                                                    strcmp(st->valuestring, "long") == 0));
+        if (!cJSON_IsObject(hp) || (en && !cJSON_IsBool(en)) || !st_ok) {
+            SET_ERR("haptic must be {enabled: bool, strength: short|medium|long}");
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
     const cJSON *mq = cJSON_GetObjectItem(root, "mqtt");
     if (mq) {
         const cJSON *uri = cJSON_GetObjectItem(mq, "uri");

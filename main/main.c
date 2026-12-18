@@ -33,6 +33,30 @@ static bool s_sig_valid[MAX_KEYS];
 static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 
 static TaskHandle_t s_ui_task;
+static TaskHandle_t s_haptic_task;
+
+/* ld_vibrate() takes the USB tx mutex (up to 3 s while a frame upload holds it), which must not stall the event loop
+ * task: the pattern is handed to a small task instead. A newer press overwrites a pending, not yet sent pattern. */
+static void haptic_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t pattern = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &pattern, portMAX_DELAY);
+        if (pattern) {
+            ld_vibrate((uint8_t)pattern);
+        }
+    }
+}
+
+/* Feedback for a physical press (called on the press only, never on release or knob rotation). */
+static void haptic_press(void)
+{
+    int pattern = config_haptic_pattern();
+    if (pattern > 0 && s_haptic_task) {
+        xTaskNotify(s_haptic_task, (uint32_t)pattern, eSetValueWithOverwrite);
+    }
+}
 
 static void ui_notify(uint32_t bits)
 {
@@ -68,6 +92,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
          * continues). */
         cJSON *act = NULL;
         if (e->pressed) {
+            haptic_press();
             if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
                 act = config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST);
             } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
@@ -101,6 +126,9 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     case LD_EVT_TOUCH: {
         const ld_touch_evt_t *e = data;
         cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0) ? config_dup_key_action(-1, e->key) : NULL;
+        if (e->phase == LD_TOUCH_START && e->key >= 0) {
+            haptic_press();   /* key taps only; touches outside the key grid are not presses */
+        }
         script_on_touch(e->key, e->phase);
         run_action(act);
         break;
@@ -233,6 +261,9 @@ void app_main(void)
     if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {
         ESP_LOGE(TAG, "ui task");
         return;
+    }
+    if (xTaskCreate(haptic_task, "haptic", 3072, NULL, 4, &s_haptic_task) != pdPASS) {
+        ESP_LOGE(TAG, "haptic task (continuing without press feedback)");
     }
     ESP_ERROR_CHECK(esp_event_handler_register(CONFIG_EVENT, ESP_EVENT_ANY_ID, on_config_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, ESP_EVENT_ANY_ID, on_ld_event, NULL));

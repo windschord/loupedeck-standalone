@@ -47,6 +47,8 @@
   <h3>設定全体 (JSON)</h3>
   <div class="row"><label>brightness 0-10 <input id="bright" type="number" min="0" max="10" style="width:60px"></label>
    <label>MQTT URI <input id="mqtt" size="24" placeholder="mqtt://host:1883"></label></div>
+  <div class="row"><label><input id="hapOn" type="checkbox"> 押したときの振動</label>
+   <label>強さ <select id="hapStr"><option value="short">短</option><option value="medium">中</option><option value="long">長</option></select></label></div>
  </div>
  <div class="panel">
   <h3>選択キー: <span id="selName">-</span></h3>
@@ -121,7 +123,8 @@ function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
- s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
+ s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';
+ $('hapOn').checked=!!(cfg.haptic&&cfg.haptic.enabled);$('hapStr').value=(cfg.haptic&&cfg.haptic.strength)||'short';}
 async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];}
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
@@ -130,6 +133,8 @@ const utf8len=v=>new TextEncoder().encode(v).length;
 const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
 $('label').oninput=lbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
+const setHap=()=>{cfg.haptic={enabled:$('hapOn').checked,strength:$('hapStr').value};};
+$('hapOn').onchange=setHap;$('hapStr').onchange=setHap;
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
 $('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
