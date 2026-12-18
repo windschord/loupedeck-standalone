@@ -647,6 +647,24 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
                     LEVEL_ERROR, "E-CONFLICT-NUM", scope,
                     f"'{subject}' に対して {rid_e} が == {me['value']}、{rid_n} が != {mn['value']} を要求しており両立しません"))
 
+        # 各要求が単独で持つ制約（区間 + != の除外点）の充足不能を、
+        # conflicts_with などの要求間の許容とは無関係に検査する。
+        for rid in sorted({r for r, _ in entries}):
+            own = [m for r, m in entries if r == rid]
+            iv = (-math.inf, False, math.inf, False)
+            for mm in own:
+                if mm["op"] != "!=":
+                    iv = _intersect(iv, _interval(mm["op"], mm["value"]))
+            if _empty(iv) or not (iv[0] == iv[2] and not iv[1] and not iv[3]):
+                continue  # 空区間はペア検査で報告済み。1点でなければ != と衝突しない
+            for mm in own:
+                if mm["op"] == "!=" and mm["value"] == iv[0] and (rid, mm["value"]) not in ne_reported:
+                    ne_reported.add((rid, mm["value"]))
+                    out.append(finding(
+                        LEVEL_ERROR, "E-CONFLICT-NUM", rid,
+                        f"'{subject}' は {rid} 自身の制約により {iv[0]} に確定しますが、"
+                        f"同じ要求が != {mm['value']} を要求しており充足できません"))
+
         # != と 1点確定の衝突。
         # 値を確定させている要求（下限側・上限側）を特定し、!= 側がそれらすべてと
         # 許容済み衝突を宣言している場合にのみ報告を省く。要求単位で除外すると、

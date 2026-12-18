@@ -90,6 +90,20 @@ class NotEqualHiddenTest(unittest.TestCase):
         self.assertFalse(any("REQ-B" in f["target"] for f in out), out)
 
 
+class SelfContradictionUnderToleranceTest(unittest.TestCase):
+    def test_own_point_vs_ne_not_hidden_by_tolerance(self):
+        reg = make_reg({
+            "REQ-A": {"measures": [m(">=", 1), m("<=", 1), m("!=", 1)], "conflicts_with": ["REQ-B"]},
+            "REQ-B": {"measures": [m(">=", 1)], "conflicts_with": ["REQ-A"]},
+        })
+        out = reqctl.check_numeric_conflicts(reg)
+        self.assertEqual([f["target"] for f in out], ["REQ-A"], out)
+
+    def test_no_double_report_with_explicit_eq(self):
+        reg = make_reg({"REQ-A": {"measures": [m("==", 1), m("!=", 1)]}})
+        self.assertEqual(len(reqctl.check_numeric_conflicts(reg)), 1)
+
+
 class LoadErrorGateTest(unittest.TestCase):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
