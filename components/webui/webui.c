@@ -452,6 +452,9 @@ static esp_err_t h_test_action(httpd_req_t *req)
         cJSON_Delete(j);
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid action");
     }
+    /* "_cfg_gen" / "_vm_gen" are internal stamps (config_dup_*_action / script_action_stamp): never trusted from a client */
+    cJSON_DeleteItemFromObject((cJSON *)a, "_cfg_gen");
+    cJSON_DeleteItemFromObject((cJSON *)a, "_vm_gen");
     const cJSON *type = cJSON_GetObjectItem(a, "type");
     char serr[96] = "";
     if (cJSON_IsString(type) && !strcmp(type->valuestring, "script")) {
@@ -581,6 +584,9 @@ static esp_err_t h_put_script(httpd_req_t *req)
     }
     if (r == ESP_ERR_NO_MEM) {
         return send_error(req, "507 Insufficient Storage", "not enough free flash: the rest is reserved for the configuration");
+    }
+    if (r == ESP_ERR_INVALID_STATE) {
+        return send_error(req, "503 Service Unavailable", "storage not mounted: scripts cannot be saved");
     }
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "write failed (flash full?)");

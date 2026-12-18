@@ -27,7 +27,7 @@ static void expect(const char *what, int cond)
 }
 
 /* ---- every interleaving of actors with fixed step counts ---- */
-#define MAX_ACTORS 5
+#define MAX_ACTORS 6
 #define MAX_STEPS  16
 typedef void (*leaf_fn)(const int *sched, int total, void *ctx);
 
@@ -64,23 +64,33 @@ static long interleavings(const int *len, int nact, leaf_fn leaf, void *ctx)
  *
  * Config actor: replaces the config twice (generation +1; every config has its own broker, identified by its generation).
  * UI actor: after each replacement reads (uri, generation) under the config lock, then applies it to the MQTT client
- *           (client + "applied generation" change together, under the client lock). Boot state: config 1, broker 1.
- * Script item: accepted (stamped) at some time, dequeued (stale check), then publishes: up to 3 attempts, each one
- *           atomic (client lock). A refused attempt with verdict WAIT is retried, STALE ends it.
- * Violation: a message delivered to a broker of another config generation than the item's.
+ *           (client + "applied generation" change together, under the client lock; an older generation than the applied
+ *           one is ignored, as in actions_mqtt_apply()). Boot state: config 1, broker 1.
+ * Item (script item or plain "mqtt" action, same path actions_mqtt_publish_cfg): accepted (stamped) at some time,
+ *           dequeued (stale check), then publishes: attempt (atomic, client lock); when refused and the item's config
+ *           is still current (verdict WAIT) it reads (uri, generation) itself, applies it and attempts once more; when
+ *           the config was replaced (STALE) it ends. No waiting for the UI task.
+ * Violation (safety): a message delivered to a broker of another config generation than the item's.
+ * Liveness: an item that was dequeued and whose config was never replaced afterwards is always delivered.
  * ================================================================================================================== */
 typedef struct {
     bool naive;
     uint32_t cfg, broker, applied;
     uint32_t ui_snap[2];
-    int ui_round;
+    uint32_t item_snap;
     script_stamp_t stamp;
-    bool accepted, alive, done, delivered;
+    bool alive, done, delivered, need_retry;
     uint32_t delivered_to;
-    int violations, deliveries, lost;
 } mq_t;
 
-static void mq_publish(mq_t *m)
+static void mq_apply(mq_t *m, uint32_t snap)
+{
+    if (snap >= m->applied) {   /* actions_mqtt_apply: never back to an older generation */
+        m->broker = m->applied = snap;
+    }
+}
+
+static void mq_attempt(mq_t *m, bool last)
 {
     if (!m->alive || m->done) {
         return;
@@ -95,9 +105,11 @@ static void mq_publish(mq_t *m)
         m->delivered = true;
         m->delivered_to = m->broker;
         m->done = true;
-    } else if (script_mqtt_verdict(m->stamp.cfg, m->cfg) == SCRIPT_MQTT_STALE) {
+    } else if (script_mqtt_verdict(m->stamp.cfg, m->cfg) == SCRIPT_MQTT_STALE || last) {
         m->done = true;   /* refused for good */
-    }                     /* WAIT: the next attempt retries */
+    } else {
+        m->need_retry = true;   /* WAIT: read (uri, gen), apply, attempt again */
+    }
 }
 
 static void mq_step(mq_t *m, int actor, int idx)
@@ -110,26 +122,45 @@ static void mq_step(mq_t *m, int actor, int idx)
         if (idx % 2 == 0) {
             m->ui_snap[idx / 2] = m->cfg;
         } else {
-            m->broker = m->applied = m->ui_snap[idx / 2];
+            mq_apply(m, m->ui_snap[idx / 2]);
         }
         break;
-    case 2:   /* script item */
-        if (idx == 0) {
+    case 2:   /* item: 0 accept, 1 dequeue, 2 attempt, 3 read (uri, gen), 4 apply, 5 attempt again */
+        switch (idx) {
+        case 0:
             m->stamp.cfg = m->cfg;
             m->stamp.vm = 1;
-            m->accepted = true;
-        } else if (idx == 1) {
+            break;
+        case 1:
             if (m->naive || script_stamp_check(m->stamp, m->cfg, 1) == SCRIPT_STAMP_FRESH) {
                 m->alive = true;
             }
-        } else {
-            mq_publish(m);
+            break;
+        case 2:
+            mq_attempt(m, false);
+            break;
+        case 3:
+            if (m->need_retry) {
+                m->item_snap = m->cfg;
+            }
+            break;
+        case 4:
+            if (m->need_retry && m->item_snap == m->stamp.cfg) {   /* only the item's own generation is applied */
+                mq_apply(m, m->item_snap);
+            }
+            break;
+        default:
+            if (m->need_retry) {
+                m->need_retry = false;
+                mq_attempt(m, true);
+            }
+            break;
         }
         break;
     }
 }
 
-typedef struct { bool naive; long cases, bad, delivered_cases, lost_cases; } mq_ctx_t;
+typedef struct { bool naive; long cases, bad, delivered_cases, not_live; } mq_ctx_t;
 
 static void mq_leaf(const int *sched, int total, void *c)
 {
@@ -144,8 +175,9 @@ static void mq_leaf(const int *sched, int total, void *c)
     }
     if (m.delivered) {
         x->delivered_cases++;
-    } else {
-        x->lost_cases++;
+    }
+    if (m.alive && m.cfg == m.stamp.cfg && !m.delivered) {
+        x->not_live++;   /* nothing replaced the item's config and it was still lost */
     }
     x->cases++;
 }
@@ -153,14 +185,16 @@ static void mq_leaf(const int *sched, int total, void *c)
 static void test_mqtt_ordering(void)
 {
     printf("-- MQTT publish vs config replacement (both directions), all interleavings\n");
-    const int len[3] = { 2, 4, 5 };   /* config x2, UI (read, apply) x2, item: accept, dequeue, 3 publish attempts */
+    const int len[3] = { 2, 4, 6 };   /* config x2, UI (read, apply) x2, item: accept, dequeue, attempt, read, apply, attempt */
     mq_ctx_t naive = { .naive = true }, fixed = { .naive = false };
     long n1 = interleavings(len, 3, mq_leaf, &naive);
     long n2 = interleavings(len, 3, mq_leaf, &fixed);
-    printf("      %ld interleavings; without stamps %ld deliver to a broker of another config, with stamps %ld\n", n2, naive.bad, fixed.bad);
+    printf("      %ld interleavings; without stamps %ld deliver to a broker of another config, with stamps %ld; fixed: %ld lost although their config stayed current\n",
+           n2, naive.bad, fixed.bad, fixed.not_live);
     expect("pre-fix behaviour reproduces the race (a publish reaches the other config's broker in some interleavings)", n1 == n2 && naive.bad > 0);
     expect("with stamps no interleaving delivers a publish to a broker of another config generation", fixed.bad == 0);
     expect("the gate is not a blanket refusal: undisturbed interleavings still deliver", fixed.delivered_cases > 0);
+    expect("liveness: an item whose config is never replaced is delivered in every interleaving (apply-then-retry, no UI task needed)", fixed.not_live == 0);
 }
 
 static void test_mqtt_directions(void)
@@ -192,6 +226,11 @@ static void test_mqtt_directions(void)
  * Event loop: forwards up to two events to the script queue. Script task: handles up to two queued items.
  * Violation: on_page(name, index) reports a page that the event itself did not select; or a page of a config that was
  * already gone. Afterwards (queues drained) the script must have been told the page that is active in the end.
+ *
+ * Limits of this model (what it does NOT cover): the VM generation is fixed at 1 (reload / hard stop is model 3),
+ * the script task's "told" page is always valid (the re-run of main.be / on_page after a reload, do_reload() taking the
+ * snapshot and updating s_told_*, is not modelled), and script_on_page()'s `s_has & H_PAGE` suppression is not
+ * modelled either. Those parts of script_task.c are covered by review and the firmware build only.
  * ================================================================================================================== */
 typedef struct { uint32_t gen; int idx; const char *name; bool reload; } pg_snap_t;
 typedef struct {
@@ -325,40 +364,68 @@ static void test_page_notify(void)
 }
 
 /* ====================================================================================================================
- * 3. VM generation for queued work. Input producer accepts items (stamped with the VM generation); the script task
- * dequeues them FIFO; the VM is replaced by a reload, and lost (hard stop -> new generation) in between.
- * Violation: an item runs in a VM generation other than the one that accepted it.
+ * 3. Queued work vs VM / config generation. The script task dequeues FIFO; the VM is replaced by a reload and lost
+ * (hard stop -> new generation) in between; the config is replaced once.
+ *
+ * Input actor: accepts an input event (button / knob / touch): ONE step, the VM generation is sampled when it is queued
+ *     (script task post()). Checked against the VM generation only.
+ * Action actor (two steps, as in main.c -> actions worker -> act_enqueue):
+ *     step 0 = key press: config_dup_*_action() samples the config generation (and, fixed, script_action_stamp() the VM
+ *              generation) and the action waits in the actions queue;
+ *     step 1 = the actions worker reaches it (any time later: it may be blocked in an http action) and queues it for the
+ *              script task. Pre-fix: the VM generation is sampled HERE; fixed: the press-time one travels along.
+ * Violation: an item runs in a VM generation other than the one that accepted it (for an action: the key press), or an
+ * input event is dropped although the VM did not change (a config replacement alone must not void it).
  * ================================================================================================================== */
+typedef struct { script_stamp_t st; uint32_t origin_vm; bool input; } vq_item_t;
+typedef enum { VM_NO_STAMPS, VM_ENQUEUE_TIME, VM_PRESS_TIME } vm_mode_t;
 typedef struct {
-    bool naive;
-    uint32_t vm;
-    script_stamp_t q[4]; int n, head;
-    int ran, ran_foreign, dropped;
+    vm_mode_t mode;
+    uint32_t vm, cfg;
+    uint32_t press_cfg, press_vm;
+    vq_item_t q[8]; int n, head;
+    int ran, ran_foreign, dropped, input_dropped_wrongly;
 } vm_t;
 
-static void vm_step(vm_t *m, int actor)
+static void vm_step(vm_t *m, int actor, int idx)
 {
     switch (actor) {
-    case 0:   /* input accepted (knob / button / script action) */
-        m->q[m->n++] = (script_stamp_t){ 1, m->vm };
+    case 0:   /* input accepted */
+        m->q[m->n++] = (vq_item_t){ { m->cfg, m->vm }, m->vm, true };
         break;
     case 1:   /* script task: reload (new VM) */
-        m->vm = script_gen_next(m->vm);
-        break;
     case 2:   /* the running VM is hard-stopped and discarded: new generation */
         m->vm = script_gen_next(m->vm);
         break;
-    case 3: { /* script task: dequeue + run */
+    case 3:   /* config replacement */
+        m->cfg = script_gen_next(m->cfg);
+        break;
+    case 4:   /* script action: 0 = key press, 1 = the actions worker queues it */
+        if (idx % 2 == 0) {
+            m->press_cfg = m->cfg;
+            m->press_vm = m->vm;
+        } else {
+            uint32_t vm = m->mode == VM_PRESS_TIME ? m->press_vm : m->vm;
+            m->q[m->n++] = (vq_item_t){ { m->press_cfg, vm }, m->press_vm, false };
+        }
+        break;
+    case 5: { /* script task: dequeue + run */
         if (m->head >= m->n) {
             break;
         }
-        script_stamp_t s = m->q[m->head++];
-        if (!m->naive && script_stamp_check(s, 1, m->vm) != SCRIPT_STAMP_FRESH) {
-            m->dropped++;
-            break;
+        vq_item_t it = m->q[m->head++];
+        if (m->mode != VM_NO_STAMPS) {
+            script_stamp_state_t st = it.input ? script_stamp_check_input(it.st, m->vm) : script_stamp_check(it.st, m->cfg, m->vm);
+            if (st != SCRIPT_STAMP_FRESH) {
+                m->dropped++;
+                if (it.input && it.origin_vm == m->vm) {
+                    m->input_dropped_wrongly++;
+                }
+                break;
+            }
         }
         m->ran++;
-        if (s.vm != m->vm) {
+        if (it.origin_vm != m->vm) {
             m->ran_foreign++;   /* a successor VM's function ran on an item that an older VM accepted */
         }
         break;
@@ -366,43 +433,53 @@ static void vm_step(vm_t *m, int actor)
     }
 }
 
-typedef struct { bool naive; long cases, bad, dropped_cases; } vm_ctx_t;
+typedef struct { vm_mode_t mode; long cases, bad, dropped_cases, wrong_input_drops; } vm_ctx_t;
 
 static void vm_leaf(const int *sched, int total, void *c)
 {
     vm_ctx_t *x = c;
-    vm_t m = { .naive = x->naive, .vm = 1 };
+    vm_t m = { .mode = x->mode, .vm = 1, .cfg = 1 };
+    int idx[6] = { 0 };
     for (int i = 0; i < total; i++) {
-        vm_step(&m, sched[i]);
+        vm_step(&m, sched[i], idx[sched[i]]++);
     }
     x->bad += m.ran_foreign > 0;
     x->dropped_cases += m.dropped > 0;
+    x->wrong_input_drops += m.input_dropped_wrongly > 0;
     x->cases++;
 }
 
 static void test_vm_generation(void)
 {
-    printf("-- queued work vs VM generation, all interleavings\n");
-    const int len[4] = { 2, 1, 1, 3 };
-    vm_ctx_t naive = { .naive = true }, fixed = { .naive = false };
-    long n1 = interleavings(len, 4, vm_leaf, &naive);
-    long n2 = interleavings(len, 4, vm_leaf, &fixed);
-    printf("      %ld interleavings; pre-fix: %ld run an old VM's item in a successor, fixed: %ld\n", n2, naive.bad, fixed.bad);
-    expect("pre-fix behaviour reproduces it (a successor VM runs the old VM's queued input)", n1 == n2 && naive.bad > 0);
-    expect("with VM stamps no interleaving runs an item in another VM generation", fixed.bad == 0);
+    printf("-- queued work vs VM generation (input events: one step; script actions: key press -> actions worker -> queue), all interleavings\n");
+    /* input x2, reload, hard stop, config replacement, action (press, worker) x2, dequeue x4 */
+    const int len[6] = { 2, 1, 1, 1, 4, 4 };
+    vm_ctx_t none = { .mode = VM_NO_STAMPS }, late = { .mode = VM_ENQUEUE_TIME }, fixed = { .mode = VM_PRESS_TIME };
+    long n0 = interleavings(len, 6, vm_leaf, &none);
+    long n1 = interleavings(len, 6, vm_leaf, &late);
+    long n2 = interleavings(len, 6, vm_leaf, &fixed);
+    printf("      %ld interleavings; violations: no stamps %ld, VM generation sampled when the worker queues the action %ld, sampled at key press %ld\n",
+           n2, none.bad, late.bad, fixed.bad);
+    expect("no stamps: a successor VM runs the old VM's queued input (reproduced)", n0 == n2 && none.bad > 0);
+    expect("VM generation sampled at worker time (before this fix): a script action still runs in a successor VM (reproduced)", n1 == n2 && late.bad > 0);
+    expect("VM generation sampled at key press: no interleaving runs an item in another VM generation", fixed.bad == 0);
     expect("stale items are actually dropped (the check is not vacuous)", fixed.dropped_cases > 0);
+    expect("a config replacement alone never drops an input event (only a VM change does)", fixed.wrong_input_drops == 0);
 }
 
 /* ---- the pure functions, table-driven ---- */
 static void test_stamps(void)
 {
-    printf("-- script_stamp_check / script_gen_next / script_mqtt_verdict\n");
+    printf("-- script_stamp_check(_input) / script_gen_next / script_mqtt_verdict\n");
     expect("matching stamps are fresh", script_stamp_check((script_stamp_t){ 3, 7 }, 3, 7) == SCRIPT_STAMP_FRESH);
     expect("another VM generation is stale (VM wins when both differ)", script_stamp_check((script_stamp_t){ 3, 7 }, 4, 8) == SCRIPT_STAMP_STALE_VM);
     expect("another config generation is stale", script_stamp_check((script_stamp_t){ 3, 7 }, 4, 7) == SCRIPT_STAMP_STALE_CFG);
+    expect("input events: the config generation is ignored", script_stamp_check_input((script_stamp_t){ 3, 7 }, 7) == SCRIPT_STAMP_FRESH);
+    expect("input events: even an unknown config generation (0) is fine", script_stamp_check_input((script_stamp_t){ 0, 7 }, 7) == SCRIPT_STAMP_FRESH);
+    expect("input events: another VM generation is stale", script_stamp_check_input((script_stamp_t){ 3, 7 }, 8) == SCRIPT_STAMP_STALE_VM);
     expect("an unknown config generation (0) never matches", script_stamp_check((script_stamp_t){ 0, 7 }, 0, 7) == SCRIPT_STAMP_STALE_CFG);
     expect("generations skip 0 when they wrap", script_gen_next(0xFFFFFFFFu) == 1 && script_gen_next(0) == 1 && script_gen_next(5) == 6);
-    expect("verdict: current config -> wait for the broker switch", script_mqtt_verdict(4, 4) == SCRIPT_MQTT_WAIT);
+    expect("verdict: current config -> apply the broker switch and retry", script_mqtt_verdict(4, 4) == SCRIPT_MQTT_WAIT);
     expect("verdict: replaced config -> stale", script_mqtt_verdict(3, 4) == SCRIPT_MQTT_STALE);
     expect("verdict: no generation -> stale (fail closed)", script_mqtt_verdict(0, 0) == SCRIPT_MQTT_STALE);
 }

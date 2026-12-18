@@ -17,6 +17,11 @@ script_stamp_state_t script_stamp_check(script_stamp_t s, uint32_t cfg_now, uint
     return SCRIPT_STAMP_FRESH;
 }
 
+script_stamp_state_t script_stamp_check_input(script_stamp_t s, uint32_t vm_now)
+{
+    return s.vm != vm_now ? SCRIPT_STAMP_STALE_VM : SCRIPT_STAMP_FRESH;
+}
+
 script_mqtt_verdict_t script_mqtt_verdict(uint32_t item_cfg, uint32_t cfg_now)
 {
     return item_cfg != 0 && item_cfg == cfg_now ? SCRIPT_MQTT_WAIT : SCRIPT_MQTT_STALE;

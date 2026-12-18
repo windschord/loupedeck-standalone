@@ -73,6 +73,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
             } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
                 act = config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS);
             }
+            script_action_stamp(act);   /* a script action keeps the VM generation of this key press (see script.h) */
         }
         if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
             script_on_button(e->id - LD_ID_BUTTON_FIRST, e->pressed);
@@ -91,6 +92,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         cJSON *acts[4];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
         for (int i = 0; i < n; i++) {
             acts[i] = config_dup_knob_action(-1, e->id, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW);
+            script_action_stamp(acts[i]);
         }
         script_on_knob(e->id, e->delta);
         for (int i = 0; i < n; i++) {
@@ -101,6 +103,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     case LD_EVT_TOUCH: {
         const ld_touch_evt_t *e = data;
         cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0) ? config_dup_key_action(-1, e->key) : NULL;
+        script_action_stamp(act);
         script_on_touch(e->key, e->phase);
         run_action(act);
         break;

@@ -2,13 +2,18 @@
  * Admission rules of the scripting subsystem, as pure functions (host-tested with every interleaving in
  * test/host_gate.c; script_task.c / script_host_esp.c / script_store.c only supply the real state):
  *
- *  - generation stamps: every queued input event / script action is stamped, when it is ACCEPTED, with the config
- *    generation (config_generation(): bumped by every config replacement) and the VM generation (bumped by every new
- *    VM: reload, hard-stop recovery). The script task drops an item whose stamp no longer matches when it dequeues it,
- *    so a handler of a successor VM / config never runs on input that an earlier one accepted.
+ *  - generation stamps: every queued input event / script action is stamped, when it is ACCEPTED (an input event: when it
+ *    is queued; a script action: when the key is pressed, main.c script_action_stamp() + config_dup_*_action(), NOT when
+ *    the actions worker gets to it), with the config generation (config_generation(): bumped by every config
+ *    replacement) and the VM generation (bumped by every new VM: reload, hard-stop recovery). The script task drops an
+ *    item whose stamp no longer matches when it dequeues it, so a successor VM never runs on input that an earlier one
+ *    accepted. Input events are checked against the VM generation only; script actions and on_page events against both
+ *    (the config generation of an input event only matters for its net.mqtt publishes).
  *  - MQTT: a script publish carries the config generation of the item that issues it and is delivered only if the
  *    broker connection belongs to the same generation (checked under the client lock). A new config's automation can
- *    therefore not reach the old broker, and an old config's item cannot reach the new one.
+ *    therefore not reach the old broker, and an old config's item cannot reach the new one. The same rule applies to
+ *    the plain "mqtt" action (actions_mqtt_publish_cfg). When the item's config is current but the connection was not
+ *    switched yet, the publisher applies the switch itself instead of waiting for the UI task.
  *  - on_page: the page event carries (name, index, generation) captured with the switch itself.
  *  - script store quota: total size / file count / flash space reserved for the configuration.
  */
@@ -34,12 +39,17 @@ typedef enum {
 } script_stamp_state_t;
 
 uint32_t script_gen_next(uint32_t g);   /* g + 1, skipping 0 */
+/** Script actions and on_page events: both generations must still match. */
 script_stamp_state_t script_stamp_check(script_stamp_t s, uint32_t cfg_now, uint32_t vm_now);
+/** Input events (on_button / on_knob / on_knob_press / on_touch): only the VM generation counts. A config replacement
+ *  does not void them (the user's input is still valid for the script); their config generation matters only for
+ *  net.mqtt (the publish verdict below). */
+script_stamp_state_t script_stamp_check_input(script_stamp_t s, uint32_t vm_now);
 
 /* ---- MQTT publish verdict after actions_mqtt_publish_gen() refused (ESP_ERR_INVALID_VERSION) ---- */
 typedef enum {
     SCRIPT_MQTT_STALE = 0,  /* the item's config was replaced: never publish (not even later) */
-    SCRIPT_MQTT_WAIT,       /* the item's config is current but the broker switch is not applied yet: retry shortly */
+    SCRIPT_MQTT_WAIT,       /* the item's config is current but the broker switch is not applied yet: apply it, then retry */
 } script_mqtt_verdict_t;
 script_mqtt_verdict_t script_mqtt_verdict(uint32_t item_cfg, uint32_t cfg_now);
 

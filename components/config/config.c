@@ -124,7 +124,11 @@ static void swap_in(cJSON *root)
     page_snapshot_locked(&snap);   /* the page of THIS config, taken with the swap: the event carries it */
     xSemaphoreGive(s_lock);
     cJSON_Delete(old);
-    esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, &snap, sizeof(snap), pdMS_TO_TICKS(100));
+    esp_err_t pe = esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, &snap, sizeof(snap), pdMS_TO_TICKS(100));
+    if (pe != ESP_OK) {
+        /* the UI task will not hear of this replacement: a publisher applies the MQTT switch itself (act_mqtt.c) */
+        ESP_LOGW(TAG, "CONFIG_EVT_RELOADED not posted (%s): redraw/on_page for this replacement is lost", esp_err_to_name(pe));
+    }
 }
 
 uint32_t config_generation(void)

@@ -63,7 +63,10 @@ static esp_err_t quota_ok(const char *name, size_t len)
     size_t total = 0, used = 0;
     others_of(name, &others, &n);
     bool known = esp_littlefs_info("littlefs", &total, &used) == ESP_OK && total >= used;
-    switch (script_quota_check(others, n, len, known, known ? (uint64_t)(total - used) : 0)) {
+    if (!known) {
+        return ESP_ERR_INVALID_STATE;   /* storage not mounted (config runs on RAM defaults): not a quota problem */
+    }
+    switch (script_quota_check(others, n, len, true, (uint64_t)(total - used))) {
     case SCRIPT_QUOTA_OK:
         return ESP_OK;
     case SCRIPT_QUOTA_FLASH:

@@ -618,7 +618,8 @@ static bool action_args(const cJSON *act, script_arg_t *args, int *n, char **own
 static void drop_stale(const ev_t *ev, script_stamp_state_t why)
 {
     if ((s_dropped_stale++ & 15) == 0) {
-        script_log("dropped a queued %s: it was accepted before the %s changed (%u dropped)", ev->type == EV_CALL ? "script action" : "input event",
+        script_log("dropped a queued %s: it was accepted before the %s changed (%u dropped)",
+                   ev->type == EV_CALL ? "script action" : (ev->type == EV_PAGE ? "page event" : "input event"),
                    why == SCRIPT_STAMP_STALE_VM ? "script VM" : "configuration", (unsigned)s_dropped_stale);
     }
     if (ev->type == EV_CALL) {
@@ -637,7 +638,11 @@ static void drop_stale(const ev_t *ev, script_stamp_state_t why)
 static void handle(const ev_t *ev)
 {
     if (ev->type != EV_RELOAD) {
-        script_stamp_state_t st = script_stamp_check((script_stamp_t){ ev->cfg_gen, ev->vm_gen }, config_generation(), s_vm_gen);
+        script_stamp_t sst = { ev->cfg_gen, ev->vm_gen };
+        bool input = ev->type == EV_BUTTON || ev->type == EV_KNOB || ev->type == EV_KNOB_PRESS || ev->type == EV_TOUCH;
+        /* input events: VM generation only (a config replacement does not void the user's input); script actions and
+         * on_page: both. net.mqtt of any item is checked against s_item_cfg at publish time. */
+        script_stamp_state_t st = input ? script_stamp_check_input(sst, s_vm_gen) : script_stamp_check(sst, config_generation(), s_vm_gen);
         if (st != SCRIPT_STAMP_FRESH) {
             drop_stale(ev, st);
             return;
@@ -930,6 +935,29 @@ static esp_err_t act_validate(const cJSON *a, char *err, size_t n)
     return ESP_OK;
 }
 
+/* A generation stored in an action ("_cfg_gen" / "_vm_gen"): 1..UINT32_MAX, else 0 (= absent). */
+static uint32_t gen_field(const cJSON *a, const char *key)
+{
+    const cJSON *g = cJSON_GetObjectItem(a, key);
+    if (cJSON_IsNumber(g) && g->valuedouble >= 1 && g->valuedouble <= (double)UINT32_MAX) {
+        return (uint32_t)g->valuedouble;
+    }
+    return 0;
+}
+
+void script_action_stamp(cJSON *act)
+{
+    if (!act || !s_ready) {
+        return;
+    }
+    const cJSON *t = cJSON_GetObjectItem(act, "type");
+    if (!cJSON_IsString(t) || strcmp(t->valuestring, "script") != 0) {
+        return;
+    }
+    cJSON_DeleteItemFromObject(act, "_vm_gen");
+    cJSON_AddNumberToObject(act, "_vm_gen", (double)s_vm_gen);
+}
+
 static esp_err_t act_enqueue(const cJSON *a, call_wait_t *w)
 {
     if (!s_ready) {
@@ -939,10 +967,21 @@ static esp_err_t act_enqueue(const cJSON *a, call_wait_t *w)
     if (!copy) {
         return ESP_ERR_NO_MEM;
     }
-    /* the generation the action was looked up under (config_dup_*_action), else the current one (Web UI test) */
-    const cJSON *g = cJSON_GetObjectItem(a, "_cfg_gen");
-    ev_t e = { .type = EV_CALL, .json = copy, .wait = w, .cfg_gen = cJSON_IsNumber(g) ? (uint32_t)g->valuedouble : 0 };
+    /* The generations the action was accepted under, stamped at key-press time (config_dup_*_action: "_cfg_gen",
+     * script_action_stamp(): "_vm_gen"). Absent -> the current ones (Web UI test). A test (waiter present) comes from
+     * the HTTP body and never brings its own stamps: the body values are ignored. Otherwise they are range-checked
+     * before the double -> uint32_t conversion (out of range is undefined behaviour). */
+    ev_t e = { .type = EV_CALL, .json = copy, .wait = w };
+    if (!w) {
+        e.cfg_gen = gen_field(a, "_cfg_gen");
+    }
     stamp(&e);
+    if (!w) {
+        uint32_t vg = gen_field(a, "_vm_gen");
+        if (vg) {
+            e.vm_gen = vg;
+        }
+    }
     if (xQueueSend(s_q, &e, 0) != pdTRUE) {
         cJSON_Delete(copy);
         return ESP_ERR_NO_MEM;
