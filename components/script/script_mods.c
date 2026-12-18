@@ -148,7 +148,7 @@ static int m_knob_label(bvm *vm)
     int knob = to_int(vm, 1, USE);
     script_knob_label_t ov;
     memset(&ov, 0, sizeof(ov));
-    ov.text = "";
+    ov.text = NULL;   /* nil: leave the label alone ("" clears it) */
     if (be_isstring(vm, 2) || be_isnumber(vm, 2) || be_isbool(vm, 2)) {
         ov.text = be_tostring(vm, 2);
     } else if (!be_isnil(vm, 2)) {

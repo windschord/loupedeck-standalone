@@ -32,7 +32,8 @@ typedef struct {
     char error[64];
 } script_http_res_t;
 
-/* ld.knob_label(): NULL text/icon and unset flags leave that property alone; icon "" removes the overlaid icon. */
+/* ld.knob_label(): NULL text/icon and unset flags leave that property alone (Berry nil text = NULL); text "" clears the
+ * label, icon "" removes the overlaid icon. */
 typedef struct {
     const char *text;
     const char *icon;
