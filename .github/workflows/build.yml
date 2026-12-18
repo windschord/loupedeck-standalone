@@ -20,6 +20,20 @@ jobs:
           # Our components build with -Wall -Wextra -Werror (cmake/ld_strict.cmake); keep the log for the safety net below.
           idf.py build 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
+      - name: Assert chip revision / PSRAM config in generated sdkconfig
+        shell: bash
+        run: |
+          # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not in IDF v5.4.1; add it here when upgrading IDF.
+          # Print the effective values first so the log shows what IDF v5.4.1 really resolved.
+          grep -E 'SPIRAM_(SPEED|MODE)|EXPERIMENTAL' sdkconfig || true
+          # PSRAM 200MHz needs IDF_EXPERIMENTAL_FEATURES in v5.4.1 (esp_psram/esp32p4/Kconfig.spiram); default is 20MHz.
+          for l in CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y CONFIG_IDF_EXPERIMENTAL_FEATURES=y \
+                   CONFIG_SPIRAM_MODE_HEX=y CONFIG_SPIRAM_SPEED_200M=y CONFIG_SPIRAM_SPEED=200; do
+            if ! grep -qx "$l" sdkconfig; then
+              echo "::error::$l missing from generated sdkconfig"
+              exit 1
+            fi
+          done
       - name: Fail on warnings from our sources (safety net)
         shell: bash
         run: |
