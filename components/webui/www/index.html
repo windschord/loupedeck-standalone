@@ -24,6 +24,15 @@
  #msg.err{color:#f88}
  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
  h3{margin:12px 0 4px}
+ .deck{display:flex;gap:6px;align-items:flex-start;background:#000;padding:0 4px;width:min-content}
+ .deck .grid{padding:4px 0;background:none}
+ .kcol{display:flex;flex-direction:column;gap:4px;padding:4px 0}
+ .knob{width:60px;height:90px;background:#111;border:2px solid #333;box-sizing:border-box;color:#fff;font-size:11px;
+      display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
+ .knob.sel{border-color:#ff0}
+ .knob canvas{position:absolute;inset:0;width:100%;height:100%}
+ .knob span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
+ .knob i{position:absolute;left:2px;top:1px;font:9px monospace;color:#888;font-style:normal}
 </style>
 </head>
 <body>
@@ -43,12 +52,50 @@
    <input id="pageName" size="12" placeholder="ページ名">
   </div>
   <h3>キー (4x3)</h3>
-  <div class="grid" id="grid"></div>
+  <div class="deck"><div class="kcol" id="kleft"></div><div class="grid" id="grid"></div><div class="kcol" id="kright"></div></div>
+  <p style="color:#888;margin:4px 0">左右の細い枠がダイヤル (左: TL/CL/BL = 1〜3, 右: TR/CR/BR = 4〜6)。クリックでダイヤルを編集。</p>
   <h3>設定全体 (JSON)</h3>
   <div class="row"><label>brightness 0-10 <input id="bright" type="number" min="0" max="10" style="width:60px"></label>
    <label>MQTT URI <input id="mqtt" size="24" placeholder="mqtt://host:1883"></label></div>
  </div>
- <div class="panel">
+ <div class="panel" id="knobPanel" style="display:none">
+  <h3>選択ダイヤル: <span id="kSelName">-</span></h3>
+  <div id="kDisp">
+   <label>背景色 <input id="kbg" type="color" value="#000000"></label>
+   <label>ラベル (UTF-8 47バイトまで。横画面は幅60px) <input id="klabel"> <span id="klbytes" style="opacity:.7"></span></label>
+   <div class="row">
+    <label>文字色 <input id="klcolor" type="color" value="#ffffff"></label>
+    <label>サイズ <select id="klsize"><option value="small" selected>small (14)</option><option value="medium">medium (20)</option><option value="large">large (28)</option></select></label>
+    <label>位置 <select id="klpos"><option value="top">top</option><option value="center" selected>center</option><option value="bottom">bottom</option></select></label>
+    <label>バー <select id="kbar"><option value="horizontal" selected>horizontal (下に横バー)</option><option value="vertical">vertical (右端に縦バー)</option><option value="none">none (数字だけ)</option></select></label>
+   </div>
+   <label>アイコン (60x90)
+    <select id="kicon"><option value="">(なし)</option></select>
+   </label>
+   <div class="row">
+    <input id="kfile" type="file" accept="image/*">
+    <input id="kiconName" size="12" placeholder="名前 (英数_-)">
+    <button id="kupload">60x90に変換してアップロード</button>
+    <button id="kdelIcon">アイコン削除</button>
+   </div>
+  </div>
+  <p id="kNoDisp" style="display:none;color:#fa6">この機種 (Live S) にはダイヤル横の画面がないため、表示の項目は使われません。アクションだけ設定できます。</p>
+  <label>回転の実行回数 (repeat)
+   <select id="krepeat"><option value="step" selected>step (ひとコマごとに実行。1回の回転で最大10回)</option><option value="once">once (1回の回転イベントにつき1回だけ)</option></select>
+  </label>
+  <label>右回し cw (JSON)</label>
+  <textarea id="kcw" spellcheck="false" style="height:90px"></textarea>
+  <div class="row"><button class="ktest" data-t="kcw">右回しをテスト実行</button></div>
+  <label>左回し ccw (JSON)</label>
+  <textarea id="kccw" spellcheck="false" style="height:90px"></textarea>
+  <div class="row"><button class="ktest" data-t="kccw">左回しをテスト実行</button></div>
+  <label>押し込み press (JSON)</label>
+  <textarea id="kpress" spellcheck="false" style="height:90px"></textarea>
+  <div class="row"><button class="ktest" data-t="kpress">押し込みをテスト実行</button></div>
+  <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button></div>
+  <p style="color:#888">action は空欄なら未設定。type: http / mqtt / wol / page / script。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは右上の「保存」で書き込む。</p>
+ </div>
+ <div class="panel" id="keyPanel">
   <h3>選択キー: <span id="selName">-</span></h3>
   <label>背景色 <input id="bg" type="color" value="#000000"></label>
   <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label"> <span id="lbytes" style="opacity:.7"></span></label>
@@ -75,7 +122,7 @@
   <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
   <textarea id="action" spellcheck="false"></textarea>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
-  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
+  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ボタンは設定JSONを直接編集 (README参照)。ダイヤルは左右の細い枠をクリックして編集。</p>
  </div>
 </main>
 <section id="mainScr" style="display:none;padding:12px">
@@ -94,45 +141,80 @@
 </section>
 <script>
 const $=id=>document.getElementById(id);
-let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
-const iconCache={};
+let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, ksel=0, icons=[], sideIcons=[], hasSide=true;
+const iconCache={}, sideCache={};
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
 async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1'},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
  if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
- const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const ab=await r.arrayBuffer();if(ab.byteLength!==16200)return null;/* 60x90 side-screen icon: not a key icon */const b=new Uint16Array(ab);
+ let ab;try{const r=await fetch('/api/icons/'+name);if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
+ if(ab.byteLength!==16200)return null;/* 60x90 side-screen icon: not a key icon */const b=new Uint16Array(ab);
  const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');const d=x.createImageData(90,90);
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
+let gridGen=0;
 async function drawGrid(){
+ const gen=++gridGen;/* a newer redraw supersedes this one */
  const g=$('grid');g.innerHTML='';
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
-  if(k&&k.icon){const ic=await loadIcon(k.icon);if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+  if(k&&k.icon){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
   const s=document.createElement('span');s.textContent=(k&&k.label)||'';
   if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'14px',medium:'20px',large:'28px'}[k.label_size||'medium']+'';
    d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
   d.appendChild(s);
-  d.onclick=()=>{sel=i;fillForm();drawGrid();};g.appendChild(d);}
+  d.onclick=()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();};g.appendChild(d);}
 }
+function knob(i){return (cfg.pages[pg].knobs||[]).find(k=>k.index===i);}
+async function loadSideIcon(name){ if(sideCache[name])return sideCache[name];
+ let ab;try{const r=await fetch('/api/icons/'+name);if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
+ if(ab.byteLength!==10800)return null;/* 90x90 key icon: not a side-screen icon */const b=new Uint16Array(ab);
+ const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');const d=x.createImageData(60,90);
+ for(let i=0;i<5400;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
+ x.putImageData(d,0,0);sideCache[name]=c;return c;}
+const KNOB_TAG={1:'TL',2:'CL',3:'BL',4:'TR',5:'CR',6:'BR'};
+let knobGen=0;
+async function drawKnobs(){
+ const gen=++knobGen;/* a newer redraw supersedes this one: stale slots must not be appended after the awaits */
+ for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const g=$(col);g.innerHTML='';
+  for(const i of ids){const k=knob(i);const d=document.createElement('div');d.className='knob'+(i===ksel?' sel':'');
+   d.style.background=(k&&k.bg)||'#111';
+   if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+   const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
+   const s=document.createElement('span');s.textContent=(k&&k.label)||'';
+   if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'11px',medium:'14px',large:'18px'}[k.label_size||'small'];
+    d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
+   d.appendChild(s);d.onclick=()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();};g.appendChild(d);}}
+}
+const jstr=a=>a?JSON.stringify(a,null,1):'';
+function fillKnob(){const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
+ if(!on)return;$('kSelName').textContent=ksel+' ('+KNOB_TAG[ksel]+')';
+ $('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';
+ $('kbg').value=(k&&k.bg)||'#000000';$('klabel').value=(k&&k.label)||'';klbl();$('kicon').value=(k&&k.icon)||'';
+ $('klcolor').value=(k&&k.label_color)||'#ffffff';$('klsize').value=(k&&k.label_size)||'small';$('klpos').value=(k&&k.label_pos)||'center';
+ $('kbar').value=(k&&k.bar)||'horizontal';$('krepeat').value=(k&&k.repeat)||'step';
+ $('kcw').value=jstr(k&&k.cw);$('kccw').value=jstr(k&&k.ccw);$('kpress').value=jstr(k&&k.press);}
 function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();$('icon').value=(k&&k.icon)||'';
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
  s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
-async function loadIcons(){try{icons=(await api('/api/icons')).filter(i=>i.size===16200).map(i=>i.name);/* 10800-byte side-screen icons (60x90) are not key icons */}catch(e){icons=[];}
+async function loadIcons(){try{const all=await api('/api/icons');icons=all.filter(i=>i.size===16200).map(i=>i.name);/* 10800-byte side-screen icons (60x90) are not key icons */sideIcons=all.filter(i=>i.size===10800).map(i=>i.name);}catch(e){icons=[];sideIcons=[];}
+ const ks=$('kicon'),kc=ks.value;ks.innerHTML='<option value="">(なし)</option>';sideIcons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;ks.appendChild(o);});ks.value=kc;
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
-$('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
+$('page').onchange=e=>{pg=+e.target.value;sel=-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();};
 $('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
 const utf8len=v=>new TextEncoder().encode(v).length;
 const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
 $('label').oninput=lbl;
+const klbl=()=>{const n=utf8len($('klabel').value);$('klbytes').textContent='残り '+(47-n)+' バイト';$('klbytes').style.color=n>47?'#f66':'';};
+$('klabel').oninput=klbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
-$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
-$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
+$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();};
+$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();}};
 $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
  const k={index:sel,bg:$('bg').value};const l=$('label').value;
@@ -143,6 +225,32 @@ $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
 $('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
+/* ---- knob editor ---- */
+$('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
+ for(const [id,f] of [['kcw','cw'],['kccw','ccw'],['kpress','press']]){const t=$(id).value.trim();
+  if(t){try{k[f]=JSON.parse(t);}catch(e){return msg(f+' JSON error: '+e.message,1);}}}
+ if($('krepeat').value!=='step')k.repeat=$('krepeat').value;
+ if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
+  if($('kbg').value!=='#000000')k.bg=$('kbg').value;
+  if(l)k.label=l;/* style fields are independent of the label (label_color also colours the value/bar) */
+  if($('klcolor').value!=='#ffffff')k.label_color=$('klcolor').value;if($('klsize').value!=='small')k.label_size=$('klsize').value;if($('klpos').value!=='center')k.label_pos=$('klpos').value;
+  if($('kbar').value!=='horizontal')k.bar=$('kbar').value;const ic=$('kicon').value;if(ic)k.icon=ic;}
+ else{const o=knob(ksel);if(o)for(const f of ['bg','label','label_color','label_size','label_pos','bar','icon'])if(o[f]!==undefined)k[f]=o[f];}/* keep display fields already in the config */
+ const ks=cfg.pages[pg].knobs=cfg.pages[pg].knobs||[];const i=ks.findIndex(x=>x.index===ksel);if(i>=0)ks[i]=k;else ks.push(k);
+ msg('ダイヤルに反映 (未保存)');drawKnobs();};
+$('kclear').onclick=()=>{if(ksel<1)return;cfg.pages[pg].knobs=(cfg.pages[pg].knobs||[]).filter(k=>k.index!==ksel);fillKnob();drawKnobs();msg('ダイヤル削除 (未保存)');};
+document.querySelectorAll('.ktest').forEach(b=>b.onclick=async()=>{const t=$(b.dataset.t).value.trim();if(!t)return msg('action が空です',1);
+ try{await api('/api/actions/test',{method:'POST',body:t});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}});
+$('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName').value.trim();
+ if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
+ try{const bmp=await createImageBitmap(f);const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');
+  x.fillStyle='#000';x.fillRect(0,0,60,90);const s=Math.min(60/bmp.width,90/bmp.height);const w=bmp.width*s,h=bmp.height*s;x.drawImage(bmp,(60-w)/2,(90-h)/2,w,h);
+  const d=x.getImageData(0,0,60,90).data;const out=new Uint8Array(10800);
+  for(let i=0;i<5400;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}
+  await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
+  delete sideCache[n+'.rgb565'];await loadIcons();$('kicon').value=n+'.rgb565';msg('アップロード完了');drawKnobs();}
+ catch(e){msg('アップロード失敗: '+e.message,1);}};
+$('kdelIcon').onclick=async()=>{const n=$('kicon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete sideCache[n];delete iconCache[n];await loadIcons();msg('削除しました');drawKnobs();drawGrid();}catch(e){msg(e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
  await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
@@ -229,9 +337,9 @@ window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.r
 async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
-async function pollState(){try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
+async function pollState(){try{const s=await api('/api/state');const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
 (async()=>{try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
- await loadIcons();fillPages();fillForm();drawGrid();pollState();setInterval(pollState,3000);})();
+ await loadIcons();fillPages();fillForm();fillKnob();drawGrid();drawKnobs();pollState();setInterval(pollState,3000);})();
 </script>
 </body>
 </html>

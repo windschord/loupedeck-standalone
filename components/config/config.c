@@ -482,6 +482,43 @@ cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which)
     return a;
 }
 
+bool config_knob_repeat_once(int page, int knob_id)
+{
+    bool once = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *r = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "repeat");
+    if (cJSON_IsString(r)) {
+        config_repeat_parse(r->valuestring, &once);
+    }
+    xSemaphoreGive(s_lock);
+    return once;
+}
+
+int config_dup_knob_turn(int page, int knob_id, int delta, config_knob_act_t which, cJSON **acts, int max)
+{
+    static const char *const names[] = { "cw", "ccw", "press" };
+    if (!acts || max <= 0) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *k = find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id);
+    bool once = false;
+    const cJSON *r = cJSON_GetObjectItem(k, "repeat");
+    if (cJSON_IsString(r)) {
+        config_repeat_parse(r->valuestring, &once);
+    }
+    int n = config_knob_repeat_count(delta, once);
+    if (n > max) {
+        n = max;
+    }
+    const cJSON *a = cJSON_GetObjectItem(k, names[which]);
+    for (int i = 0; i < n; i++) {
+        acts[i] = dup_item(a);
+    }
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
 cJSON *config_dup_button_action(int page, int button_index)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);

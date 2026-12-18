@@ -94,6 +94,31 @@ bool config_bar_parse(const char *s, uint8_t *out)
     return false;
 }
 
+bool config_repeat_parse(const char *s, bool *once)
+{
+    if (s && strcmp(s, "step") == 0) {
+        *once = false;
+        return true;
+    }
+    if (s && strcmp(s, "once") == 0) {
+        *once = true;
+        return true;
+    }
+    return false;
+}
+
+int config_knob_repeat_count(int delta, bool once)
+{
+    if (delta == 0) {
+        return 0;
+    }
+    if (once) {
+        return 1;
+    }
+    int n = delta < 0 ? -delta : delta;   /* delta is a small signed byte in practice; INT_MIN is clamped below anyway */
+    return (n < 0 || n > CONFIG_KNOB_REPEAT_MAX) ? CONFIG_KNOB_REPEAT_MAX : n;
+}
+
 static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
 {
     if (!a) {
@@ -246,6 +271,12 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                     SET_ERR("%s[index %d]: bad bg/icon/label", what, idx);
                     return ESP_ERR_INVALID_ARG;
                 }
+            }
+            const cJSON *rep = cJSON_GetObjectItem(k, "repeat");
+            bool once_;
+            if (rep && (!cJSON_IsString(rep) || !config_repeat_parse(rep->valuestring, &once_))) {
+                SET_ERR("%s[index %d]: bad repeat (step|once)", what, idx);
+                return ESP_ERR_INVALID_ARG;
             }
             static const char *const acts[] = { "cw", "ccw", "press" };
             for (size_t i = 0; i < 3; i++) {

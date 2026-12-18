@@ -13,7 +13,8 @@
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..},
  *                 side screen (60x90 next to the knob, all optional): "label": "text", "icon": "name.rgb565", "bg": "#RRGGBB",
  *                 "label_color": "#RRGGBB", "label_size": "small|medium|large", "label_pos": "top|center|bottom",
- *                 "bar": "none|horizontal|vertical" } ],
+ *                 "bar": "none|horizontal|vertical",
+ *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event) } ],
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
  *   } ]
  * }
@@ -184,6 +185,18 @@ static inline uint16_t config_rgb565(uint8_t r, uint8_t g, uint8_t b)
 bool config_label_size_parse(const char *s, uint8_t *out);
 bool config_label_pos_parse(const char *s, uint8_t *out);
 bool config_bar_parse(const char *s, uint8_t *out);
+
+/** Knob "repeat": "step" (default; cw/ccw run once per detent step of one event) or "once" (once per event). */
+#define CONFIG_KNOB_REPEAT_MAX 10
+bool config_repeat_parse(const char *s, bool *once);
+/** How many times to run cw/ccw for one knob event of `delta` steps: 0 for 0, 1 if `once`, else |delta| capped at CONFIG_KNOB_REPEAT_MAX. */
+int config_knob_repeat_count(int delta, bool once);
+/** Repeat count and the action copies for one knob event, all from ONE config snapshot (one lock): fills acts[0..n-1]
+ *  with deep copies of the knob's cw/ccw/press action (entries may be NULL if unconfigured; caller cJSON_Delete()s) and
+ *  returns n = config_knob_repeat_count(delta, repeat=="once") capped at `max` (page < 0: active page). */
+int config_dup_knob_turn(int page, int knob_id, int delta, config_knob_act_t which, cJSON **acts, int max);
+/** The knob's configured "repeat" is "once" (page < 0: active page). */
+bool config_knob_repeat_once(int page, int knob_id);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
 bool config_icon_name_valid(const char *name);
 
