@@ -229,18 +229,18 @@ requirements:
 
   - id: REQ-0113
     title: Web UI と API の認証
-    statement: システムは、Web UI と API に Basic 認証またはトークン認証を導入し、認証のない LAN 内の他者による設定変更を拒否しなければならない
+    statement: システムは、ブラウザにはパスワードとセッション Cookie を、それ以外のクライアントには名前付き API トークン（Authorization Bearer）を求め、未認証の要求による設定変更と保護された API の利用を拒否しなければならない
     type: functional
-    status: draft
-    priority: should
-    stories: [US-013, US-007]
+    status: active
+    priority: must
+    stories: [US-013, US-007, US-015, US-016]
     rationale:
-      why: 現在は LAN 内から誰でも設定変更でき、スクリプトに書いたトークンも API に到達できる誰でも読めるため
-      source: "Issue #14 / README.md REST API"
-      decided_at: 2026-12-16
+      why: 現在は LAN 内から誰でも設定変更できるため。ブラウザでの使いやすさと、PC アプリや Docker / Kubernetes / Rancher Desktop など自動化クライアントからの呼びやすさを両立するため
+      source: "Issue #14 決定コメント（2026-12-18 プロダクトオーナー決定）"
+      decided_at: 2026-12-18
     verification:
-      - kind: review
-        ref: "認証方式（Basic 認証またはトークン認証）の決定後に検証手段を定義する。Issue #14"
+      - kind: test
+        ref: "ホストテストで、未認証・不正 Cookie・不正トークンの要求が保護対象 API で拒否されることを確認する（Issue #14）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
 
@@ -295,3 +295,132 @@ requirements:
         ref: 受け入れ条件は実装時に定義する（Issue #33。パーティションに約 9MB の余白がある）
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/33
+
+  - id: REQ-0636
+    title: 初期パスワードを持たない初回設定
+    statement: パスワードが未設定の時、システムは初回設定画面を表示し、パスワード設定 API 以外の保護された操作を拒否しなければならない。パスワード設定 API はパスワードが未設定の間だけ受け付けなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-015]
+    rationale:
+      why: 共通の初期パスワードは推測されやすく、変更されないまま使われやすいため
+      source: "Issue #14 決定コメント（2026-12-18）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: test
+        ref: "ホストテストで、未設定時に保護 API が拒否され、設定済み時にパスワード設定 API が拒否されることを確認する"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0637
+    title: パスワードの文字種と長さ
+    statement: システムは、12 文字以上で、半角の英数字と記号（0x21〜0x7E）だけからなるパスワードを受け付け、それ以外（スペース、日本語などの非 ASCII、制御文字）を理由を示して拒否しなければならない。複雑さ（文字種の混在など）は検査してはならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-015]
+    rationale:
+      why: 長さを重視し、複雑さのルールで使いにくくしないため。スペースや日本語は入力を間違えやすいため使わせない
+      source: "2026-12-18 プロダクトオーナー決定（音声）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: test
+        ref: "ホストテストで 11 文字・12 文字・スペース・非 ASCII・制御文字の境界を確認する。ブラウザ側とサーバー側の両方で検査する"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0638
+    title: 認証情報の保存
+    statement: システムは、パスワードを PBKDF2-HMAC-SHA256（ランダムな salt と記録された反復回数）で、API トークンを SHA-256 ハッシュで保存し、平文を保存・ログ出力・エクスポートしてはならない。認証情報は config.json と分けた専用ファイルにアトミックに保存し、比較は定数時間で行わなければならない
+    type: constraint
+    status: active
+    priority: must
+    stories: [US-015, US-016]
+    rationale:
+      why: 本体のファイルや設定のエクスポートが漏れても、パスワードやトークンを取り出せないようにするため。タイミング差から推測されないようにするため
+      source: "Issue #14 決定コメント（2026-12-18、パスワード管理の徹底はユーザー要望）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: test
+        ref: "ホストテストで、保存レコードに平文が含まれないこと、レコード破損時の扱い、アトミック保存の失敗時の扱いを確認する"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0639
+    title: ログイン失敗時の待ち時間
+    statement: ログインの失敗が続いた時、システムは次の試行を受け付けるまでの待ち時間を上限付きで指数的に延ばさなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-015]
+    rationale:
+      why: LAN 内からのパスワードの総当たりを現実的でなくするため
+      source: "Issue #14 決定コメント（2026-12-18）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: test
+        ref: "ホストテストで、失敗回数に応じた待ち時間、上限、成功後のリセットを確認する"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0640
+    title: ブラウザのセッション
+    statement: システムは、256bit の乱数のセッション ID を HttpOnly、SameSite=Strict、Path=/ の Cookie で発行し、有効期限、ログアウト、再起動時の破棄、パスワード変更時の全セッション破棄を行わなければならない。パスワード変更には現在のパスワードを求め、Cookie で認証した変更操作には既存の Origin 検査を続けなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-015]
+    rationale:
+      why: 盗まれたセッションの悪用範囲を限り、CSRF を防ぐため
+      source: "Issue #14 決定コメント（2026-12-18）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: test
+        ref: "ホストテストで、期限切れ、ログアウト、パスワード変更後のセッション無効化、Origin 不一致の拒否を確認する"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0641
+    title: 名前付き API トークン
+    statement: システムは、呼び出し元ごとに名前付きの API トークンを発行し、発行時に一度だけ表示し、名前・作成日時・最終使用日時を一覧で示し、トークンを個別に無効化できなければならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-016]
+    rationale:
+      why: PC アプリ、スクリプト、Docker / Kubernetes / Rancher Desktop から使うため。漏れたトークンだけを止められるようにするため
+      source: "2026-12-18 プロダクトオーナー決定（音声）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113, REQ-0638]
+    verification:
+      - kind: test
+        ref: "ホストテストで、発行、一覧、最終使用日時の更新、無効化後の拒否を確認する"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0642
+    title: 本体の物理操作によるパスワードリセット
+    statement: 起動から 60 秒以内に指定の丸ボタンが 10 秒間押し続けられ、その後 15 秒以内に画面の確認で再度押された時、システムはパスワードと全ブラウザセッションを消去し初回設定状態に戻らなければならない。API トークン、設定、スクリプトは保持しなければならない。ネットワーク越しのリセット手段を提供してはならない
+    type: functional
+    status: active
+    priority: must
+    stories: [US-017]
+    rationale:
+      why: 本体に触れられる人だけがリセットできるようにし、LAN から勝手に初期化されないようにするため。コンテナ側の設定をやり直す手間を避けるためトークンは残す
+      source: "2026-12-18 プロダクトオーナー決定（音声）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: test
+        ref: "ホストテストで、時間窓、長押し、確認、取り消し、トークン保持を確認する"
+      - kind: review
+        ref: "実機で長押し・画面表示・リセット後の初回設定を確認する（US-012 の実機検証一覧に追加）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+

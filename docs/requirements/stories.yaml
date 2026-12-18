@@ -73,3 +73,22 @@ stories:
     i_want: PC のミュート状態など PC 側で起きた変化を、手元のキーやノブ横の画面の画像、ラベル、色で分かるようにしたい
     so_that: 画面を見に行かなくても、PC がミュート中かどうかを手元で把握できる
     status: draft
+
+  - id: US-015
+    as_a: 機器オーナー
+    i_want: ブラウザから自分で決めたパスワードでログインして設定を変えたい
+    so_that: 同じ LAN の他人に設定やスクリプトを変えられない
+    status: active
+
+  - id: US-016
+    as_a: 機器オーナー
+    i_want: PC アプリやスクリプト、Docker / Kubernetes / Rancher Desktop のコンテナから、呼び出し元ごとのトークンで API を使いたい
+    so_that: 自動化から安全に操作でき、漏れたトークンだけを止められる
+    status: active
+
+  - id: US-017
+    as_a: 機器オーナー
+    i_want: パスワードを忘れても、本体を触ればパスワードだけをリセットできるようにしたい
+    so_that: トークンや設定を作り直さずに使い続けられる
+    status: active
+
