@@ -11,6 +11,7 @@
 #include "esp_littlefs.h"
 #include "esp_partition.h"
 #include "config.h"
+#include "config_internal.h"
 
 static const char *TAG = "config";
 
@@ -29,6 +30,10 @@ typedef struct {
     uint8_t r, g, b;
     char label[48];
 } key_overlay_t;
+/* side screens: per page and knob id (1..6); knob_overlay_t is in config_internal.h */
+#define KNOB_SLOTS CONFIG_KNOB_SLOTS
+static knob_overlay_t *s_nov;                /* [CONFIG_MAX_PAGES][KNOB_SLOTS], allocated lazily */
+#define NOV(p, k) (s_nov[(p) * KNOB_SLOTS + ((k) - 1)])
 static key_overlay_t *s_kov;                 /* [CONFIG_MAX_PAGES][CONFIG_MAX_KEY_INDEX + 1], allocated lazily */
 static bool s_btn_has[8];
 static uint8_t s_btn_rgb[8][3];
@@ -440,6 +445,21 @@ bool config_get_key(int page, int key_index, config_key_t *out)
     return out->present;
 }
 
+bool config_get_knob_display(int page, int knob_id, config_knob_disp_t *out)
+{
+    config_knob_disp_init(out);
+    if (!config_knob_id_valid(knob_id)) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int rp = page < 0 ? s_active_page : page;
+    const knob_overlay_t *ov = (s_nov && config_overlay_page_valid(rp)) ? &NOV(rp, knob_id) : NULL;
+    config_knob_from_json(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), out);
+    config_knob_apply_overlay(ov, out);
+    xSemaphoreGive(s_lock);
+    return out->present;
+}
+
 static cJSON *dup_item(const cJSON *it)
 {
     return (it && cJSON_IsObject(it)) ? cJSON_Duplicate(it, true) : NULL;
@@ -534,6 +554,51 @@ esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, u
     return o ? ESP_OK : ESP_ERR_INVALID_ARG;
 }
 
+static knob_overlay_t *knob_slot(int page, int knob_id)  /* s_lock held */
+{
+    if (page < 0) {
+        page = s_active_page;
+    }
+    if (!config_overlay_page_valid(page) || !config_knob_id_valid(knob_id)) {
+        return NULL;
+    }
+    if (!s_nov) {
+        s_nov = calloc(CONFIG_MAX_PAGES * KNOB_SLOTS, sizeof(knob_overlay_t));
+        if (!s_nov) {
+            return NULL;
+        }
+    }
+    return &NOV(page, knob_id);
+}
+
+esp_err_t config_overlay_knob_label(int page, int knob_id, const config_knob_label_ov_t *ov)
+{
+    if (!config_knob_label_valid(ov)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        config_knob_overlay_set_label(o, ov);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double vmin, double vmax)
+{
+    if (!config_knob_value_valid(value, vmin, vmax)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        config_knob_overlay_set_value(o, value, vmin, vmax);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (button_index < 0 || button_index >= 8) {
@@ -564,6 +629,9 @@ esp_err_t config_overlay_clear(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_kov) {
         memset(s_kov, 0, CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1) * sizeof(key_overlay_t));
+    }
+    if (s_nov) {
+        memset(s_nov, 0, CONFIG_MAX_PAGES * KNOB_SLOTS * sizeof(knob_overlay_t));
     }
     memset(s_btn_has, 0, sizeof(s_btn_has));
     s_bright_ov = -1;

@@ -688,7 +688,7 @@ static void script_task(void *arg)
     (void)arg;
     /* Berry recurses in C for some operations; the allocator refuses memory when this task's stack is nearly used up
      * (see script_alloc.h), so that becomes a Berry memory_error instead of a stack overflow. */
-    script_alloc_set_stack_guard(pxTaskGetStackStart(NULL), SCRIPT_STACK_RESERVE);
+    script_alloc_set_stack_guard(xTaskGetStackStart(NULL), SCRIPT_STACK_RESERVE);
     uint32_t next_tick = now_ms() + (uint32_t)(s_tick_ms ? s_tick_ms : 1000);
     for (;;) {
         TickType_t wait = portMAX_DELAY;

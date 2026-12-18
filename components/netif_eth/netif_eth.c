@@ -3,6 +3,7 @@
 #include "esp_log.h"
 #include "esp_eth.h"
 #include "esp_eth_mac_esp.h"
+#include "esp_eth_phy_ip101.h"
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "mdns.h"
@@ -64,12 +65,10 @@ esp_err_t netif_eth_start(void)
     eth_esp32_emac_config_t emac_cfg = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     emac_cfg.smi_gpio.mdc_num = CONFIG_LDP_ETH_MDC_GPIO;
     emac_cfg.smi_gpio.mdio_num = CONFIG_LDP_ETH_MDIO_GPIO;
-#if CONFIG_LDP_ETH_RMII_CLK_IN
+    /* PHY drives REF_CLK, the P4 only receives it (GPIO50). The data pins (TX_EN 49, TXD0/1 34/35, CRS_DV 28,
+     * RXD0/1 29/30) are the P4 defaults of ETH_ESP32_EMAC_DEFAULT_CONFIG() and match the Waveshare board. */
     emac_cfg.clock_config.rmii.clock_mode = EMAC_CLK_EXT_IN;
-#else
-    emac_cfg.clock_config.rmii.clock_mode = EMAC_CLK_OUT;
-#endif
-    emac_cfg.clock_config.rmii.clock_gpio = (emac_rmii_clock_gpio_t)CONFIG_LDP_ETH_RMII_CLK_GPIO;
+    emac_cfg.clock_config.rmii.clock_gpio = CONFIG_LDP_ETH_RMII_CLK_GPIO; /* int in IDF v6 */
 
     esp_eth_mac_t *mac = esp_eth_mac_new_esp32(&emac_cfg, &mac_cfg);
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();

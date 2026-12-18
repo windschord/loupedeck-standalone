@@ -25,6 +25,18 @@ extern "C" {
  */
 esp_err_t render_key(const config_key_t *k, uint16_t *out);
 
+/**
+ * Compose a 60x90 side-screen image (the slot next to a knob) into `out` (LD_SIDE_PIXELS uint16_t, RGB565 LE, row-major
+ * 60 wide). Same off-screen LVGL path, fonts and locking as render_key(): background colour, optional icon
+ * CONFIG_ICON_DIR/<icon> (raw RGB565 LE 60x90 = CONFIG_SIDE_ICON_BYTES; a file of another size is ignored), label
+ * (default small font, centered, wraps at 56px), and, when d->has_value, the number plus a horizontal or vertical bar
+ * (d->bar) filled according to [vmin, vmax]. !d->present renders black.
+ */
+esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
+
+/** Signature of everything that influences render_side() (same rules as render_key_sig()). */
+uint32_t render_side_sig(const config_knob_disp_t *d);
+
 /** Create the internal mutex early (optional: it is otherwise created on the first render_key()). */
 esp_err_t render_init(void);
 

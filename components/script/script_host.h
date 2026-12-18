@@ -32,6 +32,15 @@ typedef struct {
     char error[64];
 } script_http_res_t;
 
+/* ld.knob_label(): NULL text/icon and unset flags leave that property alone (Berry nil text = NULL); text "" clears the
+ * label, icon "" removes the overlaid icon. */
+typedef struct {
+    const char *text;
+    const char *icon;
+    bool has_fg, has_bg;
+    uint8_t fg[3], bg[3];
+} script_knob_label_t;
+
 typedef struct {
     /* page < 0: the active page */
     int (*label)(int page, int key, const char *text);
@@ -51,6 +60,9 @@ typedef struct {
     int (*read_script)(const char *name, char **buf, size_t *len);
     void (*set_tick)(int ms);
     uint32_t (*now_ms)(void);
+    /* side screens next to the knobs (60x90, knob hardware id 1..6); page < 0: the active page. Runtime overlay only. */
+    int (*knob_label)(int page, int knob, const script_knob_label_t *ov);
+    int (*knob_value)(int page, int knob, double value, double vmin, double vmax);
 } script_host_t;
 
 #ifdef __cplusplus

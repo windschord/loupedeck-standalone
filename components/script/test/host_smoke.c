@@ -58,6 +58,18 @@ static int h_read(const char *n, char **buf, size_t *len)
     *len = strlen(*buf);
     return 0;
 }
+static int h_knob_label(int p, int k, const script_knob_label_t *o)
+{
+    rec("knob_label(%d,%d,%s,fg=%s%02x%02x%02x,bg=%s%02x%02x%02x,icon=%s)", p, k, o->text ? o->text : "<null>",
+        o->has_fg ? "" : "-", o->fg[0], o->fg[1], o->fg[2], o->has_bg ? "" : "-", o->bg[0], o->bg[1], o->bg[2],
+        o->icon ? o->icon : "<null>");
+    return k >= 1 && k <= 6 ? 0 : -1;
+}
+static int h_knob_value(int p, int k, double v, double lo, double hi)
+{
+    rec("knob_value(%d,%d,%g,%g,%g)", p, k, v, lo, hi);
+    return k >= 1 && k <= 6 && hi > lo ? 0 : -1;
+}
 static void h_tick(int ms) { rec("tick(%d)", ms); }
 static uint32_t h_now(void)
 {
@@ -67,7 +79,7 @@ static uint32_t h_now(void)
 }
 
 static const script_host_t HOST = {
-    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now, h_knob_label, h_knob_value,
 };
 
 static void expect(const char *what, int cond)
@@ -147,6 +159,33 @@ int main(void)
     script_vm_run("t.be", badarg, strlen(badarg), err, sizeof(err));
     expect("bad color raises", script_vm_call("ba", NULL, 0, err, sizeof(err)) == -1 && strstr(err, "value_error") && strstr(err, "ld.bg"));
 
+    /* side screens: ld.knob_label / ld.knob_value */
+    reset();
+    const char *kn =
+        "def knobs()\n"
+        "  ld.knob_label(1, 'Vol')\n"
+        "  ld.knob_label(2, 'Bass', {'fg': '#ff8000', 'bg': '#102030', 'icon': 'a.rgb565', 'page': 3})\n"
+        "  ld.knob_label(3, nil, {'icon': ''})\n"
+        "  ld.knob_label(4, '', {'bg': '#102030'})\n"
+        "  ld.knob_label(5, nil, {'bg': '#102030'})\n"
+        "  ld.knob_label(6, 42)\n"
+        "  ld.knob_value(5, 30, 0, 100)\n"
+        "  ld.knob_value(4, 0.25, 0.0, 1, 2)\n"
+        "  ld.knob_value(1, -3, -10, 10)\n"
+        "  ld.log(str(ld.knob_label(9, 'x')) + '/' + str(ld.knob_value(1, 5, 1, 1)))\n"
+        "end\n";
+    script_vm_run("kn.be", kn, strlen(kn), err, sizeof(err));
+    expect("knobs() runs", script_vm_call("knobs", NULL, 0, err, sizeof(err)) == 0);
+    expect("knob_label: text only (page/colors unset)", strstr(g_calls, "knob_label(-1,1,Vol,fg=-000000,bg=-000000,icon=<null>)") != NULL);
+    expect("knob_label: fg/bg/icon/page opts", strstr(g_calls, "knob_label(3,2,Bass,fg=ff8000,bg=102030,icon=a.rgb565)") != NULL);
+    expect("knob_label: nil text -> unchanged (NULL), icon '' clears", strstr(g_calls, "knob_label(-1,3,<null>,fg=-000000,bg=-000000,icon=)") != NULL);
+    expect("knob_label: '' text clears the label", strstr(g_calls, "knob_label(-1,4,,fg=-000000,bg=102030,icon=<null>)") != NULL);
+    expect("knob_label: nil text + bg only", strstr(g_calls, "knob_label(-1,5,<null>,fg=-000000,bg=102030,icon=<null>)") != NULL);
+    expect("knob_label: number text", strstr(g_calls, "knob_label(-1,6,42,") != NULL);
+    expect("knob_value: int + real + page", strstr(g_calls, "knob_value(-1,5,30,0,100)") && strstr(g_calls, "knob_value(2,4,0.25,0,1)")
+           && strstr(g_calls, "knob_value(-1,1,-3,-10,10)"));
+    expect("host refusal -> false", strstr(g_log, "false/false") != NULL);
+
     /* 3. runaway guard */
     const char *loop = "def spin() while true end end\n"
                        "def spin2() while true try while true end except .. end end end\n";   /* swallows timeout_error: see host_hardening.c */
@@ -223,6 +262,27 @@ int main(void)
     reset();
     expect("example 2: button -> mqtt + label", script_vm_call("on_button", b0, 2, err, sizeof(err)) == 0
            && strstr(g_calls, "mqtt(home/light/set,ON,0,1)") && strstr(g_calls, "label(-1,0,Light ON)"));
+
+    /* README example 3 (side screen volume bar) */
+    static const char EX3[] =
+"var vol = 30\n"
+"ld.knob_label(5, 'Vol', {'fg': '#FFFFFF', 'bg': '#102030'})\n"
+"ld.knob_value(5, vol, 0, 100)\n"
+"\n"
+"def on_knob(id, delta)\n"
+"  if id != 5 return end\n"
+"  vol += delta * 2\n"
+"  if vol < 0 vol = 0 end\n"
+"  if vol > 100 vol = 100 end\n"
+"  ld.knob_value(5, vol, 0, 100)\n"
+"end\n";
+    script_vm_open();
+    reset();
+    expect("README example 3 loads", script_vm_run("ex3.be", EX3, strlen(EX3), err, sizeof(err)) == 0
+           && strstr(g_calls, "knob_label(-1,5,Vol,fg=ffffff,bg=102030,icon=<null>)") && strstr(g_calls, "knob_value(-1,5,30,0,100)"));
+    reset();
+    expect("example 3: knob -> knob_value", script_vm_call("on_knob", k5, 2, err, sizeof(err)) == 0
+           && strstr(g_calls, "knob_value(-1,5,32,0,100)"));
 
     script_vm_close();
     printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);

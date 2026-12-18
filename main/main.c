@@ -30,7 +30,14 @@ static const char *TAG = "main";
 #define MAX_KEYS 15
 static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
 static bool s_sig_valid[MAX_KEYS];
+static uint32_t s_side_sig[LD_KNOB_ID_LAST + 1];   /* side screens, indexed by knob id 1..6; ui task only */
+static bool s_side_valid[LD_KNOB_ID_LAST + 1];
 static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
+/* What the device was last told (ui task only): brightness and button colours are sent only when they change, since a
+ * knob tick on a side screen redraws on every step. Forgotten on reconnect (UI_FORCE) and when a send fails. */
+static int s_sent_brightness = -1;
+static bool s_sent_btn_valid[LD_NUM_BUTTONS];
+static uint8_t s_sent_btn[LD_NUM_BUTTONS][3];
 
 static TaskHandle_t s_ui_task;
 
@@ -146,11 +153,22 @@ static void redraw_all(uint16_t *buf, bool force)
     if (ld_get_info(&info) != ESP_OK) {
         return;
     }
-    ld_set_brightness((uint8_t)config_brightness());
+    if (force) {
+        s_sent_brightness = -1;
+        memset(s_sent_btn_valid, 0, sizeof(s_sent_btn_valid));
+    }
+    int bright = config_brightness();
+    if (bright != s_sent_brightness) {
+        s_sent_brightness = ld_set_brightness((uint8_t)bright) == ESP_OK ? bright : -1;
+    }
     for (uint8_t i = 0; i < LD_NUM_BUTTONS; i++) {
-        uint8_t r = 0, g = 0, b = 0;
-        config_get_button_color(-1, i, &r, &g, &b); /* unset -> off */
-        ld_set_button_color(i, r, g, b);
+        uint8_t c[3] = { 0, 0, 0 };
+        config_get_button_color(-1, i, &c[0], &c[1], &c[2]); /* unset -> off */
+        if (s_sent_btn_valid[i] && !memcmp(s_sent_btn[i], c, 3)) {
+            continue;
+        }
+        s_sent_btn_valid[i] = ld_set_button_color(i, c[0], c[1], c[2]) == ESP_OK;
+        memcpy(s_sent_btn[i], c, 3);
     }
     int nkeys = info.key_cols * info.key_rows;
     if (nkeys > MAX_KEYS) {
@@ -177,6 +195,31 @@ static void redraw_all(uint16_t *buf, bool force)
         s_sig[i] = sig;
         s_sig_valid[i] = true;
         drawn++;
+    }
+    if (ld_has_side_screens()) {
+        /* side screens next to the knobs (60x90, id 1..6): same signature scheme; the active page's config + overlays */
+        for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
+            config_knob_disp_t d;
+            config_get_knob_display(-1, id, &d);
+            uint32_t sig = render_side_sig(&d);
+            if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
+                continue;
+            }
+            if (render_side(&d, buf) != ESP_OK) {
+                ESP_LOGW(TAG, "render side %d failed", id);
+                continue;
+            }
+            s_side_valid[id] = false;
+            if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
+                ESP_LOGW(TAG, "draw side %d failed", id);
+                memset(s_sig_valid, 0, sizeof(s_sig_valid));
+                memset(s_side_valid, 0, sizeof(s_side_valid));
+                return;
+            }
+            s_side_sig[id] = sig;
+            s_side_valid[id] = true;
+            drawn++;
+        }
     }
     if (drawn == 0 && !s_draw_pending) {
         return;
