@@ -7,7 +7,7 @@ on:
 jobs:
   firmware:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.4.1
+    container: espressif/idf:v6.0.1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,11 +23,11 @@ jobs:
       - name: Assert chip revision / PSRAM config in generated sdkconfig
         shell: bash
         run: |
-          # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not in IDF v5.4.1; add it here when upgrading IDF.
-          # Print the effective values first so the log shows what IDF v5.4.1 really resolved.
-          grep -E 'SPIRAM_(SPEED|MODE)|EXPERIMENTAL' sdkconfig || true
-          # PSRAM 200MHz needs IDF_EXPERIMENTAL_FEATURES in v5.4.1 (esp_psram/esp32p4/Kconfig.spiram); default is 20MHz.
-          for l in CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y CONFIG_IDF_EXPERIMENTAL_FEATURES=y \
+          # Print the effective values first so the log shows what IDF v6.0.1 really resolved.
+          grep -E 'SPIRAM_(SPEED|MODE)|ESP32P4_(SELECTS|REV_MIN)' sdkconfig || true
+          # IDF v6.0.1: rev <3.0 chips (v1.3 board) need ESP32P4_SELECTS_REV_LESS_V3 for REV_MIN_100
+          # (esp_hw_support/port/esp32p4/Kconfig.hw_support); PSRAM 200MHz HEX is explicit (esp_psram/esp32p4/Kconfig.spiram).
+          for l in CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y \
                    CONFIG_SPIRAM_MODE_HEX=y CONFIG_SPIRAM_SPEED_200M=y CONFIG_SPIRAM_SPEED=200; do
             if ! grep -qx "$l" sdkconfig; then
               echo "::error::$l missing from generated sdkconfig"

@@ -576,7 +576,7 @@ esp_err_t ld_init(void)
 
     /*
      * VERIFY (P4): which USB-OTG controller (HS vs FS) the Waveshare board routes to the USB-A host
-     * port, and that VBUS 5V is supplied. IDF 5.4 usb_host_config_t has no peripheral selector.
+     * port, and that VBUS 5V is supplied. IDF usb_host_config_t has no peripheral selector.
      */
     const usb_host_config_t host_cfg = {
         .skip_phy_setup = false,
