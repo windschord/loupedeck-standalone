@@ -117,6 +117,32 @@ class Registry:
         return int(self.policy.get("stale_days", DEFAULT_STALE_DAYS))
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    """マッピングの重複キーを拒否する SafeLoader.
+
+    PyYAML は重複キーを黙って後勝ちにするため、同一ファイルに requirements が
+    2回あると前のブロックが消える。構築時にファイル・行付きで報告する。
+    """
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            seen: set = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue  # マージキー(<<)は意図的な上書きを許す
+                try:
+                    key = self.construct_object(key_node, deep=True)
+                    hash(key)
+                except Exception:
+                    continue  # 構築不能・非ハッシュ値は基底クラスのエラーに任せる
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        "マッピングを構築中", node.start_mark,
+                        f"キーが重複しています: {key!r}", key_node.start_mark)
+                seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_registry(root: Path) -> Registry:
     """root 配下の YAML を再帰的に読み込んでマージする（generated/ は除外）."""
     reg = Registry()
@@ -130,7 +156,8 @@ def load_registry(root: Path) -> Registry:
     )
     for path in files:
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            with path.open(encoding="utf-8") as fh:
+                data = yaml.load(fh, Loader=UniqueKeyLoader)  # SafeLoader 派生
         except yaml.YAMLError as exc:
             reg.load_errors.append((str(path), f"YAMLパースエラー: {exc}"))
             continue
@@ -583,17 +610,17 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
             for j in range(i + 1, len(ranged)):
                 rid_a, ma = ranged[i]
                 rid_b, mb = ranged[j]
-                if rid_a == rid_b:
-                    continue
                 key = frozenset((rid_a, rid_b))
-                if key in accepted or key in pair_reported:
+                same_req = rid_a == rid_b
+                # 同一要求内の矛盾は許容宣言の対象外（要求間の許容とは別扱い）
+                if (not same_req and key in accepted) or key in pair_reported:
                     continue
                 iv = _intersect(_interval(ma["op"], ma["value"]), _interval(mb["op"], mb["value"]))
                 if _empty(iv):
                     pair_reported.add(key)
                     unit = ma.get("unit") or ""
                     out.append(finding(
-                        LEVEL_ERROR, "E-CONFLICT-NUM", f"{rid_a} x {rid_b}",
+                        LEVEL_ERROR, "E-CONFLICT-NUM", rid_a if same_req else f"{rid_a} x {rid_b}",
                         f"'{subject}' に対して同時に満たせない制約です: "
                         f"{rid_a}({ma['op']}{ma['value']}{unit}) と {rid_b}({mb['op']}{mb['value']}{unit})",
                         "いずれかを変更するか、両者に conflicts_with と rationale.tradeoff を宣言してください"))
@@ -601,6 +628,24 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
         # 区間制約の充足不能は必ず「下限 > 上限」を作るペアが存在するため、
         # 上のペア判定で網羅できる。許容済みペアを二重に報告しないよう、
         # 全体判定は行わない。
+
+        # != と明示的な == の衝突は、集約区間とは別に検査する。
+        # 無関係な許容済みペアが集約区間を空にしても、この矛盾を隠さないため。
+        # 当該ペア自体が相互許容されている場合のみ抑制する（同一要求内は抑制不可）。
+        ne_reported: set[tuple[str, object]] = set()
+        for rid_n, mn in entries:
+            if mn["op"] != "!=":
+                continue
+            for rid_e, me in ranged:
+                if me["op"] != "==" or me["value"] != mn["value"]:
+                    continue
+                if rid_n != rid_e and frozenset((rid_n, rid_e)) in accepted:
+                    continue
+                ne_reported.add((rid_n, mn["value"]))
+                scope = rid_n if rid_n == rid_e else f"{rid_e} x {rid_n}"
+                out.append(finding(
+                    LEVEL_ERROR, "E-CONFLICT-NUM", scope,
+                    f"'{subject}' に対して {rid_e} が == {me['value']}、{rid_n} が != {mn['value']} を要求しており両立しません"))
 
         # != と 1点確定の衝突。
         # 値を確定させている要求（下限側・上限側）を特定し、!= 側がそれらすべてと
@@ -628,6 +673,8 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
             for rid, m in entries:
                 if m["op"] != "!=" or m["value"] != point:
                     continue
+                if (rid, m["value"]) in ne_reported:
+                    continue  # 明示的な == との衝突として報告済み
                 others = {src for src in sources if src != rid}
                 if others and all(frozenset((rid, src)) in accepted for src in others):
                     continue  # 確定させている要求すべてと衝突を宣言済み
@@ -678,24 +725,26 @@ def check_fact_conflicts(reg: Registry) -> list[dict]:
         for i in range(len(entries)):
             for j in range(i + 1, len(entries)):
                 (rid_a, va), (rid_b, vb) = entries[i], entries[j]
-                if rid_a == rid_b or va == vb:
+                if va == vb:
                     continue
-                if frozenset((rid_a, rid_b)) in accepted:
+                same_req = rid_a == rid_b
+                if not same_req and frozenset((rid_a, rid_b)) in accepted:
                     continue
                 out.append(finding(
-                    LEVEL_ERROR, "E-CONFLICT-FACT", f"{rid_a} x {rid_b}",
+                    LEVEL_ERROR, "E-CONFLICT-FACT", rid_a if same_req else f"{rid_a} x {rid_b}",
                     f"'{key}' に異なる値を要求しています: {rid_a}={va!r} / {rid_b}={vb!r}",
                     "値を揃えるか、key を multi_value_keys に登録するか、conflicts_with を宣言してください"))
 
     for key, entries in sorted(forbids.items()):
         for rid_f, vf in entries:
             for rid_a, va in asserts.get(key, []):
-                if rid_a == rid_f or va != vf:
+                if va != vf:
                     continue
-                if frozenset((rid_a, rid_f)) in accepted:
+                same_req = rid_a == rid_f
+                if not same_req and frozenset((rid_a, rid_f)) in accepted:
                     continue
                 out.append(finding(
-                    LEVEL_ERROR, "E-CONFLICT-FACT", f"{rid_a} x {rid_f}",
+                    LEVEL_ERROR, "E-CONFLICT-FACT", rid_a if same_req else f"{rid_a} x {rid_f}",
                     f"'{key}={va!r}' を {rid_a} が要求し {rid_f} が禁止しています"))
     return out
 
@@ -1079,6 +1128,13 @@ def main(argv=None) -> int:
         if args.strict and any(f["level"] == LEVEL_WARN for f in findings):
             return 2
         return 0
+
+    if reg.load_errors:
+        # validate 以外は壊れた/欠けた台帳から結果を作らない
+        for src, msg in reg.load_errors:
+            print(f"E-LOAD {src}: {msg}", file=sys.stderr)
+        print("台帳の読み込みに失敗したため中止しました（validate で詳細を確認してください）", file=sys.stderr)
+        return 1
 
     if args.command == "generate":
         out_dir = Path(args.out) if args.out else root / "generated"

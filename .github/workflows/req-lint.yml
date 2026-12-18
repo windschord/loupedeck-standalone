@@ -9,12 +9,14 @@ on:
     paths:
       - "docs/requirements/**"
       - "scripts/reqctl.py"
+      - "scripts/test_reqctl.py"
       - ".github/workflows/req-lint.yml"
   push:
     branches: [main]
     paths:
       - "docs/requirements/**"
       - "scripts/reqctl.py"
+      - "scripts/test_reqctl.py"
       - ".github/workflows/req-lint.yml"
 
 jobs:
@@ -35,8 +37,18 @@ jobs:
 
       - name: Check generated docs are up to date
         run: |
+          for f in index.md traceability.md graph.md; do
+            if ! git ls-files --error-unmatch "docs/requirements/generated/$f" >/dev/null 2>&1; then
+              echo "::error::docs/requirements/generated/$f がコミットされていません"
+              exit 1
+            fi
+          done
           python3 scripts/reqctl.py generate
-          if ! git diff --exit-code -- docs/requirements/generated; then
-            echo "::error::generated/ が最新ではありません。python3 scripts/reqctl.py generate を実行してコミットしてください"
+          if [ -n "$(git status --porcelain -- docs/requirements/generated)" ]; then
+            git status --porcelain -- docs/requirements/generated
+            echo "::error::generated/ が最新ではありません（差分または未追跡ファイルあり）。python3 scripts/reqctl.py generate を実行してコミットしてください"
             exit 1
           fi
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
