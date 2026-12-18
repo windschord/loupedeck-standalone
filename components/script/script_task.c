@@ -481,18 +481,39 @@ static void do_reload(bool autoload_allowed)
     size_t len = 0;
     esp_err_t rd = script_store_read(SCRIPT_MAIN, &src, &len);
 #ifdef CONFIG_LDP_TEST_DEFAULTS
-    if (rd == ESP_ERR_NOT_FOUND) {   /* test build: seed the hardware-test script once, then load it as usual */
+    {
         extern const char test_main_be_start[] asm("_binary_main_be_start");
         extern const char test_main_be_end[] asm("_binary_main_be_end");
         size_t tlen = (size_t)(test_main_be_end - test_main_be_start);
         while (tlen > 0 && test_main_be_start[tlen - 1] == '\0') {
             tlen--;   /* EMBED_TXTFILES appends a NUL */
         }
-        if (script_store_write(SCRIPT_MAIN, test_main_be_start, tlen) == ESP_OK) {
-            ESP_LOGI(TAG, "seeded hardware-test script %s/%s (LDP_TEST_DEFAULTS)", SCRIPT_DIR, SCRIPT_MAIN);
-            rd = script_store_read(SCRIPT_MAIN, &src, &len);
-        } else {
-            ESP_LOGW(TAG, "could not seed hardware-test script");
+        bool seed = (rd == ESP_ERR_NOT_FOUND);   /* test build: seed the hardware-test script once, then load it as usual */
+        bool update = false;
+        if (rd == ESP_OK && (len != tlen || memcmp(src, test_main_be_start, tlen) != 0)) {
+            /* An older copy of our own test script (same header line) is refreshed; any other main.be is the user's. */
+            size_t hlen = 0;
+            while (hlen < tlen && test_main_be_start[hlen] != '\n') {
+                hlen++;
+            }
+            if (hlen < tlen) {
+                hlen++;   /* include the '\n' */
+            }
+            update = hlen > 0 && len >= hlen && memcmp(src, test_main_be_start, hlen) == 0;
+        }
+        if (seed || update) {
+            if (script_store_write(SCRIPT_MAIN, test_main_be_start, tlen) == ESP_OK) {
+                ESP_LOGI(TAG, "%s hardware-test script %s/%s (LDP_TEST_DEFAULTS)", seed ? "seeded" : "updated",
+                         SCRIPT_DIR, SCRIPT_MAIN);
+                if (update) {
+                    free(src);
+                    src = NULL;
+                    len = 0;
+                }
+                rd = script_store_read(SCRIPT_MAIN, &src, &len);
+            } else {
+                ESP_LOGW(TAG, "could not %s hardware-test script", seed ? "seed" : "update");
+            }
         }
     }
 #endif
