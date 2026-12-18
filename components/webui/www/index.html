@@ -40,6 +40,10 @@
  .knob.sel{border-color:#ff0}
  .knob canvas{position:absolute;inset:0;width:100%;height:100%}
  .knob span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
+ .af{border:1px solid #333;border-radius:4px;padding:6px;margin:4px 0;background:#202328}
+ .af .fe{color:#f88;font-size:12px;min-height:0}
+ .af .hint{color:#888;font-size:12px}
+ .af label{margin:4px 0 2px}
  .knob i{position:absolute;left:2px;top:1px;font:9px monospace;color:#888;font-style:normal}
 </style>
 </head>
@@ -109,17 +113,17 @@
   <label>回転の実行回数 (repeat)
    <select id="krepeat"><option value="step" selected>step (ひとコマごとに実行。1回の回転で最大10回)</option><option value="once">once (1回の回転イベントにつき1回だけ)</option></select>
   </label>
-  <label>右回し cw (JSON)</label>
-  <textarea id="kcw" spellcheck="false" style="height:90px"></textarea>
-  <div class="row"><button class="ktest" data-t="kcw">右回しをテスト実行</button></div>
-  <label>左回し ccw (JSON)</label>
-  <textarea id="kccw" spellcheck="false" style="height:90px"></textarea>
-  <div class="row"><button class="ktest" data-t="kccw">左回しをテスト実行</button></div>
-  <label>押し込み press (JSON)</label>
-  <textarea id="kpress" spellcheck="false" style="height:90px"></textarea>
-  <div class="row"><button class="ktest" data-t="kpress">押し込みをテスト実行</button></div>
+  <label>右回し cw</label>
+  <div id="kcwForm"></div>
+  <div class="row"><button class="ktest" data-t="cw">右回しをテスト実行</button></div>
+  <label>左回し ccw</label>
+  <div id="kccwForm"></div>
+  <div class="row"><button class="ktest" data-t="ccw">左回しをテスト実行</button></div>
+  <label>押し込み press</label>
+  <div id="kpressForm"></div>
+  <div class="row"><button class="ktest" data-t="press">押し込みをテスト実行</button></div>
   <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button></div>
-  <p style="color:#888">action は空欄なら未設定。type: http / mqtt / wol / page / script。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは右上の「保存」で書き込む。</p>
+  <p style="color:#888">action は種類「なし」なら未設定。「詳細 (JSON)」で生の JSON も編集できる。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは右上の「保存」で書き込む。</p>
  </div>
  <div class="panel" id="keyPanel">
   <h3>選択キー: <span id="selName">-</span></h3>
@@ -145,10 +149,10 @@
    <button id="fontUp">フォントをアップロード</button>
    <button id="fontDel">フォント削除</button>
   </div>
-  <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
-  <textarea id="action" spellcheck="false"></textarea>
+  <label>action</label>
+  <div id="actionForm"></div>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
-  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ダイヤルは左右の細い枠をクリックして編集。下の丸ボタンはページ切替専用です。</p>
+  <p style="color:#888">種類 (http / mqtt / wol / page / script) を選んで入力。「詳細 (JSON)」で生の JSON も編集できる。ダイヤルは左右の細い枠をクリックして編集。下の丸ボタンはページ切替専用です。</p>
  </div>
 </main>
 <section id="mainScr" style="display:none;padding:12px">
@@ -221,18 +225,242 @@ async function drawKnobs(){
     d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
    d.appendChild(s);d.onclick=()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();};g.appendChild(d);}}
 }
-const jstr=a=>a?JSON.stringify(a,null,1):'';
+/* ---- action form: pure functions (form model <-> action JSON). Extracted and unit-tested by components/webui/test/test_action_form.js ---- */
+/* ==ACTFORM-PURE-BEGIN== */
+const ACT_TYPES=['http','mqtt','wol','page','script'];
+const ACT_KNOWN={http:['method','url','body','headers','timeout_ms'],mqtt:['topic','payload','qos','retain'],wol:['mac','broadcast'],page:['page','delta'],script:['fn','args']};
+const HTTP_METHODS=['GET','POST','PUT','PATCH','DELETE','HEAD'];   /* act_http.c parse_method (case-insensitive) */
+const ACT_HTTP_TIMEOUT_MAX=10000, SCRIPT_MAX_ARGS=8, SCRIPT_FN_MAX=63;
+const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+function actEmpty(type){return {type,extra:{},had:{},method:'',url:'',body:'',headers:[],timeout:'',topic:'',payload:'',qos:'0',retain:false,
+ mac:'',broadcast:'',pageMode:'page',page:'i:0',delta:'1',fn:'',args:[]};}
+function actNum(s){const t=String(s).trim();if(t===''||!isFinite(Number(t)))return null;return Number(t);}
+function argRow(v){if(typeof v==='string')return {t:'str',v};if(typeof v==='number')return {t:'num',v:String(v)};
+ if(typeof v==='boolean')return {t:'bool',v:String(v)};if(v===null)return {t:'null',v:''};return {t:'json',v:JSON.stringify(v)};}
+/* action object -> form model. {ok:false,reason} when the action cannot be shown as a form (unknown type / odd field types):
+ * the UI then stays in JSON mode so nothing is rewritten. Unknown keys are kept in m.extra and written back by actBuild. */
+function actToForm(a){
+ if(a===undefined||a===null)return {ok:true,m:actEmpty('')};
+ if(!isObj(a))return {ok:false,reason:'action がオブジェクトではありません'};
+ const t=a.type;
+ if(!ACT_TYPES.includes(t))return {ok:false,reason:'type が '+ACT_TYPES.join(' / ')+' のいずれでもありません'};
+ const m=actEmpty(t),known=ACT_KNOWN[t];
+ for(const k of Object.keys(a)){if(k==='type')continue;if(known.includes(k))m.had[k]=true;else m.extra[k]=a[k];}
+ const bad=f=>({ok:false,reason:f+' の型がフォームで扱えません'});
+ const isS=k=>a[k]===undefined||typeof a[k]==='string', isN=k=>a[k]===undefined||typeof a[k]==='number';
+ if(t==='http'){
+  for(const k of ['method','url','body'])if(!isS(k))return bad(k);
+  if(!isN('timeout_ms'))return bad('timeout_ms');
+  m.method=a.method??'';m.url=a.url??'';m.body=a.body??'';m.timeout=a.timeout_ms===undefined?'':String(a.timeout_ms);
+  if(a.headers!==undefined){if(!isObj(a.headers)||Object.values(a.headers).some(v=>typeof v!=='string'))return bad('headers');
+   m.headers=Object.entries(a.headers).map(([k,v])=>({k,v}));}
+ }else if(t==='mqtt'){
+  for(const k of ['topic','payload'])if(!isS(k))return bad(k);
+  if(!isN('qos'))return bad('qos');if(a.retain!==undefined&&typeof a.retain!=='boolean')return bad('retain');
+  m.topic=a.topic??'';m.payload=a.payload??'';m.qos=a.qos===undefined?'0':String(a.qos);m.retain=!!a.retain;
+ }else if(t==='wol'){
+  for(const k of ['mac','broadcast'])if(!isS(k))return bad(k);
+  m.mac=a.mac??'';m.broadcast=a.broadcast??'';
+ }else if(t==='page'){
+  if(a.page!==undefined&&typeof a.page!=='number'&&typeof a.page!=='string')return bad('page');
+  if(!isN('delta'))return bad('delta');
+  if(a.page!==undefined){m.pageMode='page';m.page=(typeof a.page==='number'?'i:':'n:')+a.page;
+   if(a.delta!==undefined){m.extra.delta=a.delta;delete m.had.delta;}}   /* page wins in the firmware: keep delta untouched */
+  else if(a.delta!==undefined){m.pageMode='delta';m.delta=String(a.delta);}
+  else return {ok:false,reason:'page / delta のどちらもありません'};
+ }else if(t==='script'){
+  if(!isS('fn'))return bad('fn');
+  if(a.args!==undefined&&!Array.isArray(a.args))return bad('args');
+  m.fn=a.fn??'';m.args=(a.args||[]).map(argRow);
+ }
+ return {ok:true,m};
+}
+/* form model -> {a: action|undefined, errs:[{f,msg}]}. errs are conversion problems (unparsable numbers / JSON). */
+function actBuild(m){
+ const errs=[],t=m.type;if(!t)return {a:undefined,errs};
+ const a={type:t},had=m.had||{};
+ if(t==='http'){
+  if(m.method)a.method=m.method;
+  a.url=m.url;
+  if(m.body!==''||had.body)a.body=m.body;
+  const h={},seen={};let hn=0;
+  for(const r of m.headers){const k=r.k.trim();if(k===''&&r.v==='')continue;
+   if(k===''){errs.push({f:'headers',msg:'ヘッダ名が空です'});continue;}
+   if(seen[k]){errs.push({f:'headers',msg:'ヘッダ名「'+k+'」が重複しています'});continue;}
+   seen[k]=1;h[k]=r.v;hn++;}
+  if(hn||had.headers)a.headers=h;
+  if(m.timeout.trim()!==''){const n=actNum(m.timeout);if(n===null)errs.push({f:'timeout_ms',msg:'数値で指定してください'});else a.timeout_ms=n;}
+ }else if(t==='mqtt'){
+  a.topic=m.topic;
+  if(m.payload!==''||had.payload)a.payload=m.payload;
+  if(had.qos||m.qos!=='0'){const n=actNum(m.qos);if(n===null)errs.push({f:'qos',msg:'数値で指定してください'});else a.qos=n;}
+  if(m.retain||had.retain)a.retain=!!m.retain;
+ }else if(t==='wol'){
+  a.mac=m.mac.trim();if(m.broadcast.trim()!=='')a.broadcast=m.broadcast.trim();
+ }else if(t==='page'){
+  if(m.pageMode==='page'){if(m.page.startsWith('n:'))a.page=m.page.slice(2);else{const n=actNum(m.page.slice(2));if(n===null)errs.push({f:'page',msg:'ページを選択してください'});else a.page=n;}}
+  else{const n=actNum(m.delta);if(n===null)errs.push({f:'delta',msg:'数値で指定してください'});else a.delta=n;}
+ }else if(t==='script'){
+  a.fn=m.fn.trim();
+  const args=[];
+  m.args.forEach((r,i)=>{const p='引数'+(i+1)+': ';
+   if(r.t==='str')args.push(r.v);
+   else if(r.t==='num'){const n=actNum(r.v);if(n===null)errs.push({f:'args',msg:p+'数値ではありません'});else args.push(n);}
+   else if(r.t==='bool')args.push(r.v==='true');
+   else if(r.t==='null')args.push(null);
+   else{try{args.push(JSON.parse(r.v));}catch(e){errs.push({f:'args',msg:p+'JSON が不正です'});}}});
+  if(args.length||had.args)a.args=args;
+ }
+ for(const k of Object.keys(m.extra||{}))if(!(k in a))a[k]=m.extra[k];   /* unknown keys survive the round trip */
+ return {a,errs};
+}
+/* Mirrors the firmware validators (act_http.c / act_mqtt.c / act_wol.c / act_page.c / script_task.c act_validate). Returns [{f,msg}]. */
+function actCheck(a){
+ const E=[],e=(f,msg)=>E.push({f,msg});
+ if(!isObj(a)){e('','action はオブジェクトで指定してください');return E;}
+ const t=a.type,has=k=>a[k]!==undefined,isS=k=>typeof a[k]==='string',isN=k=>typeof a[k]==='number'&&isFinite(a[k]);
+ if(!ACT_TYPES.includes(t)){e('type','type は '+ACT_TYPES.join(' / ')+' のいずれかを指定してください');return E;}
+ if(t==='http'){
+  if(has('timeout_ms')&&!isN('timeout_ms'))e('timeout_ms','timeout_ms は数値で指定してください');
+  if(!isS('url')||a.url==='')e('url','URL は必須です');
+  else if(!/^https?:\/\//.test(a.url))e('url','URL は http:// か https:// で始めてください');
+  if(has('method')&&(!isS('method')||!HTTP_METHODS.includes(a.method.toUpperCase())))e('method','method は '+HTTP_METHODS.join(' / ')+' のいずれかです');
+  if(has('body')&&!isS('body'))e('body','body は文字列で指定してください');
+  if(has('headers')){if(!isObj(a.headers))e('headers','headers はオブジェクトで指定してください');
+   else if(Object.values(a.headers).some(v=>typeof v!=='string'))e('headers','ヘッダの値は文字列で指定してください');}
+ }else if(t==='mqtt'){
+  if(!isS('topic')||a.topic==='')e('topic','topic は必須です');
+  if(has('payload')&&!isS('payload'))e('payload','payload は文字列で指定してください');
+  if(has('qos')&&(!isN('qos')||a.qos<0||a.qos>2))e('qos','qos は 0〜2 です');
+  if(has('retain')&&typeof a.retain!=='boolean')e('retain','retain は真偽値で指定してください');
+ }else if(t==='wol'){
+  if(!isS('mac')||!/^[0-9a-f]{1,2}([:-][0-9a-f]{1,2}){5}$/i.test(a.mac.trim()))e('mac','MAC アドレスは aa:bb:cc:dd:ee:ff の形式で指定してください');
+  if(has('broadcast')&&(!isS('broadcast')||!/^(\d{1,3})(\.\d{1,3}){3}$/.test(a.broadcast)||a.broadcast.split('.').some(x=>+x>255)))e('broadcast','broadcast は IPv4 アドレス (例 192.168.1.255) で指定してください');
+ }else if(t==='page'){
+  if(!(typeof a.page==='number'||typeof a.page==='string'||typeof a.delta==='number'))e('page','page (番号/名前) か delta (+1/-1) を指定してください');
+  else if(typeof a.page==='string'&&a.page==='')e('page','ページ名が空です');
+ }else if(t==='script'){
+  if(!isS('fn')||!/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.fn))e('fn','fn は関数名 (英数字と _ 、先頭は数字以外) で指定してください');
+  else if(a.fn.length>SCRIPT_FN_MAX)e('fn','fn が長すぎます (最大 '+SCRIPT_FN_MAX+' 文字)');
+  if(has('args')&&(!Array.isArray(a.args)||a.args.length>SCRIPT_MAX_ARGS))e('args','args は配列で最大 '+SCRIPT_MAX_ARGS+' 個までです');
+ }
+ return E;
+}
+/* ==ACTFORM-PURE-END== */
+/* ---- action form component: afCreate(host,{pages:()=>[names]}) -> {set(action), get(show)->{action,errors}, refresh()} ---- */
+let afSeq=0;
+const afAll=[];
+function afCreate(host,opts){
+ const uid=++afSeq;let mode='form',m=actEmpty(''),shown=false;
+ const h=(tag,p,...kids)=>{const e=document.createElement(tag);Object.assign(e,p||{});kids.forEach(k=>e.append(k));return e;};
+ const typeSel=h('select');[['','なし'],...ACT_TYPES.map(t=>[t,t]),['*','(JSON で指定)']].forEach(([v,l])=>{const o=new Option(l,v);if(v==='*')o.disabled=true;typeSel.append(o);});
+ const jsonChk=h('input',{type:'checkbox'});
+ const body=h('div'),ta=h('textarea',{spellcheck:false}),noteBox=h('div',{className:'fe'}),errBox=h('div',{className:'fe'});
+ ta.style.height='110px';
+ const root=h('div',{className:'af'},h('div',{className:'row'},h('label',{},'種類 ',typeSel),h('label',{},jsonChk,' 詳細 (JSON)')),body,ta,noteBox,errBox);
+ host.append(root);
+ function fld(name,text,input,hint){const w=h('div',{},h('label',{},text+' ',input));const e=h('div',{className:'fe'});e.dataset.f=name;w.append(e);if(hint)w.append(h('div',{className:'hint',textContent:hint}));return w;}
+ function txt(key,ph,size){const i=h('input',{value:m[key],placeholder:ph||''});if(size)i.size=size;i.oninput=()=>{m[key]=i.value;changed();};return i;}
+ function sel(key,list,onch){const s=h('select');const vals=list.map(x=>x[0]);if(!vals.includes(m[key]))list=[...list,[m[key],m[key]+' (現在値)']];
+  list.forEach(([v,l])=>s.append(new Option(l,v)));s.value=m[key];s.onchange=()=>{m[key]=s.value;if(onch)onch();changed();};return s;}
+ function btn(t,fn){return h('button',{type:'button',textContent:t,onclick:fn});}
+ function rows(listKey,addText,addFn,rowFn,max){const box=h('div');m[listKey].forEach((r,i)=>box.append(rowFn(r,i)));
+  const add=btn(addText,()=>{addFn();render();changed();});if(max&&m[listKey].length>=max)add.disabled=true;box.append(add);return box;}
+ function build(){
+  const t=m.type;
+  if(t==='http'){
+   const ms=h('select');ms.append(new Option('(未指定: GET)',''));HTTP_METHODS.forEach(x=>ms.append(new Option(x,x)));
+   ms.value=HTTP_METHODS.includes(m.method.toUpperCase())?m.method.toUpperCase():'';ms.onchange=()=>{m.method=ms.value;changed();};
+   const bd=h('textarea',{value:m.body,spellcheck:false});bd.style.height='60px';bd.oninput=()=>{m.body=bd.value;changed();};
+   const hb=rows('headers','+ヘッダ追加',()=>m.headers.push({k:'',v:''}),(r,i)=>{
+    const k=h('input',{value:r.k,placeholder:'名前',size:14}),v=h('input',{value:r.v,placeholder:'値',size:20});
+    k.oninput=()=>{r.k=k.value;changed();};v.oninput=()=>{r.v=v.value;changed();};
+    return h('div',{className:'row'},k,v,btn('×',()=>{m.headers.splice(i,1);render();changed();}));});
+   const hw=h('div',{},h('label',{},'ヘッダ'),hb);const he=h('div',{className:'fe'});he.dataset.f='headers';hw.append(he);
+   body.append(fld('method','method',ms),fld('url','URL',txt('url','http://host/path',40)),fld('body','body',bd),hw,
+    fld('timeout_ms','timeout_ms (ミリ秒)',txt('timeout','5000',8),'空欄で 5000。最大 10000 (超えると 10000 に丸められる)'));
+  }else if(t==='mqtt'){
+   const rc=h('input',{type:'checkbox',checked:m.retain});rc.onchange=()=>{m.retain=rc.checked;changed();};
+   body.append(fld('topic','topic',txt('topic','home/lamp',30)),fld('payload','payload',txt('payload','',30)),
+    fld('qos','qos',sel('qos',[['0','0'],['1','1'],['2','2']])),fld('retain','retain',rc),
+    h('div',{className:'hint',textContent:'ブローカーは設定全体の MQTT URI'}));
+  }else if(t==='wol'){
+   body.append(fld('mac','MAC アドレス',txt('mac','aa:bb:cc:dd:ee:ff',20)),fld('broadcast','broadcast (省略可)',txt('broadcast','255.255.255.255',16),'空欄で 255.255.255.255'));
+  }else if(t==='page'){
+   const pn=opts.pages();const pl=pn.map((n,i)=>['i:'+i,i+': '+n]);
+   if(m.page.startsWith('n:'))pl.push([m.page,'名前: '+m.page.slice(2)]);
+   const ps=h('select');pl.forEach(([v,l])=>ps.append(new Option(l,v)));
+   if(!pl.some(x=>x[0]===m.page))ps.append(new Option(m.page.slice(2)+' (範囲外)',m.page));
+   ps.value=m.page;ps.onchange=()=>{m.page=ps.value;changed();};
+   const ds=sel('delta',[['1','次のページ (+1)'],['-1','前のページ (-1)']]);
+   const mk=(v,text)=>{const r=h('input',{type:'radio',name:'afpm'+uid,checked:m.pageMode===v});
+    r.onchange=()=>{if(!r.checked)return;m.pageMode=v;delete m.extra.page;delete m.extra.delta;render();changed();};return h('label',{},r,' '+text+' ');};
+   ps.disabled=m.pageMode!=='page';ds.disabled=m.pageMode!=='delta';
+   const pe=h('div',{className:'fe'});pe.dataset.f='page';const de=h('div',{className:'fe'});de.dataset.f='delta';
+   body.append(h('div',{className:'row'},mk('page','ページを指定'),ps),pe,h('div',{className:'row'},mk('delta','前後に移動'),ds),de,
+    h('div',{className:'hint',textContent:'前後移動は端でループする'}));
+  }else if(t==='script'){
+   const fnI=txt('fn','toggle_light',24);fnI.maxLength=SCRIPT_FN_MAX;
+   const ab=rows('args','+引数追加',()=>m.args.push({t:'str',v:''}),(r,i)=>{
+    const ts=h('select');[['str','文字列'],['num','数値'],['bool','真偽'],['null','null'],['json','JSON (オブジェクト/配列)']].forEach(([v,l])=>ts.append(new Option(l,v)));ts.value=r.t;
+    ts.onchange=()=>{r.t=ts.value;r.v=r.t==='bool'?'true':'';render();changed();};
+    let vi;if(r.t==='bool'){vi=h('select');vi.append(new Option('true','true'),new Option('false','false'));vi.value=r.v;vi.onchange=()=>{r.v=vi.value;changed();};}
+    else if(r.t==='null')vi=h('span',{textContent:'null',className:'hint'});
+    else{vi=h('input',{value:r.v,size:24});vi.oninput=()=>{r.v=vi.value;changed();};}
+    return h('div',{className:'row'},h('span',{textContent:'#'+(i+1),className:'hint'}),ts,vi,btn('×',()=>{m.args.splice(i,1);render();changed();}));},SCRIPT_MAX_ARGS);
+   const aw=h('div',{},h('label',{},'args (最大 '+SCRIPT_MAX_ARGS+' 個)'),ab);const ae=h('div',{className:'fe'});ae.dataset.f='args';aw.append(ae);
+   body.append(fld('fn','fn (Berry のグローバル関数名)',fnI),aw);
+  }
+  if(t){const te=h('div',{className:'fe'});te.dataset.f='type';body.append(te);}
+ }
+ function current(){
+  if(mode==='form'){const r=actBuild(m);const errs=r.errs.slice();
+   if(r.a)for(const x of actCheck(r.a))if(!errs.some(y=>y.f===x.f))errs.push(x);
+   return {action:r.a,errors:errs};}
+  const t=ta.value.trim();if(!t)return {action:undefined,errors:[]};
+  let a;try{a=JSON.parse(t);}catch(e){return {action:undefined,errors:[{f:'',msg:'JSON が不正です: '+e.message}]};}
+  return {action:a,errors:actCheck(a)};
+ }
+ function showErr(){const r=current();root.querySelectorAll('.fe[data-f]').forEach(e=>e.textContent='');const left=[];
+  if(shown)for(const e of r.errors){const t=mode==='form'&&root.querySelector('.fe[data-f="'+e.f+'"]');
+   if(t)t.textContent+=(t.textContent?' / ':'')+e.msg;else left.push(e.msg);}
+  errBox.textContent=left.join(' / ');}
+ function changed(){shown=true;noteBox.textContent='';showErr();}
+ function render(){const js=mode==='json';typeSel.value=js?'*':m.type;typeSel.disabled=js;jsonChk.checked=js;
+  body.replaceChildren();body.style.display=js?'none':'';ta.style.display=js?'':'none';if(!js)build();showErr();}
+ typeSel.onchange=()=>{m=actEmpty(typeSel.value);shown=false;noteBox.textContent='';render();};
+ ta.oninput=()=>{noteBox.textContent='';shown=true;showErr();};
+ jsonChk.onchange=()=>{
+  if(jsonChk.checked){const r=actBuild(m);ta.value=r.a?JSON.stringify(r.a,null,1):'';mode='json';noteBox.textContent='';render();return;}
+  const t=ta.value.trim();let a;
+  if(t){try{a=JSON.parse(t);}catch(e){jsonChk.checked=true;noteBox.textContent='JSON が不正なためフォームに戻せません: '+e.message;return;}}
+  const r=actToForm(a);
+  if(!r.ok){jsonChk.checked=true;noteBox.textContent='フォームに戻せません: '+r.reason+' (JSON のまま使えます)';return;}
+  m=r.m;mode='form';noteBox.textContent='';shown=true;render();};
+ const api_={
+  set(a){shown=false;noteBox.textContent='';const r=actToForm(a);
+   if(r.ok){mode='form';m=r.m;}else{mode='json';m=actEmpty('');ta.value=JSON.stringify(a,null,1);noteBox.textContent='フォームで扱えない形式のため JSON 表示です: '+r.reason;}
+   render();},
+  get(show){if(show)shown=true;const r=current();showErr();return r;},
+  refresh(){render();}};
+ afAll.push(api_);render();return api_;
+}
+const afMsg=(label,errors)=>label+': '+errors.map(e=>e.msg).join(' / ');
+async function afTest(c){const r=c.get(true);if(r.errors.length)return msg(afMsg('入力エラー',r.errors),1);if(!r.action)return msg('action が空です',1);
+ try{await api('/api/actions/test',{method:'POST',body:JSON.stringify(r.action)});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}}
+const AFO={pages:()=>cfg.pages.map(p=>p.name)};
+const afKey=afCreate($('actionForm'),AFO), afKnob={cw:afCreate($('kcwForm'),AFO),ccw:afCreate($('kccwForm'),AFO),press:afCreate($('kpressForm'),AFO)};
 function fillKnob(){const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
  if(!on)return;$('kSelName').textContent=ksel+' ('+KNOB_TAG[ksel]+')';
  $('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';
  $('kbg').value=(k&&k.bg)||'#000000';$('klabel').value=(k&&k.label)||'';klbl();$('kicon').value=(k&&k.icon)||'';
  $('klcolor').value=(k&&k.label_color)||'#ffffff';$('klsize').value=(k&&k.label_size)||'small';$('klpos').value=(k&&k.label_pos)||'center';
  $('kbar').value=(k&&k.bar)||'horizontal';$('krepeat').value=(k&&k.repeat)||'step';
- $('kcw').value=jstr(k&&k.cw);$('kccw').value=jstr(k&&k.ccw);$('kpress').value=jstr(k&&k.press);}
+ for(const f of ['cw','ccw','press'])afKnob[f].set(k&&k[f]);}
 function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();$('icon').value=(k&&k.icon)||'';
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
- $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
+ afKey.set(k&&k.action);}
 const BTN_PALETTE=['#ffffff','#ff0000','#00c800','#0064ff','#ffc800','#c800ff','#00c8c8','#ff6400'];
 const btnColor=i=>(cfg.pages[i]&&cfg.pages[i].button_color)||BTN_PALETTE[i];
 function dimHex(h){const c=[1,3,5].map(o=>parseInt(h.substr(o,2),16)).map(v=>v?Math.max(Math.floor(v*25/100),Math.min(v,16)):0);return '#'+c.map(v=>v.toString(16).padStart(2,'0')).join('');}
@@ -244,7 +472,7 @@ function drawBtnPreview(){const p=$('btnPreview');p.innerHTML='';
   if(!has)d.textContent=i;p.appendChild(d);}
  $('pageBtnColor').value=btnColor(pg);}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
- s.value=pg;drawBtnPreview();$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';
+ afAll.forEach(f=>f.refresh());s.value=pg;drawBtnPreview();$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';
  $('hapOn').checked=!(cfg.haptic&&cfg.haptic.enabled===false);$('hapStr').value=(cfg.haptic&&cfg.haptic.strength)||'short';}
 async function loadIcons(){try{const all=await api('/api/icons');icons=all.filter(i=>i.size===16200).map(i=>i.name);/* 10800-byte side-screen icons (60x90) are not key icons */sideIcons=all.filter(i=>i.size===10800).map(i=>i.name);}catch(e){icons=[];sideIcons=[];}
  const ks=$('kicon'),kc=ks.value;ks.innerHTML='<option value="">(なし)</option>';sideIcons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;ks.appendChild(o);});ks.value=kc;
@@ -264,8 +492,8 @@ $('hapOn').onchange=setHap;$('hapStr').onchange=setHap;
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
 $('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[]});pg=cfg.pages.length-1;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();};
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();}};
-$('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
- try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
+$('apply').onclick=()=>{if(sel<0)return;const ar=afKey.get(true);
+ if(ar.errors.length)return msg(afMsg('action',ar.errors),1);const a=ar.action;
  const k={index:sel,bg:$('bg').value};const l=$('label').value;
  if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
  if(l){k.label=l;
@@ -273,11 +501,10 @@ $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
-$('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
+$('test').onclick=()=>afTest(afKey);
 /* ---- knob editor ---- */
 $('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
- for(const [id,f] of [['kcw','cw'],['kccw','ccw'],['kpress','press']]){const t=$(id).value.trim();
-  if(t){try{k[f]=JSON.parse(t);}catch(e){return msg(f+' JSON error: '+e.message,1);}}}
+ for(const f of ['cw','ccw','press']){const r=afKnob[f].get(true);if(r.errors.length)return msg(afMsg(f,r.errors),1);if(r.action)k[f]=r.action;}
  if($('krepeat').value!=='step')k.repeat=$('krepeat').value;
  if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
   if($('kbg').value!=='#000000')k.bg=$('kbg').value;
@@ -287,8 +514,7 @@ $('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
  const ks=cfg.pages[pg].knobs=cfg.pages[pg].knobs||[];const i=ks.findIndex(x=>x.index===ksel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('ダイヤルに反映 (未保存)');drawKnobs();};
 $('kclear').onclick=()=>{if(ksel<1)return;cfg.pages[pg].knobs=(cfg.pages[pg].knobs||[]).filter(k=>k.index!==ksel);fillKnob();drawKnobs();msg('ダイヤル削除 (未保存)');};
-document.querySelectorAll('.ktest').forEach(b=>b.onclick=async()=>{const t=$(b.dataset.t).value.trim();if(!t)return msg('action が空です',1);
- try{await api('/api/actions/test',{method:'POST',body:t});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}});
+document.querySelectorAll('.ktest').forEach(b=>b.onclick=()=>afTest(afKnob[b.dataset.t]));
 $('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName').value.trim();
  if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
  try{const bmp=await createImageBitmap(f);const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');
