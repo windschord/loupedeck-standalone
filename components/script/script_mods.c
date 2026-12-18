@@ -365,7 +365,10 @@ static int m_mqtt(bvm *vm)
     if (qos < 0 || qos > 2) {
         be_raise(vm, "value_error", "net.mqtt: qos 0..2");
     }
-    return ret_bool(vm, H->mqtt(topic, payload, qos, retain) == 0);
+    uint32_t t0 = H->now_ms();
+    int rc = H->mqtt(topic, payload, qos, retain);   /* may wait briefly for a broker switch: not script time */
+    script_vm_extend_deadline(H->now_ms() - t0);
+    return ret_bool(vm, rc == 0);
 }
 
 /* net.wol(mac [, broadcast]) */

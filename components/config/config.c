@@ -19,6 +19,7 @@ ESP_EVENT_DEFINE_BASE(CONFIG_EVENT);
 static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static int s_active_page;
+static uint32_t s_gen;   /* config generation: bumped by swap_in() under s_lock, read lock-free (never 0 once a config is in) */
 static config_storage_info_t s_info;
 
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
@@ -108,16 +109,27 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
     return r;
 }
 
+static void page_snapshot_locked(config_page_snapshot_t *out);
+
 static void swap_in(cJSON *root)
 {
+    config_page_snapshot_t snap;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     cJSON *old = s_root;
     s_root = root;
     const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
     s_active_page = cJSON_IsNumber(ap) ? (int)ap->valuedouble : 0;
+    uint32_t g = s_gen + 1;
+    __atomic_store_n(&s_gen, g ? g : 1, __ATOMIC_RELEASE);
+    page_snapshot_locked(&snap);   /* the page of THIS config, taken with the swap: the event carries it */
     xSemaphoreGive(s_lock);
     cJSON_Delete(old);
-    esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100));
+    esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, &snap, sizeof(snap), pdMS_TO_TICKS(100));
+}
+
+uint32_t config_generation(void)
+{
+    return __atomic_load_n(&s_gen, __ATOMIC_ACQUIRE);
 }
 
 static const char *const PART_LABEL = "littlefs";
@@ -329,15 +341,17 @@ int config_active_page(void)
 esp_err_t config_set_active_page(int idx)
 {
     esp_err_t r = ESP_ERR_INVALID_ARG;
+    config_page_snapshot_t snap;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_root && idx >= 0 && idx < cJSON_GetArraySize(cJSON_GetObjectItem(s_root, "pages"))) {
         s_active_page = idx;
+        page_snapshot_locked(&snap);   /* name + index + generation of the page this switch selected */
         r = ESP_OK;
     }
     xSemaphoreGive(s_lock);
     if (r == ESP_OK) {
         /* Runtime only: not persisted, to avoid flash wear on every page flip. */
-        esp_event_post(CONFIG_EVENT, CONFIG_EVT_PAGE_CHANGED, &idx, sizeof(idx), pdMS_TO_TICKS(100));
+        esp_event_post(CONFIG_EVENT, CONFIG_EVT_PAGE_CHANGED, &snap, sizeof(snap), pdMS_TO_TICKS(100));
     }
     return r;
 }
@@ -371,7 +385,7 @@ int config_brightness(void)
     return v;
 }
 
-void config_mqtt_uri(char *out, size_t len)
+uint32_t config_mqtt_uri_gen(char *out, size_t len)
 {
     out[0] = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -379,7 +393,14 @@ void config_mqtt_uri(char *out, size_t len)
     if (cJSON_IsString(u)) {
         strlcpy(out, u->valuestring, len);
     }
+    uint32_t g = s_gen;
     xSemaphoreGive(s_lock);
+    return g;
+}
+
+void config_mqtt_uri(char *out, size_t len)
+{
+    (void)config_mqtt_uri_gen(out, len);
 }
 
 bool config_get_key(int page, int key_index, config_key_t *out)
@@ -440,9 +461,16 @@ bool config_get_key(int page, int key_index, config_key_t *out)
     return out->present;
 }
 
+/* Called with s_lock held. The copy is stamped with the config generation it came from ("_cfg_gen"; a key of the same
+ * name in the user's JSON is overwritten): the script queue drops it if the config was replaced before it runs. */
 static cJSON *dup_item(const cJSON *it)
 {
-    return (it && cJSON_IsObject(it)) ? cJSON_Duplicate(it, true) : NULL;
+    cJSON *c = (it && cJSON_IsObject(it)) ? cJSON_Duplicate(it, true) : NULL;
+    if (c) {
+        cJSON_DeleteItemFromObject(c, "_cfg_gen");
+        cJSON_AddNumberToObject(c, "_cfg_gen", (double)s_gen);
+    }
+    return c;
 }
 
 cJSON *config_dup_key_action(int page, int key_index)
@@ -576,23 +604,33 @@ esp_err_t config_request_redraw(void)
     return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CHANGED, NULL, 0, 0);
 }
 
+static void page_snapshot_locked(config_page_snapshot_t *out)
+{
+    out->gen = s_gen;
+    out->idx = s_active_page;
+    out->name[0] = 0;
+    const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(s_root, "pages"), s_active_page);
+    const cJSON *n = p ? cJSON_GetObjectItem(p, "name") : NULL;
+    if (cJSON_IsString(n)) {
+        strlcpy(out->name, n->valuestring, sizeof(out->name));
+    }
+}
+
+void config_active_page_snapshot(config_page_snapshot_t *out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    page_snapshot_locked(out);
+    xSemaphoreGive(s_lock);
+}
+
 int config_active_page_info(char *name, size_t len)
 {
-    int idx;
+    config_page_snapshot_t s;
+    config_active_page_snapshot(&s);
     if (name && len) {
-        name[0] = 0;
+        strlcpy(name, s.name, len);
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    idx = s_active_page;
-    if (name && len) {
-        const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(s_root, "pages"), idx);
-        const cJSON *n = p ? cJSON_GetObjectItem(p, "name") : NULL;
-        if (cJSON_IsString(n)) {
-            strlcpy(name, n->valuestring, len);
-        }
-    }
-    xSemaphoreGive(s_lock);
-    return idx;
+    return s.idx;
 }
 
 bool config_page_name(int idx, char *out, size_t len)

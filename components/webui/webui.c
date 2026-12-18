@@ -576,6 +576,12 @@ static esp_err_t h_put_script(httpd_req_t *req)
     }
     esp_err_t r = script_store_write(name, body, n);
     free(body);
+    if (r == ESP_ERR_INVALID_SIZE) {
+        return send_error(req, "507 Insufficient Storage", "script quota exceeded (max 16 files, 128KB in total)");
+    }
+    if (r == ESP_ERR_NO_MEM) {
+        return send_error(req, "507 Insufficient Storage", "not enough free flash: the rest is reserved for the configuration");
+    }
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "write failed (flash full?)");
     }

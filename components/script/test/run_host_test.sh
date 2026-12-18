@@ -3,6 +3,7 @@
 # Mirrors the firmware build: copy berry/src, generate constant tables with coc, compile with the same
 # berry_conf.h (LD_BERRY_HOST only swaps the PSRAM backend of the capped allocator for libc malloc), then run
 #   host_smoke      Berry snippets against stubbed ld/net modules (behaviour of the modules, README examples)
+#   host_gate       generation stamps / MQTT gate / on_page snapshot / script quota (script_gate.c), every interleaving
 #   host_hardening  malicious/broken scripts (include/tostring recursion, deep json, memory growth, missing args,
 #                   swallowed timeouts) on a pthread with the firmware's stack size, plus the pure helpers
 #                   (allocator, log ring, safe mode)
@@ -44,6 +45,8 @@ build_variant() {
             "$here/$t.c" "$here/../script_vm.c" "$here/../script_mods.c" "$here/../script_alloc.c" \
             "$here/../script_logbuf.c" "$here/../script_safe.c" "$out/$name"/*.o -lm ${wf:+"$wf"} -o "$out/$name/$t"
     done
+    # generation gates: pure logic, no Berry
+    cc -std=gnu99 -O1 -Wall -Wextra -Werror -I"$here/.." "$@" "$here/host_gate.c" "$here/../script_gate.c" -o "$out/$name/host_gate"
 }
 
 echo "== plain build"
@@ -51,6 +54,8 @@ build_variant plain
 "$out/plain/host_smoke"
 echo "== hardening (32KB pthread stack, stack high-water measured)"
 "$out/plain/host_hardening"
+echo "== generation gates (config / VM stamps, MQTT, on_page, quota)"
+"$out/plain/host_gate"
 
 if [ "${ASAN:-1}" = 1 ]; then
     echo "== AddressSanitizer + UBSan build"
@@ -58,4 +63,5 @@ if [ "${ASAN:-1}" = 1 ]; then
     export ASAN_OPTIONS=detect_leaks=1:abort_on_error=0
     "$out/asan/host_smoke"
     HARDENING_STACK_KB=128 "$out/asan/host_hardening"
+    "$out/asan/host_gate"
 fi

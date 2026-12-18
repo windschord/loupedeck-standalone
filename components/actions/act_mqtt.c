@@ -9,6 +9,7 @@ static const char *TAG = "act_mqtt";
 
 static esp_mqtt_client_handle_t s_client;
 static char s_uri[128];
+static uint32_t s_applied_gen;   /* config generation the current client/uri belongs to; guarded by s_lock */
 static SemaphoreHandle_t s_lock;
 
 /* Created once from actions_init() (single-threaded start-up): never lazily from two tasks at the same time. */
@@ -29,11 +30,8 @@ static bool lock(void)
     return true;
 }
 
-esp_err_t actions_mqtt_set_uri(const char *uri)
+static esp_err_t set_uri_locked(const char *uri, bool stamp, uint32_t gen)
 {
-    if (!lock()) {
-        return ESP_ERR_INVALID_STATE;
-    }
     esp_err_t err = ESP_OK;
     if (uri == NULL) {
         uri = "";
@@ -56,6 +54,28 @@ esp_err_t actions_mqtt_set_uri(const char *uri)
             }
         }
     }
+    if (stamp) {
+        s_applied_gen = gen;
+    }
+    return err;
+}
+
+esp_err_t actions_mqtt_set_uri(const char *uri)
+{
+    if (!lock()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = set_uri_locked(uri, false, 0);
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t actions_mqtt_apply(const char *uri, uint32_t gen)
+{
+    if (!lock()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = set_uri_locked(uri, true, gen);
     xSemaphoreGive(s_lock);
     return err;
 }
@@ -85,13 +105,15 @@ static esp_err_t validate(const cJSON *a, char *err, size_t n)
     return ESP_OK;
 }
 
-esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain)
+esp_err_t actions_mqtt_publish_gen(const char *topic, const char *payload, int qos, bool retain, uint32_t gen)
 {
     if (!lock()) {
         return ESP_ERR_INVALID_STATE;
     }
     esp_err_t err = ESP_ERR_INVALID_STATE;
-    if (s_client) {
+    if (gen != 0 && gen != s_applied_gen) {
+        err = ESP_ERR_INVALID_VERSION;   /* the client belongs to another config generation than the caller's */
+    } else if (s_client) {
         /* enqueue() is non-blocking: the message is stored and sent once connected. */
         int id = esp_mqtt_client_enqueue(s_client, topic, payload ? payload : "", 0, qos, retain, true);
         err = id >= 0 ? ESP_OK : ESP_FAIL;
@@ -100,6 +122,11 @@ esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, 
     }
     xSemaphoreGive(s_lock);
     return err;
+}
+
+esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain)
+{
+    return actions_mqtt_publish_gen(topic, payload, qos, retain, 0);
 }
 
 static esp_err_t execute(const cJSON *a)

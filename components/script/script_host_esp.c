@@ -14,6 +14,7 @@
 #include "config.h"
 #include "loupedeck.h"
 #include "script.h"
+#include "script_gate.h"
 #include "script_priv.h"
 
 /* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
@@ -330,9 +331,30 @@ out:
     return ret;
 }
 
+#define MQTT_SWITCH_WAIT_MS 1500   /* how long a handler of a freshly replaced config waits for the broker switch */
+
+/* A publish belongs to the config generation of the item that issues it and is delivered only to the broker connection
+ * of that generation (actions_mqtt_publish_gen). Two cases are refused: the item's config was replaced meanwhile
+ * (STALE: its broker is gone, the new one must not receive it), or the item runs for the new config before the UI task
+ * has switched the connection (WAIT a short while, never publish to the old broker). */
 static int h_mqtt(const char *topic, const char *payload, int qos, bool retain)
 {
-    return NATIVE(actions_mqtt_publish(topic, payload, qos, retain)) == ESP_OK ? 0 : -1;
+    uint32_t gen = script_item_cfg_gen();
+    if (!gen) {
+        return -1;   /* not inside an item of the script task: nothing to tie the publish to */
+    }
+    script_native_enter();
+    int64_t until = esp_timer_get_time() + (int64_t)MQTT_SWITCH_WAIT_MS * 1000;
+    esp_err_t e = actions_mqtt_publish_gen(topic, payload, qos, retain, gen);
+    while (e == ESP_ERR_INVALID_VERSION) {
+        if (script_mqtt_verdict(gen, config_generation()) == SCRIPT_MQTT_STALE || esp_timer_get_time() >= until) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+        e = actions_mqtt_publish_gen(topic, payload, qos, retain, gen);
+    }
+    script_native_leave();
+    return e == ESP_OK ? 0 : -1;
 }
 
 static int h_wol(const char *mac, const char *bc)

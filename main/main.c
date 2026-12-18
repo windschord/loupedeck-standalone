@@ -110,24 +110,16 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
 }
 
-/* The page last reported to the script (event loop task only). */
-static int s_notified_page = -1;
-static char s_notified_name[48];
-
 static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg; (void)base;
-    if ((id == CONFIG_EVT_PAGE_CHANGED && data) || id == CONFIG_EVT_RELOADED) {
-        /* on_page(name, index): both from one config snapshot (a replaced config can change the pages between the page
-         * switch and this handler). A page switch always notifies; a config replacement only when it moved the active
-         * page (or renamed it). */
-        char name[48];
-        int idx = config_active_page_info(name, sizeof(name));
-        if (id == CONFIG_EVT_PAGE_CHANGED || idx != s_notified_page || strcmp(name, s_notified_name) != 0) {
-            script_on_page(name, idx);
-        }
-        s_notified_page = idx;
-        strlcpy(s_notified_name, name, sizeof(s_notified_name));
+    /* on_page(name, index): the event carries the page that the switch / replacement itself selected, captured under the
+     * config lock together with the config generation. Re-reading the config here would report the page of a config
+     * that replaced it in the meantime. The script task drops the event if the config changed again before it runs (the
+     * replacement has its own event) and decides there whether a replacement moved the page (only_if_changed). */
+    if (data && (id == CONFIG_EVT_PAGE_CHANGED || id == CONFIG_EVT_RELOADED)) {
+        const config_page_snapshot_t *snap = data;
+        script_on_page(snap->name, snap->idx, snap->gen, id == CONFIG_EVT_RELOADED);
     }
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);
 }
@@ -201,8 +193,8 @@ static void ui_task(void *arg)
         xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY);
         if (bits & UI_MQTT) {
             char uri[128];
-            config_mqtt_uri(uri, sizeof(uri));
-            actions_mqtt_set_uri(uri);
+            uint32_t gen = config_mqtt_uri_gen(uri, sizeof(uri));   /* uri + generation from one lock */
+            actions_mqtt_apply(uri, gen);   /* script publishes are delivered only once the client belongs to their generation */
         }
         if (bits & UI_REDRAW) {
             redraw_all(buf, bits & UI_FORCE);
