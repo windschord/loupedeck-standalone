@@ -227,7 +227,7 @@ static esp_err_t h_list_icons(httpd_req_t *req)
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
             if (config_icon_name_valid(e->d_name)) {
-                char path[96];
+                char path[sizeof(CONFIG_ICON_DIR) + 256];   /* d_name is up to 255 bytes (the name rule keeps it <= 39) */
                 struct stat st;
                 snprintf(path, sizeof(path), CONFIG_ICON_DIR "/%s", e->d_name);
                 cJSON *o = cJSON_CreateObject();
