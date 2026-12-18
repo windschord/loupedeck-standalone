@@ -14,7 +14,7 @@
       display:flex;align-items:flex-end;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
  .key.sel{border-color:#ff0}
  .key canvas{position:absolute;inset:0;width:100%;height:100%}
- .key span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding-bottom:2px}
+ .key span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
  .panel{min-width:300px;max-width:520px;flex:1}
  label{display:block;margin:6px 0 2px}
  input,textarea,select,button{background:#2a2d33;color:#ddd;border:1px solid #444;border-radius:4px;padding:4px 6px;font:inherit}
@@ -30,10 +30,11 @@
 <header>
  <b>Loupedeck P4</b>
  <span id="state">...</span>
+ <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button>
  <button id="save">保存 (PUT /api/config)</button>
  <span id="msg"></span>
 </header>
-<main>
+<main id="mainCfg">
  <div>
   <div class="row">
    <select id="page"></select>
@@ -50,7 +51,12 @@
  <div class="panel">
   <h3>選択キー: <span id="selName">-</span></h3>
   <label>背景色 <input id="bg" type="color" value="#000000"></label>
-  <label>ラベル (LVGL導入までは未描画) <input id="label" maxlength="31"></label>
+  <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label"> <span id="lbytes" style="opacity:.7"></span></label>
+  <div class="row">
+   <label>文字色 <input id="lcolor" type="color" value="#ffffff"></label>
+   <label>サイズ <select id="lsize"><option value="small">small (14)</option><option value="medium" selected>medium (20)</option><option value="large">large (28)</option></select></label>
+   <label>位置 <select id="lpos"><option value="top">top</option><option value="center" selected>center</option><option value="bottom">bottom</option></select></label>
+  </div>
   <label>アイコン
    <select id="icon"><option value="">(なし)</option></select>
   </label>
@@ -60,18 +66,38 @@
    <button id="upload">90x90に変換してアップロード</button>
    <button id="delIcon">アイコン削除</button>
   </div>
+  <label>ラベル用フォント (TTF, 3MBまで。日本語サブセット推奨) <span id="fontState"></span></label>
+  <div class="row">
+   <input id="fontFile" type="file" accept=".ttf,.otf">
+   <button id="fontUp">フォントをアップロード</button>
+   <button id="fontDel">フォント削除</button>
+  </div>
   <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
   <textarea id="action" spellcheck="false"></textarea>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
-  <p style="color:#888">type: http / mqtt / wol / page / script(未実装)。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
+  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
  </div>
 </main>
+<section id="mainScr" style="display:none;padding:12px">
+ <div class="row">
+  <select id="scrSel"></select>
+  <input id="scrName" size="14" placeholder="新規: name.be">
+  <button id="scrNew">新規</button>
+  <button id="scrSave">保存</button>
+  <button id="scrReload">保存して再読込 (main.be 再実行)</button>
+  <button id="scrDel">削除</button>
+ </div>
+ <textarea id="scrText" spellcheck="false" style="height:320px;margin-top:8px"></textarea>
+ <h3>ログ (直近の print / エラー)</h3>
+ <pre id="scrLog" style="background:#000;color:#cfc;height:200px;overflow:auto;margin:0;padding:6px"></pre>
+ <p style="color:#888">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
+</section>
 <script>
 const $=id=>document.getElementById(id);
 let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
 const iconCache={};
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
-async function api(path,opt){const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
+async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1'},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
  if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
@@ -84,11 +110,15 @@ async function drawGrid(){
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
   if(k&&k.icon){const ic=await loadIcon(k.icon);if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
-  const s=document.createElement('span');s.textContent=(k&&k.label)||'';d.appendChild(s);
+  const s=document.createElement('span');s.textContent=(k&&k.label)||'';
+  if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'14px',medium:'20px',large:'28px'}[k.label_size||'medium']+'';
+   d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
+  d.appendChild(s);
   d.onclick=()=>{sel=i;fillForm();drawGrid();};g.appendChild(d);}
 }
 function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
- $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';$('icon').value=(k&&k.icon)||'';
+ $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();$('icon').value=(k&&k.icon)||'';
+ $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
  s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
@@ -96,19 +126,30 @@ async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
 $('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
+const utf8len=v=>new TextEncoder().encode(v).length;
+const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
+$('label').oninput=lbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
 $('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
 $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
- const k={index:sel,bg:$('bg').value};const l=$('label').value;if(l)k.label=l;const ic=$('icon').value;if(ic)k.icon=ic;if(a)k.action=a;
+ const k={index:sel,bg:$('bg').value};const l=$('label').value;
+ if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
+ if(l){k.label=l;
+  if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}const ic=$('icon').value;if(ic)k.icon=ic;if(a)k.action=a;
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
 $('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
  await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
+async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
+$('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
+ try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};
+$('fontDel').onclick=async()=>{try{await api('/api/fonts/label.ttf',{method:'DELETE'});msg('フォント削除');fontInfo();}catch(e){msg(e.message,1);}};
+fontInfo();
 // image -> 90x90 RGB565 little-endian
 $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').value.trim();
  if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
@@ -120,7 +161,75 @@ $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').val
   delete iconCache[n+'.rgb565'];await loadIcons();$('icon').value=n+'.rgb565';msg('アップロード完了');drawGrid();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
 $('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
-async function pollState(){try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;}catch(e){$('state').textContent='offline';}}
+/* ---- scripts tab ---- */
+/* scrLoaded = the file whose text is in the editor (null: none), scrClean = that text as loaded/saved. Saving always
+ * targets scrLoaded, never the select box, and every response is checked against scrGen so a slow GET for a file the
+ * user already left cannot overwrite the editor or be saved under another name. */
+let scrLogNext=0, scrTimer=null, scrGen=0, scrLoaded=null, scrClean='', scrBusyFlag=false;
+const scrDirty=()=>scrLoaded!==null&&$('scrText').value!==scrClean;
+function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=b;$('scrReload').disabled=b;$('scrDel').disabled=b;}
+function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
+function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
+ if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
+ $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
+ if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
+$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
+/* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
+async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
+ if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
+ const s=$('scrSel');const cur=keep||scrLoaded||s.value||'main.be';s.innerHTML='';
+ const names=l.map(x=>x.name);if(!names.includes('main.be'))names.unshift('main.be');
+ names.forEach(scrOption);
+ s.value=names.includes(cur)?cur:'main.be';
+ if(scrDirty()){ /* never throw away an edit here: keep showing (and saving to) the file being edited */
+  if(s.value!==scrLoaded){if(!names.includes(scrLoaded))scrOption(scrLoaded);s.value=scrLoaded;}
+  return;}
+ await loadScript();}
+async function loadScript(){const n=$('scrSel').value;const g=++scrGen;scrBusy(true);const snap=$('scrText').value;
+ try{const r=await fetch('/api/scripts/'+n);if(g!==scrGen)return;
+  /* the editor is read-only while loading; if its text changed anyway, never overwrite it */
+  if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);
+   if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;return;}
+  if(r.ok){const t=await r.text();if(g!==scrGen)return;if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);if(scrLoaded!==null)$('scrSel').value=scrLoaded;return;}$('scrText').value=t;scrClean=t;scrLoaded=n;}
+  else if(r.status===404){$('scrText').value='';scrClean='';scrLoaded=n;}   /* not on the device yet (e.g. a new main.be) */
+  else throw new Error(r.status);}
+ catch(e){if(g!==scrGen)return;msg('読込失敗: '+e.message,1);
+  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;}   /* the editor still shows scrLoaded */
+ finally{if(g===scrGen)scrBusy(false);}}
+$('scrSel').onchange=()=>{if(scrDirty()&&!confirm('未保存の編集があります。破棄して切り替えますか?')){$('scrSel').value=scrLoaded;return;}loadScript();};
+$('scrNew').onclick=()=>{const n=$('scrName').value.trim();if(!/^[A-Za-z0-9_-]{1,32}\.be$/.test(n)){msg('名前は [A-Za-z0-9_-]{1,32}.be',1);return;}
+ if([...$('scrSel').options].some(o=>o.value===n)){msg(n+' は既にあります (一覧から選択してください)',1);return;}
+ if(scrDirty()&&!confirm('未保存の編集があります。破棄して新規作成しますか?'))return;
+ ++scrGen;scrBusy(false);scrOption(n);$('scrSel').value=n;$('scrText').value='';scrClean='';scrLoaded=n;};
+/* Saves are serialized (a chain of PUTs, so the device sees them in order). EVERY successful PUT marks its own body as
+ * the last saved text (scrClean) as soon as it completes, provided the user is still editing that same file: a later
+ * request that fails (or a DELETE that fails) then leaves scrClean at the body the device really has, never at an older
+ * one. scrGen/scrLoaded guard against the user having moved to another file meanwhile. */
+let scrSaveChain=Promise.resolve();
+async function saveScript(){if(scrLoaded===null)throw new Error('読み込み済みのスクリプトがありません');
+ const n=scrLoaded;const g=scrGen;const cur=$('scrText').value;const t=cur||'\n';
+ const job=scrSaveChain.catch(()=>{}).then(async()=>{await api('/api/scripts/'+n,{method:'PUT',headers:{'Content-Type':'text/plain'},body:t});
+  if(g===scrGen&&scrLoaded===n)scrClean=cur;});   /* the device now holds cur, whichever request is still queued behind this one */
+ scrSaveChain=job;await job;
+ return n;}
+$('scrSave').onclick=async()=>{if(scrBusyFlag)return;try{const n=await saveScript();msg('保存しました: '+n);}catch(e){msg(e.message,1);}};
+$('scrReload').onclick=async()=>{if(scrBusyFlag)return;scrBusy(true);try{await saveScript();const r=await api('/api/scripts/reload',{method:'POST'});
+ msg(r.ok?'再読込しました':'スクリプトエラー: '+r.error,!r.ok);pollLog();}catch(e){msg(e.message,1);}finally{scrBusy(false);}};
+$('scrDel').onclick=async()=>{if(scrBusyFlag||scrLoaded===null)return;const n=scrLoaded;if(!confirm(n+' を削除?'))return;
+ const g=scrGen;const snap=$('scrText').value;scrBusy(true);   /* read-only while the DELETE is pending */
+ try{await scrSaveChain.catch(()=>{});await api('/api/scripts/'+n,{method:'DELETE'});msg('削除しました');
+  if(scrLoaded===n){
+   if($('scrText').value===snap){scrLoaded=null;scrClean='';$('scrText').value='';await loadScripts('main.be');}
+   else{scrClean=null;msg('削除中に編集されたため、本文を未保存として保持しました',1);await loadScripts(n);}   /* the file is gone, the typed text stays (unsaved) */
+  }
+  else await loadScripts(scrLoaded);}   /* another file is being edited now: keep its text and unsaved state */
+ catch(e){msg(e.message,1);}
+ finally{if(g===scrGen)scrBusy(false);}};
+window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.returnValue='';}});
+async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
+ if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
+  p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
+async function pollState(){try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
 (async()=>{try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
  await loadIcons();fillPages();fillForm();drawGrid();pollState();setInterval(pollState,3000);})();
 </script>

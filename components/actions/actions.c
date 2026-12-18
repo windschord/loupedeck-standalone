@@ -1,6 +1,8 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include <stdlib.h>
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "actions.h"
@@ -71,31 +73,95 @@ esp_err_t actions_execute_sync(const cJSON *a)
     return t->execute(a);
 }
 
+/*
+ * Queue item. Fire-and-forget actions own their cJSON (done == NULL, refs == 1). A bounded-wait caller
+ * (actions_execute_bounded) shares the job with the worker (refs == 2): whoever releases last frees it, so a
+ * caller that gave up after a timeout never leaves a dangling pointer for the worker.
+ */
+typedef struct {
+    cJSON *a;
+    SemaphoreHandle_t done;
+    volatile esp_err_t result;
+    int refs;
+} job_t;
+
+static void job_release(job_t *j)
+{
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        cJSON_Delete(j->a);
+        if (j->done) {
+            vSemaphoreDelete(j->done);
+        }
+        free(j);
+    }
+}
+
 esp_err_t actions_submit(cJSON *a)
 {
     if (!a) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_queue || xQueueSend(s_queue, &a, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "queue full, action dropped");
+    job_t *j = calloc(1, sizeof(*j));
+    if (!j) {
         cJSON_Delete(a);
         return ESP_ERR_NO_MEM;
     }
+    j->a = a;
+    j->refs = 1;
+    if (!s_queue || xQueueSend(s_queue, &j, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "queue full, action dropped");
+        job_release(j);
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
+}
+
+esp_err_t actions_execute_bounded(const cJSON *a, uint32_t wait_ms)
+{
+    if (!a || !s_queue) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    job_t *j = calloc(1, sizeof(*j));
+    if (!j) {
+        return ESP_ERR_NO_MEM;
+    }
+    j->a = cJSON_Duplicate(a, true);
+    j->done = xSemaphoreCreateBinary();
+    j->refs = 2; /* caller + worker */
+    if (!j->a || !j->done) {
+        j->refs = 1;
+        job_release(j);
+        return ESP_ERR_NO_MEM;
+    }
+    if (xQueueSend(s_queue, &j, 0) != pdTRUE) {
+        j->refs = 1;
+        job_release(j);
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t r = ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(j->done, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
+        r = j->result;
+    }
+    job_release(j);
+    return r;
 }
 
 static void worker(void *arg)
 {
     (void)arg;
     for (;;) {
-        cJSON *a = NULL;
-        if (xQueueReceive(s_queue, &a, portMAX_DELAY) == pdTRUE && a) {
-            esp_err_t r = actions_execute_sync(a);
+        job_t *j = NULL;
+        if (xQueueReceive(s_queue, &j, portMAX_DELAY) == pdTRUE && j) {
+            esp_err_t r = actions_execute_sync(j->a);
             if (r != ESP_OK) {
-                const cJSON *t = cJSON_GetObjectItem(a, "type");
+                const cJSON *t = cJSON_GetObjectItem(j->a, "type");
                 ESP_LOGW(TAG, "action '%s' failed: %s", cJSON_IsString(t) ? t->valuestring : "?", esp_err_to_name(r));
             }
-            cJSON_Delete(a);
+            if (j->done) {
+                j->result = r;
+                xSemaphoreGive(j->done);
+            }
+            job_release(j);
         }
     }
 }
@@ -105,8 +171,11 @@ esp_err_t actions_init(void)
     if (s_queue) {
         return ESP_ERR_INVALID_STATE;
     }
-    s_queue = xQueueCreate(QUEUE_LEN, sizeof(cJSON *));
+    s_queue = xQueueCreate(QUEUE_LEN, sizeof(job_t *));
     if (!s_queue) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (actions_mqtt_init() != ESP_OK) { /* creates the MQTT mutex up front (no lazy creation race) */
         return ESP_ERR_NO_MEM;
     }
     actions_register(&ACTION_TYPE_HTTP);

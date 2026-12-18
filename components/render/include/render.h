@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "config.h"
@@ -11,13 +12,44 @@ extern "C" {
 
 /**
  * Compose a 90x90 RGB565 little-endian key image into `out` (RENDER_KEY_PIXELS uint16_t):
- * background colour, then (optionally) the icon file CONFIG_ICON_DIR/<icon> (raw RGB565 LE 90x90)
- * covering the whole key. A missing icon file is not an error (background only).
+ * background colour, optional icon file CONFIG_ICON_DIR/<icon> (raw RGB565 LE 90x90, covers the
+ * whole key), then the label text drawn with LVGL v9 (color/size/position from config_key_t).
+ * A missing icon file is not an error (background only).
  *
- * TODO (Phase 3): draw k->label with LVGL (lv_canvas / lv_draw_label). Intentionally not
- * implemented yet; do not add LVGL as a dependency before then.
+ * LVGL renders off-screen (an lv_display with a 90x90 FULL-mode draw buffer; no display driver).
+ * All LVGL use is serialised by one internal mutex, and it is initialised lazily on first call.
+ * Call from a normal task with a >= 8KB stack (the UI task); never from the USB callback context.
+ *
+ * If CONFIG_FONT_PATH (/data/fonts/label.ttf) exists it is used through LVGL tiny_ttf (the whole file
+ * is held in PSRAM), otherwise the built-in Montserrat 14/20/28 (ASCII only) is used.
  */
 esp_err_t render_key(const config_key_t *k, uint16_t *out);
+
+/** Create the internal mutex early (optional: it is otherwise created on the first render_key()). */
+esp_err_t render_init(void);
+
+/**
+ * Verify the TTF file at `path` before it replaces label.ttf: render_ttf_check() (bounds validation of everything
+ * stb_truetype indexes) followed by a trial parse with the renderer's own loader. ESP_OK = acceptable; otherwise
+ * *why (may be NULL) is set to a static reason when one is known. Residual risk for hostile fonts: see README.
+ */
+esp_err_t render_font_probe(const char *path, const char **why);
+
+/** Signature of everything that influences the rendered image (key fields + render generation). */
+uint32_t render_key_sig(const config_key_t *k);
+
+/** Icons or the label font changed on flash: forget cached fonts and change every signature. */
+void render_invalidate(void);
+
+typedef enum {
+    RENDER_FONT_NONE,     /* no label.ttf on flash: built-in fonts */
+    RENDER_FONT_PENDING,  /* file changed, not adopted yet (next redraw) */
+    RENDER_FONT_LOADED,   /* label.ttf in use */
+    RENDER_FONT_FAILED,   /* label.ttf present but unusable; built-in fonts used, retried on next invalidate */
+} render_font_state_t;
+
+/** Result of the last font adoption. *reason (static string, may be NULL arg) explains FAILED. */
+render_font_state_t render_font_status(const char **reason);
 
 #ifdef __cplusplus
 }

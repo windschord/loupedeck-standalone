@@ -24,6 +24,11 @@ static esp_err_t validate(const cJSON *a, char *err, size_t n)
     const cJSON *m = cJSON_GetObjectItem(a, "method");
     const cJSON *body = cJSON_GetObjectItem(a, "body");
     const cJSON *h = cJSON_GetObjectItem(a, "headers");
+    const cJSON *to = cJSON_GetObjectItem(a, "timeout_ms");
+    if (to && !cJSON_IsNumber(to)) {
+        strlcpy(err, "http: timeout_ms must be a number", n);
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!cJSON_IsString(url) || (strncmp(url->valuestring, "http://", 7) && strncmp(url->valuestring, "https://", 8))) {
         strlcpy(err, "http: url (http:// or https://) required", n);
         return ESP_ERR_INVALID_ARG;
@@ -63,7 +68,11 @@ static esp_err_t execute(const cJSON *a)
     esp_http_client_config_t cfg = {
         .url = url->valuestring,
         .method = parse_method(cJSON_IsString(m) ? m->valuestring : NULL),
-        .timeout_ms = cJSON_IsNumber(to) ? (int)to->valuedouble : 5000,
+        /* Upper bound: a stuck target must not hold the action worker (and /api/actions/test) for long. Larger
+         * values already stored in config.json are clamped instead of being rejected. */
+        .timeout_ms = cJSON_IsNumber(to) && to->valuedouble >= 1 ? (to->valuedouble > ACTIONS_HTTP_TIMEOUT_MAX_MS
+                          ? ACTIONS_HTTP_TIMEOUT_MAX_MS : (int)to->valuedouble)
+                                                               : ACTIONS_HTTP_TIMEOUT_DEFAULT_MS,
     };
     if (!strncmp(url->valuestring, "https://", 8)) {
         cfg.crt_bundle_attach = esp_crt_bundle_attach;

@@ -40,12 +40,10 @@ static esp_err_t validate(const cJSON *a, char *err, size_t n)
     return ESP_OK;
 }
 
-static esp_err_t execute(const cJSON *a)
+esp_err_t actions_wol_send(const char *mac_str, const char *broadcast)
 {
     uint8_t mac[6];
-    const cJSON *m = cJSON_GetObjectItem(a, "mac");
-    const cJSON *b = cJSON_GetObjectItem(a, "broadcast");
-    if (!parse_mac(m->valuestring, mac)) {
+    if (!mac_str || !parse_mac(mac_str, mac)) {
         return ESP_ERR_INVALID_ARG;
     }
     uint8_t pkt[102];
@@ -54,7 +52,9 @@ static esp_err_t execute(const cJSON *a)
         memcpy(pkt + 6 + i * 6, mac, 6);
     }
     struct sockaddr_in dst = { .sin_family = AF_INET, .sin_port = htons(9) };
-    inet_aton(cJSON_IsString(b) ? b->valuestring : "255.255.255.255", &dst.sin_addr);
+    if (!inet_aton(broadcast ? broadcast : "255.255.255.255", &dst.sin_addr)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s < 0) {
         return ESP_FAIL;
@@ -63,8 +63,15 @@ static esp_err_t execute(const cJSON *a)
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
     int r = sendto(s, pkt, sizeof(pkt), 0, (struct sockaddr *)&dst, sizeof(dst));
     close(s);
-    ESP_LOGI(TAG, "magic packet to %s: %s", m->valuestring, r == (int)sizeof(pkt) ? "sent" : "FAILED");
+    ESP_LOGI(TAG, "magic packet to %s: %s", mac_str, r == (int)sizeof(pkt) ? "sent" : "FAILED");
     return r == (int)sizeof(pkt) ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t execute(const cJSON *a)
+{
+    const cJSON *m = cJSON_GetObjectItem(a, "mac");
+    const cJSON *b = cJSON_GetObjectItem(a, "broadcast");
+    return actions_wol_send(m->valuestring, cJSON_IsString(b) ? b->valuestring : NULL);
 }
 
 const action_type_t ACTION_TYPE_WOL = { .type = "wol", .validate = validate, .execute = execute };

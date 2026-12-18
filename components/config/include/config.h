@@ -8,7 +8,8 @@
  *   "mqtt": { "uri": "mqtt://host:1883" },
  *   "pages": [ {
  *     "name": "Home",
- *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "action": {..} } ],
+ *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
+ *                 "label_pos": "top|center|bottom", "action": {..} } ],
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..} } ],
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
  *   } ]
@@ -30,22 +31,34 @@ extern "C" {
 #define CONFIG_MOUNT_POINT   "/data"
 #define CONFIG_FILE_PATH     CONFIG_MOUNT_POINT "/config.json"
 #define CONFIG_ICON_DIR      CONFIG_MOUNT_POINT "/icons"
+#define CONFIG_FONT_DIR      CONFIG_MOUNT_POINT "/fonts"
+#define CONFIG_FONT_PATH     CONFIG_FONT_DIR "/label.ttf"
+#define CONFIG_FONT_MAX_BYTES (3 * 1024 * 1024)
 #define CONFIG_MAX_BYTES     (32 * 1024)
 #define CONFIG_MAX_PAGES     16
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
 #define CONFIG_ICON_BYTES    (90 * 90 * 2)
+#define CONFIG_JSON_MAX_DEPTH 16  /* nesting limit enforced before every cJSON_Parse of a request/file (stack safety) */
+#define CONFIG_BAD_PATH      CONFIG_FILE_PATH ".bad"  /* last invalid config.json, kept when defaults replace it */
 
 ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
 typedef enum {
     CONFIG_EVT_RELOADED = 0,    /* whole config replaced (also posted once after init) */
-    CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index */
+    CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index (data == NULL: just redraw, e.g. icons changed) */
+    CONFIG_EVT_OVERLAY_CHANGED, /* a runtime overlay (script) changed: redraw changed keys */
 } config_event_id_t;
+
+typedef enum { CONFIG_LABEL_SMALL = 0, CONFIG_LABEL_MEDIUM, CONFIG_LABEL_LARGE } config_label_size_t;
+typedef enum { CONFIG_LABEL_TOP = 0, CONFIG_LABEL_CENTER, CONFIG_LABEL_BOTTOM } config_label_pos_t;
 
 typedef struct {
     bool present;
     uint16_t bg565;
     char icon[48];
-    char label[32];
+    char label[48];             /* UTF-8, <= 47 bytes */
+    uint8_t label_r, label_g, label_b;  /* default white */
+    uint8_t label_size;         /* config_label_size_t, default medium */
+    uint8_t label_pos;          /* config_label_pos_t, default center */
 } config_key_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;
@@ -54,11 +67,37 @@ typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_k
 typedef esp_err_t (*config_action_validator_t)(const cJSON *action, char *err, size_t err_len);
 void config_set_action_validator(config_action_validator_t fn);
 
-/** Mount LittleFS, create icon dir, load (or create default) config. Posts CONFIG_EVT_RELOADED. */
+/** State of the flash storage, exposed via GET /api/state. */
+typedef struct {
+    bool mounted;             /* LittleFS is mounted; false = running on in-RAM defaults, nothing is persisted */
+    bool blank_formatted;     /* the partition was blank (first boot) and has been formatted */
+    bool config_recovered;    /* config.json was invalid: defaults were installed */
+    bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
+    char note[96];            /* last problem, human readable ("" if none) */
+} config_storage_info_t;
+
+/**
+ * Mount LittleFS, create icon dir, load (or create default) config. Posts CONFIG_EVT_RELOADED.
+ * The partition is NEVER formatted implicitly unless it is completely blank (virgin flash): a failed mount
+ * is retried once and then the device runs with the defaults in RAM (see config_storage_info()); use
+ * config_storage_format() (POST /api/storage/format) to wipe it explicitly. An invalid config.json is
+ * renamed to config.json.bad before the defaults are written. Returns ESP_OK also in the degraded mode.
+ */
 esp_err_t config_init(void);
+/** Snapshot of the storage state. */
+void config_storage_info(config_storage_info_t *out);
+/** Erase the whole LittleFS partition (config, icons, fonts, scripts), re-mount and install the default config. */
+esp_err_t config_storage_format(void);
 
 /** Validate a parsed config document. err receives a human readable reason. */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);
+/**
+ * cJSON_Parse() guarded against deep nesting: documents nested deeper than CONFIG_JSON_MAX_DEPTH are rejected
+ * before parsing (cJSON recurses; the httpd task stack is only 10KB). err (optional) gets the reason.
+ */
+cJSON *config_json_parse_limited(const char *text, char *err, size_t err_len);
+/** Iterative, string/escape aware nesting check: false if brackets nest deeper than max_depth. */
+bool config_json_depth_ok(const char *s, size_t len, int max_depth);
 /** Parse + validate + atomically save + swap in + post CONFIG_EVT_RELOADED. */
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len);
 /** Serialise the current config. Caller frees with free(). */
@@ -80,12 +119,36 @@ cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which);
 cJSON *config_dup_button_action(int page, int button_index);
 bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g, uint8_t *b);
 
+/*
+ * Runtime overlays (used by the script engine). They sit ON TOP of the loaded config, are never written to
+ * flash and are dropped on reboot / config_overlay_clear(). config_get_key(), config_get_button_color() and
+ * config_brightness() return the overlaid values, so the normal render signature path picks changes up.
+ * Key overlays are per page index (page < 0 = active page); button colours and brightness are global.
+ * A config save (PUT /api/config) keeps the overlays.
+ */
+esp_err_t config_overlay_key_label(int page, int key_index, const char *label);
+esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b);
+esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b);
+esp_err_t config_overlay_brightness(int level);   /* 0..10 */
+/** Drop every overlay. The redraw request can fail (see config_request_redraw()): the overlays are gone anyway. */
+esp_err_t config_overlay_clear(void);
+/** Ask the UI task to redraw keys whose signature changed (no force). Non-blocking: ESP_ERR_TIMEOUT when the event
+ *  queue is full -- the caller must keep its "needs redraw" state and ask again. */
+esp_err_t config_request_redraw(void);
+/** Copy the name of page idx; false if out of range. */
+bool config_page_name(int idx, char *out, size_t len);
+/** Active page index and its name from ONE consistent snapshot of the config (the lock is held for both), so a config
+ *  replacement between two separate calls cannot pair an index with another page's name. Returns the index. */
+int config_active_page_info(char *name, size_t len);
+
 /* helpers */
 bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b);
 static inline uint16_t config_rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
     return (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
 }
+bool config_label_size_parse(const char *s, uint8_t *out);
+bool config_label_pos_parse(const char *s, uint8_t *out);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
 bool config_icon_name_valid(const char *name);
 

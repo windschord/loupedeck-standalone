@@ -2,3 +2,6 @@ idf_component_register(SRCS "actions.c" "act_http.c" "act_mqtt.c" "act_wol.c" "a
                        INCLUDE_DIRS "include"
                        REQUIRES json esp_event
                        PRIV_REQUIRES config esp_http_client mqtt esp-tls mbedtls lwip log)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ld_strict.cmake)
+ld_strict_warnings()

@@ -7,7 +7,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "freertos/task.h"
 #include "esp_littlefs.h"
+#include "esp_partition.h"
 #include "config.h"
 
 static const char *TAG = "config";
@@ -17,195 +19,22 @@ ESP_EVENT_DEFINE_BASE(CONFIG_EVENT);
 static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static int s_active_page;
-static config_action_validator_t s_validator;
+static config_storage_info_t s_info;
 
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
 
-void config_set_action_validator(config_action_validator_t fn)
-{
-    s_validator = fn;
-}
+/* ---- runtime overlays (never persisted); guarded by s_lock ---- */
+typedef struct {
+    bool has_label, has_bg;
+    uint8_t r, g, b;
+    char label[48];
+} key_overlay_t;
+static key_overlay_t *s_kov;                 /* [CONFIG_MAX_PAGES][CONFIG_MAX_KEY_INDEX + 1], allocated lazily */
+static bool s_btn_has[8];
+static uint8_t s_btn_rgb[8][3];
+static int s_bright_ov = -1;
+#define KOV(p, k) (s_kov[(p) * (CONFIG_MAX_KEY_INDEX + 1) + (k)])
 
-/* ---------------------------------------------------------------- helpers */
-
-bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b)
-{
-    if (!s || s[0] != '#' || strlen(s) != 7) {
-        return false;
-    }
-    for (int i = 1; i < 7; i++) {
-        if (!isxdigit((unsigned char)s[i])) {
-            return false;
-        }
-    }
-    unsigned long v = strtoul(s + 1, NULL, 16);
-    *r = (v >> 16) & 0xff;
-    *g = (v >> 8) & 0xff;
-    *b = v & 0xff;
-    return true;
-}
-
-bool config_icon_name_valid(const char *name)
-{
-    if (!name) {
-        return false;
-    }
-    size_t n = strlen(name);
-    static const char ext[] = ".rgb565";
-    if (n <= sizeof(ext) - 1 || n > 32 + sizeof(ext) - 1 || strcmp(name + n - (sizeof(ext) - 1), ext) != 0) {
-        return false;
-    }
-    for (size_t i = 0; i < n - (sizeof(ext) - 1); i++) {
-        char c = name[i];
-        if (!(isalnum((unsigned char)c) || c == '_' || c == '-')) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
-{
-    if (!a) {
-        return ESP_OK;
-    }
-    if (!cJSON_IsObject(a)) {
-        SET_ERR("%s: action must be an object", what);
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (s_validator) {
-        char sub[96] = "";
-        if (s_validator(a, sub, sizeof(sub)) != ESP_OK) {
-            SET_ERR("%s: %s", what, sub);
-            return ESP_ERR_INVALID_ARG;
-        }
-    }
-    return ESP_OK;
-}
-
-static bool int_in(const cJSON *n, int lo, int hi, int *out)
-{
-    if (!cJSON_IsNumber(n) || n->valuedouble < lo || n->valuedouble > hi) {
-        return false;
-    }
-    *out = (int)n->valuedouble;
-    return true;
-}
-
-esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
-{
-    if (!cJSON_IsObject(root)) {
-        SET_ERR("root must be an object");
-        return ESP_ERR_INVALID_ARG;
-    }
-    int tmp;
-    const cJSON *br = cJSON_GetObjectItem(root, "brightness");
-    if (br && !int_in(br, 0, 10, &tmp)) {
-        SET_ERR("brightness must be 0..10");
-        return ESP_ERR_INVALID_ARG;
-    }
-    const cJSON *mq = cJSON_GetObjectItem(root, "mqtt");
-    if (mq) {
-        const cJSON *uri = cJSON_GetObjectItem(mq, "uri");
-        if (!cJSON_IsObject(mq) || (uri && !cJSON_IsString(uri))) {
-            SET_ERR("mqtt must be {uri: string}");
-            return ESP_ERR_INVALID_ARG;
-        }
-    }
-    const cJSON *pages = cJSON_GetObjectItem(root, "pages");
-    if (!cJSON_IsArray(pages) || cJSON_GetArraySize(pages) < 1 || cJSON_GetArraySize(pages) > CONFIG_MAX_PAGES) {
-        SET_ERR("pages must be an array of 1..%d", CONFIG_MAX_PAGES);
-        return ESP_ERR_INVALID_ARG;
-    }
-    const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
-    if (ap && !int_in(ap, 0, cJSON_GetArraySize(pages) - 1, &tmp)) {
-        SET_ERR("active_page out of range");
-        return ESP_ERR_INVALID_ARG;
-    }
-    int pi = 0;
-    const cJSON *page;
-    cJSON_ArrayForEach(page, pages) {
-        char what[48];
-        const cJSON *name = cJSON_GetObjectItem(page, "name");
-        if (!cJSON_IsObject(page) || !cJSON_IsString(name) || strlen(name->valuestring) > 31) {
-            SET_ERR("pages[%d]: name (string <=31) required", pi);
-            return ESP_ERR_INVALID_ARG;
-        }
-        uint32_t seen = 0;
-        const cJSON *keys = cJSON_GetObjectItem(page, "keys");
-        if (keys && !cJSON_IsArray(keys)) {
-            SET_ERR("pages[%d].keys must be an array", pi);
-            return ESP_ERR_INVALID_ARG;
-        }
-        const cJSON *k;
-        cJSON_ArrayForEach(k, keys) {
-            int idx;
-            uint8_t r, g, b;
-            snprintf(what, sizeof(what), "pages[%d].keys", pi);
-            if (!int_in(cJSON_GetObjectItem(k, "index"), 0, CONFIG_MAX_KEY_INDEX, &idx) || (seen & (1u << idx))) {
-                SET_ERR("%s: bad or duplicate index", what);
-                return ESP_ERR_INVALID_ARG;
-            }
-            seen |= 1u << idx;
-            const cJSON *bg = cJSON_GetObjectItem(k, "bg");
-            const cJSON *icon = cJSON_GetObjectItem(k, "icon");
-            const cJSON *label = cJSON_GetObjectItem(k, "label");
-            if ((bg && (!cJSON_IsString(bg) || !config_parse_color(bg->valuestring, &r, &g, &b))) ||
-                (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_name_valid(icon->valuestring)))) ||
-                (label && (!cJSON_IsString(label) || strlen(label->valuestring) > 31))) {
-                SET_ERR("%s[index %d]: bad bg/icon/label", what, idx);
-                return ESP_ERR_INVALID_ARG;
-            }
-            if (validate_action_opt(cJSON_GetObjectItem(k, "action"), what, err, err_len) != ESP_OK) {
-                return ESP_ERR_INVALID_ARG;
-            }
-        }
-        seen = 0;
-        const cJSON *knobs = cJSON_GetObjectItem(page, "knobs");
-        if (knobs && !cJSON_IsArray(knobs)) {
-            SET_ERR("pages[%d].knobs must be an array", pi);
-            return ESP_ERR_INVALID_ARG;
-        }
-        cJSON_ArrayForEach(k, knobs) {
-            int idx;
-            snprintf(what, sizeof(what), "pages[%d].knobs", pi);
-            if (!int_in(cJSON_GetObjectItem(k, "index"), 0, 6, &idx) || (seen & (1u << idx))) {
-                SET_ERR("%s: bad or duplicate index", what);
-                return ESP_ERR_INVALID_ARG;
-            }
-            seen |= 1u << idx;
-            static const char *const acts[] = { "cw", "ccw", "press" };
-            for (size_t i = 0; i < 3; i++) {
-                if (validate_action_opt(cJSON_GetObjectItem(k, acts[i]), what, err, err_len) != ESP_OK) {
-                    return ESP_ERR_INVALID_ARG;
-                }
-            }
-        }
-        seen = 0;
-        const cJSON *btns = cJSON_GetObjectItem(page, "buttons");
-        if (btns && !cJSON_IsArray(btns)) {
-            SET_ERR("pages[%d].buttons must be an array", pi);
-            return ESP_ERR_INVALID_ARG;
-        }
-        cJSON_ArrayForEach(k, btns) {
-            int idx;
-            uint8_t r, g, b;
-            snprintf(what, sizeof(what), "pages[%d].buttons", pi);
-            const cJSON *col = cJSON_GetObjectItem(k, "color");
-            if (!int_in(cJSON_GetObjectItem(k, "index"), 0, 7, &idx) || (seen & (1u << idx)) ||
-                (col && (!cJSON_IsString(col) || !config_parse_color(col->valuestring, &r, &g, &b)))) {
-                SET_ERR("%s: bad index/color", what);
-                return ESP_ERR_INVALID_ARG;
-            }
-            seen |= 1u << idx;
-            if (validate_action_opt(cJSON_GetObjectItem(k, "action"), what, err, err_len) != ESP_OK) {
-                return ESP_ERR_INVALID_ARG;
-            }
-        }
-        pi++;
-    }
-    return ESP_OK;
-}
 
 /* ---------------------------------------------------------------- storage */
 
@@ -245,23 +74,38 @@ static esp_err_t save_text_atomic(const char *text)
     return ESP_OK;
 }
 
-static cJSON *load_file(void)
+typedef enum { LOAD_MISSING, LOAD_INVALID, LOAD_OK } load_result_t;
+
+static load_result_t load_file(cJSON **out, char *why, size_t why_len)
 {
+    *out = NULL;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
-        return NULL;
+        return LOAD_MISSING;
     }
-    char *buf = malloc(CONFIG_MAX_BYTES + 1);
+    char *buf = malloc(CONFIG_MAX_BYTES + 2);
     if (!buf) {
         fclose(f);
-        return NULL;
+        snprintf(why, why_len, "out of memory");
+        return LOAD_INVALID;
     }
-    size_t n = fread(buf, 1, CONFIG_MAX_BYTES, f);
+    size_t n = fread(buf, 1, CONFIG_MAX_BYTES + 1, f);
     fclose(f);
     buf[n] = 0;
-    cJSON *j = cJSON_Parse(buf);
+    load_result_t r = LOAD_INVALID;
+    if (n > CONFIG_MAX_BYTES) {
+        snprintf(why, why_len, "file larger than %d bytes", CONFIG_MAX_BYTES);
+    } else {
+        cJSON *j = config_json_parse_limited(buf, why, why_len);
+        if (j && config_validate(j, why, why_len) == ESP_OK) {
+            *out = j;
+            r = LOAD_OK;
+        } else {
+            cJSON_Delete(j);
+        }
+    }
     free(buf);
-    return j;
+    return r;
 }
 
 static void swap_in(cJSON *root)
@@ -276,42 +120,58 @@ static void swap_in(cJSON *root)
     esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100));
 }
 
-esp_err_t config_init(void)
+static const char *const PART_LABEL = "littlefs";
+
+static esp_err_t mount_fs(void)
 {
-    s_lock = xSemaphoreCreateMutex();
-    if (!s_lock) {
-        return ESP_ERR_NO_MEM;
-    }
     esp_vfs_littlefs_conf_t conf = {
         .base_path = CONFIG_MOUNT_POINT,
-        .partition_label = "littlefs",
-        .format_if_mount_failed = true,
+        .partition_label = PART_LABEL,
+        .format_if_mount_failed = false, /* never wipe user data because of a (possibly transient) mount failure */
         .dont_mount = false,
     };
-    esp_err_t err = esp_vfs_littlefs_register(&conf);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "littlefs mount: %s", esp_err_to_name(err));
-        return err;
-    }
-    mkdir(CONFIG_ICON_DIR, 0755);
+    return esp_vfs_littlefs_register(&conf);
+}
 
-    cJSON *root = load_file();
-    char e[96] = "";
-    if (!root || config_validate(root, e, sizeof(e)) != ESP_OK) {
-        if (root) {
-            ESP_LOGW(TAG, "stored config invalid (%s); using default", e);
-        } else {
-            ESP_LOGI(TAG, "no stored config; creating default");
+/* True if the first two erase blocks are all 0xFF: a never-written partition (first boot). */
+static bool partition_is_blank(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, PART_LABEL);
+    if (!p) {
+        return false;
+    }
+    uint8_t buf[256];
+    for (size_t off = 0; off < 8192 && off < p->size; off += sizeof(buf)) {
+        if (esp_partition_read(p, off, buf, sizeof(buf)) != ESP_OK) {
+            return false;
         }
-        cJSON_Delete(root);
-        root = make_default();
-        if (!root) {
-            return ESP_ERR_NO_MEM;
+        for (size_t i = 0; i < sizeof(buf); i++) {
+            if (buf[i] != 0xff) {
+                return false;
+            }
         }
+    }
+    return true;
+}
+
+static void note(const char *what, const char *detail)
+{
+    snprintf(s_info.note, sizeof(s_info.note), "%s%s%s", what, detail && detail[0] ? ": " : "", detail ? detail : "");
+}
+
+/* Install the default config (RAM always; flash best effort). */
+static esp_err_t install_default(void)
+{
+    cJSON *root = make_default();
+    if (!root) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (s_info.mounted) {
         char *t = cJSON_PrintUnformatted(root);
         if (t) {
             if (save_text_atomic(t) != ESP_OK) {
                 ESP_LOGW(TAG, "could not persist default config");
+                note("could not persist default config", NULL);
             }
             free(t);
         }
@@ -320,11 +180,85 @@ esp_err_t config_init(void)
     return ESP_OK;
 }
 
+esp_err_t config_init(void)
+{
+    s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) {
+        return ESP_ERR_NO_MEM;
+    }
+    memset(&s_info, 0, sizeof(s_info));
+    esp_err_t err = mount_fs();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "littlefs mount: %s; retrying once", esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(300));
+        err = mount_fs();
+    }
+    if (err != ESP_OK && partition_is_blank()) {
+        ESP_LOGI(TAG, "partition is blank (first boot): formatting");
+        if (esp_littlefs_format(PART_LABEL) == ESP_OK && (err = mount_fs()) == ESP_OK) {
+            s_info.blank_formatted = true;
+        }
+    }
+    if (err != ESP_OK) {
+        /* Do NOT format: the data may be recoverable (transient fault, newer layout, ...). Run on RAM defaults. */
+        ESP_LOGE(TAG, "littlefs unavailable (%s): running with default config in RAM, nothing is persisted. "
+                      "POST /api/storage/format to wipe and re-create the filesystem.", esp_err_to_name(err));
+        note("flash storage unavailable", esp_err_to_name(err));
+        return install_default();
+    }
+    s_info.mounted = true;
+    mkdir(CONFIG_ICON_DIR, 0755);
+    mkdir(CONFIG_FONT_DIR, 0755);
+
+    cJSON *root = NULL;
+    char why[96] = "";
+    load_result_t lr = load_file(&root, why, sizeof(why));
+    if (lr == LOAD_OK) {
+        swap_in(root);
+        return ESP_OK;
+    }
+    if (lr == LOAD_INVALID) {
+        s_info.config_recovered = true;
+        s_info.bad_saved = rename(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == 0; /* replaces an older .bad: keep the last one */
+        ESP_LOGW(TAG, "stored config invalid (%s); kept as %s (%s), using default", why, CONFIG_BAD_PATH,
+                 s_info.bad_saved ? "saved" : "RENAME FAILED");
+        note("config.json invalid", why);
+    } else {
+        ESP_LOGI(TAG, "no stored config; creating default");
+    }
+    return install_default();
+}
+
+void config_storage_info(config_storage_info_t *out)
+{
+    *out = s_info;
+}
+
+esp_err_t config_storage_format(void)
+{
+    ESP_LOGW(TAG, "formatting flash storage on request");
+    esp_err_t err = esp_littlefs_format(PART_LABEL);
+    if (err != ESP_OK) {
+        note("format failed", esp_err_to_name(err));
+        return err;
+    }
+    if (!esp_littlefs_mounted(PART_LABEL) && (err = mount_fs()) != ESP_OK) {
+        s_info.mounted = false;
+        note("mount after format failed", esp_err_to_name(err));
+        return err;
+    }
+    s_info.mounted = true;
+    s_info.config_recovered = s_info.bad_saved = false;
+    s_info.note[0] = 0;
+    mkdir(CONFIG_ICON_DIR, 0755);
+    mkdir(CONFIG_FONT_DIR, 0755);
+    return install_default();
+}
+
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
 {
-    cJSON *j = cJSON_Parse(text);
+    cJSON *j = config_json_parse_limited(text, err, err_len);
     if (!j) {
-        SET_ERR("JSON parse error");
         return ESP_ERR_INVALID_ARG;
     }
     if (config_validate(j, err, err_len) != ESP_OK) {
@@ -339,7 +273,7 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
     esp_err_t r = save_text_atomic(t);
     free(t);
     if (r != ESP_OK) {
-        SET_ERR("saving to flash failed");
+        SET_ERR("saving to flash failed%s", s_info.mounted ? "" : " (storage not mounted: POST /api/storage/format)");
         cJSON_Delete(j);
         return r;
     }
@@ -430,6 +364,9 @@ int config_brightness(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const cJSON *b = cJSON_GetObjectItem(s_root, "brightness");
     int v = cJSON_IsNumber(b) ? (int)b->valuedouble : 6;
+    if (s_bright_ov >= 0) {
+        v = s_bright_ov;
+    }
     xSemaphoreGive(s_lock);
     return v;
 }
@@ -449,6 +386,9 @@ bool config_get_key(int page, int key_index, config_key_t *out)
 {
     memset(out, 0, sizeof(*out));
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    int rp = page < 0 ? s_active_page : page;
+    const key_overlay_t *ov = (s_kov && rp >= 0 && rp < CONFIG_MAX_PAGES && key_index >= 0 && key_index <= CONFIG_MAX_KEY_INDEX)
+                                  ? &KOV(rp, key_index) : NULL;
     const cJSON *k = find_idx(cJSON_GetObjectItem(page_at(page), "keys"), key_index);
     if (k) {
         out->present = true;
@@ -465,6 +405,35 @@ bool config_get_key(int page, int key_index, config_key_t *out)
         const cJSON *lb = cJSON_GetObjectItem(k, "label");
         if (cJSON_IsString(lb)) {
             strlcpy(out->label, lb->valuestring, sizeof(out->label));
+        }
+        out->label_r = out->label_g = out->label_b = 0xff;
+        out->label_size = CONFIG_LABEL_MEDIUM;
+        out->label_pos = CONFIG_LABEL_CENTER;
+        const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
+        if (cJSON_IsString(lc)) {
+            config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
+        }
+        const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
+        if (cJSON_IsString(ls)) {
+            config_label_size_parse(ls->valuestring, &out->label_size);
+        }
+        const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
+        if (cJSON_IsString(lp)) {
+            config_label_pos_parse(lp->valuestring, &out->label_pos);
+        }
+    }
+    if (ov && (ov->has_label || ov->has_bg)) {
+        if (!out->present) { /* overlay on an unconfigured key */
+            out->present = true;
+            out->label_r = out->label_g = out->label_b = 0xff;
+            out->label_size = CONFIG_LABEL_MEDIUM;
+            out->label_pos = CONFIG_LABEL_CENTER;
+        }
+        if (ov->has_label) {
+            strlcpy(out->label, ov->label, sizeof(out->label));
+        }
+        if (ov->has_bg) {
+            out->bg565 = config_rgb565(ov->r, ov->g, ov->b);
         }
     }
     xSemaphoreGive(s_lock);
@@ -505,9 +474,139 @@ bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g,
 {
     bool ok = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    const cJSON *c = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "color");
-    if (cJSON_IsString(c)) {
-        ok = config_parse_color(c->valuestring, r, g, b);
+    if (button_index >= 0 && button_index < 8 && s_btn_has[button_index]) {
+        *r = s_btn_rgb[button_index][0];
+        *g = s_btn_rgb[button_index][1];
+        *b = s_btn_rgb[button_index][2];
+        ok = true;
+    } else {
+        const cJSON *c = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "color");
+        if (cJSON_IsString(c)) {
+            ok = config_parse_color(c->valuestring, r, g, b);
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+/* ---------------------------------------------------------------- runtime overlays */
+
+static key_overlay_t *overlay_slot(int page, int key_index)  /* s_lock held */
+{
+    if (page < 0) {
+        page = s_active_page;
+    }
+    if (page < 0 || page >= CONFIG_MAX_PAGES || key_index < 0 || key_index > CONFIG_MAX_KEY_INDEX) {
+        return NULL;
+    }
+    if (!s_kov) {
+        s_kov = calloc(CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1), sizeof(key_overlay_t));
+        if (!s_kov) {
+            return NULL;
+        }
+    }
+    return &KOV(page, key_index);
+}
+
+esp_err_t config_overlay_key_label(int page, int key_index, const char *label)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    key_overlay_t *o = overlay_slot(page, key_index);
+    if (o) {
+        o->has_label = true;
+        strlcpy(o->label, label ? label : "", sizeof(o->label));
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    key_overlay_t *o = overlay_slot(page, key_index);
+    if (o) {
+        o->has_bg = true;
+        o->r = r;
+        o->g = g;
+        o->b = b;
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b)
+{
+    if (button_index < 0 || button_index >= 8) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_btn_has[button_index] = true;
+    s_btn_rgb[button_index][0] = r;
+    s_btn_rgb[button_index][1] = g;
+    s_btn_rgb[button_index][2] = b;
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t config_overlay_brightness(int level)
+{
+    if (level < 0 || level > 10) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_bright_ov = level;
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t config_overlay_clear(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_kov) {
+        memset(s_kov, 0, CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1) * sizeof(key_overlay_t));
+    }
+    memset(s_btn_has, 0, sizeof(s_btn_has));
+    s_bright_ov = -1;
+    xSemaphoreGive(s_lock);
+    return config_request_redraw();
+}
+
+esp_err_t config_request_redraw(void)
+{
+    return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CHANGED, NULL, 0, 0);
+}
+
+int config_active_page_info(char *name, size_t len)
+{
+    int idx;
+    if (name && len) {
+        name[0] = 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    idx = s_active_page;
+    if (name && len) {
+        const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(s_root, "pages"), idx);
+        const cJSON *n = p ? cJSON_GetObjectItem(p, "name") : NULL;
+        if (cJSON_IsString(n)) {
+            strlcpy(name, n->valuestring, len);
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return idx;
+}
+
+bool config_page_name(int idx, char *out, size_t len)
+{
+    bool ok = false;
+    out[0] = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(s_root, "pages"), idx);
+    if (p) {
+        const cJSON *n = cJSON_GetObjectItem(p, "name");
+        if (cJSON_IsString(n)) {
+            strlcpy(out, n->valuestring, len);
+        }
+        ok = true;
     }
     xSemaphoreGive(s_lock);
     return ok;

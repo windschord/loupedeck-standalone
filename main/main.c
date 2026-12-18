@@ -1,7 +1,7 @@
 /*
  * Loupedeck-Standalone: standalone network-attached Loupedeck Live controller.
  *
- * Wiring:  Loupedeck (USB) -> ld_* events -> actions (worker task)
+ * Wiring:  Loupedeck (USB) -> ld_* events -> actions (worker task) + script (Berry task)
  *          config/webui   -> CONFIG_EVENT  -> ui task (redraw)
  */
 #include <stdlib.h>
@@ -18,12 +18,19 @@
 #include "config.h"
 #include "actions.h"
 #include "render.h"
+#include "script.h"
 #include "webui.h"
 
 static const char *TAG = "main";
 
 #define UI_REDRAW (1u << 0)
 #define UI_MQTT   (1u << 1)
+#define UI_FORCE  (1u << 2)   /* redraw every key even if unchanged (reconnect / icon or font change) */
+
+#define MAX_KEYS 15
+static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
+static bool s_sig_valid[MAX_KEYS];
+static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 
 static TaskHandle_t s_ui_task;
 
@@ -48,21 +55,31 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     (void)arg; (void)base;
     switch (id) {
     case LD_EVT_CONNECTED:
-        ui_notify(UI_REDRAW);
+        ui_notify(UI_REDRAW | UI_FORCE);
         break;
     case LD_EVT_DISCONNECTED:
         ESP_LOGW(TAG, "Loupedeck disconnected");
         break;
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
-        if (!e->pressed) {
-            break;
+        /* script hooks get press AND release; configured actions only fire on press. Both run. */
+        /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
+         * hook is queued (the script task may switch the page right after and, on the other core, before this thread
+         * continues). */
+        cJSON *act = NULL;
+        if (e->pressed) {
+            if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
+                act = config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST);
+            } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
+                act = config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS);
+            }
         }
         if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
-            run_action(config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST));
+            script_on_button(e->id - LD_ID_BUTTON_FIRST, e->pressed);
         } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
-            run_action(config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS));
+            script_on_knob_press(e->id, e->pressed);
         }
+        run_action(act);
         break;
     }
     case LD_EVT_KNOB: {
@@ -71,16 +88,21 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         if (n > 4) {
             n = 4;
         }
+        cJSON *acts[4];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
         for (int i = 0; i < n; i++) {
-            run_action(config_dup_knob_action(-1, e->id, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW));
+            acts[i] = config_dup_knob_action(-1, e->id, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW);
+        }
+        script_on_knob(e->id, e->delta);
+        for (int i = 0; i < n; i++) {
+            run_action(acts[i]);
         }
         break;
     }
     case LD_EVT_TOUCH: {
         const ld_touch_evt_t *e = data;
-        if (e->phase == LD_TOUCH_START && e->key >= 0) {
-            run_action(config_dup_key_action(-1, e->key));
-        }
+        cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0) ? config_dup_key_action(-1, e->key) : NULL;
+        script_on_touch(e->key, e->phase);
+        run_action(act);
         break;
     }
     default:
@@ -88,9 +110,25 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
 }
 
+/* The page last reported to the script (event loop task only). */
+static int s_notified_page = -1;
+static char s_notified_name[48];
+
 static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    (void)arg; (void)base; (void)data;
+    (void)arg; (void)base;
+    if ((id == CONFIG_EVT_PAGE_CHANGED && data) || id == CONFIG_EVT_RELOADED) {
+        /* on_page(name, index): both from one config snapshot (a replaced config can change the pages between the page
+         * switch and this handler). A page switch always notifies; a config replacement only when it moved the active
+         * page (or renamed it). */
+        char name[48];
+        int idx = config_active_page_info(name, sizeof(name));
+        if (id == CONFIG_EVT_PAGE_CHANGED || idx != s_notified_page || strcmp(name, s_notified_name) != 0) {
+            script_on_page(name, idx);
+        }
+        s_notified_page = idx;
+        strlcpy(s_notified_name, name, sizeof(s_notified_name));
+    }
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);
 }
 
@@ -102,7 +140,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
-static void redraw_all(uint16_t *buf)
+static void redraw_all(uint16_t *buf, bool force)
 {
     ld_info_t info;
     if (ld_get_info(&info) != ESP_OK) {
@@ -115,16 +153,39 @@ static void redraw_all(uint16_t *buf)
         ld_set_button_color(i, r, g, b);
     }
     int nkeys = info.key_cols * info.key_rows;
+    if (nkeys > MAX_KEYS) {
+        nkeys = MAX_KEYS;
+    }
+    int drawn = 0;
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
         config_get_key(-1, i, &k);
-        render_key(&k, buf);
+        uint32_t sig = render_key_sig(&k);
+        if (!force && s_sig_valid[i] && s_sig[i] == sig) {
+            continue; /* unchanged: skip LVGL render and USB transfer */
+        }
+        if (render_key(&k, buf) != ESP_OK) {
+            ESP_LOGW(TAG, "render key %d failed", i);
+            continue;
+        }
+        s_sig_valid[i] = false; /* only trusted once the device accepted the frame */
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
+            memset(s_sig_valid, 0, sizeof(s_sig_valid)); /* unknown device state: redraw everything next time */
             return;
         }
+        s_sig[i] = sig;
+        s_sig_valid[i] = true;
+        drawn++;
     }
-    ld_refresh(); /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    if (drawn == 0 && !s_draw_pending) {
+        return;
+    }
+    /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
+    s_draw_pending = ld_refresh() != ESP_OK;
+    if (s_draw_pending) {
+        ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
+    }
 }
 
 static void ui_task(void *arg)
@@ -144,7 +205,7 @@ static void ui_task(void *arg)
             actions_mqtt_set_uri(uri);
         }
         if (bits & UI_REDRAW) {
-            redraw_all(buf);
+            redraw_all(buf, bits & UI_FORCE);
         }
     }
 }
@@ -159,9 +220,17 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
+    ESP_ERROR_CHECK(render_init());
     ESP_ERROR_CHECK(actions_init());
+    /* Scripting is optional: if it cannot start (queue / task / memory), the device I/O, actions, config and the Web UI
+     * still come up; script_* then report "unavailable". It replaces the "script" action stub; main.be is loaded after
+     * config_init(). */
+    err = script_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "script_init: %s (continuing without scripting)", esp_err_to_name(err));
+    }
     config_set_action_validator(actions_validate);
-    if (xTaskCreate(ui_task, "ui", 6144, NULL, 4, &s_ui_task) != pdPASS) {
+    if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {
         ESP_LOGE(TAG, "ui task");
         return;
     }
@@ -184,6 +253,15 @@ void app_main(void)
     err = ld_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "loupedeck: %s", esp_err_to_name(err));
+    }
+    /* Scripts are loaded last: after the Web UI is up (if main.be ever crashes the firmware, the API is already there
+     * on the next boot -- which comes up in safe mode -- to fix or delete it) and after ld_init(), because a main.be
+     * that calls ld.vibrate() at top level would otherwise take a mutex that ld_init() has not created yet. */
+    if (script_available()) {
+        err = script_start();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
+        }
     }
     ESP_LOGI(TAG, "ready");
 }

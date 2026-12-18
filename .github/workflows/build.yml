@@ -10,11 +10,46 @@ jobs:
     container: espressif/idf:v5.4.1
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Build
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          idf.py set-target esp32p4 && idf.py build
+          idf.py set-target esp32p4
+          # Our components build with -Wall -Wextra -Werror (cmake/ld_strict.cmake); keep the log for the safety net below.
+          idf.py build 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+      - name: Assert chip revision / PSRAM config in generated sdkconfig
+        shell: bash
+        run: |
+          # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not in IDF v5.4.1; add it here when upgrading IDF.
+          # Print the effective values first so the log shows what IDF v5.4.1 really resolved.
+          grep -E 'SPIRAM_(SPEED|MODE)|EXPERIMENTAL' sdkconfig || true
+          # PSRAM 200MHz needs IDF_EXPERIMENTAL_FEATURES in v5.4.1 (esp_psram/esp32p4/Kconfig.spiram); default is 20MHz.
+          for l in CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y CONFIG_IDF_EXPERIMENTAL_FEATURES=y \
+                   CONFIG_SPIRAM_MODE_HEX=y CONFIG_SPIRAM_SPEED_200M=y CONFIG_SPIRAM_SPEED=200; do
+            if ! grep -qx "$l" sdkconfig; then
+              echo "::error::$l missing from generated sdkconfig"
+              exit 1
+            fi
+          done
+      - name: Fail on warnings from our sources (safety net)
+        shell: bash
+        run: |
+          # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|berry/port))/" ; then
+            echo "::error::compiler warnings found in project sources"
+            exit 1
+          fi
+      - name: Collect dependency lock (resolved versions)
+        if: always()
+        run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependencies-lock
+          path: dependencies.lock.txt
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
@@ -27,8 +62,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile and run protocol tests
+        with:
+          submodules: recursive
+      - name: Protocol tests (-Wall -Wextra -Werror)
+        run: components/loupedeck/test/run_host_test.sh /tmp/proto
+      - name: Berry script smoke test (host build of the VM + stubbed ld/net modules, -Wall -Wextra -Werror)
+        run: components/script/test/run_host_test.sh /tmp/script
+      - name: TTF validator tests (-Wall -Wextra -Werror)
         run: |
-          gcc -Wall -Wextra -Werror -Icomponents/loupedeck/include \
-            components/loupedeck/test/test_proto.c components/loupedeck/ld_proto.c -o /tmp/test_proto
-          /tmp/test_proto
+          gcc -Wall -Wextra -Werror -Icomponents/render/include \
+            components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
+          /tmp/test_ttf_check
+      - name: Config / web UI hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
+          SANITIZE=1 scripts/host_tests_hardening.sh /tmp/hardening
+      - name: Coverage report (gcovr)
+        run: |
+          pip install gcovr
+          # Gate: scripts/host_coverage.sh fails (exit 2) if total line coverage < LD_COV_MIN_LINE (default 92%).
+          # Run it without aborting so the summary and the HTML artifact are published even when the gate fails.
+          rc=0
+          scripts/host_coverage.sh coverage > coverage-run.log 2>&1 || rc=$?
+          {
+            echo '## Host test coverage'
+            echo '### Line coverage'
+            echo '```'
+            sed -n '/^File .*Lines/,/^TOTAL/p' coverage-run.log | head -n 20
+            echo '```'
+            echo '### Branch coverage'
+            echo '```'
+            sed -n '/^File .*Branches/,/^TOTAL/p' coverage-run.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 3 coverage-run.log
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-html
+          path: coverage/

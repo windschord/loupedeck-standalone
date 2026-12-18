@@ -1,4 +1,7 @@
-idf_component_register(SRCS "config.c"
+idf_component_register(SRCS "config.c" "config_validate.c"
                        INCLUDE_DIRS "include"
                        REQUIRES esp_event json
-                       PRIV_REQUIRES littlefs log)
+                       PRIV_REQUIRES littlefs esp_partition log)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ld_strict.cmake)
+ld_strict_warnings()

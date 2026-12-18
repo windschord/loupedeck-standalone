@@ -3,5 +3,6 @@ sdkconfig
 sdkconfig.old
 managed_components/
 dependencies.lock
+coverage/
 __pycache__/
 *.pyc

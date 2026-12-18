@@ -1,0 +1,4 @@
+[submodule "components/berry/berry"]
+	path = components/berry/berry
+	url = https://github.com/berry-lang/berry
+	ignore = untracked
