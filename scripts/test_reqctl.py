@@ -99,6 +99,14 @@ class SelfContradictionUnderToleranceTest(unittest.TestCase):
         out = reqctl.check_numeric_conflicts(reg)
         self.assertEqual([f["target"] for f in out], ["REQ-A"], out)
 
+    def test_own_contradiction_reported_separately_from_cross_pair(self):
+        reg = make_reg({
+            "REQ-A": {"measures": [m(">=", 1), m("<=", 1), m("!=", 1)]},
+            "REQ-C": {"measures": [m("==", 1)]},
+        })
+        targets = sorted(f["target"] for f in reqctl.check_numeric_conflicts(reg))
+        self.assertEqual(targets, ["REQ-A", "REQ-C x REQ-A"])
+
     def test_no_double_report_with_explicit_eq(self):
         reg = make_reg({"REQ-A": {"measures": [m("==", 1), m("!=", 1)]}})
         self.assertEqual(len(reqctl.check_numeric_conflicts(reg)), 1)

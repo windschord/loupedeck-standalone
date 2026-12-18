@@ -633,6 +633,7 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
         # 無関係な許容済みペアが集約区間を空にしても、この矛盾を隠さないため。
         # 当該ペア自体が相互許容されている場合のみ抑制する（同一要求内は抑制不可）。
         ne_reported: set[tuple[str, object]] = set()
+        own_reported: set[tuple[str, object]] = set()  # 同一要求内で報告済み
         for rid_n, mn in entries:
             if mn["op"] != "!=":
                 continue
@@ -642,6 +643,8 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
                 if rid_n != rid_e and frozenset((rid_n, rid_e)) in accepted:
                     continue
                 ne_reported.add((rid_n, mn["value"]))
+                if rid_n == rid_e:
+                    own_reported.add((rid_n, mn["value"]))
                 scope = rid_n if rid_n == rid_e else f"{rid_e} x {rid_n}"
                 out.append(finding(
                     LEVEL_ERROR, "E-CONFLICT-NUM", scope,
@@ -649,6 +652,7 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
 
         # 各要求が単独で持つ制約（区間 + != の除外点）の充足不能を、
         # conflicts_with などの要求間の許容とは無関係に検査する。
+        self_reported: set[tuple[str, object]] = set()
         for rid in sorted({r for r, _ in entries}):
             own = [m for r, m in entries if r == rid]
             iv = (-math.inf, False, math.inf, False)
@@ -658,8 +662,8 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
             if _empty(iv) or not (iv[0] == iv[2] and not iv[1] and not iv[3]):
                 continue  # 空区間はペア検査で報告済み。1点でなければ != と衝突しない
             for mm in own:
-                if mm["op"] == "!=" and mm["value"] == iv[0] and (rid, mm["value"]) not in ne_reported:
-                    ne_reported.add((rid, mm["value"]))
+                if mm["op"] == "!=" and mm["value"] == iv[0] and (rid, mm["value"]) not in self_reported and (rid, mm["value"]) not in own_reported:
+                    self_reported.add((rid, mm["value"]))
                     out.append(finding(
                         LEVEL_ERROR, "E-CONFLICT-NUM", rid,
                         f"'{subject}' は {rid} 自身の制約により {iv[0]} に確定しますが、"
@@ -691,7 +695,7 @@ def check_numeric_conflicts(reg: Registry) -> list[dict]:
             for rid, m in entries:
                 if m["op"] != "!=" or m["value"] != point:
                     continue
-                if (rid, m["value"]) in ne_reported:
+                if (rid, m["value"]) in ne_reported or (rid, m["value"]) in self_reported:
                     continue  # 明示的な == との衝突として報告済み
                 others = {src for src in sources if src != rid}
                 if others and all(frozenset((rid, src)) in accepted for src in others):
