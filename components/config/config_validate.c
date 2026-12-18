@@ -8,6 +8,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "config.h"
+#include "config_internal.h"
 
 static config_action_validator_t s_validator;
 
@@ -326,4 +327,141 @@ cJSON *config_json_parse_limited(const char *text, char *err, size_t err_len)
         SET_ERR("JSON parse error");
     }
     return j;
+}
+
+/* ---------------------------------------------------------------- side-screen overlay / merge (pure) */
+
+/* strlcpy() without depending on libc having it (the host tests build with older glibc) */
+static void copy_str(char *dst, const char *src, size_t n)
+{
+    size_t l = strlen(src);
+    l = l < n - 1 ? l : n - 1;
+    memcpy(dst, src, l);
+    dst[l] = 0;
+}
+
+bool config_knob_id_valid(int knob_id)
+{
+    return knob_id >= 1 && knob_id <= CONFIG_KNOB_SLOTS;
+}
+
+bool config_overlay_page_valid(int page)
+{
+    return page >= 0 && page < CONFIG_MAX_PAGES;
+}
+
+bool config_knob_value_valid(double value, double vmin, double vmax)
+{
+    return value == value && vmax > vmin && vmax - vmin <= 1e300;   /* NaN / empty or inverted range / overflowing span */
+}
+
+bool config_knob_label_valid(const config_knob_label_ov_t *ov)
+{
+    return ov && !(ov->label && strlen(ov->label) > 47) && !(ov->icon && ov->icon[0] && !config_icon_name_valid(ov->icon));
+}
+
+void config_knob_overlay_set_label(knob_overlay_t *o, const config_knob_label_ov_t *ov)
+{
+    if (ov->label) {
+        o->has_label = true;
+        copy_str(o->label, ov->label, sizeof(o->label));
+    }
+    if (ov->icon) {
+        o->has_icon = true;
+        copy_str(o->icon, ov->icon, sizeof(o->icon));
+    }
+    if (ov->has_fg) {
+        o->has_fg = true;
+        memcpy(o->fg, ov->fg, 3);
+    }
+    if (ov->has_bg) {
+        o->has_bg = true;
+        memcpy(o->bg, ov->bg, 3);
+    }
+}
+
+void config_knob_overlay_set_value(knob_overlay_t *o, double value, double vmin, double vmax)
+{
+    o->has_value = true;
+    o->value = value;
+    o->vmin = vmin;
+    o->vmax = vmax;
+}
+
+void config_knob_disp_init(config_knob_disp_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->label_r = out->label_g = out->label_b = 0xff;
+    out->label_size = CONFIG_LABEL_SMALL;
+    out->label_pos = CONFIG_LABEL_CENTER;
+    out->bar = CONFIG_BAR_HORIZONTAL;
+}
+
+void config_knob_from_json(const cJSON *k, config_knob_disp_t *out)
+{
+    static const char *const fields[] = { "label", "icon", "bg", "label_color", "label_size", "label_pos", "bar" };
+    for (size_t i = 0; k && i < sizeof(fields) / sizeof(fields[0]); i++) {
+        out->present = out->present || cJSON_GetObjectItem(k, fields[i]);
+    }
+    if (!out->present) {
+        return;
+    }
+    uint8_t r = 0, g = 0, b = 0;
+    const cJSON *bg = cJSON_GetObjectItem(k, "bg");
+    if (cJSON_IsString(bg)) {
+        config_parse_color(bg->valuestring, &r, &g, &b);
+    }
+    out->bg565 = config_rgb565(r, g, b);
+    const cJSON *ic = cJSON_GetObjectItem(k, "icon");
+    if (cJSON_IsString(ic)) {
+        copy_str(out->icon, ic->valuestring, sizeof(out->icon));
+    }
+    const cJSON *lb = cJSON_GetObjectItem(k, "label");
+    if (cJSON_IsString(lb)) {
+        copy_str(out->label, lb->valuestring, sizeof(out->label));
+    }
+    const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
+    if (cJSON_IsString(lc)) {
+        config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
+    }
+    const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
+    if (cJSON_IsString(ls)) {
+        config_label_size_parse(ls->valuestring, &out->label_size);
+    }
+    const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
+    if (cJSON_IsString(lp)) {
+        config_label_pos_parse(lp->valuestring, &out->label_pos);
+    }
+    const cJSON *br = cJSON_GetObjectItem(k, "bar");
+    if (cJSON_IsString(br)) {
+        config_bar_parse(br->valuestring, &out->bar);
+    }
+}
+
+void config_knob_apply_overlay(const knob_overlay_t *ov, config_knob_disp_t *out)
+{
+    if (!ov || !(ov->has_label || ov->has_icon || ov->has_fg || ov->has_bg || ov->has_value)) {
+        return;
+    }
+    out->present = true;
+    if (ov->has_label) {
+        copy_str(out->label, ov->label, sizeof(out->label));
+    }
+    if (ov->has_icon) {
+        copy_str(out->icon, ov->icon, sizeof(out->icon));
+    }
+    if (ov->has_fg) {
+        out->label_r = ov->fg[0];
+        out->label_g = ov->fg[1];
+        out->label_b = ov->fg[2];
+    }
+    if (ov->has_bg) {
+        out->bg565 = config_rgb565(ov->bg[0], ov->bg[1], ov->bg[2]);
+    }
+    if (ov->has_value) {
+        out->has_value = true;
+        out->value = ov->value;
+        out->vmin = ov->vmin;
+        out->vmax = ov->vmax;
+    }
 }

@@ -166,6 +166,8 @@ int main(void)
         "  ld.knob_label(1, 'Vol')\n"
         "  ld.knob_label(2, 'Bass', {'fg': '#ff8000', 'bg': '#102030', 'icon': 'a.rgb565', 'page': 3})\n"
         "  ld.knob_label(3, nil, {'icon': ''})\n"
+        "  ld.knob_label(4, '', {'bg': '#102030'})\n"
+        "  ld.knob_label(5, nil, {'bg': '#102030'})\n"
         "  ld.knob_label(6, 42)\n"
         "  ld.knob_value(5, 30, 0, 100)\n"
         "  ld.knob_value(4, 0.25, 0.0, 1, 2)\n"
@@ -176,7 +178,9 @@ int main(void)
     expect("knobs() runs", script_vm_call("knobs", NULL, 0, err, sizeof(err)) == 0);
     expect("knob_label: text only (page/colors unset)", strstr(g_calls, "knob_label(-1,1,Vol,fg=-000000,bg=-000000,icon=<null>)") != NULL);
     expect("knob_label: fg/bg/icon/page opts", strstr(g_calls, "knob_label(3,2,Bass,fg=ff8000,bg=102030,icon=a.rgb565)") != NULL);
-    expect("knob_label: nil text -> empty, icon '' clears", strstr(g_calls, "knob_label(-1,3,,fg=-000000,bg=-000000,icon=)") != NULL);
+    expect("knob_label: nil text -> unchanged (NULL), icon '' clears", strstr(g_calls, "knob_label(-1,3,<null>,fg=-000000,bg=-000000,icon=)") != NULL);
+    expect("knob_label: '' text clears the label", strstr(g_calls, "knob_label(-1,4,,fg=-000000,bg=102030,icon=<null>)") != NULL);
+    expect("knob_label: nil text + bg only", strstr(g_calls, "knob_label(-1,5,<null>,fg=-000000,bg=102030,icon=<null>)") != NULL);
     expect("knob_label: number text", strstr(g_calls, "knob_label(-1,6,42,") != NULL);
     expect("knob_value: int + real + page", strstr(g_calls, "knob_value(-1,5,30,0,100)") && strstr(g_calls, "knob_value(2,4,0.25,0,1)")
            && strstr(g_calls, "knob_value(-1,1,-3,-10,10)"));

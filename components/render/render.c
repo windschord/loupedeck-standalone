@@ -22,6 +22,7 @@ static SemaphoreHandle_t s_lock;
 static lv_display_t *s_disp;
 static uint8_t *s_fb;                 /* LVGL FULL-mode draw buffer (RGB565, little-endian in memory) */
 static uint32_t s_gen;             /* bumped by render_invalidate() */
+static void icon_cache_flush(void);   /* drops the icon data cache; s_lock held */
 static bool s_fonts_dirty = true;
 static uint8_t *s_ttf_data;           /* whole TTF file, PSRAM */
 static lv_font_t *s_ttf[3];
@@ -98,6 +99,11 @@ static const lv_font_t *builtin_font(int size)
     case CONFIG_LABEL_LARGE:  return &lv_font_montserrat_28;
     default:                  return &lv_font_montserrat_20;
     }
+}
+
+static const lv_font_t *font_for(int size)
+{
+    return s_ttf[size] ? s_ttf[size] : builtin_font(size);   /* caller holds s_lock */
 }
 
 /* (Re)load /data/fonts/label.ttf if present. Caller holds s_lock and no LVGL object uses the fonts. */
@@ -237,6 +243,7 @@ void render_invalidate(void)
     s_font_state = RENDER_FONT_PENDING;
     if (s_lock && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_fonts_dirty = true;
+        icon_cache_flush();
         __atomic_store_n(&s_gen, s_gen + 1, __ATOMIC_RELEASE);
         xSemaphoreGive(s_lock);
     } else { /* no lock yet: render_key has never run, so nothing can be drawn with an old font */
@@ -292,7 +299,7 @@ static lv_obj_t *new_label(lv_obj_t *scr, const surface_t *sf, int width, int si
     lv_obj_set_width(lb, width);
     lv_label_set_long_mode(lb, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(lb, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(lb, s_ttf[size] ? s_ttf[size] : builtin_font(size), 0);
+    lv_obj_set_style_text_font(lb, font_for(size), 0);
     lv_obj_set_style_text_color(lb, lv_color_make(sf->r, sf->g, sf->b), 0);
     if (keep_readable) { /* keep text readable over artwork */
         lv_obj_set_style_bg_opa(lb, LV_OPA_40, 0);
@@ -300,6 +307,13 @@ static lv_obj_t *new_label(lv_obj_t *scr, const surface_t *sf, int width, int si
     }
     lv_label_set_text(lb, text);
     return lb;
+}
+
+static int text_width(const char *s, const lv_font_t *font)
+{
+    lv_point_t sz;
+    lv_text_get_size(&sz, s, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    return (int)sz.x;
 }
 
 /*
@@ -327,9 +341,17 @@ static void draw_value(lv_obj_t *scr, const surface_t *sf, bool has_icon)
         }
         text_w = bx - 4;
     }
+    /* Number: medium (small beside a vertical bar); if it is wider than its box use small, and if it still is use the
+     * short k/M/G notation. A centred label wider than its box would lose both ends, i.e. show a wrong value. */
     char num[16];
     ld_format_value(num, sizeof(num), sf->value);
     int nsz = sf->bar == CONFIG_BAR_VERTICAL ? CONFIG_LABEL_SMALL : CONFIG_LABEL_MEDIUM;
+    if (text_width(num, font_for(nsz)) > text_w) {
+        nsz = CONFIG_LABEL_SMALL;
+        if (text_width(num, font_for(nsz)) > text_w) {
+            ld_format_value_short(num, sizeof(num), sf->value);
+        }
+    }
     lv_obj_t *nl = new_label(scr, sf, text_w, nsz, num, has_icon);
     lv_label_set_long_mode(nl, LV_LABEL_LONG_CLIP);
     if (sf->bar == CONFIG_BAR_VERTICAL) {
@@ -338,10 +360,82 @@ static void draw_value(lv_obj_t *scr, const surface_t *sf, bool has_icon)
         lv_obj_align(nl, LV_ALIGN_CENTER, 0, sf->bar == CONFIG_BAR_HORIZONTAL ? -8 : 0);
     }
     if (sf->label[0]) {
-        int sz = sf->size <= CONFIG_LABEL_LARGE ? sf->size : CONFIG_LABEL_SMALL;
+        /* One line, at most medium: a taller or wrapped label would overlap the number/bar below it. */
+        int sz = sf->size <= CONFIG_LABEL_MEDIUM ? sf->size : CONFIG_LABEL_MEDIUM;
         lv_obj_t *lb = new_label(scr, sf, text_w, sz, sf->label, has_icon);
+        lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(lb, lv_font_get_line_height(font_for(sz)));
         lv_obj_align(lb, LV_ALIGN_TOP_LEFT, 2, 2);
     }
+}
+
+/*
+ * Icon data cache (guarded by s_lock): the last few icons keyed by file name + byte size (a name can exist as a 90x90 key
+ * icon or a 60x90 side icon) + render generation. Icons are only written by the Web UI, whose POST/DELETE call
+ * render_invalidate(): that bumps s_gen, so a stale entry is never served (and render_invalidate() frees them).
+ */
+#define ICON_CACHE_N 2
+static struct {
+    char name[48];
+    size_t bytes;
+    uint32_t gen;
+    uint8_t *data;
+} s_icache[ICON_CACHE_N];
+static int s_icache_next;
+
+static void icon_cache_flush(void)
+{
+    for (int i = 0; i < ICON_CACHE_N; i++) {
+        heap_caps_free(s_icache[i].data);
+        memset(&s_icache[i], 0, sizeof(s_icache[i]));
+    }
+}
+
+static uint8_t *icon_load(const char *name, size_t bytes)
+{
+    char path[96];
+    snprintf(path, sizeof(path), CONFIG_ICON_DIR "/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        ESP_LOGW(TAG, "icon %s not found", name);
+        return NULL;
+    }
+    uint8_t *buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        buf = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+    }
+    size_t n = buf ? fread(buf, 1, bytes, f) : 0;
+    int extra = buf && n == bytes ? fgetc(f) : EOF;   /* a file of the other icon size is not this surface's icon */
+    fclose(f);
+    if (n != bytes || extra != EOF) {
+        ESP_LOGW(TAG, "icon %s is not %u bytes", name, (unsigned)bytes);
+        heap_caps_free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+/* s_lock held. The returned buffer stays valid until the lock is released. */
+static const uint8_t *icon_cached(const char *name, size_t bytes)
+{
+    uint32_t gen = __atomic_load_n(&s_gen, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < ICON_CACHE_N; i++) {
+        if (s_icache[i].data && s_icache[i].gen == gen && s_icache[i].bytes == bytes && !strcmp(s_icache[i].name, name)) {
+            return s_icache[i].data;
+        }
+    }
+    uint8_t *data = icon_load(name, bytes);
+    if (!data) {
+        return NULL;   /* failures are not cached: the file may be uploaded next */
+    }
+    int slot = s_icache_next;
+    s_icache_next = (s_icache_next + 1) % ICON_CACHE_N;
+    heap_caps_free(s_icache[slot].data);
+    s_icache[slot].data = data;
+    s_icache[slot].gen = gen;
+    s_icache[slot].bytes = bytes;
+    strlcpy(s_icache[slot].name, name, sizeof(s_icache[slot].name));
+    return data;
 }
 
 static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
@@ -359,26 +453,12 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         load_fonts();
     }
 
-    /* Icon: raw RGB565 LE (w*h*2 bytes), wrapped as an LVGL image descriptor (read-only, no copy). */
+    /* Icon: raw RGB565 LE (w*h*2 bytes), wrapped as an LVGL image descriptor (read-only, no copy). The data comes from a
+     * small cache (owned by s_lock) so a side screen whose value changes with every knob tick does not re-read the file. */
     const size_t icon_bytes = (size_t)sf->w * sf->h * 2;
-    uint8_t *icon = NULL;
+    const uint8_t *icon = NULL;
     if (sf->present && sf->icon[0] && config_icon_name_valid(sf->icon)) {
-        char path[96];
-        snprintf(path, sizeof(path), CONFIG_ICON_DIR "/%s", sf->icon);
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            icon = heap_caps_malloc(icon_bytes, MALLOC_CAP_8BIT);
-            size_t n = icon ? fread(icon, 1, icon_bytes, f) : 0;
-            int extra = f && n == icon_bytes ? fgetc(f) : EOF;   /* a file of the other icon size is not this surface's icon */
-            fclose(f);
-            if (n != icon_bytes || extra != EOF) {
-                ESP_LOGW(TAG, "icon %s is not %u bytes (%dx%d RGB565)", sf->icon, (unsigned)icon_bytes, sf->w, sf->h);
-                heap_caps_free(icon);
-                icon = NULL;
-            }
-        } else {
-            ESP_LOGW(TAG, "icon %s not found", sf->icon);
-        }
+        icon = icon_cached(sf->icon, icon_bytes);
     }
     lv_image_dsc_t dsc = {
         .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = sf->w, .h = sf->h, .stride = sf->w * 2 },
@@ -424,7 +504,6 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
     }
     lv_obj_clean(scr);                      /* drop references to icon/font before they can be freed */
     lv_image_cache_drop(&dsc);
-    heap_caps_free(icon);
     xSemaphoreGive(s_lock);
     return ESP_OK;
 }

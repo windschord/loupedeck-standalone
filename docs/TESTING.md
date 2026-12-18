@@ -37,7 +37,7 @@ components/loupedeck/test/run_host_test.sh      # プロトコルテスト
 components/script/test/run_host_test.sh         # Berry スモークテスト
 gcc -Icomponents/render/include components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/t && /tmp/t   # TTF 検証
 scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト + 認証 (components/auth/test)
-scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (pip install gcovr)
+scripts/host_coverage.sh [出力先]               # loupedeck+script+config(config_validate.c)+auth + gcovr (pip install gcovr)
 ```
 
 ## 2. 既存テストの内容
@@ -72,7 +72,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 
 - この数値は「ホストでビルドできる 6 ファイル」のみの値。ファームウェア全体 (約 4,500 行) から見ると計測対象は一部で、下表のモジュールは 0% (計測外) である。
 - 未カバーの主な箇所: `ld_proto.c` は到達不能な防御分岐 1 行 (`ld_rx_feed` の `c == 0`) のみ。`script_vm.c` の include/ロード失敗や例外経路、`script_mods.c` の引数検証エラー分岐。`script_mods.c` の分岐率が低いのは引数検証の異常系が未テストなため。
-- Berry 本体 (vendored) は計測対象外。
+- Berry 本体 (vendored) は計測対象外。`config_validate.c` (横画面オーバーレイの引数検証・設定とオーバーレイの合成・`config_internal.h`) は 2026-12-18 からゲートの対象 (`script_store.c` は `script_name_valid` のためだけに取り込んでいるので集計から除外)。この時点の合計は 95.8% (1223/1276 行)。
 
 ## 4. 自動テストが無いモジュール
 

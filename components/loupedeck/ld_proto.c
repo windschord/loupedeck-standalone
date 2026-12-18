@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "ld_proto.h"
@@ -171,12 +172,51 @@ size_t ld_format_value(char *out, size_t out_len, double value)
         return 0;
     }
     int n;
-    if (!(value == value) || value >= 1e9 || value <= -1e9) {   /* NaN, +-inf, huge */
+    /* Round to one decimal first and classify the rounded value: "-0.04" is "0" (no negative zero) and a value that
+     * rounds up to 1e9 is "--" like every other magnitude >= 1e9. */
+    double r = (value == value && value < 1e9 && value > -1e9) ? round(value * 10.0) / 10.0 : value;
+    if (!(r == r) || r >= 1e9 || r <= -1e9) {   /* NaN, +-inf, huge */
         n = snprintf(out, out_len, "--");
-    } else if ((double)(long)value == value) {
-        n = snprintf(out, out_len, "%ld", (long)value);
+    } else if (r == 0) {
+        n = snprintf(out, out_len, "0");
+    } else if ((double)(long)r == r) {
+        n = snprintf(out, out_len, "%ld", (long)r);
     } else {
-        n = snprintf(out, out_len, "%.1f", value);
+        n = snprintf(out, out_len, "%.1f", r);
+    }
+    if (n < 0) {
+        out[0] = 0;
+        return 0;
+    }
+    return (size_t)n < out_len ? (size_t)n : out_len - 1;
+}
+
+size_t ld_format_value_short(char *out, size_t out_len, double value)
+{
+    if (!out || out_len == 0) {
+        return 0;
+    }
+    double a = value < 0 ? -value : value;
+    if (a == a && a < 999.95) {   /* plain form */
+        return ld_format_value(out, out_len, value);
+    }
+    if (!(a == a) || a >= 999950000000.0) {   /* NaN, +-inf, >= 999.95G */
+        return ld_format_value(out, out_len, 1e9);   /* "--" */
+    }
+    static const char unit[] = { 'k', 'M', 'G' };
+    double scale = 1e3;
+    int u = 0;
+    double r = round(a / scale * 10.0) / 10.0;
+    while (r >= 1000.0 && u < 2) {   /* 999.96k rounds to "1000.0k": promote to "1M" */
+        scale *= 1e3;
+        u++;
+        r = round(a / scale * 10.0) / 10.0;
+    }
+    int n;
+    if ((double)(long)r == r) {
+        n = snprintf(out, out_len, "%s%ld%c", value < 0 ? "-" : "", (long)r, unit[u]);
+    } else {
+        n = snprintf(out, out_len, "%s%.1f%c", value < 0 ? "-" : "", r, unit[u]);
     }
     if (n < 0) {
         out[0] = 0;

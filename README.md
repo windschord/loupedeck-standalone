@@ -138,8 +138,8 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 |---|---|
 | `ld.label(key, text [, page])` | キーのラベルを上書き (UTF-8, 47 バイト)。`text` は文字列/数値/bool、`nil`/`""` で空表示 |
 | `ld.bg(key, "#RRGGBB" [, page])` | キーの背景色を上書き |
-| `ld.knob_label(knob, text [, opts])` | ダイヤル横の画面 (ノブ `knob` = 1..6) のラベルを上書き。`opts` は map: `fg` / `bg` (`"#RRGGBB"`), `icon` (`"name.rgb565"`, `""` で解除), `page` (ページ番号、省略時はアクティブページ)。`opts` に未知のキーを書くと `value_error`。`text` はキーの `ld.label` と同じ扱い |
-| `ld.knob_value(knob, value, min, max [, page])` | ダイヤル横の画面に値 (数字 + `bar` の形のバー) を表示。`value` は整数/実数で、`min`〜`max` の範囲に収めてバーの長さを決める (範囲外は端に張り付く)。`max > min` でなければ `false`。整数値は `42`、小数は `0.5` のように表示。**値の表示を消すには `reload` (オーバーレイ全消去) か設定の再読込が必要** |
+| `ld.knob_label(knob, text [, opts])` | ダイヤル横の画面 (ノブ `knob` = 1..6) のラベルを上書き。`opts` は map: `fg` / `bg` (`"#RRGGBB"`), `icon` (`"name.rgb565"`, `""` で解除), `page` (ページ番号、省略時はアクティブページ)。`opts` に未知のキーを書くと `value_error`。`text`: `nil` は**ラベルを変更しない** (設定のラベルのまま色やアイコンだけ変えられる)、`""` で空表示。47 バイトを超える `text` は反映せず `false` を返す (`ld.label` のように切り詰めない)。値表示中のラベルは 1 行 (長いと `...` で省略)・最大 medium で描く |
+| `ld.knob_value(knob, value, min, max [, page])` | ダイヤル横の画面に値 (数字 + `bar` の形のバー) を表示。`value` は整数/実数で、`min`〜`max` の範囲に収めてバーの長さを決める (範囲外は端に張り付く)。`max > min` でなければ `false`。整数値は `42`、小数は `0.5` のように表示。数字が枠に収まらない桁数のときは small、それでも収まらなければ `12.3k` / `1.2M` のような短縮表記にする (`|値| >= 1e9` は `--`)。**値の表示を消すにはスクリプトの `reload` (オーバーレイ全消去) が必要** (設定の保存・再読込では消えない) |
 | `ld.redraw([key])` | 再描画を要求 (変化したキーのみ描画される) |
 | `ld.button_color(id, "#RRGGBB")` | 丸ボタン (0..7) の LED 色 |
 | `ld.vibrate(pattern)` | バイブ (`1` 短, `10` 中, `15` 長) |
@@ -292,8 +292,8 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | GET / POST / DELETE | `/api/auth/tokens`, `/api/auth/tokens/{id}` | API トークンの一覧 / 発行 `{"name"}` (トークンは応答に 1 回だけ) / 無効化。要ログイン (トークン不可) |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画 |
 | GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ, `storage` (下記) |
-| GET | `/api/icons` | アイコン一覧 |
-| GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは **16200バイト** の RGB565 LE 90x90 生データ) / 削除 |
+| GET | `/api/icons` | アイコン一覧 `[{name,size}]` (`size` が 16200 ならキー用、10800 なら横画面用。Web UI のキー用アイコン選択は 16200 のものだけを出す) |
+| GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは RGB565 LE の生データで、**16200 バイト** (90x90 キー用) か **10800 バイト** (60x90 横画面用)。用途はサイズで決まる) / 削除 |
 | GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
 | GET | `/api/scripts` | スクリプト一覧 `[{name,size}]` |
 | GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |

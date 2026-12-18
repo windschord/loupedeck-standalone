@@ -377,6 +377,42 @@ static void test_format_value(void)
     CHECK(ld_format_value(b, 3, 12345) == 2 && !strcmp(b, "12"));   /* truncated, still terminated */
     CHECK(ld_format_value(b, 1, 5) == 0 && b[0] == 0);
     CHECK(ld_format_value(NULL, 4, 5) == 0 && ld_format_value(b, 0, 5) == 0);
+
+    /* rounding: classify the value rounded to one decimal */
+    CHECK(!strcmp((ld_format_value(b, sizeof b, -0.04), b), "0"));        /* no negative zero */
+    CHECK(!strcmp((ld_format_value(b, sizeof b, -0.0), b), "0"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 0.04), b), "0"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, -0.05), b), "-0.1"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 0.96), b), "1"));         /* rounds to an integer */
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 999999999.96), b), "--")); /* rounds up to 1e9 */
+    CHECK(!strcmp((ld_format_value(b, sizeof b, -999999999.96), b), "--"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 999999999.4), b), "999999999.4"));
+    CHECK(!strcmp((ld_format_value(b, sizeof b, 999999999.5), b), "999999999.5"));
+}
+
+static void test_format_value_short(void)
+{
+    static const struct { double v; const char *s; } t[] = {
+        { 0, "0" }, { 42, "42" }, { -3, "-3" }, { 0.5, "0.5" }, { -0.04, "0" }, { 999, "999" }, { 999.9, "999.9" },
+        { 999.94, "999.9" }, { 999.95, "1k" }, { 1000, "1k" }, { 1234, "1.2k" }, { 12345, "12.3k" }, { 123456, "123.5k" }, { 123000, "123k" },
+        { 999949, "999.9k" }, { 999950, "1M" }, { 999960, "1M" }, { 1e6, "1M" }, { 1234567, "1.2M" }, { 12345678, "12.3M" },
+        { 123456789, "123.5M" }, { 999999999, "1G" }, { 1.5e9, "1.5G" }, { 1.5e11, "150G" }, { 999.94e9, "999.9G" },
+        { -1234, "-1.2k" }, { -999960, "-1M" }, { -123456789, "-123.5M" }, { -1.5e9, "-1.5G" },
+        { 999.95e9, "--" }, { 1e12, "--" }, { -1e12, "--" }, { 1e300, "--" },
+        { 0.0 / 0.0, "--" }, { 1.0 / 0.0, "--" }, { -1.0 / 0.0, "--" },
+    };
+    char b[16];
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        size_t n = ld_format_value_short(b, sizeof b, t[i].v);
+        if (strcmp(b, t[i].s) || n != strlen(t[i].s)) {
+            printf("short %g -> '%s' (want '%s')\n", t[i].v, b, t[i].s);
+        }
+        CHECK(!strcmp(b, t[i].s) && n == strlen(t[i].s));
+        CHECK(strlen(b) <= 7);
+    }
+    CHECK(ld_format_value_short(b, 3, 12345) == 2 && !strcmp(b, "12"));   /* truncated, still terminated */
+    CHECK(ld_format_value_short(b, 1, 5000) == 0 && b[0] == 0);
+    CHECK(ld_format_value_short(NULL, 4, 5) == 0 && ld_format_value_short(b, 0, 5) == 0);
 }
 
 int main(void)
@@ -384,6 +420,7 @@ int main(void)
     test_side_slots();
     test_bar_fill();
     test_format_value();
+    test_format_value_short();
     test_ws_prefix();
     test_pkt_header();
     test_pkt_parse();

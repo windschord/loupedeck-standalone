@@ -133,7 +133,7 @@ async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign
  if(!r.ok){const e=new Error((j&&j.error)||r.status);e.status=r.status;if(r.status===401&&!opt.noRedirect)checkAuth();throw e;}return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
- const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const b=new Uint16Array(await r.arrayBuffer());
+ const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const ab=await r.arrayBuffer();if(ab.byteLength!==16200)return null;/* 60x90 side-screen icon: not a key icon */const b=new Uint16Array(ab);
  const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');const d=x.createImageData(90,90);
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
@@ -154,7 +154,7 @@ function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
  s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
-async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];}
+async function loadIcons(){try{icons=(await api('/api/icons')).filter(i=>i.size===16200).map(i=>i.name);/* 10800-byte side-screen icons (60x90) are not key icons */}catch(e){icons=[];}
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
 $('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
