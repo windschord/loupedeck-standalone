@@ -238,6 +238,10 @@ static void test_validate(void)
         { "side: bg not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bg\":16}]}]}", false, "bad bg/icon/label" },
         { "side: bad icon name", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"../x.rgb565\"}]}]}", false, "bad bg/icon/label" },
         { "side: icon without ext", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"vol\"}]}]}", false, "bad bg/icon/label" },
+        { "repeat step", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":\"step\"}]}]}", true, NULL },
+        { "repeat once", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":\"once\",\"cw\":{}}]}]}", true, NULL },
+        { "repeat bad", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":\"twice\"}]}]}", false, "bad repeat" },
+        { "repeat not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":1}]}]}", false, "bad repeat" },
         { "side: bad label_color", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_color\":\"#12\"}]}]}", false, "bad label_color" },
         { "side: bad label_size", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_size\":\"huge\"}]}]}", false, "bad label_color" },
         { "side: bad label_pos", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_pos\":\"left\"}]}]}", false, "bad label_color" },
@@ -362,6 +366,17 @@ static void test_depth(void)
 static void test_knob_overlay(void)
 {
     const double inf = 1.0 / 0.0, nan_ = 0.0 / 0.0;
+    /* knob repeat: step = |delta| capped, once = 1 */
+    CHECK(config_knob_repeat_count(0, false) == 0 && config_knob_repeat_count(0, true) == 0, "no step -> no run");
+    CHECK(config_knob_repeat_count(1, false) == 1 && config_knob_repeat_count(-1, false) == 1, "one step");
+    CHECK(config_knob_repeat_count(3, false) == 3 && config_knob_repeat_count(-3, false) == 3, "step: |delta| runs");
+    CHECK(config_knob_repeat_count(50, false) == CONFIG_KNOB_REPEAT_MAX && config_knob_repeat_count(-128, false) == CONFIG_KNOB_REPEAT_MAX, "step: capped");
+    CHECK(config_knob_repeat_count(7, true) == 1 && config_knob_repeat_count(-7, true) == 1, "once: one run");
+    {
+        bool o = true;
+        CHECK(config_repeat_parse("step", &o) && !o && config_repeat_parse("once", &o) && o, "repeat parse");
+        CHECK(!config_repeat_parse("Step", &o) && !config_repeat_parse("", &o) && !config_repeat_parse(NULL, &o), "repeat parse rejects");
+    }
     /* config_knob_value_valid: NaN value, empty/inverted range, infinities, overflowing span */
     CHECK(config_knob_value_valid(5, 0, 10), "plain");
     CHECK(config_knob_value_valid(-5, -10, -1), "negative range");

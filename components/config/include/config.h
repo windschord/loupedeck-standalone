@@ -14,7 +14,8 @@
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..},
  *                 side screen (60x90 next to the knob, all optional): "label": "text", "icon": "name.rgb565", "bg": "#RRGGBB",
  *                 "label_color": "#RRGGBB", "label_size": "small|medium|large", "label_pos": "top|center|bottom",
- *                 "bar": "none|horizontal|vertical" } ],
+ *                 "bar": "none|horizontal|vertical",
+ *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event) } ],
  *     "button_color": "#RRGGBB",   (optional: LED colour of this page's round button, default: palette by page index)
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]   (legacy: accepted, but IGNORED)
  *   } ]
@@ -220,6 +221,14 @@ static inline uint16_t config_rgb565(uint8_t r, uint8_t g, uint8_t b)
 bool config_label_size_parse(const char *s, uint8_t *out);
 bool config_label_pos_parse(const char *s, uint8_t *out);
 bool config_bar_parse(const char *s, uint8_t *out);
+
+/** Knob "repeat": "step" (default; cw/ccw run once per detent step of one event) or "once" (once per event). */
+#define CONFIG_KNOB_REPEAT_MAX 10
+bool config_repeat_parse(const char *s, bool *once);
+/** How many times to run cw/ccw for one knob event of `delta` steps: 0 for 0, 1 if `once`, else |delta| capped at CONFIG_KNOB_REPEAT_MAX. */
+int config_knob_repeat_count(int delta, bool once);
+/** The knob's configured "repeat" is "once" (page < 0: active page). */
+bool config_knob_repeat_once(int page, int knob_id);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
 bool config_icon_name_valid(const char *name);
 

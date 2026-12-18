@@ -105,6 +105,8 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 * キー `index`: 0..11 (Live、行優先 4x3)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
+  * `repeat` (省略可): `"step"` (既定) = 1 回の回転イベントが複数コマ (`|delta|` > 1) のとき `cw`/`ccw` を**コマ数だけ繰り返し実行**する / `"once"` = イベントごとに 1 回だけ実行する。暴走防止のため 1 イベントあたり最大 10 回。`press` には影響しない。Berry の `on_knob(id, delta)` には常に実際の `delta` が渡る。
+* **Web UI のダイヤル編集**: キーのグリッドの左右に、実機と同じ並びで細い枠 (60x90) が 3 つずつ出る (左: TL/CL/BL = 1〜3、右: TR/CR/BR = 4〜6)。枠には設定したラベル・背景色・アイコンが表示され、クリックで選択 (黄枠) すると右のパネルがダイヤル編集に切り替わる。ダイヤル横の画面の項目 (ラベル/文字色/サイズ/位置/背景色/アイコン (60x90, 画像から変換してアップロード可)/バー)、回転の実行回数 (`repeat`)、`cw` (右回し)・`ccw` (左回し)・`press` (押し込み) の action JSON を編集でき、各 action は「テスト実行」(`POST /api/actions/test`) で試せる。「ダイヤルに反映」で設定に入れ、「ダイヤル削除」でそのエントリを消す。どちらも「保存」を押すまでフラッシュには書かれない。Live S (横画面なし) では表示の項目を隠し、アクションだけ編集できる (`GET /api/state` の `loupedeck.side_screens` で判定。未接続のときは表示の項目も出す)。
 * **ダイヤル横の画面** (Loupedeck Live / Razer Stream Controller。Live S には無い): メイン画面 (480x270) の左端 `x=0..59` と右端 `x=420..479` の列を、ノブ 1 つにつき **60x90** の枠 3 つに分けて使う。左列は上から ノブ 1 (TL)・2 (CL)・3 (BL)、右列は 4 (TR)・5 (CR)・6 (BR)。ノブのエントリに次の項目を足すだけで表示される (すべて省略可。**全部省略した枠は黒のまま**で、既存の設定はそのまま使える)。
   * `label` (UTF-8, 47 バイトまで), `icon` (`name.rgb565`), `bg` (`#RRGGBB`), `label_color` (文字色 `#RRGGBB`, 既定 `#FFFFFF`), `label_size` (`small`/`medium`/`large`, 既定は幅 60px に合わせて `small`), `label_pos` (`top`/`center`/`bottom`, 既定 `center`)。キーと同じ検証・上限。
   * `icon` は **60x90 の RGB565 LE 生データ (10800 バイト)**。キー用 (16200 バイト) と同じアイコン置き場・同じ名前規則で、`POST /api/icons/{name}` はどちらのサイズも受け付ける。**ファイルサイズで用途を判別**し、サイズの合わないファイルは無視する (キー用アイコンを横画面に指定しても出ない)。
@@ -379,4 +381,4 @@ ld_vibrate(0x01);
 
 * ~~Phase 3: LVGL でキーのラベル描画~~ (実装済み。実機未検証)
 * ~~Phase 4: 組み込みスクリプト (Berry)~~ (実装済み。実機未検証)
-* OTA (パーティションは余白あり)、Web UI 認証、複数アクション/マクロ、Live S 向けグリッド編集、ダイヤル横画面の Web UI 編集、オーバーレイの SD 保存 (#29)
+* OTA (パーティションは余白あり)、Web UI 認証、複数アクション/マクロ、Live S 向けグリッド編集、オーバーレイの SD 保存 (#29)
