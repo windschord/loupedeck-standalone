@@ -382,6 +382,21 @@ int config_brightness(void)
     return v;
 }
 
+int config_haptic_pattern(void)
+{
+    int pattern = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *h = cJSON_GetObjectItem(s_root, "haptic");
+    /* default on: only an explicit "enabled": false turns it off */
+    if (!cJSON_IsFalse(cJSON_GetObjectItem(h, "enabled"))) {
+        const cJSON *st = cJSON_GetObjectItem(h, "strength");
+        const char *s = cJSON_IsString(st) ? st->valuestring : "short";
+        pattern = strcmp(s, "long") == 0 ? 15 : strcmp(s, "medium") == 0 ? 10 : 1;
+    }
+    xSemaphoreGive(s_lock);
+    return pattern;
+}
+
 void config_mqtt_uri(char *out, size_t len)
 {
     out[0] = 0;
