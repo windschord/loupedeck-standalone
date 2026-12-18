@@ -703,7 +703,7 @@ done:
 static bool resolve(const pl_pairing_t *rec, char *host, size_t hl, uint16_t *port)
 {
     pclink_agent_t found[6];
-    size_t n = netif_eth_has_ip() ? scan(found, 6, MDNS_SCAN_MS) : 0;
+    size_t n = netif_eth_has_ip() ? scan(found, 6, MDNS_SCAN_MS, MDNS_SCAN_MS + 1500) : 0;
     for (size_t i = 0; i < n; i++) {
         if (strcmp(found[i].id, rec->agent_id) == 0) {
             snprintf(host, hl, "%s", found[i].host);
