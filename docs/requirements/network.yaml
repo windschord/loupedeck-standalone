@@ -151,7 +151,7 @@ requirements:
 
   - id: REQ-0109
     title: ストレージ初期化 API の明示確認
-    statement: POST /api/storage/format を受けた時、システムはボディが {"confirm":"FORMAT"} であり CSRF ヘッダがある場合にだけフラッシュ（LittleFS）を全消去して初期設定で作り直さなければならない
+    statement: POST /api/storage/format を受けた時、システムはボディが {"confirm":"FORMAT"} であり CSRF ヘッダがある場合にだけフラッシュ（LittleFS）を全消去して初期設定で作り直さなければならない。認証情報（パスワードとAPIトークン）は消去してはならない
     type: functional
     status: active
     priority: must
@@ -236,6 +236,7 @@ requirements:
     stories: [US-013, US-007, US-015, US-016]
     rationale:
       why: 現在は LAN 内から誰でも設定変更できるため。ブラウザでの使いやすさと、PC アプリや Docker / Kubernetes / Rancher Desktop など自動化クライアントからの呼びやすさを両立するため
+      tradeoff: 当面は家庭 LAN 内での平文 HTTP を許容する。同じ LAN で通信を観測できる者にはパスワード・Cookie・トークンが見えるが、家庭内での個人利用であることと実装量を考慮して受け入れる。LAN 外からは VPN 経由で使う。暗号化は REQ-0643 で後から追加する
       source: "Issue #14 決定コメント（2026-12-18 プロダクトオーナー決定）"
       decided_at: 2026-12-18
     verification:
@@ -298,19 +299,19 @@ requirements:
 
   - id: REQ-0636
     title: 初期パスワードを持たない初回設定
-    statement: パスワードが未設定の時、システムは初回設定画面を表示し、パスワード設定 API 以外の保護された操作を拒否しなければならない。パスワード設定 API はパスワードが未設定の間だけ受け付けなければならない
+    statement: パスワードが未設定の時、システムは初回設定画面を表示し、パスワード設定 API 以外の保護された操作を拒否しなければならない。パスワード設定 API はパスワードが未設定の間だけ、本体の画面に表示した一時コード（起動ごと・設定完了ごとに作り直し、試行回数を制限する）が一致した場合に限り受け付けなければならない
     type: functional
     status: active
     priority: must
     stories: [US-015]
     rationale:
-      why: 共通の初期パスワードは推測されやすく、変更されないまま使われやすいため
-      source: "Issue #14 決定コメント（2026-12-18）"
+      why: 共通の初期パスワードは推測されやすく、変更されないまま使われやすいため。新品時と物理リセット後に、同じ LAN の他人がオーナーより先にパスワードを登録するのを防ぐため、本体を見られる人だけが設定できるようにする
+      source: "Issue #14 決定コメント（2026-12-18）/ PR #28 CodeRabbit 指摘（CWE-306）"
       decided_at: 2026-12-18
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、未設定時に保護 API が拒否され、設定済み時にパスワード設定 API が拒否されることを確認する"
+        ref: "ホストテストで、未設定時に保護 API が拒否されること、一時コードが無い・違う設定要求と試行回数超過が拒否されること、設定済み時にパスワード設定 API が拒否されることを確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
 
@@ -334,7 +335,7 @@ requirements:
 
   - id: REQ-0638
     title: 認証情報の保存
-    statement: システムは、パスワードを PBKDF2-HMAC-SHA256（ランダムな salt と記録された反復回数）で、API トークンを SHA-256 ハッシュで保存し、平文を保存・ログ出力・エクスポートしてはならない。認証情報は config.json と分けた専用ファイルにアトミックに保存し、比較は定数時間で行わなければならない
+    statement: システムは、パスワードを PBKDF2-HMAC-SHA256（ランダムな salt と記録された反復回数）で、API トークンを SHA-256 ハッシュで保存し、平文を保存・ログ出力・エクスポートしてはならない。認証情報は config.json と分けて NVS（LittleFS の外）にアトミックに保存し、ストレージ初期化 API（REQ-0109）で消えないようにし、比較は定数時間で行わなければならない
     type: constraint
     status: active
     priority: must
@@ -346,7 +347,7 @@ requirements:
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、保存レコードに平文が含まれないこと、レコード破損時の扱い、アトミック保存の失敗時の扱いを確認する"
+        ref: "ホストテストで、保存レコードに平文が含まれないこと、レコード破損時の扱い、アトミック保存の失敗時の扱い、ストレージ初期化後も認証情報が残り未認証で設定できないことを確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
 
@@ -421,6 +422,24 @@ requirements:
         ref: "ホストテストで、時間窓、長押し、確認、取り消し、トークン保持を確認する"
       - kind: review
         ref: "実機で長押し・画面表示・リセット後の初回設定を確認する（US-012 の実機検証一覧に追加）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/issues/14
+
+  - id: REQ-0643
+    title: 資格情報を送る通信の暗号化
+    statement: システムは、パスワード、セッション Cookie、API トークンを含む要求を HTTPS などの暗号化された通信で受け付けられなければならない
+    type: constraint
+    status: draft
+    priority: could
+    stories: [US-015, US-016]
+    rationale:
+      why: 同じ LAN で通信を観測できる者から資格情報を守るため。当面は REQ-0113 の許容理由により平文 HTTP を使い、必要になった時点で追加する
+      source: "2026-12-18 プロダクトオーナー決定（HTTPS は後から追加）/ PR #28 CodeRabbit 指摘（CWE-319）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: review
+        ref: "受け入れ条件（証明書の扱い、HTTP の扱い）は実装時に定義する。Issue #14"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
 
