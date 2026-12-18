@@ -24,8 +24,8 @@ managed component は全て `idf_component.yml` で CI が解決した版に `~x
 | 依存 | 固定 |
 |---|---|
 | espressif/cjson | ~1.7.19 (解決: 1.7.19~2) — IDF v6 で組み込み `json` が削除されたため追加 |
-| espressif/mqtt | ~1.0.0 (解決: 1.0.0) — IDF v6 でレジストリへ移動 |
-| espressif/usb | ~1.0.0 (解決: 1.0.1) — IDF v6 でレジストリへ移動 |
+| espressif/mqtt | ~1.2.0 (解決: 1.2.0) — IDF v6 でレジストリへ移動 |
+| espressif/usb | ~1.7.0 (解決: 1.7.0) — IDF v6 でレジストリへ移動 |
 | espressif/ip101 | ~1.0.0 (解決: 1.0.0) — IDF v6 で PHY ドライバが esp-eth-drivers へ移動 |
 | espressif/mdns | ~1.16.0 (解決: 1.16.1) |
 | espressif/usb_host_cdc_acm | ~2.4.1 (解決: 2.4.1) |
