@@ -24,16 +24,32 @@
  #msg.err{color:#f88}
  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
  h3{margin:12px 0 4px}
+ .locked header,.locked main,.locked #mainScr,.locked #mainAcc{display:none!important}
+ #authScreen{display:none;max-width:420px;margin:48px auto;padding:20px;background:#22252a;border:1px solid #333;border-radius:8px}
+ .locked #authScreen{display:block}
+ #authScreen input{width:100%;box-sizing:border-box}
+ .err{color:#f88} .ok{color:#8f8} .hint{color:#999;font-size:12px}
+ table.tok{border-collapse:collapse;width:100%;margin-top:6px} table.tok td,table.tok th{border-bottom:1px solid #333;padding:4px 6px;text-align:left}
+ #newTok{display:none;margin:8px 0;padding:8px;background:#102010;border:1px solid #3a6;border-radius:4px;word-break:break-all}
+ #newTok code{user-select:all}
 </style>
 </head>
 <body>
 <header>
  <b>Loupedeck P4</b>
  <span id="state">...</span>
- <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button>
+ <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button><button id="tabAcc">アカウント</button>
  <button id="save">保存 (PUT /api/config)</button>
  <span id="msg"></span>
+ <button id="logout">ログアウト</button>
 </header>
+<div id="authScreen">
+ <h2 id="authTitle"></h2>
+ <p id="authHint" class="hint"></p>
+ <label id="authPwLbl">パスワード <input id="authPw" type="password" autocomplete="current-password"></label>
+ <label id="authPw2Row">パスワード（確認） <input id="authPw2" type="password" autocomplete="new-password"></label>
+ <p><button id="authGo"></button> <span id="authMsg" class="err"></span></p>
+</div>
 <main id="mainCfg">
  <div>
   <div class="row">
@@ -92,13 +108,27 @@
  <pre id="scrLog" style="background:#000;color:#cfc;height:200px;overflow:auto;margin:0;padding:6px"></pre>
  <p style="color:#888">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
 </section>
+<section id="mainAcc" style="display:none;padding:12px;max-width:640px">
+ <h3>パスワードの変更</h3>
+ <p class="hint">12文字以上、半角英数字と記号のみ（スペース不可）。変更するとすべてのログインが無効になり、再ログインが必要です。</p>
+ <label>現在のパスワード <input id="pwCur" type="password" autocomplete="current-password"></label>
+ <label>新しいパスワード <input id="pwNew" type="password" autocomplete="new-password"></label>
+ <label>新しいパスワード（確認） <input id="pwNew2" type="password" autocomplete="new-password"></label>
+ <p><button id="pwChange">パスワードを変更</button> <span id="pwMsg"></span></p>
+ <h3>API トークン</h3>
+ <p class="hint">PC アプリ・スクリプト・Docker / Kubernetes などから使います。<code>Authorization: Bearer &lt;トークン&gt;</code> で送ります。トークンは発行時に一度しか表示されません。1 つずつ無効化できます（最大 8 個）。</p>
+ <div class="row"><input id="tokName" size="24" maxlength="32" placeholder="名前（例: pc-app, k8s-home）"><button id="tokCreate">トークンを発行</button><span id="tokMsg"></span></div>
+ <div id="newTok"><b>新しいトークン（この画面を閉じると二度と表示されません）</b><br><code id="newTokVal"></code> <button id="tokCopy">コピー</button></div>
+ <table class="tok"><thead><tr><th>名前</th><th>作成</th><th>最終使用</th><th></th></tr></thead><tbody id="tokList"></tbody></table>
+ <p class="hint">最終使用は再起動で消えます（再び使われると更新）。本体の時計は、最初にブラウザから操作した時刻に合わせます。</p>
+</section>
 <script>
 const $=id=>document.getElementById(id);
 let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
 const iconCache={};
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
 async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1'},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
- if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
+ if(!r.ok){const e=new Error((j&&j.error)||r.status);e.status=r.status;if(r.status===401&&!opt.noRedirect)checkAuth();throw e;}return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const b=new Uint16Array(await r.arrayBuffer());
@@ -171,9 +201,9 @@ function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
 function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
- $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
+ $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainAcc').style.display=t==='acc'?'':'none';if(t==='acc')loadAccount();
  if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
-$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
+$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabAcc').onclick=()=>showTab('acc');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
 async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
  if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
@@ -226,12 +256,66 @@ $('scrDel').onclick=async()=>{if(scrBusyFlag||scrLoaded===null)return;const n=sc
  catch(e){msg(e.message,1);}
  finally{if(g===scrGen)scrBusy(false);}};
 window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.returnValue='';}});
-async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
+async function pollLog(){if(locked)return;try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
-async function pollState(){try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
-(async()=>{try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
- await loadIcons();fillPages();fillForm();drawGrid();pollState();setInterval(pollState,3000);})();
+async function pollState(){if(locked)return;try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
+/* ---- authentication: setup / login / logout / password / tokens (docs/AUTH.md) ---- */
+let locked=true, authMode='', appStarted=false;
+const PW_RULE='12文字以上、半角英数字と記号のみ（スペース不可）';
+function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角英数字と記号のみ使えます（スペース不可）';
+ if(p.length<12)return 'パスワードは12文字以上にしてください（現在 '+p.length+' 文字）';if(p.length>128)return 'パスワードは128文字以内にしてください';return '';}
+function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('locked');
+ $('authPw').value='';$('authPw2').value='';$('authMsg').textContent='';
+ const setup=mode==='setup';$('authPw2Row').style.display=setup?'':'none';$('authPw').autocomplete=setup?'new-password':'current-password';
+ $('authPwLbl').style.display=mode==='corrupt'?'none':'';$('authGo').style.display=mode==='corrupt'?'none':'';
+ $('authTitle').textContent=setup?'初期設定: パスワードを決めてください':mode==='corrupt'?'認証情報ファイルが壊れています':'ログイン';
+ $('authHint').textContent=setup?'この本体にはまだパスワードがありません。'+PW_RULE+'。忘れた場合は本体のボタン長押しで初期化できます（docs/AUTH.md）。':
+  mode==='corrupt'?'本体のボタン長押しでパスワードを初期化してください（起動後60秒以内に右端の丸ボタンを10秒長押し。docs/AUTH.md）。':'';
+ $('authGo').textContent=setup?'パスワードを設定':'ログイン';}
+function hideAuth(){locked=false;document.body.classList.remove('locked');}
+async function checkAuth(){let st;
+ try{const r=await fetch('/api/auth/status');st=await r.json();}catch(e){showAuth('login');$('authMsg').textContent='本体に接続できません';return;}
+ if(st.state==='corrupt')showAuth('corrupt');else if(st.state==='unset')showAuth('setup');
+ else if(!st.authenticated)showAuth('login');else{hideAuth();startApp();}}
+$('authGo').onclick=async()=>{const p=$('authPw').value;const m=$('authMsg');m.className='err';m.textContent='';
+ if(authMode==='setup'){const e=pwCheck(p);if(e){m.textContent=e;return;}if(p!==$('authPw2').value){m.textContent='確認用のパスワードが一致しません';return;}}
+ else if(!p){m.textContent='パスワードを入力してください';return;}
+ $('authGo').disabled=true;m.className='hint';m.textContent=authMode==='setup'?'設定中…（数秒かかります）':'確認中…（数秒かかります）';
+ try{await api(authMode==='setup'?'/api/auth/setup':'/api/auth/login',{method:'POST',noRedirect:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p,now:Math.floor(Date.now()/1000)})});
+  $('authPw').value='';$('authPw2').value='';hideAuth();startApp();}
+ catch(e){m.className='err';m.textContent=e.message;}
+ finally{$('authGo').disabled=false;}};
+$('authPw').onkeydown=$('authPw2').onkeydown=e=>{if(e.key==='Enter')$('authGo').click();};
+$('logout').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST',noRedirect:true});}catch(e){}checkAuth();};
+const fmtT=t=>t?new Date(t*1000).toLocaleString('ja-JP'):'-';
+async function loadAccount(){try{const l=await api('/api/auth/tokens');const b=$('tokList');b.innerHTML='';
+ l.forEach(t=>{const tr=document.createElement('tr');
+  [t.name,fmtT(t.created),t.last_used?fmtT(t.last_used):'(起動後は未使用)'].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.appendChild(td);});
+  const td=document.createElement('td');const bt=document.createElement('button');bt.textContent='無効化';
+  bt.onclick=async()=>{if(!confirm('トークン「'+t.name+'」を無効化しますか？ これを使っているクライアントは接続できなくなります。'))return;
+   try{await api('/api/auth/tokens/'+t.id,{method:'DELETE'});loadAccount();}catch(e){$('tokMsg').className='err';$('tokMsg').textContent=e.message;}};
+  td.appendChild(bt);tr.appendChild(td);b.appendChild(tr);});
+ if(!l.length){const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=4;td.textContent='トークンはありません';tr.appendChild(td);b.appendChild(tr);}}
+ catch(e){$('tokMsg').className='err';$('tokMsg').textContent=e.message;}}
+$('tokCreate').onclick=async()=>{const n=$('tokName').value.trim();const m=$('tokMsg');m.className='err';m.textContent='';
+ if(!n){m.textContent='名前を入力してください';return;}
+ try{const r=await api('/api/auth/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,now:Math.floor(Date.now()/1000)})});
+  $('newTokVal').textContent=r.token;$('newTok').style.display='block';$('tokName').value='';loadAccount();}
+ catch(e){m.textContent=e.message;}};
+$('tokCopy').onclick=async()=>{const t=$('newTokVal').textContent;try{await navigator.clipboard.writeText(t);$('tokMsg').className='ok';$('tokMsg').textContent='コピーしました';}
+ catch(e){const r=document.createRange();r.selectNodeContents($('newTokVal'));const s=getSelection();s.removeAllRanges();s.addRange(r);$('tokMsg').className='err';$('tokMsg').textContent='自動コピーできません。選択済みなので手動でコピーしてください';}};
+$('pwChange').onclick=async()=>{const m=$('pwMsg');m.className='err';m.textContent='';const cur=$('pwCur').value,nw=$('pwNew').value;
+ const e=pwCheck(nw);if(!cur){m.textContent='現在のパスワードを入力してください';return;}if(e){m.textContent=e;return;}
+ if(nw!==$('pwNew2').value){m.textContent='確認用のパスワードが一致しません';return;}
+ m.className='hint';m.textContent='変更中…（数秒かかります）';
+ try{await api('/api/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({current:cur,new:nw})});
+  $('pwCur').value=$('pwNew').value=$('pwNew2').value='';$('newTok').style.display='none';checkAuth();}
+ catch(e){m.className='err';m.textContent=e.message;}};
+async function startApp(){if(appStarted){showTab('cfg');pollState();return;}appStarted=true;
+ try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
+ await loadIcons();fillPages();fillForm();drawGrid();pollState();setInterval(pollState,3000);}
+checkAuth();
 </script>
 </body>
 </html>
