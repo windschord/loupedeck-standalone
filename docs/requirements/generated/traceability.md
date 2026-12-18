@@ -14,9 +14,9 @@
 | US-001 | REQ-0026 | USB デバイスが接続された時、システムは VID 0x2ec2 かつ PID 0x0004（Live）のデバイスだけを対象として扱い、PID 0x0006（Live S）や VID 0x1532 の Razer Stream Controller を含むそれ以外のデバイスを対象として扱ってはならない | review:components/loupedeck/loupedeck.c のデバイス表（s_devs）と docs/PROTOCOL.md 1章の突き合わせ（Live S と Razer Stream Controller の行を除く）。現状の main は両方の行を受け付けており、除外は Issue #44 で追跡する |
 | US-001 | REQ-0101 | 起動した時、システムは内蔵 EMAC と IP101 PHY で Ethernet リンクを確立し、DHCP で IP アドレスを取得しなければならない | manual:hw-verify（実機での Ethernet リンクと DHCP 取得。ピン照合は Issue #8） |
 | US-001 | REQ-0102 | システムは、Ethernet の MDC、MDIO、PHY RST、PHY アドレス、RMII REF_CLK の既定値（GPIO31、GPIO52、GPIO51、アドレス 1、GPIO50）を menuconfig で変更できなければならない | manual:hw-verify（Waveshare ESP32-P4-ETH の回路図との照合と REF_CLK の入出力方向。Issue #8） |
-| US-001 | REQ-0201 | システムは、/data/config.json に brightness（0 から 10）、active_page、mqtt.uri、pages（キー index 0 から 11、ノブのハードウェア ID 1 から 6 の cw、ccw、press、ボタン index 0 から 7 の LED 色）を保持しなければならない | test:components/config/test/test_config.c |
+| US-001 | REQ-0201 | システムは、/data/config.json に brightness（0 から 10）、active_page、mqtt.uri、pages（キー index 0 から 11、ノブのハードウェア ID 1 から 6 の cw、ccw、press、ページのボタン色 button_color。互換のため buttons[] も受け付けるが無視する）を保持しなければならない | test:components/config/test/test_config.c |
 | US-001 | REQ-0208 | ページが切り替わった時（スクリプトによる切り替えを含む）、システムは現在のページを SD カードに保存し、再起動後はそのページから再開しなければならない | manual:hw-verify（ボタン操作とスクリプトによるページ切り替え後の再起動で、同じページから再開すること。Issue #15） |
-| US-001 | REQ-0301 | キーのタップ、ノブの回転（cw、ccw）と押し込み（press）、ボタンの押下が起きた時、システムは割り当てられたアクションをワーカータスクで実行しなければならない | manual:hw-verify（実機でのキー、ノブ、ボタン操作からのアクション実行。README の実機未検証） |
+| US-001 | REQ-0301 | キーのタップ、ノブの回転（cw、ccw）と押し込み（press）が起きた時、システムは割り当てられたアクションをワーカータスクで実行しなければならない。丸ボタンの押下はアクションではなくページ選択として扱う（REQ-0645） | manual:hw-verify（実機でのキー、ノブ、ボタン操作からのアクション実行。README の実機未検証） |
 | US-001 | REQ-0302 | type が http のアクションを実行する時、システムは method、url、body、headers、timeout_ms に従って HTTP リクエストを送り、https の場合は証明書バンドルで検証しなければならない | manual:hw-verify（実機での http と https の実通信。PR #18 の実機未検証項目） |
 | US-001 | REQ-0304 | type が mqtt のアクションを実行する時、システムは mqtt.uri のブローカーへ topic、payload、qos、retain に従って送信しなければならない | manual:hw-verify（実機での MQTT 送信。PR #18 の実機未検証項目） |
 | US-001 | REQ-0305 | type が wol のアクションを実行する時、システムは指定した MAC アドレスの Wake-on-LAN マジックパケットを UDP ポート 9 で送らなければならない | manual:hw-verify（実機での WoL 送信。PR #18 の実機未検証項目） |
@@ -30,7 +30,8 @@
 | US-002 | REQ-0107 | POST /api/actions/test を受けた時、システムはアクションを httpd 上で同期実行せずアクションワーカーに投入し、最大 11 秒だけ結果を待ち、超過した場合は 504 を返さなければならない | manual:hw-verify（ワーカー待ちと 504 応答。PR #20 の実機未検証項目） |
 | US-002 | REQ-0108 | POST /api/icons/{name} を受けた時、システムは名前が [A-Za-z0-9_-]{1,32}.rgb565 の規則に合い、ボディが 16200 バイトの RGB565 LE 90x90 生データである場合にだけ保存しなければならない | test:components/config/test/test_config.c |
 | US-002 | REQ-0116 | システムは、ネットワーク越しにファームウェアを更新できなければならない | review:受け入れ条件は実装時に定義する（Issue #33。パーティションに約 9MB の余白がある） |
-| US-002 | REQ-0201 | システムは、/data/config.json に brightness（0 から 10）、active_page、mqtt.uri、pages（キー index 0 から 11、ノブのハードウェア ID 1 から 6 の cw、ccw、press、ボタン index 0 から 7 の LED 色）を保持しなければならない | test:components/config/test/test_config.c |
+| US-002 | REQ-0201 | システムは、/data/config.json に brightness（0 から 10）、active_page、mqtt.uri、pages（キー index 0 から 11、ノブのハードウェア ID 1 から 6 の cw、ccw、press、ページのボタン色 button_color。互換のため buttons[] も受け付けるが無視する）を保持しなければならない | test:components/config/test/test_config.c |
+| US-002 | REQ-0648 | ページを編集する時、システムは Web UI でそのページの button_color を色選択で編集でき、保存すると PUT /api/config 経由で反映され、未指定の場合は既定色を示さなければならない | manual:hw-verify（実ブラウザのページ編集画面で色を変えて保存し、実機の丸ボタンの色が変わること） |
 | US-003 | REQ-0006 | キー画像を描画する時、システムは RGB565 リトルエンディアンの 90x90 バッファを 1 回の FRAMEBUFF あたり 16200 バイト以下に分割して送り、最後に DRAW を 1 回だけ送らなければならない | test:components/loupedeck/test/test_proto.c, manual:hw-verify（複数 FRAMEBUFF 後の単一 DRAW で全て反映されるか。Issue #6） |
 | US-003 | REQ-0020 | キーを描画する時、システムは背景色、アイコン、ラベルの順に合成した 90x90 の RGB565 画像を LVGL v9 でオフスクリーン描画しなければならない | review:CI の firmware ジョブでのビルド確認（PR #17）。描画結果の目視は未実施（hw-verify） |
 | US-003 | REQ-0022 | キーに label が設定された時、システムは UTF-8 で 47 バイトまでのラベルを、label_color（#RRGGBB、既定は白）、label_size（small、medium、large が Montserrat 14、20、28 ピクセル、既定は medium）、label_pos（top、center、bottom、既定は center）に従って描画しなければならない | test:components/config/test/test_config.c, manual:hw-verify（色、バイト順、位置、折り返しの目視確認。PR #17 の実機未検証項目） |
@@ -140,6 +141,10 @@
 | US-016 | REQ-0643 | システムは、パスワード、セッション Cookie、API トークンを含む要求を HTTPS（TLS）による暗号化された通信で受け付けられなければならない | review:受け入れ条件（証明書の扱い、HTTP の扱い）は実装時に定義する。Issue #14 |
 | US-016 | REQ-0644 | システムは、セッション ID、API トークン、salt、セットアップコードを、初期化時に真のエントロピーで初期化した CTR_DRBG から生成しなければならない。ESP32-P4 には無線がないため、初期化時のシード取得の間は bootloader_random_enable でエントロピー源を有効にしなければならない | manual:hw-verify（ESP32-P4 実機で、起動ごとに異なる乱数列が得られ、シード取得時にエントロピー源が有効になること。PR #42 の未検証項目） |
 | US-017 | REQ-0642 | 起動または Loupedeck の接続から 60 秒以内に、右端の丸ボタン（ハードウェア ID 0x0e、index 7）が 10 秒間押し続けられ、その後 15 秒以内に画面の確認で同じボタンが再度押された時、システムはパスワードと全ブラウザセッションを消去し初回設定状態に戻らなければならない。API トークン、設定、スクリプトは保持しなければならない。時間窓の間とリセット操作中は、そのボタンに割り当てたアクションを実行してはならない。ネットワーク越しのリセット手段を提供してはならない | test:ホストテストで、時間窓、長押し、確認、取り消し、トークン保持を確認する, manual:hw-verify（実機で右端の丸ボタンの長押し・画面表示・リセット後の初回設定とトークン保持を確認する。US-012 の実機検証一覧に追加） |
+| US-018 | REQ-0645 | 画面下の丸ボタン i（index 0 から 7）が押された時、システムは、ページ i（0 始まり）が存在すればそのページへ切り替え、存在しなければ何もしてはならない。丸ボタンにページ切り替え以外のアクション（http、mqtt、wol、page、script）を割り当てさせてはならず、各ページの buttons[] の color と action は設定として受け付けても無視する。スクリプトの on_button は従来どおり呼ぶ | test:components/config/test/test_config.c, manual:hw-verify（実機で丸ボタン 0 から 7 の押下によるページ切り替えと、ページが無いボタンを押しても何も起きないこと。ホストテストは feat/page-buttons で追加予定） |
+| US-018 | REQ-0646 | ページの切り替え、設定の変更、起動のたびに、システムは丸ボタン i の LED を、ページ i が存在しなければ消灯、存在してアクティブならそのページのボタン色の最大輝度、存在してアクティブでなければ同じ色を減光した色にしなければならない。ページのボタン色が未指定の時は、ページ index ごとに固定のパレットから既定色を使う。スクリプトが ld.button_color で LED 色を実行時に上書きした場合は、その上書きを優先する | test:components/config/test/test_config.c, manual:hw-verify（実機で、アクティブなページのボタンが最大輝度、他の既存ページが減光、ページの無いボタンが消灯であること、ld.button_color による上書きが効くこと。LED 色の対応付けのホストテストは feat/page-buttons で追加予定） |
+| US-018 | REQ-0647 | 各ページは任意の button_color（"#RRGGBB" 形式）を持てなければならない。設定を保存または読み込む時、システムは button_color が "#RRGGBB" 形式でなければ不正として拒否し、省略されている時はページ index ごとに固定のパレットから既定色を使わなければならない。各ページの buttons[] は互換のため受け付けるが、検証済みでも内容は使わない | test:components/config/test/test_config.c |
+| US-018 | REQ-0648 | ページを編集する時、システムは Web UI でそのページの button_color を色選択で編集でき、保存すると PUT /api/config 経由で反映され、未指定の場合は既定色を示さなければならない | manual:hw-verify（実ブラウザのページ編集画面で色を変えて保存し、実機の丸ボタンの色が変わること） |
 
 ## ストーリー未紐付けの有効要求
 

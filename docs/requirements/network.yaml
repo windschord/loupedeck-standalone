@@ -512,3 +512,21 @@ requirements:
         ref: "hw-verify（ESP32-P4 実機で、起動ごとに異なる乱数列が得られ、シード取得時にエントロピー源が有効になること。PR #42 の未検証項目）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/42
+
+  - id: REQ-0648
+    title: Web UI でのページのボタン色の編集
+    statement: ページを編集する時、システムは Web UI でそのページの button_color を色選択で編集でき、保存すると PUT /api/config 経由で反映され、未指定の場合は既定色を示さなければならない
+    type: functional
+    status: draft
+    priority: should
+    stories: [US-002, US-018]
+    depends_on: [REQ-0647]
+    rationale:
+      why: ページごとの丸ボタンの色を、JSON を直接編集せずブラウザで変えられるようにするため
+      source: "プロダクトオーナー（tsk）の決定（2026-12-18）。実機検証（2026-12-18）で丸ボタンによるページ切り替えが無いことが判明した。実装は feat/page-buttons ブランチで進行中（chore/idf-v6.0.1 向けの PR を作成予定、未マージ）"
+      decided_at: 2026-12-18
+    verification:
+      - kind: manual
+        ref: "hw-verify（実ブラウザのページ編集画面で色を変えて保存し、実機の丸ボタンの色が変わること）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/28

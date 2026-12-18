@@ -2,13 +2,14 @@
 requirements:
   - id: REQ-0301
     title: 操作からアクションへの変換
-    statement: キーのタップ、ノブの回転（cw、ccw）と押し込み（press）、ボタンの押下が起きた時、システムは割り当てられたアクションをワーカータスクで実行しなければならない
+    statement: キーのタップ、ノブの回転（cw、ccw）と押し込み（press）が起きた時、システムは割り当てられたアクションをワーカータスクで実行しなければならない。丸ボタンの押下はアクションではなくページ選択として扱う（REQ-0645）
     type: functional
     status: active
     priority: must
     stories: [US-001]
+    depends_on: [REQ-0645]
     rationale:
-      why: PC もデスクトップソフトも使わず、キー、ノブ、ボタンの操作を HTTP、MQTT、Wake-on-LAN などのアクションに変換することが本プロジェクトの中心機能であるため
+      why: PC もデスクトップソフトも使わず、キーとノブの操作を HTTP、MQTT、Wake-on-LAN などのアクションに変換することが本プロジェクトの中心機能であるため（丸ボタンは 2026-12-18 の決定でページ選択専用になった。REQ-0645）
       source: README.md 概要・設定
       decided_at: 2026-12-16
     terms: [ワーカータスク, アクション]
@@ -141,3 +142,31 @@ requirements:
         ref: "受け入れ条件は実装時に定義する（Issue #32）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/32
+
+  - id: REQ-0645
+    title: 丸ボタンはページ選択専用
+    statement: 画面下の丸ボタン i（index 0 から 7）が押された時、システムは、ページ i（0 始まり）が存在すればそのページへ切り替え、存在しなければ何もしてはならない。丸ボタンにページ切り替え以外のアクション（http、mqtt、wol、page、script）を割り当てさせてはならず、各ページの buttons[] の color と action は設定として受け付けても無視する。スクリプトの on_button は従来どおり呼ぶ
+    type: functional
+    status: draft
+    priority: must
+    stories: [US-018]
+    depends_on: [REQ-0416]
+    rationale:
+      why: 公式 Loupedeck アプリのワークスペースボタンと同じ挙動にして利用者の期待に合わせ、設定を最小にするため。実機検証（2026-12-18）で、丸ボタンでのページ切り替えが無いことをオーナーが見つけた
+      source: "プロダクトオーナー（tsk）の決定（2026-12-18）。実機検証（2026-12-18）で丸ボタンによるページ切り替えが無いことが判明した。実装は feat/page-buttons ブランチで進行中（chore/idf-v6.0.1 向けの PR を作成予定、未マージ）"
+      decided_at: 2026-12-18
+      tradeoff: "検討した代替案: ボタンごとの自由な割り当て（現行の buttons[] の color と action）、混在方式（ページ選択ボタンと自由割り当てを併用）、ページ色のみ（ボタンは動作させず色だけ指定）、スクリプトのみ（on_button で ld.page を呼ぶ）。選んだ方式は公式 Loupedeck アプリのワークスペースボタンと同じ挙動で、設定が最も少なくて済む。代わりに、丸ボタンへ任意のアクション（http、mqtt、wol など）を直接割り当てる機能は使えなくなる（必要ならスクリプトの on_button で実現する）。また 9 ページ目以降は丸ボタンで選べない（ページ数の上限は 16）"
+    asserts:
+      - key: button.round.role
+        value: page_select
+    forbids:
+      - key: button.round.role
+        value: free_action
+    terms: [ボタン, ページ, アクション]
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+      - kind: manual
+        ref: "hw-verify（実機で丸ボタン 0 から 7 の押下によるページ切り替えと、ページが無いボタンを押しても何も起きないこと。ホストテストは feat/page-buttons で追加予定）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/28

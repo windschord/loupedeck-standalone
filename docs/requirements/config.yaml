@@ -2,7 +2,7 @@
 requirements:
   - id: REQ-0201
     title: 設定の構造と範囲
-    statement: システムは、/data/config.json に brightness（0 から 10）、active_page、mqtt.uri、pages（キー index 0 から 11、ノブのハードウェア ID 1 から 6 の cw、ccw、press、ボタン index 0 から 7 の LED 色）を保持しなければならない
+    statement: システムは、/data/config.json に brightness（0 から 10）、active_page、mqtt.uri、pages（キー index 0 から 11、ノブのハードウェア ID 1 から 6 の cw、ccw、press、ページのボタン色 button_color。互換のため buttons[] も受け付けるが無視する）を保持しなければならない
     type: functional
     status: active
     priority: must
@@ -202,3 +202,22 @@ requirements:
         ref: "hw-verify（連続した変更が 1 秒から 2 秒でまとまり、書き込み中の電源断後も状態が壊れないこと。Issue #29）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/29
+
+  - id: REQ-0647
+    title: ページのボタン色
+    statement: 各ページは任意の button_color（"#RRGGBB" 形式）を持てなければならない。設定を保存または読み込む時、システムは button_color が "#RRGGBB" 形式でなければ不正として拒否し、省略されている時はページ index ごとに固定のパレットから既定色を使わなければならない。各ページの buttons[] は互換のため受け付けるが、検証済みでも内容は使わない
+    type: functional
+    status: draft
+    priority: must
+    stories: [US-018]
+    depends_on: [REQ-0201, REQ-0202]
+    rationale:
+      why: 丸ボタンの色をページごとに決められるようにしつつ、省略時は設定なしで使えるようにするため。既存の config.json（buttons[] を含む）も読み込めなくならないようにするため
+      source: "プロダクトオーナー（tsk）の決定（2026-12-18）。実機検証（2026-12-18）で丸ボタンによるページ切り替えが無いことが判明した。実装は feat/page-buttons ブランチで進行中（chore/idf-v6.0.1 向けの PR を作成予定、未マージ）"
+      decided_at: 2026-12-18
+      tradeoff: "検討した代替案: ボタンごとの自由な割り当て（現行の buttons[] の color と action）、混在方式（ページ選択ボタンと自由割り当てを併用）、ページ色のみ（ボタンは動作させず色だけ指定）、スクリプトのみ（on_button で ld.page を呼ぶ）。選んだ方式は公式 Loupedeck アプリのワークスペースボタンと同じ挙動で、設定が最も少なくて済む。buttons[] を互換のために残すので設定ファイルには使われない項目が残る"
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/28

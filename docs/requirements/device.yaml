@@ -467,3 +467,25 @@ requirements:
         ref: "hw-verify（実機（rev v3.2）の起動ログでチップリビジョンが v3.x と表示され、正常に起動すること）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/40
+
+  - id: REQ-0646
+    title: 丸ボタンの LED をページの状態に合わせる
+    statement: ページの切り替え、設定の変更、起動のたびに、システムは丸ボタン i の LED を、ページ i が存在しなければ消灯、存在してアクティブならそのページのボタン色の最大輝度、存在してアクティブでなければ同じ色を減光した色にしなければならない。ページのボタン色が未指定の時は、ページ index ごとに固定のパレットから既定色を使う。スクリプトが ld.button_color で LED 色を実行時に上書きした場合は、その上書きを優先する
+    type: functional
+    status: draft
+    priority: must
+    stories: [US-018]
+    depends_on: [REQ-0645, REQ-0647]
+    rationale:
+      why: 丸ボタンの明かりで、存在するページとアクティブなページを一目で見分けられるようにするため。公式 Loupedeck アプリのワークスペースボタンと同じ見え方にする
+      source: "プロダクトオーナー（tsk）の決定（2026-12-18）。実機検証（2026-12-18）で丸ボタンによるページ切り替えが無いことが判明した。実装は feat/page-buttons ブランチで進行中（chore/idf-v6.0.1 向けの PR を作成予定、未マージ）"
+      decided_at: 2026-12-18
+      tradeoff: "検討した代替案: ボタンごとの自由な割り当て（現行の buttons[] の color と action）、混在方式（ページ選択ボタンと自由割り当てを併用）、ページ色のみ（ボタンは動作させず色だけ指定）、スクリプトのみ（on_button で ld.page を呼ぶ）。選んだ方式は公式 Loupedeck アプリのワークスペースボタンと同じ挙動で、設定が最も少なくて済む。ページ色のみを指定する方式や、ボタンごとの色の自由な設定は採らず、減光の比率は固定とする"
+    terms: [ボタン, ページ, オーバーレイ]
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c
+      - kind: manual
+        ref: "hw-verify（実機で、アクティブなページのボタンが最大輝度、他の既存ページが減光、ページの無いボタンが消灯であること、ld.button_color による上書きが効くこと。LED 色の対応付けのホストテストは feat/page-buttons で追加予定）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/28

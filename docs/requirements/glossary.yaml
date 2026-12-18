@@ -13,10 +13,10 @@ terms:
     definition: Loupedeck Live のダイヤル。ハードウェア ID 1 から 6（TL、CL、BL、TR、CR、BR）を持ち、回転（cw/ccw）と押し込み（press）を検出する。
     aliases: [ダイヤル]
   - name: ボタン
-    definition: Loupedeck Live 下部の丸ボタン（index 0 から 7）。LED 色を設定できる。
+    definition: Loupedeck Live 下部の丸ボタン（index 0 から 7）。ボタン i はページ i を選択する専用ボタンで、LED の色はページのボタン色に従う（スクリプトは実行時に上書きできる）。
     aliases: []
   - name: ページ
-    definition: キー、ノブ、ボタンの割り当てをまとめた単位。config.json の pages 配列の要素で、実行時に切り替える。
+    definition: キーとノブの割り当てと、ボタン色（button_color）をまとめた単位。config.json の pages 配列の要素で、実行時に切り替える。丸ボタン i が i 番目（0 始まり）のページを選ぶ。
     aliases: []
   - name: アクション
     definition: キー、ノブ、ボタンの操作に割り当てる実行内容。type は http、mqtt、wol、page、script（および計画中の pc）。
