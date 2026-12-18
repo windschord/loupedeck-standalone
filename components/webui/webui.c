@@ -215,6 +215,8 @@ static char *read_body(httpd_req_t *req, size_t max, size_t *out_len, webui_read
 static esp_err_t h_index(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
+    /* ファーム更新後に古い Web UI がキャッシュから表示されないようにする */
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1); /* -1: appended NUL */
 }
 
