@@ -43,7 +43,7 @@ tok <id> <作成 unix 秒> <名前 UTF-8 の hex> <SHA-256(トークン) hex>
 sum <ここまでの SHA-256>
 ```
 
-* パスワード: PBKDF2-HMAC-SHA256 (mbedTLS の `mbedtls_md_hmac_*` で実装したループ。長い計算中は 2048 回ごとに 1 tick 譲り、タスクウォッチドッグと他タスクを止めない)、salt は DRBG (§6) の乱数 16 バイト、**反復回数はレコードに保存** (定数 `AUTH_PBKDF2_ITERATIONS` を上げると、次の成功ログイン時に自動で再ハッシュ)。
+* パスワード: PBKDF2-HMAC-SHA256 (PSA Crypto の `psa_mac_*` (HMAC-SHA256) で実装したループ。長い計算中は 2048 回ごとに 1 tick 譲り、タスクウォッチドッグと他タスクを止めない)、salt は DRBG (§6) の乱数 16 バイト、**反復回数はレコードに保存** (定数 `AUTH_PBKDF2_ITERATIONS` を上げると、次の成功ログイン時に自動で再ハッシュ)。
 * トークンとセッション ID は SHA-256 のハッシュだけを保持 (平文は発行時の 1 回だけ)。ハッシュ・パスワードの比較はすべて定数時間 (`auth_ct_equal`、テーブル全件を走査して途中で抜けない)。
 * **NVS 全体の消去 (`nvs_flash_erase()` フォールバック)**: 起動時に `nvs_flash_init()` が `ESP_ERR_NVS_NO_FREE_PAGES` / `ESP_ERR_NVS_NEW_VERSION_FOUND` を返すと、`main/main.c` は NVS 全体を消去して続行する (本 PR で認証情報を NVS に置いたため、パスワードと全 API トークンもこの時に消える)。黙って初回設定に戻さないよう、消去した事実を `auth_service_init(nvs_was_erased)` に渡し、`ESP_LOGE` ("CREDENTIALS LOST") に記録し、パスワードが設定されるまで画面のセットアップコード表示の見出しを `CREDENTIALS LOST` にする。初回設定は通常どおりセットアップコードが必要なので、遠隔からの乗っ取りにはならない。ただし新品の初回起動など「元から何も無かった」場合も同じ表示になり得る (区別できない)。認証情報を専用の NVS パーティションに分け、そちらには消去フォールバックを掛けない案は、パーティション表の変更を伴うためこの PR では行わず、別 Issue (フォローアップ) とした。
 * **起動時の自己テスト**: `auth_service_init()` は乱数の初期化に続いて PBKDF2-HMAC-SHA256 の既知解テスト (RFC 7914 の c=1・64 バイト出力と、c=2 の値。ホストテストと同じ値) を実機の実装で実行する。失敗した場合は認証情報を一切扱わない (状態は `AUTH_CORRUPT` = 保護 API は 503、初回設定も物理リセットも拒否、ログに `ESP_LOGE`)。
@@ -90,7 +90,7 @@ sum <ここまでの SHA-256>
 * **HTTP (平文) のまま** (許容したトレードオフ)。パスワード・Cookie・トークンは LAN 上で盗聴され得る。HTTPS は将来の要求 REQ-0643 (draft)。
 * セットアップコードは画面を見られる人にだけ示す確認で、画面を見られる人 = 本体の近くにいる人を持ち主とみなしている。
 * NVS のレコードはフラッシュ暗号化を有効にしない限り、ダンプすればハッシュ (PBKDF2 / SHA-256) は読める。
-* ESP-IDF v5.4.1 の mbedTLS 3.x API (`mbedtls_md_*`、`mbedtls_ctr_drbg_*`) を使う。IDF 6 (mbedTLS 4 / PSA、PR #40) へ上げる時は `components/auth/auth_crypto_esp.c` だけを直せばよい (ファイル先頭に TODO を記載。起動時自己テストとホストの既知解テストが回帰の網になる)。
-* **乱数 (ESP32-P4)**: P4 は無線を持たないため、アプリ起動後の `esp_fill_random()` は ESP-IDF のドキュメント上「真の乱数とは限らない (pseudo-random とみなす)」。そこで `auth_service_init()` の先頭 (`auth_crypto_init()`) で `bootloader_random_enable()` により SAR ADC のエントロピー源を**種付けの間だけ**有効にして mbedTLS CTR_DRBG を一度シードし、直後に `bootloader_random_disable()` する。以後のセッション ID・トークン・salt・セットアップコードはすべてこの DRBG (ミューテックス保護) から出す。種付けに失敗、または未初期化なら `auth_random()` は失敗を返し (fail closed)、認証全体を無効にする (§3)。再シードは行わない (間隔を最大にし、種付け窓の外ではエントロピーコールバックが失敗を返す)。
+* ESP-IDF v6.0.1 (mbedTLS 4 / PSA Crypto) の `psa_hash_*` / `psa_mac_*` を使う (mbedTLS 3.x の `mbedtls_md_hmac_*` / `mbedtls_ctr_drbg_*` は IDF 6 で無くなった)。暗号の差し替えは `components/auth/auth_crypto_esp.c` だけで済み、起動時自己テストとホストの既知解テストが回帰の網になる。
+* **乱数 (ESP32-P4)**: P4 は無線を持たないため、アプリ起動後の `esp_fill_random()` は ESP-IDF のドキュメント上「真の乱数とは限らない (pseudo-random とみなす)」。そこで `auth_service_init()` の先頭 (`auth_crypto_init()`) で `bootloader_random_enable()` により SAR ADC のエントロピー源を**種付けの間だけ**有効にして 自前の HMAC_DRBG (SP 800-90A、SHA-256、PSA の HMAC 上) を一度シードし、直後に `bootloader_random_disable()` する。以後のセッション ID・トークン・salt・セットアップコードはすべてこの DRBG (ミューテックス保護) から出す。種付けに失敗、または未初期化なら `auth_random()` は失敗を返し (fail closed)、認証全体を無効にする (§3)。再シードは行わない (再シードの経路自体が無く、リクエスト回数の上限を超えると失敗を返す)。
   * **ADC との干渉**: `bootloader_random_enable()` は SAR ADC を占有するので、**ADC を使う処理と同時には呼べない**。`auth_crypto_init()` は ADC を使うコード (現状このファームウェアに無い) より前、`app_main()` の初期化の途中 (`config_init()` の後、`auth_service_init()`) で一度だけ実行する。将来 ADC を使う機能を足す時は、その初期化をこの呼び出しより後にすること。
   * DRBG は起動ごとに一度だけシードされ、電源投入間で状態を持ち越さない。真のエントロピーの品質は ESP-IDF のドキュメントの保証 (ADC 源が有効な間は真の乱数) に依存し、本リポジトリでは実機での統計検査を行っていない。

@@ -287,7 +287,7 @@ static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
         strlcpy(rs->error, "bad method or url", sizeof(rs->error));
         goto out;
     }
-    /* A helper that is stuck in a blocking recv() cannot be interrupted (no socket accessor in IDF 5.4.1), it ends at
+    /* A helper that is stuck in a blocking recv() is not interrupted (IDF 6 has esp_http_client_get_socket(), not used yet), it ends at
      * the latest when that recv times out. Cap how many such helpers (each a task + socket) can pile up. */
     if (__atomic_add_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL) > SCRIPT_HTTP_MAX_INFLIGHT) {
         __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);

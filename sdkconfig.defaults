@@ -6,9 +6,19 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
-# PSRAM. IDF 5.4.1 offers only 20MHz without IDF_EXPERIMENTAL_FEATURES (200MHz is experimental).
-# VERIFY: HEX mode / speed for your board and chip revision (v3.x chips need IDF >= 5.5).
+# Chip revision: only ESP32-P4 rev v3.x is supported; rev v1.x is intentionally unsupported (decided 2026-12-18).
+# The target board (Waveshare ESP32-P4-ETH) on hand is rev v3.2. ESP-IDF v6.0.1 default minimum revision is v3.01
+# (CONFIG_ESP32P4_REV_MIN_301), so no revision option is set here; do NOT set ESP32P4_SELECTS_REV_LESS_V3 / REV_MIN_100.
+
+# PSRAM: 200MHz, HEX (16-line) mode, set explicitly. ESP-IDF v6.0.1 (components/esp_psram/esp32p4/Kconfig.spiram):
+#  - SPIRAM_MODE has the single choice SPIRAM_MODE_HEX (default);
+#  - SPIRAM_SPEED_200M no longer `depends on IDF_EXPERIMENTAL_FEATURES` and is the choice default in v6.0.1
+#    (it was experimental-gated with a 20MHz default in v5.4.1). Kept explicit so a future default change is visible.
+# 200MHz was chosen by the product owner (250MHz would be possible on rev v3 but is not chosen); the same board runs
+# 200MHz stably for >48h in quad-ipkvm (IDF v6.0.1).
 CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
 
 # Tasks / stacks
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
@@ -51,6 +61,6 @@ CONFIG_LV_TINY_TTF_FILE_SUPPORT=n
 CONFIG_LV_CACHE_DEF_SIZE=0
 CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=0
 
-# PC agent link: HKDF + X25519 come from mbedTLS (components/pclink/pl_crypto_mbedtls.c)
-CONFIG_MBEDTLS_HKDF_C=y
+# PC agent link: X25519 comes from mbedTLS 4 / PSA (components/pclink/pl_crypto_mbedtls.c); HMAC and HKDF are built on psa_mac_*
+# (CONFIG_MBEDTLS_HKDF_C no longer exists in IDF v6)
 CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y
