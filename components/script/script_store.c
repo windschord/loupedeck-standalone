@@ -5,7 +5,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "esp_littlefs.h"
 #include "script.h"
+#include "script_gate.h"
 
 bool script_name_valid(const char *name)
 {
@@ -30,12 +32,60 @@ static void path_of(const char *name, char *out, size_t len)
     snprintf(out, len, SCRIPT_DIR "/%s", name);
 }
 
+/* The scripts that stay if `name` is (re)written: count and total size of every other script file. */
+static void others_of(const char *name, size_t *bytes, int *count)
+{
+    *bytes = 0;
+    *count = 0;
+    DIR *d = opendir(SCRIPT_DIR);
+    if (!d) {
+        return;
+    }
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (script_name_valid(e->d_name) && strcmp(e->d_name, name) != 0) {
+            char path[80];
+            struct stat st;
+            path_of(e->d_name, path, sizeof(path));
+            *bytes += stat(path, &st) == 0 && st.st_size > 0 ? (size_t)st.st_size : 0;
+            (*count)++;
+        }
+    }
+    closedir(d);
+}
+
+/* The partition also holds config.json (written as tmp + rename, plus a .bad copy), icons and fonts: scripts are
+ * capped in total and may not use the space the configuration needs to be saved. */
+static esp_err_t quota_ok(const char *name, size_t len)
+{
+    size_t others;
+    int n;
+    size_t total = 0, used = 0;
+    others_of(name, &others, &n);
+    bool known = esp_littlefs_info("littlefs", &total, &used) == ESP_OK && total >= used;
+    if (!known) {
+        return ESP_ERR_INVALID_STATE;   /* storage not mounted (config runs on RAM defaults): not a quota problem */
+    }
+    switch (script_quota_check(others, n, len, true, (uint64_t)(total - used))) {
+    case SCRIPT_QUOTA_OK:
+        return ESP_OK;
+    case SCRIPT_QUOTA_FLASH:
+        return ESP_ERR_NO_MEM;
+    default:
+        return ESP_ERR_INVALID_SIZE;
+    }
+}
+
 esp_err_t script_store_write(const char *name, const char *data, size_t len)
 {
     if (!script_name_valid(name) || len > SCRIPT_MAX_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
     mkdir(SCRIPT_DIR, 0755);
+    esp_err_t q = quota_ok(name, len);
+    if (q != ESP_OK) {
+        return q;
+    }
     char path[80], tmp[88];
     path_of(name, path, sizeof(path));
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);

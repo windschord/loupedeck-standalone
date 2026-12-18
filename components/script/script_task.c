@@ -19,6 +19,7 @@
 #include "loupedeck.h"
 #include "script.h"
 #include "script_alloc.h"
+#include "script_gate.h"
 #include "script_logbuf.h"
 #include "script_priv.h"
 #include "script_safe.h"
@@ -99,7 +100,9 @@ typedef struct {
 
 typedef struct {
     uint8_t type;
-    int32_t a, b;           /* EV_RELOAD: a = 1 user request, b = request generation (0 = boot) */
+    int32_t a, b;           /* EV_RELOAD: a = 1 user request, b = request generation (0 = boot); EV_PAGE: a = index, b = 1 only if the page differs from the one the script was last told */
+    uint32_t cfg_gen;       /* config generation when the item was accepted (not EV_RELOAD) */
+    uint32_t vm_gen;        /* VM generation when the item was accepted (not EV_RELOAD) */
     char name[48];          /* EV_PAGE: page name, captured together with the index a */
     cJSON *json;            /* EV_CALL: owned copy of the action */
     call_wait_t *wait;      /* EV_CALL from script_action_test(), else NULL */
@@ -133,6 +136,12 @@ static bool s_vm_lost;                        /* the last call had to be stopped
 static script_streak_t s_streak;              /* consecutive hard stops (see script_safe.h) */
 static char s_reload_err[160];
 static uint32_t s_drops;
+static volatile uint32_t s_vm_gen = 1;        /* bumped by every new VM (and when one is lost): queued items of an older VM are dropped */
+static volatile uint32_t s_item_cfg;          /* config generation of the item being run: script publishes (net.mqtt) are checked against it */
+static uint32_t s_dropped_stale;
+static bool s_told_valid;                     /* the page last passed to on_page (script task only) */
+static char s_told_name[48];
+static int s_told_idx;
 static bool s_recovering;                     /* recover_vm() is re-running main.be / on_page: not a user event */
 /* reload requests: each script_reload() gets a generation; the script task publishes the generation it finished with
  * its result, and a request whose waiter gave up is cancelled so that it cannot run (and lift safe mode) later */
@@ -304,14 +313,28 @@ void script_set_tick_ms(int ms) { s_tick_ms = ms <= 0 ? 0 : (ms < 100 ? 100 : ms
 void script_native_enter(void) { s_native_depth++; }
 void script_native_leave(void) { s_native_depth--; }
 
-static void post(const ev_t *ev)
+uint32_t script_item_cfg_gen(void) { return s_item_cfg; }
+
+/* Stamps an item with the generations it is accepted under (the config one only if the caller did not bring its own). */
+static void stamp(ev_t *ev)
 {
+    if (!ev->cfg_gen) {
+        ev->cfg_gen = config_generation();
+    }
+    ev->vm_gen = s_vm_gen;
+}
+
+static void post(const ev_t *in)
+{
+    ev_t copy = *in;
+    const ev_t *ev = &copy;
     if (!s_ready) {
         if (ev->json) {
             cJSON_Delete(ev->json);
         }
         return;   /* scripting unavailable: input events are simply not forwarded */
     }
+    stamp(&copy);
     if (xQueueSend(s_q, ev, 0) != pdTRUE) {
         if ((s_drops++ & 15) == 0) {
             ESP_LOGW(TAG, "script queue full, event dropped (%u dropped)", (unsigned)s_drops);
@@ -354,10 +377,10 @@ void script_on_touch(int key, int phase)
     }
 }
 
-void script_on_page(const char *name, int page_index)
+void script_on_page(const char *name, int page_index, uint32_t cfg_gen, bool only_if_changed)
 {
     if (s_has & H_PAGE) {
-        ev_t e = { .type = EV_PAGE, .a = page_index };
+        ev_t e = { .type = EV_PAGE, .a = page_index, .b = only_if_changed, .cfg_gen = cfg_gen };
         strlcpy(e.name, name ? name : "", sizeof(e.name));
         post(&e);
     }
@@ -379,10 +402,19 @@ static void refresh_handlers(void)
 
 static void do_reload(bool autoload_allowed);
 
+/* Every new VM starts a new generation: whatever was queued for the old one (input events, script actions) is dropped
+ * when dequeued, so a successor function of the same name never runs on input that a different VM accepted. */
+static bool vm_open(void)
+{
+    s_vm_gen = script_gen_next(s_vm_gen);
+    return script_vm_open();
+}
+
 /* A script ignored its time budget (swallowed timeout_error) and the VM had to be thrown away. */
 static void vm_lost(const char *what)
 {
     s_has = 0;
+    s_vm_gen = script_gen_next(s_vm_gen);   /* items accepted by the lost VM are void even before the new one exists */
     s_vm_lost = true;
     script_streak_abort(&s_streak, what);
     script_log("ERROR: %s did not stop after its time budget; the VM was discarded (script state is lost)", what);
@@ -443,7 +475,7 @@ static void recover_vm(void)
         safe_enter("the script hung repeatedly");
     }
     if (s_safe) {
-        script_vm_open();
+        vm_open();
         script_log("script engine idle (safe mode): fix the script, then POST /api/scripts/reload");
         return;
     }
@@ -453,7 +485,7 @@ static void recover_vm(void)
     if (s_vm_lost) {   /* the fresh load hung again (e.g. in on_page): give up instead of looping */
         s_vm_lost = false;
         safe_enter("the script hung again right after a restart");
-        script_vm_open();
+        vm_open();
     }
 }
 
@@ -462,11 +494,13 @@ static void do_reload(bool autoload_allowed)
     s_has = 0;
     s_reload_err[0] = 0;
     s_native_depth = 0;
+    s_told_valid = false;
+    s_item_cfg = config_generation();   /* main.be's top-level code runs for the config that is current now */
     if (config_overlay_clear() != ESP_OK) {
         s_dirty = true;   /* overlays are gone but the redraw request was not delivered: retry */
     }
     script_set_tick_ms(CONFIG_LDP_SCRIPT_TICK_MS);
-    if (!script_vm_open()) {
+    if (!vm_open()) {
         strlcpy(s_reload_err, "cannot create Berry VM (out of memory)", sizeof(s_reload_err));
         script_log("ERROR: %s", s_reload_err);
         return;
@@ -501,7 +535,7 @@ static void do_reload(bool autoload_allowed)
         script_log("ERROR loading %s: %s", SCRIPT_MAIN, s_reload_err);
         s_has = 0;
         safe_enter("main.be did not stop while loading");
-        script_vm_open();
+        vm_open();
         script_log("%s hung while loading: it will not be loaded automatically again. Fix it, then reload.", SCRIPT_MAIN);
         return;
     }
@@ -516,13 +550,19 @@ static void do_reload(bool autoload_allowed)
     exec_end();
     if (!script_vm_is_open()) {
         vm_lost("handler lookup");
+        /* no usable VM is left: the reload must not report success (recover_vm() brings the engine back afterwards) */
+        strlcpy(s_reload_err, "the VM was lost while looking up the handlers; it was discarded", sizeof(s_reload_err));
         return;
     }
     if (s_has & H_PAGE) {
-        char name[48];
-        int idx = config_active_page_info(name, sizeof(name));
+        config_page_snapshot_t snap;
+        config_active_page_snapshot(&snap);   /* name, index and generation of ONE config */
+        s_item_cfg = snap.gen;
+        s_told_valid = true;
+        strlcpy(s_told_name, snap.name, sizeof(s_told_name));
+        s_told_idx = snap.idx;
         exec_begin();
-        int pr = call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = idx } } }, 2, false);
+        int pr = call("on_page", (script_arg_t[]){ { SA_STR, { .s = snap.name } }, { SA_INT, { .i = snap.idx } } }, 2, false);
         exec_end();
         if (pr == SCRIPT_VM_ABORTED && !s_reload_err[0]) {
             /* the VM is gone: the reload must not report success (recover_vm() brings the engine back afterwards) */
@@ -574,8 +614,41 @@ static bool action_args(const cJSON *act, script_arg_t *args, int *n, char **own
     return true;
 }
 
+/* An item accepted under another VM / config generation than the current one: it is never run. */
+static void drop_stale(const ev_t *ev, script_stamp_state_t why)
+{
+    if ((s_dropped_stale++ & 15) == 0) {
+        script_log("dropped a queued %s: it was accepted before the %s changed (%u dropped)",
+                   ev->type == EV_CALL ? "script action" : (ev->type == EV_PAGE ? "page event" : "input event"),
+                   why == SCRIPT_STAMP_STALE_VM ? "script VM" : "configuration", (unsigned)s_dropped_stale);
+    }
+    if (ev->type == EV_CALL) {
+        cJSON_Delete(ev->json);
+        if (ev->wait) {
+            ev->wait->result = ESP_ERR_INVALID_STATE;
+            strlcpy(ev->wait->err, why == SCRIPT_STAMP_STALE_VM ? "the script was reloaded before the call ran"
+                                                                : "the configuration was replaced before the call ran",
+                    sizeof(ev->wait->err));
+            xSemaphoreGive(ev->wait->done);
+            wait_release(ev->wait);
+        }
+    }
+}
+
 static void handle(const ev_t *ev)
 {
+    if (ev->type != EV_RELOAD) {
+        script_stamp_t sst = { ev->cfg_gen, ev->vm_gen };
+        bool input = ev->type == EV_BUTTON || ev->type == EV_KNOB || ev->type == EV_KNOB_PRESS || ev->type == EV_TOUCH;
+        /* input events: VM generation only (a config replacement does not void the user's input); script actions and
+         * on_page: both. net.mqtt of any item is checked against s_item_cfg at publish time. */
+        script_stamp_state_t st = input ? script_stamp_check_input(sst, s_vm_gen) : script_stamp_check(sst, config_generation(), s_vm_gen);
+        if (st != SCRIPT_STAMP_FRESH) {
+            drop_stale(ev, st);
+            return;
+        }
+        s_item_cfg = ev->cfg_gen;
+    }
     switch (ev->type) {
     case EV_RELOAD:
         /* a ev->a == 1 reload is requested by the user: it runs main.be even in safe mode and ends safe mode
@@ -668,7 +741,14 @@ static void handle(const ev_t *ev)
         break;
     }
     case EV_PAGE: {
-        /* on_page(name, index): the page name (string, as in the config) and its index */
+        /* on_page(name, index): the page name (string, as in the config) and its index, both from the snapshot taken
+         * with the switch. A config replacement only notifies when the page the script knows about changed. */
+        if (!script_page_notify_needed(ev->b != 0, s_told_valid, s_told_name, s_told_idx, ev->name, ev->a)) {
+            break;
+        }
+        s_told_valid = true;
+        strlcpy(s_told_name, ev->name, sizeof(s_told_name));
+        s_told_idx = ev->a;
         exec_begin();
         call("on_page", (script_arg_t[]){ { SA_STR, { .s = ev->name } }, { SA_INT, { .i = ev->a } } }, 2, false);
         exec_end();
@@ -704,6 +784,7 @@ static void script_task(void *arg)
         if (xQueueReceive(s_q, &ev, wait) == pdTRUE) {
             handle(&ev);
         } else if (tick_on && (int32_t)(next_tick - now_ms()) <= 0) {
+            s_item_cfg = config_generation();
             exec_begin();
             call("on_tick", NULL, 0, false);
             exec_end();
@@ -854,6 +935,29 @@ static esp_err_t act_validate(const cJSON *a, char *err, size_t n)
     return ESP_OK;
 }
 
+/* A generation stored in an action ("_cfg_gen" / "_vm_gen"): 1..UINT32_MAX, else 0 (= absent). */
+static uint32_t gen_field(const cJSON *a, const char *key)
+{
+    const cJSON *g = cJSON_GetObjectItem(a, key);
+    if (cJSON_IsNumber(g) && g->valuedouble >= 1 && g->valuedouble <= (double)UINT32_MAX) {
+        return (uint32_t)g->valuedouble;
+    }
+    return 0;
+}
+
+void script_action_stamp(cJSON *act)
+{
+    if (!act || !s_ready) {
+        return;
+    }
+    const cJSON *t = cJSON_GetObjectItem(act, "type");
+    if (!cJSON_IsString(t) || strcmp(t->valuestring, "script") != 0) {
+        return;
+    }
+    cJSON_DeleteItemFromObject(act, "_vm_gen");
+    cJSON_AddNumberToObject(act, "_vm_gen", (double)s_vm_gen);
+}
+
 static esp_err_t act_enqueue(const cJSON *a, call_wait_t *w)
 {
     if (!s_ready) {
@@ -863,7 +967,21 @@ static esp_err_t act_enqueue(const cJSON *a, call_wait_t *w)
     if (!copy) {
         return ESP_ERR_NO_MEM;
     }
+    /* The generations the action was accepted under, stamped at key-press time (config_dup_*_action: "_cfg_gen",
+     * script_action_stamp(): "_vm_gen"). Absent -> the current ones (Web UI test). A test (waiter present) comes from
+     * the HTTP body and never brings its own stamps: the body values are ignored. Otherwise they are range-checked
+     * before the double -> uint32_t conversion (out of range is undefined behaviour). */
     ev_t e = { .type = EV_CALL, .json = copy, .wait = w };
+    if (!w) {
+        e.cfg_gen = gen_field(a, "_cfg_gen");
+    }
+    stamp(&e);
+    if (!w) {
+        uint32_t vg = gen_field(a, "_vm_gen");
+        if (vg) {
+            e.vm_gen = vg;
+        }
+    }
     if (xQueueSend(s_q, &e, 0) != pdTRUE) {
         cJSON_Delete(copy);
         return ESP_ERR_NO_MEM;

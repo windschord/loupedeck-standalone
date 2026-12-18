@@ -34,7 +34,14 @@ void script_on_button(uint8_t button, bool pressed);
 void script_on_knob(uint8_t knob_id, int delta);
 void script_on_knob_press(uint8_t knob_id, bool pressed);
 void script_on_touch(int key, int phase /* ld_touch_phase_t */);
-void script_on_page(const char *name, int page_index);   /* name + index from ONE config snapshot (config_active_page_info) */
+/** Stamps a configured action (from config_dup_*_action(), before it is submitted) with the VM generation of the moment
+ *  the key was pressed ("_vm_gen", only for type "script"), so a script reload while the action waits in the actions
+ *  queue drops it instead of running it on the successor VM. Call right after config_dup_*_action(). */
+void script_action_stamp(cJSON *act);
+/** on_page(name, index) for a page SWITCH or (only_if_changed) a config replacement. name/index/cfg_gen are the snapshot
+ *  taken together with the switch (config_page_snapshot_t): if the config was replaced before the script task gets to
+ *  it, the event is dropped (the replacement has its own event) instead of reporting a page it did not select. */
+void script_on_page(const char *name, int page_index, uint32_t cfg_gen, bool only_if_changed);
 
 /** Safe mode: the previous run crashed (panic/watchdog) or hung while script code was running, so main.be is not
  *  auto-loaded. Persistent (NVS) until cleared by script_safe_mode_clear() or by a user-requested script_reload(). */
@@ -53,6 +60,8 @@ cJSON *script_log_json(uint32_t since);
 
 /* script file store: /data/scripts/<name>.be, name = [A-Za-z0-9_-]{1,32}.be */
 bool script_name_valid(const char *name);
+/* ESP_ERR_INVALID_SIZE: too many files / total size over the script quota; ESP_ERR_NO_MEM: it would eat into the flash
+ * the configuration needs (see script_gate.h). Nothing is written in either case. */
 esp_err_t script_store_write(const char *name, const char *data, size_t len);
 esp_err_t script_store_read(const char *name, char **buf, size_t *len);   /* malloc'd, NUL-terminated */
 esp_err_t script_store_delete(const char *name);

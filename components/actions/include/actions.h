@@ -48,6 +48,19 @@ esp_err_t actions_mqtt_init(void);
 
 /** (Re)configure the shared MQTT client; empty/NULL uri disables it. Safe to call repeatedly. */
 esp_err_t actions_mqtt_set_uri(const char *uri);
+/** Same, and records that the client now belongs to config generation `gen` (see actions_mqtt_publish_gen()). The
+ *  generation is recorded even when the uri did not change and when connecting fails. A `gen` older than the one
+ *  already applied is ignored (ESP_OK, nothing changes): the client never goes back to an older config's broker. */
+esp_err_t actions_mqtt_apply(const char *uri, uint32_t gen);
+/** Publish only if the client currently belongs to config generation `gen` (checked and queued under the client lock,
+ *  so a concurrent actions_mqtt_apply() cannot slip in between). ESP_ERR_INVALID_VERSION: it does not (the broker was
+ *  switched already, or is not switched yet); nothing was queued. gen 0 = no check (same as actions_mqtt_publish()). */
+esp_err_t actions_mqtt_publish_gen(const char *topic, const char *payload, int qos, bool retain, uint32_t gen);
+/** Publish for an item accepted under config generation `gen` (shared by the "mqtt" action and net.mqtt). If the
+ *  client belongs to another generation: gen != config_generation() -> ESP_ERR_INVALID_VERSION (the item is stale, drop
+ *  it); otherwise the broker switch is applied here (config_mqtt_uri_gen + actions_mqtt_apply) and the publish retried
+ *  once. Never waits for another task. gen 0 = no check. */
+esp_err_t actions_mqtt_publish_cfg(const char *topic, const char *payload, int qos, bool retain, uint32_t gen);
 /** Queue a publish on the shared MQTT client (non-blocking). ESP_ERR_INVALID_STATE if no client. */
 esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain);
 /** Send a Wake-on-LAN magic packet (UDP 9). broadcast may be NULL (255.255.255.255). */
