@@ -33,4 +33,12 @@ menu "Loupedeck-Standalone Script (Berry)"
             Hard cap for everything a script allocates (strings, lists, maps, functions, the value stack).
             There is no fallback to internal RAM. When the cap is reached, Berry raises memory_error in the script.
 
+    config LDP_TEST_DEFAULTS
+        bool "Hardware-test defaults (test builds only)"
+        default n
+        help
+            A freshly formatted device boots with a hardware-test config.json (12 keys, 8 bottom buttons) and,
+            if /data/scripts/main.be does not exist, a test script that shows every key, knob and button event.
+            Only for hardware-test branches; never enable in normal builds.
+
 endmenu

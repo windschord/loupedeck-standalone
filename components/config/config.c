@@ -45,6 +45,24 @@ static int s_bright_ov = -1;
 
 static cJSON *make_default(void)
 {
+#ifdef CONFIG_LDP_TEST_DEFAULTS
+    static const char def[] =
+        "{\"brightness\":6,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Test\",\"keys\":["
+        "{\"index\":0,\"bg\":\"#000060\",\"label\":\"N1\",\"label_size\":\"medium\"},{\"index\":1,\"bg\":\"#3"
+        "03030\",\"label\":\"K1\",\"label_size\":\"medium\"},{\"index\":2,\"bg\":\"#303030\",\"label\":\"K2\""
+        ",\"label_size\":\"medium\"},{\"index\":3,\"bg\":\"#000060\",\"label\":\"N4\",\"label_size\":\"medium"
+        "\"},{\"index\":4,\"bg\":\"#000060\",\"label\":\"N2\",\"label_size\":\"medium\"},{\"index\":5,\"bg\":"
+        "\"#303030\",\"label\":\"K5\",\"label_size\":\"medium\"},{\"index\":6,\"bg\":\"#303030\",\"label\":\""
+        "K6\",\"label_size\":\"medium\"},{\"index\":7,\"bg\":\"#000060\",\"label\":\"N5\",\"label_size\":\"me"
+        "dium\"},{\"index\":8,\"bg\":\"#000060\",\"label\":\"N3\",\"label_size\":\"medium\"},{\"index\":9,\"b"
+        "g\":\"#303030\",\"label\":\"K9\",\"label_size\":\"medium\"},{\"index\":10,\"bg\":\"#303030\",\"label"
+        "\":\"K10\",\"label_size\":\"medium\"},{\"index\":11,\"bg\":\"#000060\",\"label\":\"N6\",\"label_size"
+        "\":\"medium\"}],\"buttons\":[{\"index\":0,\"color\":\"#FF0000\"},{\"index\":1,\"color\":\"#00FF00\"}"
+        ",{\"index\":2,\"color\":\"#0000FF\"},{\"index\":3,\"color\":\"#FFFF00\"},{\"index\":4,\"color\":\"#F"
+        "F00FF\"},{\"index\":5,\"color\":\"#00FFFF\"},{\"index\":6,\"color\":\"#FFFFFF\"},{\"index\":7,\"colo"
+        "r\":\"#FF8000\"}]}]}"
+        ;
+#else
     static const char def[] =
         "{\"brightness\":6,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\","
         "\"keys\":[{\"index\":0,\"bg\":\"#0050A0\",\"label\":\"Page 2\",\"action\":{\"type\":\"page\",\"page\":1}},"
@@ -52,6 +70,7 @@ static cJSON *make_default(void)
         "\"knobs\":[],\"buttons\":[{\"index\":0,\"color\":\"#FF0000\"}]},"
         "{\"name\":\"Second\",\"keys\":[{\"index\":0,\"bg\":\"#00A050\",\"label\":\"Back\",\"action\":{\"type\":\"page\",\"page\":0}}],"
         "\"knobs\":[],\"buttons\":[]}]}";
+#endif
     return cJSON_Parse(def);
 }
 

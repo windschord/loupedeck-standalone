@@ -64,3 +64,4 @@ CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=0
 # PC agent link: X25519 comes from mbedTLS 4 / PSA (components/pclink/pl_crypto_mbedtls.c); HMAC and HKDF are built on psa_mac_*
 # (CONFIG_MBEDTLS_HKDF_C no longer exists in IDF v6)
 CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y
+CONFIG_LDP_TEST_DEFAULTS=y
