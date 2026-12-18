@@ -24,7 +24,8 @@ typedef struct {
     void *ctx;
     /** Unix time in ms, 0 while the clock is not set (then nothing is signed and nothing is accepted). */
     uint64_t (*now_ms)(void *ctx);
-    void (*rand)(void *ctx, uint8_t *buf, size_t n);
+    /** Cryptographically secure random bytes (nonce / cnonce). false = RNG unavailable: nothing is signed or sent (fail closed). */
+    bool (*rand)(void *ctx, uint8_t *buf, size_t n);
     /** Send one WebSocket text message. false = the connection is unusable. */
     bool (*send)(void *ctx, const char *text, size_t len);
     /** A verified `state` push (§8). Unknown keys are delivered too; the callee ignores what it does not know. */

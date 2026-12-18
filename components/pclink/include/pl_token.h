@@ -36,6 +36,11 @@ bool pl_tokrec_encode(const pl_pairing_t *p, uint8_t out[PL_TOKFILE_SIZE]);
 bool pl_tokrec_decode(const uint8_t *buf, size_t n, pl_pairing_t *out);
 /** Field-level validation shared by encode/decode and the pairing code. */
 bool pl_pairing_valid(const pl_pairing_t *p);
+/** Copy `in` to out, cut at a UTF-8 character boundary to <= 32 bytes. false (out = "") if the result is not a valid label
+ *  (control characters, bad UTF-8) or `in` is NULL. */
+bool pl_name_fit(const char *in, char out[33]);
+/** pl_name_fit() with "pc" as the fallback for an invalid or empty name: always a name pl_pairing_valid() accepts. */
+void pl_agent_name_sanitize(const char *in, char out[33]);
 bool pl_agent_id_valid(const char *s);     /* [A-Za-z0-9_-]{1,32} */
 bool pl_host_valid(const char *s);         /* "" or a hostname / IPv4 literal: [A-Za-z0-9.-]{1,63} */
 

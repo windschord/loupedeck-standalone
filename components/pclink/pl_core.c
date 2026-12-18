@@ -66,7 +66,9 @@ static pl_err_t send_cmd(pl_core_t *c, const char *cmd, const pl_arg_t *args, si
         return PL_E_RATE_LIMITED;
     }
     uint8_t nonce[PL_NONCE_LEN];
-    c->cfg.rand(c->cfg.ctx, nonce, sizeof(nonce));
+    if (!c->cfg.rand(c->cfg.ctx, nonce, sizeof(nonce))) {
+        return PL_E_INTERNAL;
+    }
     char id[24];
     snprintf(id, sizeof(id), "c%lu", (unsigned long)++c->id_ctr);
     size_t n = 0;

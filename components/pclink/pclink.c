@@ -25,6 +25,7 @@
 #include "esp_mac.h"
 #include "esp_netif_sntp.h"
 #include "esp_random.h"
+#include "auth_crypto.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "mdns.h"
@@ -49,6 +50,9 @@ static const char *TAG = "pclink";
 #define AUTH_RETRY_MS      60000
 #define TASK_STACK         10240
 #define MDNS_SCAN_MS       2000
+#define SEND_DEADLINE_MS   5000                  /* upper bound for one send_all() */
+#define DISCOVER_MAX_MS    2000                  /* GET /api/pc/discover: total mDNS time (PTR + A lookups) */
+#define DISCOVER_MIN_GAP_MS 5000                 /* a new scan only this long after the previous one; in between the cache is served */
 
 /* ------------------------------------------------------------------ state */
 
@@ -90,6 +94,7 @@ static struct {                         /* the answer pclink_send() is waiting f
 static char s_ping_id[24];              /* protected by s_core_lock */
 static volatile bool s_ping_answered;
 static volatile bool s_auth_failed;
+static bool s_disabled;                 /* the crypto self-test failed: the link stays off (fail closed) */
 
 #define LOCK(l) xSemaphoreTake((l), portMAX_DELAY)
 #define UNLOCK(l) xSemaphoreGive((l))
@@ -136,23 +141,38 @@ static uint32_t mono_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-static void rnd(void *ctx, uint8_t *buf, size_t n)
+/* Secrets (X25519 secret key, nonces, cnonce) come from the CTR_DRBG of components/auth (auth_random(): seeded once from
+ * the hardware entropy source while it is enabled). esp_fill_random() is only documented as true random in that window,
+ * which on the radio-less ESP32-P4 is not the case once the app runs. Not seeded = failure (fail closed): no pairing,
+ * nothing is signed. WebSocket masks / Sec-WebSocket-Key are not secret and keep using esp_fill_random(). */
+static bool rng(uint8_t *buf, size_t n)
+{
+    return auth_random(buf, n) == 0;
+}
+
+static bool rnd(void *ctx, uint8_t *buf, size_t n)
 {
     (void)ctx;
-    esp_fill_random(buf, n);
+    return rng(buf, n);
 }
 
 /* ------------------------------------------------------------------ socket helpers */
 
+/* A send must finish within SEND_DEADLINE_MS overall. EAGAIN / EWOULDBLOCK is lwIP's way of reporting that SO_SNDTIMEO
+ * expired: give up (the caller drops the connection) instead of retrying forever while holding s_tx_lock / s_core_lock. */
 static bool send_all(int fd, const uint8_t *p, size_t n)
 {
+    uint32_t t0 = mono_ms();
     while (n) {
         int w = send(fd, p, n, 0);
         if (w <= 0) {
-            if (w < 0 && (errno == EINTR || errno == EAGAIN)) {
+            if (w < 0 && errno == EINTR && mono_ms() - t0 < SEND_DEADLINE_MS) {
                 continue;
             }
             return false;
+        }
+        if (n > (size_t)w && mono_ms() - t0 >= SEND_DEADLINE_MS) {
+            return false;       /* a peer that accepts a few bytes at a time must not hold the locks either */
         }
         p += w;
         n -= (size_t)w;
@@ -402,10 +422,15 @@ static void load_pairing(void)
 
 /* ------------------------------------------------------------------ discovery */
 
-static size_t scan(pclink_agent_t *out, size_t max, uint32_t timeout_ms)
+/* total_ms bounds the whole scan (PTR query + every A lookup) */
+static size_t scan(pclink_agent_t *out, size_t max, uint32_t timeout_ms, uint32_t total_ms)
 {
     mdns_result_t *res = NULL;
     size_t n = 0;
+    uint32_t t0 = mono_ms();
+    if (timeout_ms > total_ms) {
+        timeout_ms = total_ms;
+    }
     if (mdns_query_ptr("_ldpagent", "_tcp", timeout_ms, (size_t)max * 2, &res) != ESP_OK || !res) {
         return 0;
     }
@@ -417,7 +442,7 @@ static size_t scan(pclink_agent_t *out, size_t max, uint32_t timeout_ms)
         memset(a, 0, sizeof(*a));
         a->port = r->port;
         if (r->instance_name) {
-            snprintf(a->name, sizeof(a->name), "%s", r->instance_name);
+            pl_name_fit(r->instance_name, a->name);     /* "" if it is not a valid label */
         }
         for (size_t i = 0; i < r->txt_count; i++) {
             const mdns_txt_item_t *t = &r->txt[i];
@@ -426,8 +451,11 @@ static size_t scan(pclink_agent_t *out, size_t max, uint32_t timeout_ms)
             }
             if (strcmp(t->key, "id") == 0 && pl_agent_id_valid(t->value)) {
                 snprintf(a->id, sizeof(a->id), "%s", t->value);
-            } else if (strcmp(t->key, "name") == 0 && t->value[0] && pl_label_valid(t->value, strlen(t->value))) {
-                snprintf(a->name, sizeof(a->name), "%s", t->value);
+            } else if (strcmp(t->key, "name") == 0 && t->value[0]) {
+                char nm[33];
+                if (pl_name_fit(t->value, nm) && nm[0]) {
+                    snprintf(a->name, sizeof(a->name), "%s", nm);
+                }
             }
         }
         bool have = false;
@@ -438,9 +466,11 @@ static size_t scan(pclink_agent_t *out, size_t max, uint32_t timeout_ms)
                 have = true;
             }
         }
-        if (!have && r->hostname) {
+        uint32_t spent = mono_ms() - t0;
+        if (!have && r->hostname && spent + 100 < total_ms) {
             esp_ip4_addr_t v4;
-            if (mdns_query_a(r->hostname, 1500, &v4) == ESP_OK) {
+            uint32_t left = total_ms - spent;
+            if (mdns_query_a(r->hostname, left < 400 ? left : 400, &v4) == ESP_OK) {
                 snprintf(a->host, sizeof(a->host), IPSTR, IP2STR(&v4));
                 have = true;
             }
@@ -453,12 +483,54 @@ static size_t scan(pclink_agent_t *out, size_t max, uint32_t timeout_ms)
     return n;
 }
 
+/* GET /api/pc/discover runs on the (single) httpd worker: one scan at a time, at most DISCOVER_MAX_MS long, and a new scan
+ * only DISCOVER_MIN_GAP_MS after the previous one (in between the cached result is returned without touching the network). */
+#define DISC_CACHE_MAX 6
+static pclink_agent_t s_disc_cache[DISC_CACHE_MAX];
+static size_t s_disc_n;
+static uint32_t s_disc_at;
+static bool s_disc_valid;
+static bool s_disc_busy;
+
 size_t pclink_discover(pclink_agent_t *out, size_t max, uint32_t timeout_ms)
 {
-    if (!out || !max || !netif_eth_has_ip()) {
+    if (!out || !max || !s_lock || !netif_eth_has_ip()) {
         return 0;
     }
-    return scan(out, max, timeout_ms);
+    if (max > DISC_CACHE_MAX) {
+        max = DISC_CACHE_MAX;
+    }
+    if (timeout_ms > DISCOVER_MAX_MS) {
+        timeout_ms = DISCOVER_MAX_MS;
+    }
+    LOCK(s_lock);
+    bool fresh = s_disc_valid && mono_ms() - s_disc_at < DISCOVER_MIN_GAP_MS;
+    bool busy = s_disc_busy;
+    if (!fresh && !busy) {
+        s_disc_busy = true;
+    }
+    UNLOCK(s_lock);
+    if (fresh || busy) {
+        LOCK(s_lock);
+        size_t n = s_disc_n < max ? s_disc_n : max;
+        memcpy(out, s_disc_cache, n * sizeof(*out));
+        UNLOCK(s_lock);
+        return n;
+    }
+    pclink_agent_t tmp[DISC_CACHE_MAX];
+    size_t n = scan(tmp, DISC_CACHE_MAX, timeout_ms, DISCOVER_MAX_MS);
+    LOCK(s_lock);
+    memcpy(s_disc_cache, tmp, n * sizeof(tmp[0]));
+    s_disc_n = n;
+    s_disc_at = mono_ms();
+    s_disc_valid = true;
+    s_disc_busy = false;
+    if (n > max) {
+        n = max;
+    }
+    memcpy(out, s_disc_cache, n * sizeof(*out));
+    UNLOCK(s_lock);
+    return n;
 }
 
 /* ------------------------------------------------------------------ session */
@@ -654,16 +726,17 @@ static void pair_fail(const char *why)
     LOCK(s_lock);
     s_pair_state = PCLINK_PAIR_FAILED;
     snprintf(s_pair_error, sizeof(s_pair_error), "%s", why);
+    pl_utf8_trim(s_pair_error);     /* never expose a UTF-8 sequence cut in the middle */
     UNLOCK(s_lock);
     ESP_LOGW(TAG, "pairing failed: %s", why);
 }
 
-static char s_pair_tmp_name[33];       /* agent name between the two pairing steps (link task only) */
 
 static void do_pair(void)
 {
     uint8_t sk_d[32] = { 0 }, pk_d[32] = { 0 };
     pl_pairkeys_t keys;
+    char agent_name[33] = "pc";    /* agent name between the two pairing steps */
     int stage = 1;                  /* 1: waiting for the pair answer, 2: waiting for the pair_confirm answer */
     memset(&keys, 0, sizeof(keys));
     char code[8], host[64], want_id[33];
@@ -678,7 +751,7 @@ static void do_pair(void)
 
     if (!host[0]) {
         pclink_agent_t found[6];
-        size_t n = netif_eth_has_ip() ? scan(found, 6, MDNS_SCAN_MS + 1000) : 0;
+        size_t n = netif_eth_has_ip() ? scan(found, 6, MDNS_SCAN_MS, MDNS_SCAN_MS + 1500) : 0;
         size_t pick = n;
         for (size_t i = 0; i < n; i++) {
             if (want_id[0] ? strcmp(found[i].id, want_id) == 0 : true) {
@@ -723,9 +796,11 @@ static void do_pair(void)
         goto out;
     }
     uint8_t nonce[PL_NONCE_LEN];
-    esp_fill_random(nonce, sizeof(nonce));
     /* §2.1: a throw-away X25519 key pair per attempt; sk_d never leaves this function and is wiped after the derivation */
-    esp_fill_random(sk_d, sizeof(sk_d));
+    if (!rng(nonce, sizeof(nonce)) || !rng(sk_d, sizeof(sk_d))) {
+        pair_fail("random number generator not available");
+        goto out;
+    }
     pl_x25519_pub(pk_d, sk_d);
     size_t ml = 0;
     if (pl_build_pair(msg, PL_MAX_MSG + 1, &ml, scratch, PL_CANON_MAX, s_dev_id, "pair-1", now, nonce, code, "Loupedeck", pk_d) != PL_OK ||
@@ -774,8 +849,12 @@ static void do_pair(void)
                         pl_pair_derive(&keys, sk_d, pk_d, m->u.resp.pk, code, s_dev_id) &&
                         pl_ct_eq(keys.confirm_agent, m->u.resp.confirm, 32);
             pl_wipe(sk_d, sizeof(sk_d));
-            snprintf(want_id, sizeof(want_id), "%s", m->u.resp.agent_id[0] ? m->u.resp.agent_id : want_id);
-            snprintf(s_pair_tmp_name, sizeof(s_pair_tmp_name), "%.32s", m->u.resp.agent_name[0] ? m->u.resp.agent_name : "pc");
+            /* Validate everything that ends up in the stored record BEFORE pair_confirm: once the confirmation is sent the
+             * agent persists the pairing, so a record we cannot store would leave a one-sided pairing. */
+            if (pl_agent_id_valid(m->u.resp.agent_id)) {
+                snprintf(want_id, sizeof(want_id), "%s", m->u.resp.agent_id);
+            }
+            pl_agent_name_sanitize(m->u.resp.agent_name, agent_name);
             pl_wipe(m, sizeof(*m));
             free(m);
             if (!good) {
@@ -783,13 +862,17 @@ static void do_pair(void)
                 pair_fail("wrong code, or the agent's answer was not valid");
                 goto out;
             }
+            if (!pl_agent_id_valid(want_id)) {
+                pl_wipe(&keys, sizeof(keys));
+                pair_fail("the agent sent no valid id");
+                goto out;
+            }
             /* step 5: signed pair_confirm on the same connection (it doubles as hello) */
             char cfb[48];
             pl_b64_encode(keys.confirm_device, 32, cfb, sizeof(cfb));
             pl_arg_t carg = { .key = "confirm", .str = cfb };
             uint64_t n2 = wall_ms(NULL);
-            esp_fill_random(nonce, sizeof(nonce));
-            if (!n2 || pl_build_request(msg, PL_MAX_MSG + 1, &ml, scratch, PL_CANON_MAX, keys.token, s_dev_id, "pair-2", n2, nonce,
+            if (!n2 || !rng(nonce, sizeof(nonce)) || pl_build_request(msg, PL_MAX_MSG + 1, &ml, scratch, PL_CANON_MAX, keys.token, s_dev_id, "pair-2", n2, nonce,
                                         "pair_confirm", &carg, 1) != PL_OK ||
                 !ws_send(fd, PL_WS_OP_TEXT, msg, ml)) {
                 pl_wipe(&keys, sizeof(keys));
@@ -807,7 +890,7 @@ static void do_pair(void)
         memset(&rec, 0, sizeof(rec));
         snprintf(rec.dev_id, sizeof(rec.dev_id), "%s", s_dev_id);
         snprintf(rec.agent_id, sizeof(rec.agent_id), "%s", want_id);
-        snprintf(rec.agent_name, sizeof(rec.agent_name), "%s", s_pair_tmp_name);
+        snprintf(rec.agent_name, sizeof(rec.agent_name), "%s", agent_name);
         snprintf(rec.host, sizeof(rec.host), "%s", host);
         rec.port = port;
         memcpy(rec.token, keys.token, PL_TOKEN_LEN);
@@ -949,6 +1032,13 @@ esp_err_t pclink_init(void)
         return ESP_ERR_NO_MEM;
     }
     pl_ov_init(&s_ov);
+    if (!pl_crypto_selftest()) {
+        s_disabled = true;
+        s_state = PCLINK_DISABLED;
+        snprintf(s_error, sizeof(s_error), "crypto self-test failed");
+        ESP_LOGE(TAG, "crypto self-test FAILED (X25519 / HKDF / HMAC known-answer): the PC agent link is disabled");
+        return ESP_ERR_INVALID_RESPONSE;
+    }
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_ETH);
     snprintf(s_dev_id, sizeof(s_dev_id), "ld-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -1006,9 +1096,17 @@ esp_err_t pclink_pair_start(const char *code, const char *host, uint16_t port, c
         }
     }
     LOCK(s_lock);
+    if (s_disabled) {
+        UNLOCK(s_lock);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (s_paired) {
+        UNLOCK(s_lock);
+        return ESP_ERR_INVALID_STATE;       /* unpair first: a second pairing must not silently replace the first */
+    }
     if (s_job.pending || s_pair_state == PCLINK_PAIR_RUNNING) {
         UNLOCK(s_lock);
-        return ESP_ERR_INVALID_STATE;
+        return ESP_ERR_NOT_FINISHED;
     }
     memset(&s_job, 0, sizeof(s_job));
     s_job.pending = true;

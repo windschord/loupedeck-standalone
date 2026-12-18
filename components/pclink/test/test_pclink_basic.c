@@ -768,6 +768,79 @@ static void test_reasm_overlay(void)
     free(img);
 }
 
+/* review hardening: hotkey names per spec section 6, UTF-8 cutting, agent name / id handling */
+static void test_review_hardening(void)
+{
+    /* hotkey: the spec's named keys (any case, aliases), f1..f12, one non-control character; nothing else */
+    const char *ok_names[] = { "ctrl", "Alt", "SHIFT", "meta", "control", "option", "opt", "cmd", "command", "win", "super",
+                               "enter", "esc", "tab", "space", "backspace", "delete", "home", "end", "pageup", "pagedown",
+                               "up", "down", "left", "right", "f1", "F9", "f10", "f12", "m", "M", "5", "/", "=", "-", ",", ".",
+                               ";", "'", "[", "]", "\\", "`", "+", "\xc3\xa9", "\xe3\x81\x82", "\xf0\x9f\x98\x80" };
+    for (size_t i = 0; i < sizeof(ok_names) / sizeof(ok_names[0]); i++) {
+        const char *one[1] = { ok_names[i] };
+        CHECK(pl_valid_hotkey(one, 1));
+    }
+    const char *bad_names[] = { "", "f0", "f13", "f100", "ff", "ab", "ctrl ", " ctrl", "sh ift", "esc\n", "\n", "\t", "\x1b", "\x7f",
+                                "\xc2\x85", "\xc3", "\xc3\x28", "\xe3\x81", "\xc3\xa9\xc3\xa9", "ctrl_alt", "home1", "pgup", "f1x" };
+    for (size_t i = 0; i < sizeof(bad_names) / sizeof(bad_names[0]); i++) {
+        const char *one[1] = { bad_names[i] };
+        CHECK(!pl_valid_hotkey(one, 1));
+    }
+    const char *comment[] = { "ctrl", "/" }, *zoom[] = { "ctrl", "=" }, *mix[] = { "ctrl", "ab" };
+    CHECK(pl_valid_hotkey(comment, 2) && pl_valid_hotkey(zoom, 2) && !pl_valid_hotkey(mix, 2));
+
+    /* UTF-8: cut on a character boundary */
+    const char *jp = "\xe5\xa4\xaa\xe9\x83\x8e\xe3\x81\xae\xe3\x83\x87\xe3\x82\xb9\xe3\x82\xaf\xe3\x83\x88\xe3\x83\x83\xe3\x83\x97\xe3\x83\x91\xe3\x82\xbd\xe3\x82\xb3\xe3\x83\xb3";  /* 13 chars, 39 bytes */
+    CHECK(strlen(jp) == 39 && pl_utf8_valid(jp, 39));
+    CHECK(pl_utf8_trunc_len(jp, 32) == 30 && pl_utf8_trunc_len(jp, 39) == 39 && pl_utf8_trunc_len(jp, 3) == 3 && pl_utf8_trunc_len(jp, 2) == 0 &&
+          pl_utf8_trunc_len("abc", 32) == 3 && pl_utf8_trunc_len("", 0) == 0 && pl_utf8_trunc_len("abc", 0) == 0);
+    char buf[40];
+    for (size_t cut = 1; cut < 39; cut++) {    /* snprintf() cuts anywhere: trim leaves valid UTF-8 and never grows the string */
+        snprintf(buf, sizeof(buf), "%s", jp);
+        buf[cut] = 0;
+        pl_utf8_trim(buf);
+        CHECK(pl_utf8_valid(buf, strlen(buf)) && strlen(buf) <= cut && strlen(buf) + 2 >= cut);
+    }
+    snprintf(buf, sizeof(buf), "%s", "ab\xf0\x9f\x98");      /* 3 of 4 bytes of an emoji */
+    pl_utf8_trim(buf);
+    CHECK(strcmp(buf, "ab") == 0);
+    snprintf(buf, sizeof(buf), "%s", "ab\xf0\x9f\x98\x80");  /* complete: untouched */
+    pl_utf8_trim(buf);
+    CHECK(strlen(buf) == 6);
+    buf[0] = 0;
+    pl_utf8_trim(buf);
+    CHECK(buf[0] == 0);
+
+    /* agent name: always something pl_pairing_valid() accepts */
+    char nm[33];
+    CHECK(pl_name_fit(jp, nm) && strlen(nm) == 30 && pl_utf8_valid(nm, strlen(nm)));
+    pl_agent_name_sanitize(jp, nm);
+    CHECK(strlen(nm) == 30);
+    pl_agent_name_sanitize("desk", nm);
+    CHECK(strcmp(nm, "desk") == 0);
+    pl_agent_name_sanitize("", nm);
+    CHECK(strcmp(nm, "pc") == 0);
+    pl_agent_name_sanitize("a\tb", nm);
+    CHECK(strcmp(nm, "pc") == 0);
+    pl_agent_name_sanitize("bad\xff", nm);
+    CHECK(strcmp(nm, "pc") == 0);
+    pl_agent_name_sanitize(NULL, nm);
+    CHECK(strcmp(nm, "pc") == 0);
+    CHECK(!pl_name_fit("x\x1b[0m", nm) && nm[0] == 0);
+    char long65[66];
+    memset(long65, 'a', 65);
+    long65[65] = 0;
+    pl_agent_name_sanitize(long65, nm);
+    CHECK(strlen(nm) == 32);
+    pl_pairing_t p;
+    memset(&p, 0, sizeof(p));
+    strcpy(p.dev_id, "ld-1");
+    strcpy(p.agent_id, "agent-1");
+    pl_agent_name_sanitize(jp, p.agent_name);
+    CHECK(pl_pairing_valid(&p));
+    CHECK(!pl_agent_id_valid("") && !pl_agent_id_valid("a b") && pl_agent_id_valid("0123456789abcdef"));
+}
+
 void run_basic_tests(void)
 {
     test_sha256();
@@ -775,6 +848,7 @@ void run_basic_tests(void)
     test_sha1_b64_hex();
     test_utf8();
     test_validators();
+    test_review_hardening();
     test_ws_handshake();
     test_ws_frames();
     test_token();

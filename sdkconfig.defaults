@@ -50,3 +50,7 @@ CONFIG_LV_TINY_TTF_FILE_SUPPORT=n
 # that address would serve stale icons.
 CONFIG_LV_CACHE_DEF_SIZE=0
 CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=0
+
+# PC agent link: HKDF + X25519 come from mbedTLS (components/pclink/pl_crypto_mbedtls.c)
+CONFIG_MBEDTLS_HKDF_C=y
+CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y

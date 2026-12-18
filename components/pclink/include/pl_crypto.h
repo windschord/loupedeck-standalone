@@ -30,12 +30,23 @@ void pl_sha256(const void *data, size_t n, uint8_t out[PL_SHA256_LEN]);
 /** HMAC-SHA256 (RFC 2104). Any key length. */
 void pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN]);
 
-/** HKDF-SHA256 (RFC 5869) for a single output block, L <= 32. */
-void pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
+/** HKDF-SHA256 (RFC 5869) for a single output block, 1 <= L <= 32, info <= 127 bytes. false = arguments out of range (out is
+ *  left untouched: no key is produced, the caller must fail). */
+bool pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
                     uint8_t *out, size_t l);
 
 /** X25519 (RFC 7748). out = scalar * point. Returns false when the result is all zero (low-order point). */
 bool pl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);
+/* The portable implementations. They are what the host tests run and what pl_hmac_sha256 / pl_hkdf_sha256 / pl_x25519 call
+ * on the host; the firmware build uses mbedTLS for those three (pl_crypto_mbedtls.c) and keeps these for the tests only. */
+void pl_soft_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN]);
+bool pl_soft_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
+                         uint8_t *out, size_t l);
+bool pl_soft_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);
+
+/** Known-answer test of the linked backend (RFC 7748 X25519, RFC 4231 HMAC, RFC 5869 HKDF). Run at boot; false = do not use the link. */
+bool pl_crypto_selftest(void);
+
 /** Public key for a secret: X25519(sk, 9). */
 void pl_x25519_pub(uint8_t pk[32], const uint8_t sk[32]);
 
@@ -64,6 +75,10 @@ uint32_t pl_crc32(const void *data, size_t n);
 
 /** True when s[0..n) is well-formed UTF-8 (no overlongs, surrogates or > U+10FFFF). NUL bytes are accepted here. */
 bool pl_utf8_valid(const char *s, size_t n);
+/** Largest length <= max of the NUL-terminated s that ends on a UTF-8 character boundary (strlen(s) when it fits). */
+size_t pl_utf8_trunc_len(const char *s, size_t max);
+/** Remove an incomplete UTF-8 sequence at the end of s (what snprintf() leaves when it cuts in the middle of a character). */
+void pl_utf8_trim(char *s);
 
 #ifdef __cplusplus
 }

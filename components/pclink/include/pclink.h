@@ -27,6 +27,7 @@ typedef enum {
     PCLINK_CONNECTING,      /* looking for the agent / handshake */
     PCLINK_CONNECTED,       /* authenticated ping answered */
     PCLINK_AUTH_FAILED,     /* the agent rejected our token: pair again */
+    PCLINK_DISABLED,        /* the boot-time crypto self-test failed: the link is off (fail closed) */
 } pclink_state_t;
 
 typedef enum { PCLINK_PAIR_IDLE = 0, PCLINK_PAIR_RUNNING, PCLINK_PAIR_OK, PCLINK_PAIR_FAILED } pclink_pair_state_t;
@@ -62,12 +63,14 @@ bool pclink_connected(void);
 /**
  * Pair with an agent (asynchronous; progress in pclink_get_status().pair_state). `code` is the 6-digit code the agent
  * shows. host/port: where the agent listens; host == NULL / "" = find it with mDNS (agent_id selects one when several
- * answer). ESP_ERR_INVALID_STATE while a pairing is running, ESP_ERR_INVALID_ARG for malformed arguments.
+ * answer). ESP_ERR_INVALID_STATE when already paired (pclink_unpair() first), ESP_ERR_NOT_FINISHED while a pairing is
+ * running, ESP_ERR_NOT_SUPPORTED when the link is disabled (self-test failed), ESP_ERR_INVALID_ARG for malformed arguments.
  */
 esp_err_t pclink_pair_start(const char *code, const char *host, uint16_t port, const char *agent_id);
 /** Forget the pairing: disconnect, drop overlays, delete the token file. */
 esp_err_t pclink_unpair(void);
-/** mDNS scan for _ldpagent._tcp. Blocks up to timeout_ms; returns the number of agents written to out. */
+/** mDNS scan for _ldpagent._tcp. Blocks at most min(timeout_ms, 2 s) in total; a scan younger than 5 s is answered from the
+ *  cache. Returns the number of agents written to out (names are valid labels or ""). */
 size_t pclink_discover(pclink_agent_t *out, size_t max, uint32_t timeout_ms);
 
 /**

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "cJSON.h"
 #include "pl_crypto.h"
 #include "pl_proto.h"
@@ -413,6 +414,13 @@ static pl_err_t parse_response(const cJSON *r, pl_msg_t *m)
     if (e && !str_into(e, m->u.resp.err, sizeof(m->u.resp.err), 1)) {
         return PL_E_BAD_REQUEST;
     }
+    /* The response is not signed: whoever answers on the socket chose these bytes. The agent only ever sends an error code
+     * ([A-Z_]{1,32}, section 9); anything else is rejected so no control characters / escapes / cut UTF-8 reach the log or the API. */
+    for (const char *q = m->u.resp.err; *q; q++) {
+        if (!((*q >= 'A' && *q <= 'Z') || *q == '_')) {
+            return PL_E_BAD_REQUEST;
+        }
+    }
     const cJSON *d = get(r, "data");
     if (d && !cJSON_IsObject(d)) {
         return PL_E_BAD_REQUEST;
@@ -655,7 +663,9 @@ bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const u
     }
     uint8_t mac[PL_MAC_LEN];
     pl_hmac_sha256(token, PL_TOKEN_LEN, scratch, w.len, mac);
-    return pl_ct_eq(mac, m->mac, PL_MAC_LEN);
+    bool ok = pl_ct_eq(mac, m->mac, PL_MAC_LEN);
+    pl_wipe(mac, sizeof(mac));
+    return ok;
 }
 
 bool pl_target_valid(const pl_target_t *t)
@@ -671,21 +681,48 @@ bool pl_ts_ok(uint64_t ts, uint64_t now_ms)
 
 /* ------------------------------------------------------------------ argument validation */
 
+/* docs/PC_AGENT_PROTOCOL.md section 6: the named keys (case-insensitive) or exactly one non-control character ("m", "/", "=", "-"). */
+static bool hotkey_name_ok(const char *s)
+{
+    static const char *const names[] = {
+        "ctrl", "alt", "shift", "meta", "control", "option", "opt", "cmd", "command", "win", "super",
+        "enter", "esc", "tab", "space", "backspace", "delete", "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
+    };
+    size_t l = strlen(s);
+    if (l == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcasecmp(s, names[i]) == 0) {
+            return true;
+        }
+    }
+    if ((s[0] == 'f' || s[0] == 'F') && l <= 3 && s[1] >= '1' && s[1] <= '9' && (l == 2 || (l == 3 && s[1] == '1' && s[2] >= '0' && s[2] <= '2'))) {
+        return true;                 /* f1 .. f12 */
+    }
+    if (!pl_utf8_valid(s, l)) {
+        return false;
+    }
+    /* exactly one code point: a lead byte plus its continuation bytes, nothing after */
+    size_t cl = (unsigned char)s[0] < 0x80 ? 1 : (unsigned char)s[0] >= 0xf0 ? 4 : (unsigned char)s[0] >= 0xe0 ? 3 : 2;
+    if (cl != l) {
+        return false;
+    }
+    unsigned char c = (unsigned char)s[0];
+    if (c < 0x20 || c == 0x7f) {
+        return false;
+    }
+    return !(c == 0xc2 && (unsigned char)s[1] >= 0x80 && (unsigned char)s[1] <= 0x9f);   /* C1 controls */
+}
+
 bool pl_valid_hotkey(const char *const *keys, size_t n)
 {
     if (!keys || n < 1 || n > 6) {
         return false;
     }
     for (size_t i = 0; i < n; i++) {
-        size_t l = keys[i] ? strlen(keys[i]) : 0;
-        if (l < 1 || l > 16) {
+        if (!keys[i] || !hotkey_name_ok(keys[i])) {
             return false;
-        }
-        for (size_t k = 0; k < l; k++) {
-            char c = keys[i][k];
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
-                return false;
-            }
         }
     }
     return true;
@@ -769,8 +806,12 @@ bool pl_pair_derive(pl_pairkeys_t *k, const uint8_t sk_d[32], const uint8_t pk_d
     memcpy(info, label, il);
     memcpy(info + il, dev, strlen(dev));
     il += strlen(dev);
-    pl_hkdf_sha256(shared, 32, (const uint8_t *)code, 6, info, il, k->token, PL_TOKEN_LEN);
+    bool hk = pl_hkdf_sha256(shared, 32, (const uint8_t *)code, 6, info, il, k->token, PL_TOKEN_LEN);
     pl_wipe(shared, sizeof(shared));
+    if (!hk) {
+        pl_wipe(k, sizeof(*k));
+        return false;
+    }
     /* "confirm-xxxxx" || lp("ldp-pair-v1") || lp(dev) || pk_d || pk_a */
     static const char ca[] = "confirm-agent", cd[] = "confirm-device";
     pl_w_t w;

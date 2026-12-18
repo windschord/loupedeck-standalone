@@ -37,12 +37,17 @@ typedef struct {
 } env_t;
 
 static uint64_t e_now(void *c) { return ((env_t *)c)->now; }
-static void e_rand(void *c, uint8_t *b, size_t n)
+static bool e_rand_fail;   /* test hook: the RNG is unavailable */
+static bool e_rand(void *c, uint8_t *b, size_t n)
 {
     env_t *e = c;
+    if (e_rand_fail) {
+        return false;
+    }
     for (size_t i = 0; i < n; i++) {
         b[i] = (uint8_t)(e->rctr++ * 17 + i);
     }
+    return true;
 }
 static FILE *g_dump;     /* PLINK_DUMP=<file>: every message the device signed, one per line, for the Rust side to verify */
 
@@ -483,6 +488,53 @@ static void test_crypto_vectors(void)
     hexcheck(k1, 32, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
     uint8_t zero[32] = { 0 }, one[32] = { 1 };
     CHECK(!pl_x25519(o, a, zero) && !pl_x25519(o, a, one));
+    /* every low-order point (RFC 7748 6.1 / libsodium blocklist: 0, 1, the two points of order 8, p-1, and p, p+1 as
+     * non-canonical u), also with bit 255 set (ignored by X25519): the shared secret is all zero and must be rejected, for
+     * several different scalars, by the backend and by the portable code */
+    static const char *const low[] = {
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000080",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    };
+    for (size_t i = 0; i < sizeof(low) / sizeof(low[0]); i++) {
+        uint8_t lp[32], sc[32];
+        CHECK(pl_unhex(low[i], 64, lp, 32));
+        for (int t = 0; t < 4; t++) {
+            memset(sc, 0x20 + t * 37, sizeof(sc));
+            sc[0] = (uint8_t)(t * 8);
+            memset(o, 0xee, sizeof(o));
+            CHECK(!pl_x25519(o, sc, lp) && !pl_soft_x25519(o, sc, lp));
+        }
+    }
+    /* RFC 7748 5.2: 1000 iterations of k, u = X25519(k, u), k */
+    {
+        uint8_t kk[32] = { 9 }, uu[32] = { 9 }, nx[32];
+        for (int i = 0; i < 1000; i++) {
+            CHECK(pl_x25519(nx, kk, uu));
+            memcpy(uu, kk, 32);
+            memcpy(kk, nx, 32);
+        }
+        hexcheck(kk, 32, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51");
+    }
+    /* RFC 4231 test case 1 (HMAC-SHA256) and the boot self-test of the linked backend */
+    {
+        uint8_t hk[20], hm[32];
+        memset(hk, 0x0b, sizeof(hk));
+        pl_hmac_sha256(hk, sizeof(hk), "Hi There", 8, hm);
+        hexcheck(hm, 32, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+        CHECK(pl_crypto_selftest());
+    }
     /* RFC 5869 test case 1 (first 32 bytes of the OKM) */
     uint8_t ikm[22], salt[13], info[10], okm[32];
     memset(ikm, 0x0b, sizeof(ikm));
@@ -492,15 +544,32 @@ static void test_crypto_vectors(void)
     for (int i = 0; i < 10; i++) {
         info[i] = (uint8_t)(0xf0 + i);
     }
-    pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), okm, 32);
+    CHECK(pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), okm, 32));
     hexcheck(okm, 32, "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf");
+    CHECK(pl_soft_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), okm, 32));
+    hexcheck(okm, 32, "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf");
+    /* out-of-range arguments are an error, never a silent all-zero key; out is left alone */
     uint8_t big[64];
     memset(big, 0xff, sizeof(big));
-    pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), big, 33);       /* refused: zeroed */
-    CHECK(big[0] == 0 && big[32] == 0 && big[33] == 0xff);
+    CHECK(!pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), big, 33));
+    CHECK(!pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), big, 0));
+    CHECK(!pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), NULL, 32));
+    CHECK(big[0] == 0xff && big[32] == 0xff);
     uint8_t longinfo[200] = { 0 };
-    pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), longinfo, sizeof(longinfo), big, 32);
-    CHECK(big[0] == 0 && big[31] == 0);
+    CHECK(!pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), longinfo, sizeof(longinfo), big, 32));
+    CHECK(big[0] == 0xff && big[31] == 0xff);
+    CHECK(pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), longinfo, 127, big, 32));      /* the limit itself works */
+    CHECK(pl_hkdf_sha256(ikm, sizeof(ikm), NULL, 0, info, sizeof(info), big, 32));          /* empty salt (RFC 5869: zeros) */
+    {   /* pairing derivation: a refused HKDF must fail the whole derivation */
+        pl_pairkeys_t pk;
+        uint8_t sk[32], pka[32];
+        memset(sk, 0x11, 32);
+        pl_x25519_pub(pka, sk);
+        char longdev[80];
+        memset(longdev, 'a', 79);
+        longdev[79] = 0;
+        CHECK(!pl_pair_derive(&pk, sk, pka, pka, "123456", longdev));
+    }
 }
 
 static void test_spec_vectors(void)
@@ -628,6 +697,12 @@ static void test_pairing(void)
     pl_hmac_sha256(k.token, 32, cb2, cl, want);
     CHECK(cl > 0 && pl_b64_decode(cJSON_GetObjectItem(j, "mac")->valuestring, 44, smac, 32) == 32 && memcmp(want, smac, 32) == 0);
     cJSON_Delete(j);
+    {   /* no RNG, nothing is signed or sent (fail closed) */
+        int before = e.nsent;
+        e_rand_fail = true;
+        CHECK(pl_core_send_cmd(c, "ping", NULL, 0, NULL) == PL_E_INTERNAL && e.nsent == before);
+        e_rand_fail = false;
+    }
     CHECK(rx(c, ag_state_c(k.token, sn, 1, "mute", "1", e.now)) == PL_OK && e.n_state == 1);
     pl_core_deinit(c);
     free(c);
@@ -690,6 +765,9 @@ static void test_agent_messages(void)
     /* responses */
     CHECK(rx(c, RESP_OK) == PL_OK && e.n_resp == 1 && e.last_resp.u.resp.ok && strcmp(e.last_resp.u.resp.id, "msg-1") == 0 && !e.last_resp.u.resp.has_pk);
     CHECK(rx(c, "{\"err\":\"FORBIDDEN\",\"id\":\"msg-1\",\"ok\":false}") == PL_OK && !e.last_resp.u.resp.ok && strcmp(e.last_resp.u.resp.err, "FORBIDDEN") == 0);
+    /* section 7: RATE_LIMITED is answered before parsing, so its id is always empty */
+    CHECK(rx(c, "{\"id\":\"\",\"ok\":false,\"err\":\"RATE_LIMITED\"}") == PL_OK && !e.last_resp.u.resp.ok &&
+          e.last_resp.u.resp.id[0] == 0 && strcmp(e.last_resp.u.resp.err, "RATE_LIMITED") == 0);
     CHECK(rx(c, "{\"data\":{\"id\":\"0123456789abcdef\",\"name\":\"desk\",\"ver\":1},\"id\":\"p-1\",\"ok\":true}") == PL_OK && strcmp(e.last_resp.u.resp.id, "p-1") == 0);
     pl_core_deinit(c);
     free(c);
@@ -843,6 +921,11 @@ static void test_malformed(void)
         "{\"id\":\"x\"}", "{\"id\":\"x\",\"ok\":1}", "{\"id\":5,\"ok\":true}", "{\"id\":\"x\",\"ok\":true,\"extra\":1}",
         "{\"id\":\"x\",\"ok\":true,\"data\":5}", "{\"id\":\"x\",\"ok\":true,\"data\":{\"pk\":\"AAAA\"}}", "{\"id\":\"x\",\"ok\":true,\"data\":{\"pk\":5}}", "{\"id\":\"x\",\"ok\":true,\"data\":{\"confirm\":\"AAAA\"}}", "{\"id\":\"x\",\"ok\":true,\"data\":{\"confirm\":5}}",
         "{\"id\":\"x\",\"ok\":false,\"err\":5}",
+        /* the (unsigned) error text must be an error code: [A-Z_]{1,32} */
+        "{\"id\":\"x\",\"ok\":false,\"err\":\"forbidden\"}", "{\"id\":\"x\",\"ok\":false,\"err\":\"A B\"}",
+        "{\"id\":\"x\",\"ok\":false,\"err\":\"ERR\\n\"}", "{\"id\":\"x\",\"ok\":false,\"err\":\"ERR\\u001b[31m\"}",
+        "{\"id\":\"x\",\"ok\":false,\"err\":\"\xc3\x89RR\"}", "{\"id\":\"x\",\"ok\":false,\"err\":\"E1\"}",
+        "{\"id\":\"x\",\"ok\":false,\"err\":\"\"}",
         "{\"id\":\"x\",\"ok\":true,\"data\":{\"agent_id\":5}}",
     };
     for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++) {

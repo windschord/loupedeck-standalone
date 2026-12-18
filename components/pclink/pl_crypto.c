@@ -101,7 +101,7 @@ void pl_sha256(const void *data, size_t n, uint8_t out[PL_SHA256_LEN])
     pl_sha256_final(&c, out);
 }
 
-void pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
+void pl_soft_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
 {
     uint8_t k[64] = { 0 };
     if (klen > 64) {
@@ -361,24 +361,52 @@ bool pl_utf8_valid(const char *s, size_t n)
     return true;
 }
 
-/* ------------------------------------------------------------------ HKDF */
-
-void pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
-                    uint8_t *out, size_t l)
+size_t pl_utf8_trunc_len(const char *s, size_t max)
 {
-    uint8_t prk[PL_SHA256_LEN], t[PL_SHA256_LEN], buf[128];
-    pl_hmac_sha256(salt, slen, ikm, ilen, prk);
-    if (l > PL_SHA256_LEN || infolen > sizeof(buf) - 1) {
-        memset(out, 0, l);                  /* programming error: callers pass fixed small sizes */
-        pl_wipe(prk, sizeof(prk));
+    size_t n = strlen(s);
+    if (n <= max) {
+        return n;
+    }
+    while (max > 0 && ((unsigned char)s[max] & 0xc0) == 0x80) {
+        max--;          /* s[max] would be a continuation byte: the character starts earlier */
+    }
+    return max;
+}
+
+void pl_utf8_trim(char *s)
+{
+    size_t n = strlen(s), i = n, back = 0;
+    while (i > 0 && back < 4 && ((unsigned char)s[i - 1] & 0xc0) == 0x80) {
+        i--;
+        back++;
+    }
+    if (i == 0) {
         return;
     }
+    unsigned char c = (unsigned char)s[i - 1];
+    size_t need = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+    if (need > 1 && back + 1 < need) {
+        s[i - 1] = 0;   /* an incomplete trailing sequence */
+    }
+}
+
+/* ------------------------------------------------------------------ HKDF */
+
+bool pl_soft_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
+                         uint8_t *out, size_t l)
+{
+    uint8_t prk[PL_SHA256_LEN], t[PL_SHA256_LEN], buf[128];
+    if (!out || l == 0 || l > PL_SHA256_LEN || infolen > sizeof(buf) - 1) {
+        return false;                       /* out of range: the caller must see the failure (no usable key is produced) */
+    }
+    pl_soft_hmac_sha256(salt, slen, ikm, ilen, prk);
     memcpy(buf, info, infolen);
     buf[infolen] = 1;
-    pl_hmac_sha256(prk, sizeof(prk), buf, infolen + 1, t);
+    pl_soft_hmac_sha256(prk, sizeof(prk), buf, infolen + 1, t);
     memcpy(out, t, l);
     pl_wipe(prk, sizeof(prk));
     pl_wipe(t, sizeof(t));
+    return true;
 }
 
 /* ------------------------------------------------------------------ X25519 (TweetNaCl field arithmetic) */
@@ -488,7 +516,7 @@ static void finv(gf o, const gf i)
     }
 }
 
-bool pl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32])
+bool pl_soft_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32])
 {
     static const gf k121665 = { 0xDB41, 1 };
     uint8_t z[32];
@@ -529,6 +557,13 @@ bool pl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32
     fmul(a, a, c);
     pack25519(out, a);
     pl_wipe(z, sizeof(z));
+    pl_wipe(a, sizeof(a));          /* the work area holds the shared secret and values derived from the scalar */
+    pl_wipe(b, sizeof(b));
+    pl_wipe(c, sizeof(c));
+    pl_wipe(d, sizeof(d));
+    pl_wipe(e, sizeof(e));
+    pl_wipe(f, sizeof(f));
+    pl_wipe(x, sizeof(x));
     uint8_t acc = 0;
     for (int i = 0; i < 32; i++) {
         acc |= out[i];
@@ -536,8 +571,68 @@ bool pl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32
     return acc != 0;
 }
 
+/* ------------------------------------------------------------------ public API: the backend
+
+ * Firmware: mbedTLS (pl_crypto_mbedtls.c, PL_CRYPTO_MBEDTLS defined by the component's CMakeLists). Host tests: this
+ * portable code. The known-answer self-test below runs against whichever backend is linked; the firmware runs it at boot
+ * and keeps the link off when it fails. */
+#ifndef PL_CRYPTO_MBEDTLS
+void pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
+{
+    pl_soft_hmac_sha256(key, klen, msg, n, out);
+}
+
+bool pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
+                    uint8_t *out, size_t l)
+{
+    return pl_soft_hkdf_sha256(ikm, ilen, salt, slen, info, infolen, out, l);
+}
+
+bool pl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32])
+{
+    return pl_soft_x25519(out, scalar, point);
+}
+#endif
+
 void pl_x25519_pub(uint8_t pk[32], const uint8_t sk[32])
 {
     uint8_t base[32] = { 9 };
     (void)pl_x25519(pk, sk, base);
+}
+
+/* ------------------------------------------------------------------ boot-time known-answer self-test */
+
+bool pl_crypto_selftest(void)
+{
+    bool ok = true;
+    uint8_t o[32], s[32], u[32], exp[32];
+    /* RFC 7748 5.2, first vector */
+    ok = ok && pl_unhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4", 64, s, 32) &&
+         pl_unhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c", 64, u, 32) &&
+         pl_unhex("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552", 64, exp, 32);
+    ok = ok && pl_x25519(o, s, u) && pl_ct_eq(o, exp, 32);
+    /* a low-order point must give "false" (all-zero output) */
+    uint8_t zero[32] = { 0 };
+    ok = ok && !pl_x25519(o, s, zero);
+    /* RFC 4231 test case 1 */
+    uint8_t key[20], mac[32];
+    memset(key, 0x0b, sizeof(key));
+    pl_hmac_sha256(key, sizeof(key), "Hi There", 8, mac);
+    ok = ok && pl_unhex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", 64, exp, 32) && pl_ct_eq(mac, exp, 32);
+    /* RFC 5869 test case 1 (first 32 bytes of the OKM) */
+    uint8_t ikm[22], salt[13], info[10];
+    memset(ikm, 0x0b, sizeof(ikm));
+    for (int i = 0; i < 13; i++) {
+        salt[i] = (uint8_t)i;
+    }
+    for (int i = 0; i < 10; i++) {
+        info[i] = (uint8_t)(0xf0 + i);
+    }
+    ok = ok && pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), o, 32) &&
+         pl_unhex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf", 64, exp, 32) && pl_ct_eq(o, exp, 32);
+    /* out-of-range arguments are refused */
+    ok = ok && !pl_hkdf_sha256(ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), o, 33);
+    pl_wipe(o, sizeof(o));
+    pl_wipe(s, sizeof(s));
+    return ok;
 }

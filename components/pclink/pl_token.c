@@ -55,6 +55,28 @@ static bool name_valid(const char *s)
     return n <= 32 && pl_label_valid(s, n);
 }
 
+bool pl_name_fit(const char *in, char out[33])
+{
+    out[0] = 0;
+    if (!in) {
+        return false;
+    }
+    size_t n = pl_utf8_trunc_len(in, 32);     /* never in the middle of a multi-byte character */
+    if (!pl_label_valid(in, n)) {
+        return false;
+    }
+    memcpy(out, in, n);
+    out[n] = 0;
+    return true;
+}
+
+void pl_agent_name_sanitize(const char *in, char out[33])
+{
+    if (!pl_name_fit(in, out) || !out[0]) {
+        strcpy(out, "pc");
+    }
+}
+
 bool pl_pairing_valid(const pl_pairing_t *p)
 {
     return pl_valid_dev_id(p->dev_id) && pl_agent_id_valid(p->agent_id) && name_valid(p->agent_name) && pl_host_valid(p->host);
