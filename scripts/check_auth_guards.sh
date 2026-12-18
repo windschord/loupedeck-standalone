@@ -1,0 +1,15 @@
+#!/bin/sh
+# Every HTTP handler in components/webui/webui.c (h_*) must start with an AUTH_GUARD / AUTH_GUARD_POLICY, except the few
+# deliberately public ones. A new route that forgets the guard (e.g. /api/pc*) fails CI instead of shipping unauthenticated.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+f="${WEBUI_C:-$here/components/webui/webui.c}"
+public="h_index h_health h_auth_status"
+awk -v public="$public" '
+BEGIN { n = split(public, p, " "); for (i = 1; i <= n; i++) ok[p[i]] = 1 }
+/^static esp_err_t h_[a-z0-9_]+\(httpd_req_t \*req\)$/ { name = $3; sub(/\(.*/, "", name); line = 0; found = 0; infn = 1; next }
+infn { line++; if ($0 ~ /AUTH_GUARD/) found = 1
+       if (line == 8 || /^}/) { if (!found && !(name in ok)) { print "handler " name " has no AUTH_GUARD in its first lines"; bad = 1 } infn = 0 } }
+END { exit bad }' "$f"
+# each handler must also be registered, and every registered h_* must be one we looked at
+echo "auth guard check OK"

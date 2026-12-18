@@ -63,6 +63,10 @@ typedef struct {
     uint8_t label_r, label_g, label_b;  /* default white */
     uint8_t label_size;         /* config_label_size_t, default medium */
     uint8_t label_pos;          /* config_label_pos_t, default center */
+    /* RAM image drawn instead of `icon` (PC agent overlay, docs/PC_AGENT_PROTOCOL.md section 10): RGB565 LE, 90x90 for a key.
+     * NULL = none. Only valid for the duration of the render call; image_gen changes whenever the pixels do (signature). */
+    const uint16_t *image565;
+    uint32_t image_gen;
 } config_key_t;
 
 typedef enum { CONFIG_BAR_NONE = 0, CONFIG_BAR_HORIZONTAL, CONFIG_BAR_VERTICAL } config_bar_t;
@@ -79,6 +83,8 @@ typedef struct {
     uint8_t bar;                /* config_bar_t, default horizontal (only drawn while has_value) */
     bool has_value;             /* a value was set at runtime (overlay) */
     double value, vmin, vmax;
+    const uint16_t *image565;   /* RAM image (PC agent overlay), RGB565 LE 60x90; see config_key_t */
+    uint32_t image_gen;
 } config_knob_disp_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;
@@ -106,8 +112,11 @@ typedef struct {
 esp_err_t config_init(void);
 /** Snapshot of the storage state. */
 void config_storage_info(config_storage_info_t *out);
-/** Erase the whole LittleFS partition (config, icons, fonts, scripts), re-mount and install the default config. */
-esp_err_t config_storage_format(void);
+/** Erase the whole LittleFS partition (config, icons, fonts, scripts), re-mount and install the default config.
+ *  *erased (optional) is true once the erase itself succeeded, even when the following re-mount / default config fails (the
+ *  call then returns that error): the caller must treat everything stored on LittleFS (e.g. the PC pairing) as gone. It stays
+ *  false when the erase failed. */
+esp_err_t config_storage_format(bool *erased);
 
 /** Validate a parsed config document. err receives a human readable reason. */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);

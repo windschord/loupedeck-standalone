@@ -113,6 +113,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script+config(con
 
 ## 7. 認証: ホストテストで検証できないこと
 
+* **全 Web ハンドラに認証ガードがある**: CI の `scripts/check_auth_guards.sh` が `components/webui/webui.c` の `h_*` ハンドラ (公開の `h_index` / `h_health` / `h_auth_status` を除く) の先頭に `AUTH_GUARD` / `AUTH_GUARD_POLICY` があることを検査する (`/api/pc*` など後から足した経路の付け忘れ防止)。
 * **フォーマットで認証情報が消えない (REQ-0109 / 0638)**: CI の `scripts/check_auth_storage.sh` (`host-tests` ジョブ) が、`components/config` と `h_storage_format` が NVS の API・`"auth"` 名前空間を参照しないこと、NVS の消去 API が `main/main.c` と `components/auth` 以外に無いことをソース検査する。実機の手順: パスワード設定と API トークン発行 → `POST /api/storage/format` (`{"confirm":"FORMAT"}`) → 再起動 → 旧パスワードでログインでき、トークンが有効で、未認証の `POST /api/auth/setup` が 409。
 * **実機の PBKDF2 (mbedTLS) と乱数**: 起動時自己テスト (`auth_crypto_selftest()`、失敗すると AUTH_CORRUPT) に任せる。起動ログに `PBKDF2 self-test FAILED` / `RNG seeding failed` が出ないこと。乱数の統計検査は未実施 (docs/AUTH.md §6)。
 * **NVS 消去フォールバック**: NVS を壊した状態 (パーティションを空き無しにする、または NVS バージョン不一致) で起動すると、ログに `CREDENTIALS LOST` が出てセットアップコード画面の見出しが `CREDENTIALS LOST` になること。

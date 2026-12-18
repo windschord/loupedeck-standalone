@@ -25,7 +25,7 @@ typedef struct {
     esp_err_t (*execute)(const cJSON *action);
 } action_type_t;
 
-/** Create the worker task/queue and register built-in types: http, mqtt, wol, page.
+/** Create the worker task/queue and register built-in types: http, mqtt, wol, page, pc.
  *  The "script" type is registered by the script component (script_init()); until then it is a stub. */
 esp_err_t actions_init(void);
 esp_err_t actions_register(const action_type_t *t);
@@ -59,6 +59,7 @@ extern const action_type_t ACTION_TYPE_MQTT;
 extern const action_type_t ACTION_TYPE_WOL;
 extern const action_type_t ACTION_TYPE_PAGE;
 extern const action_type_t ACTION_TYPE_SCRIPT;
+extern const action_type_t ACTION_TYPE_PC;   /* needs the pclink component; see act_pc.c */
 
 #ifdef __cplusplus
 }

@@ -1,7 +1,7 @@
 idf_component_register(SRCS "webui.c" "webui_util.c"
                        INCLUDE_DIRS "include"
                        REQUIRES esp_http_server
-                       PRIV_REQUIRES config actions render script loupedeck netif_eth cjson esp_timer esp_app_format esp_system log littlefs auth lwip
+                       PRIV_REQUIRES config actions render script pclink loupedeck netif_eth cjson esp_timer esp_app_format esp_system log littlefs auth lwip
                        EMBED_TXTFILES "www/index.html")
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ld_strict.cmake)

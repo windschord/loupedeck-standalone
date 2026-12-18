@@ -20,6 +20,7 @@
 #include "actions.h"
 #include "render.h"
 #include "script.h"
+#include "pclink.h"
 #include "webui.h"
 #include "auth_service.h"
 
@@ -156,6 +157,8 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
+static uint16_t *pc_scratch;   /* ui task only */
+
 static void redraw_all(uint16_t *buf, bool force)
 {
     ld_info_t info;
@@ -187,6 +190,7 @@ static void redraw_all(uint16_t *buf, bool force)
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
         config_get_key(-1, i, &k);
+        pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
         uint32_t sig = render_key_sig(&k);
         if (!force && s_sig_valid[i] && s_sig[i] == sig) {
             continue; /* unchanged: skip LVGL render and USB transfer */
@@ -210,6 +214,7 @@ static void redraw_all(uint16_t *buf, bool force)
         for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
             config_knob_disp_t d;
             config_get_knob_display(-1, id, &d);
+            pclink_apply_side(id, &d, pc_scratch);
             uint32_t sig = render_side_sig(&d);
             if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
                 continue;
@@ -330,6 +335,12 @@ static void ui_task(void *arg)
         ESP_LOGE(TAG, "no memory for key buffer");
         vTaskDelete(NULL);
     }
+    /* PC agent overlay image, copied per render. Optional: without it only the PC overlay IMAGES are off (pclink_apply_* get NULL
+     * and never copy one; labels / colours still apply), the UI task must keep running for the setup code / reset screens. */
+    pc_scratch = heap_caps_malloc(PCLINK_IMG_BYTES_MAX, MALLOC_CAP_8BIT);
+    if (!pc_scratch) {
+        ESP_LOGW(TAG, "no memory for the PC overlay image buffer: PC images disabled");
+    }
     for (;;) {
         uint32_t bits = 0;
         xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY);
@@ -384,6 +395,10 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(auth_service_init(nvs_was_erased));   /* loads the credential record from NVS (nvs_flash_init() ran above) */
     auth_service_set_ui_notify(auth_ui_notify);
+    err = pclink_init();   /* after config_init(): the pairing record lives on LittleFS */
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "pclink: %s (continuing without the PC agent link)", esp_err_to_name(err));
+    }
     err = netif_eth_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ethernet: %s (continuing without network)", esp_err_to_name(err));

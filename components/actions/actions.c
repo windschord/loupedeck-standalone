@@ -9,7 +9,7 @@
 
 static const char *TAG = "actions";
 
-#define MAX_TYPES    12
+#define MAX_TYPES    12   /* http mqtt wol page script pc + room for extensions */
 #define QUEUE_LEN    16
 
 static const action_type_t *s_types[MAX_TYPES];
@@ -183,6 +183,7 @@ esp_err_t actions_init(void)
     actions_register(&ACTION_TYPE_WOL);
     actions_register(&ACTION_TYPE_PAGE);
     actions_register(&ACTION_TYPE_SCRIPT);
+    actions_register(&ACTION_TYPE_PC);
     if (xTaskCreate(worker, "act_worker", 8192, NULL, 4, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }

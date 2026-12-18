@@ -48,6 +48,8 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 
 > **ホスト名について**: mDNS / DHCP のホスト名は `idf.py menuconfig` → `Loupedeck-Standalone Ethernet` → `LDP_HOSTNAME` (既定 `loupedeck-standalone`) で決まる。カスタムのホスト名を使う場合や、古い `sdkconfig` (旧名称 `loupedeck-p4` など) を引き継いでビルドする場合は、**ビルド・書き込みの前に** `LDP_HOSTNAME` を確認/変更すること。`sdkconfig` に保存済みの値が優先されるため、既定値を変えても反映されず、上記 URL で接続できないことがある (その場合は `idf.py menuconfig` で直すか `sdkconfig` を削除して `idf.py set-target esp32p4` からやり直す)。
 
+> **既存の `sdkconfig` について**: `sdkconfig.defaults` の値は、すでに `sdkconfig` に保存されている設定を上書きしない (ESP-IDF の仕様)。ESP-IDF や `sdkconfig.defaults` を更新した後に古い `sdkconfig` を使い回すと、新しい既定値が反映されないことがある。既存の `sdkconfig` があるチェックアウトでは、**ビルドの前に** `sdkconfig` を削除してから `idf.py set-target esp32p4` を実行すること (`LDP_HOSTNAME` などの手元の設定は `idf.py menuconfig` で入れ直す)。
+
 ## 構成
 
 | ディレクトリ | 役割 |
