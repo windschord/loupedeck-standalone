@@ -60,7 +60,9 @@ static cJSON *make_default(void)
         "\":\"medium\"}],\"buttons\":[{\"index\":0,\"color\":\"#FF0000\"},{\"index\":1,\"color\":\"#00FF00\"}"
         ",{\"index\":2,\"color\":\"#0000FF\"},{\"index\":3,\"color\":\"#FFFF00\"},{\"index\":4,\"color\":\"#F"
         "F00FF\"},{\"index\":5,\"color\":\"#00FFFF\"},{\"index\":6,\"color\":\"#FFFFFF\"},{\"index\":7,\"colo"
-        "r\":\"#FF8000\"}]}]}"
+        "r\":\"#FF8000\"}],\"knobs\":["
+        "{\"index\":1,\"label\":\"N1\",\"bg\":\"#802020\",\"bar\":\"horizontal\"},{\"index\":2,\"label\":\"N2\",\"bg\":\"#206020\",\"bar\":\"horizontal\"},{\"index\":3,\"label\":\"N3\",\"bg\":\"#202080\",\"bar\":\"horizontal\"},{\"index\":4,\"label\":\"N4\",\"bg\":\"#806020\",\"bar\":\"horizontal\"},{\"index\":5,\"label\":\"N5\",\"bg\":\"#602080\",\"bar\":\"horizontal\"},{\"index\":6,\"label\":\"N6\",\"bg\":\"#207070\",\"bar\":\"horizontal\"}"
+        "]}]}"
         ;
 #else
     static const char def[] =

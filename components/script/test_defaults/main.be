@@ -16,12 +16,19 @@ end
 def on_knob(id, delta)
   knob[id] += delta
   print('knob ' + str(id) + ' delta=' + str(delta) + ' value=' + str(knob[id]))
+  ld.knob_value(id, knob[id], -50, 50)
   show_knob(id, false)
 end
 
 def on_knob_press(id, pressed)
   print('knob_press ' + str(id) + (pressed ? ' down' : ' up'))
   if pressed knob[id] = 0 end
+  if pressed
+    ld.knob_label(id, 'N' + str(id) + ' PUSH', {'bg': '#806000'})
+  else
+    ld.knob_label(id, nil, {'bg': '#000060'})
+  end
+  ld.knob_value(id, knob[id], -50, 50)
   show_knob(id, pressed)
 end
 
@@ -30,7 +37,6 @@ def on_button(id, pressed)
   if pressed
     btn_cnt[id] += 1
     ld.button_color(id, COLORS[(id + btn_cnt[id]) % 8])
-    ld.vibrate(1)
   end
 end
 
@@ -53,6 +59,6 @@ def on_page(name, index)
   print('page ' + name + ' index=' + str(index))
 end
 
-for id: 1..6 show_knob(id, false) end
+for id: 1..6 show_knob(id, false) ld.knob_value(id, 0, -50, 50) end
 print('test script loaded')
 ld.redraw()
