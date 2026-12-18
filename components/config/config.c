@@ -482,6 +482,18 @@ cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which)
     return a;
 }
 
+bool config_knob_repeat_once(int page, int knob_id)
+{
+    bool once = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *r = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "repeat");
+    if (cJSON_IsString(r)) {
+        config_repeat_parse(r->valuestring, &once);
+    }
+    xSemaphoreGive(s_lock);
+    return once;
+}
+
 cJSON *config_dup_button_action(int page, int button_index)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);

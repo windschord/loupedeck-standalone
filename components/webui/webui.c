@@ -194,6 +194,7 @@ static esp_err_t h_state(httpd_req_t *req)
     ld_info_t info;
     if (c && ld_get_info(&info) == ESP_OK) {
         cJSON_AddStringToObject(d, "model", info.model);
+        cJSON_AddBoolToObject(d, "side_screens", ld_has_side_screens());
         cJSON_AddStringToObject(d, "serial", info.serial);
         cJSON_AddStringToObject(d, "firmware", info.version);
     }

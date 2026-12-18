@@ -91,11 +91,9 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
     case LD_EVT_KNOB: {
         const ld_knob_evt_t *e = data;
-        int n = e->delta < 0 ? -e->delta : e->delta;
-        if (n > 4) {
-            n = 4;
-        }
-        cJSON *acts[4];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
+        /* cw/ccw run once per detent step by default (knob "repeat": "step"), or once per event ("once"); capped */
+        int n = config_knob_repeat_count(e->delta, config_knob_repeat_once(-1, e->id));
+        cJSON *acts[CONFIG_KNOB_REPEAT_MAX];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
         for (int i = 0; i < n; i++) {
             acts[i] = config_dup_knob_action(-1, e->id, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW);
         }
