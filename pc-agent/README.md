@@ -187,6 +187,19 @@ done
 
 `.github/workflows/pc-agent.yml`: ubuntu / macOS / Windows で `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`。加えて `cargo audit` と `cargo deny check`（`deny.toml`: MIT と互換のある許諾のみ許可）を実行します。
 
+### CI でビルドしたバイナリの入手
+
+ビルド済みの実行ファイルは、GitHub の Actions タブから取得できます（ビルド環境なしで試せます）。
+
+1. リポジトリの **Actions** → `pc-agent` ワークフローの該当する実行を開く
+2. ページ下部の **Artifacts** から `pc-agent-windows-x86_64` / `pc-agent-macos-arm64` / `pc-agent-linux-x86_64` をダウンロードする（zip。保存期間は 14 日）
+
+これらは署名なしのテスト用ビルドです。
+
+- macOS: 初回起動時に Gatekeeper にブロックされることがあります。「システム設定 → プライバシーとセキュリティ」で許可するか、`xattr -d com.apple.quarantine ./ldp-agent` を実行してください。展開後に実行権限が必要なら `chmod +x ./ldp-agent` も実行します。
+- Windows: SmartScreen の警告が出ることがあります。「詳細情報」→「実行」で起動できます。
+- Linux: 展開後に `chmod +x ./ldp-agent` が必要です。
+
 ## MVP で未実装・制限のもの
 
 - ミュート状態の取得は実機で未確認（Windows / macOS は CI でのビルドのみ。CI に音声デバイスがないため）。イベント駆動ではなくポーリング

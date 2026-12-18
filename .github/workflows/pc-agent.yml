@@ -29,7 +29,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            artifact: pc-agent-linux-x86_64
+            binary: target/release/ldp-agent
+          - os: macos-latest
+            artifact: pc-agent-macos-arm64
+            binary: target/release/ldp-agent
+          - os: windows-latest
+            artifact: pc-agent-windows-x86_64
+            binary: target/release/ldp-agent.exe
     steps:
       - uses: actions/checkout@v4
       - name: Linux system dependencies (tray, X11 input)
@@ -49,6 +58,15 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Release build
+        run: cargo build --release --locked --workspace
+      - name: Upload release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: pc-agent/${{ matrix.binary }}
+          retention-days: 14
+          if-no-files-found: error
 
   supply-chain:
     name: cargo-audit / cargo-deny
