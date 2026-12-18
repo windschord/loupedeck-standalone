@@ -2,7 +2,7 @@
 
 > 非公式プロジェクト。Loupedeck は Logitech の商標です。
 
-Loupedeck Live (USB) を **ESP32-P4** に接続し、ネットワーク越しに使える**完全スタンドアロン**のデバイスにする ESP-IDF (v5.4+) ファームウェア。
+Loupedeck Live (USB) を **ESP32-P4** に接続し、ネットワーク越しに使える**完全スタンドアロン**のデバイスにする ESP-IDF (v6.0+) ファームウェア。
 PC もデスクトップソフトも不要。キー/ノブ/ボタンの操作を HTTP / MQTT / Wake-on-LAN 等のアクションに変換し、設定は Web UI で編集する。
 
 ```
@@ -23,17 +23,19 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
   |---|---|
   | MDC / MDIO | GPIO31 / GPIO52 |
   | PHY RST | GPIO51 |
-  | PHY アドレス | 1 |
-  | RMII REF_CLK | GPIO50 (P4が出力) |
+  | PHY アドレス | 自動検出 (-1) |
+  | RMII REF_CLK | GPIO50 (PHY が出力、P4 は入力 = `EMAC_CLK_EXT_IN`) |
+  | TX_EN / TXD0 / TXD1 | GPIO49 / GPIO34 / GPIO35 |
+  | CRS_DV / RXD0 / RXD1 | GPIO28 / GPIO29 / GPIO30 |
 
-  これは ESP32-P4-Function-EV-Board の値で、Waveshare ボードの回路図/Wiki との照合は**未実施 (TODO)**。リンクが上がらない場合はまずここを疑う。
-* チップリビジョン: ESP-IDF 5.4.x は P4 のリビジョン v1.x 向け。v3.x チップ (量産品) は ESP-IDF 5.5 以降が必要 (VERIFY)。
+  同じ Waveshare ESP32-P4-ETH 上で動作実績のある兄弟プロジェクト (quad-ipkvm) の値と一致させている (回路図との照合は未実施)。リンクが上がらない場合はまずここを疑う。
+* チップリビジョン: ESP32-P4 rev v3.x のみ対応 (rev v1.x は非対応、2026-12-18 決定)。実機の Waveshare ESP32-P4-ETH は rev v3.2。ESP-IDF 6.0.1 の既定の最小リビジョン (`CONFIG_ESP32P4_REV_MIN_301`) をそのまま使い、`CONFIG_ESP32P4_SELECTS_REV_LESS_V3` / `REV_MIN_100` は設定しない。
 
 ## ビルド / 書き込み
 
 ```sh
 git clone --recurse-submodules <repo>   # Berry は git submodule (既存クローンは: git submodule update --init --recursive)
-. $IDF_PATH/export.sh          # ESP-IDF v5.4.1 以上
+. $IDF_PATH/export.sh          # ESP-IDF v6.0.1 以上
 idf.py set-target esp32p4
 idf.py build                   # 初回は managed components をレジストリから取得
 idf.py -p /dev/ttyUSBx flash monitor
@@ -117,7 +119,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 * **スタック/再帰対策**: `script` タスクのスタックは 32KB 以上 (menuconfig `LDP_SCRIPT_TASK_STACK`, 既定/下限 32768)。Berry は `tostring`/JSON/比較などで C 再帰するため、(a) `ld.include` のネストは 4 段まで (`include_error`)、(b) アロケータがタスクスタックの残りを見張り、残り 8KB を切ると確保に失敗させて Berry の `memory_error` に変換する (巨大にネストしたデータの `str()`、`tostring()` の自己再帰など。再帰の各段で確保が起きることを利用)。確保を伴わない再帰 (ネストしたリストの `==` / `!=`) は、Berry の `be_assert` (`berry_conf.h` で `BE_DEBUG=1` にして有効化) に仕込んだスタック検査で同じ `memory_error` にする。`json.dump` は事前に値の木を走査して **ネスト 32 段超 (循環を含む)・走査 8192 値超・list/map 以外のインスタンス (ユーザー定義 `tostring` がダンプ中に走るため) を `value_error` で拒否**する、(c) Berry の値スタックは `BE_STACK_TOTAL_MAX`、構文解析は `BE_MAX_PARSER_DEPTH`=25 で制限。`json.load` も文字列を事前走査して **ネスト 32 段超を `value_error` で拒否**する (HTTP 応答など外部入力の保護。Berry 本体側の修正も取り込み済み)。
 * **セーフモード**: 前回の起動が **panic / ウォッチドッグ (`esp_reset_reason`) でスクリプト実行中に落ちた**場合、または上記の強制停止が繰り返された場合、`main.be` は自動では読み込まれない (RTC_NOINIT の実行中フラグ + NVS に永続化)。Web UI/API は先に起動するので、`main.be` を直すか消して `POST /api/scripts/reload` (ユーザー操作の reload はセーフモードを解除して実行する。再び落ちれば次の起動で再度セーフモード) するか、`POST /api/scripts/safe_mode/clear` で解除する。状態は `GET /api/scripts/log` の `safe_mode` で見える。起動順は Web UI → `ld_init()` → スクリプト読み込み。NVS への保存に失敗した場合 (監視タイマーによる再起動の直前など) は RTC メモリのマーカーが再起動後の起動をセーフモードにする (電源断では消える)。`safe_mode/clear` は NVS に保存できなかったら 500 を返し、セーフモードのまま残る。
 * **ヒープ破棄時のデストラクタ**: VM の破棄 (reload/強制停止) では、スクリプトが定義した `deinit` は**呼ばない** (呼ぶと、そこで無限ループ/例外されたときにファームが止まるため)。
-* `net.http` は `script` タスク上で同期実行。`timeout_ms` (既定 5s, 最大 15s) は**リクエスト全体**の期限 (DNS・接続・TLS・送信・ヘッダ・本文を含む)。ESP-IDF の `esp_http_client_read()` は内部で recv を繰り返すため、1 バイトずつ少しずつ送るサーバーだと 1 回の呼び出しが期限を超えて続く。そのためリクエストは使い捨ての補助タスク (`script_http`, スタック 12KB) で実行し、`script` タスクは期限で待つのをやめて `status 0` + `"error":"timeout"` を返す (補助タスクは小さな読み取り単位ごとに中止フラグを見て自分で終了し、接続と確保した領域を解放する。期限後に残るのは最大 1 回の読み取り (64 バイト分の recv。ブロック中の recv は IDF 5.4.1 にソケットを取得する API が無く中断できないので、その recv の自身のタイムアウトまで生きる) だけ。同時に存在する補助タスクは 2 つまでで、超えると `net.http` は即座に `"error":"busy"` を返す。期限を過ぎてから完了した結果は成功として返さず `timeout` にする)。ホスト環境では実行できず、ファームウェアのビルドでのみ検証している。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで (超過分は切り捨て、エラーではない)。接続/ヘッダ/本文受信の失敗・Content-Length に満たない切断・期限切れ・メモリ不足は `status == 0` と `"error"` で返る (404 などの正常な応答は通常どおり `status` で返る)。
+* `net.http` は `script` タスク上で同期実行。`timeout_ms` (既定 5s, 最大 15s) は**リクエスト全体**の期限 (DNS・接続・TLS・送信・ヘッダ・本文を含む)。ESP-IDF の `esp_http_client_read()` は内部で recv を繰り返すため、1 バイトずつ少しずつ送るサーバーだと 1 回の呼び出しが期限を超えて続く。そのためリクエストは使い捨ての補助タスク (`script_http`, スタック 12KB) で実行し、`script` タスクは期限で待つのをやめて `status 0` + `"error":"timeout"` を返す (補助タスクは小さな読み取り単位ごとに中止フラグを見て自分で終了し、接続と確保した領域を解放する。期限後に残るのは最大 1 回の読み取り (64 バイト分の recv。ブロック中の recv は IDF 6.0.1 には `esp_http_client_get_socket()` があるが現状は使っておらず中断しないので、その recv の自身のタイムアウトまで生きる) だけ。同時に存在する補助タスクは 2 つまでで、超えると `net.http` は即座に `"error":"busy"` を返す。期限を過ぎてから完了した結果は成功として返さず `timeout` にする)。ホスト環境では実行できず、ファームウェアのビルドでのみ検証している。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで (超過分は切り捨て、エラーではない)。接続/ヘッダ/本文受信の失敗・Content-Length に満たない切断・期限切れ・メモリ不足は `status == 0` と `"error"` で返る (404 などの正常な応答は通常どおり `status` で返る)。
 * **ラベル/背景色/ボタン色/明るさの上書きはオーバーレイ**: 設定 (`config.json`) の上に実行時だけ重ね、フラッシュには**書かない**。再起動、`reload` (オーバーレイ全消去) で消える。Web UI で設定を保存しても維持される。キーの上書きはページ番号ごと (省略時は呼んだ時点のアクティブページ)、ボタン色と明るさは全ページ共通。設定にないキーにも表示できる。
 * `ld.label` 等で変更すると、**ハンドラ終了時に 1 回**自動で再描画を要求する (描画は既存の署名方式: 変化したキーだけ)。`ld.redraw()` はその場で要求する。要求がイベントキュー満杯で届かなかった場合は「再描画待ち」を保持し、`script` タスクが約 200ms ごとに再試行する。
 * 設定済みのアクション (`http` 等) とスクリプトのイベントは**両方**実行される (スクリプトは設定アクションを抑止しない)。
