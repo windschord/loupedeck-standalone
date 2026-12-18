@@ -1,2 +1,2 @@
 dependencies:
-  espressif/cjson: "~1.7.19"   # IDF v6 removed the built-in json component; CI resolved TBD (see docs/TESTING.md, dependency pinning)
+  espressif/cjson: "~1.7.19"   # IDF v6 removed the built-in json component; CI resolved 1.7.19~2 (see docs/TESTING.md, dependency pinning)

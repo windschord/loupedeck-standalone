@@ -1,3 +1,3 @@
 dependencies:
-  espressif/mdns: "~1.16.0"   # CI resolved 1.16.0 (see docs/TESTING.md, dependency pinning)
-  espressif/ip101: "~1.0.0"   # IDF v6 moved the IP101 PHY driver to esp-eth-drivers; CI resolved TBD (see docs/TESTING.md, dependency pinning)
+  espressif/mdns: "~1.16.0"   # CI resolved 1.16.1 (see docs/TESTING.md, dependency pinning)
+  espressif/ip101: "~1.0.0"   # IDF v6 moved the IP101 PHY driver to esp-eth-drivers; CI resolved 1.0.0 (see docs/TESTING.md, dependency pinning)
