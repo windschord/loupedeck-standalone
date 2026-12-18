@@ -158,6 +158,8 @@ static bool load_fixtures(const char *path)
             r->ts = strtoull(fl[4], NULL, 10);
             r->nonce = dupn(fl[5], strlen(fl[5])); r->cmd = dupn(fl[6], strlen(fl[6])); r->args = dupn(fl[7], strlen(fl[7]));
             r->canon = dupn(fl[8], strlen(fl[8])); r->mac = dupn(fl[9], strlen(fl[9])); r->json = dupn(fl[10], strlen(fl[10]));
+        } else if (n >= 2 && (strcmp(fl[0], "MSG") == 0 || strcmp(fl[0], "IMG") == 0 || strcmp(fl[0], "RESP") == 0)) {
+            /* agent->device records of vectorgen (see its header): not consumed by these tests, but a regenerated file holds them */
         } else if (line[0] && line[0] != '#') {
             fprintf(stderr, "bad fixture line: %.40s\n", line);
             CHECK(false);
@@ -679,6 +681,8 @@ static void test_pairing(void)
     pl_core_deinit(c);
     pl_core_cfg_t cfg = { .ctx = &e, .now_ms = e_now, .rand = e_rand, .send = e_send, .on_response = e_resp, .on_state = e_state };
     CHECK(pl_core_init(c, &cfg, k.token, "dev-1") == PL_OK);
+    FILE *dump_keep = g_dump;
+    g_dump = NULL;      /* this core signs with the DERIVED token: the reference verifier only knows the fixed vector token */
     e.nsent = 0;
     char cfb[48], resp[400], pkb[48], cab[48];
     pl_b64_encode(k.confirm_device, 32, cfb, sizeof(cfb));
@@ -706,6 +710,7 @@ static void test_pairing(void)
     CHECK(rx(c, ag_state_c(k.token, sn, 1, "mute", "1", e.now)) == PL_OK && e.n_state == 1);
     pl_core_deinit(c);
     free(c);
+    g_dump = dump_keep;
 }
 
 /* ------------------------------------------------------------------ agent -> device */
@@ -1165,6 +1170,59 @@ static void test_core_send(void)
     CHECK(!pl_json_str(tiny, sizeof(tiny), &pos, "abcdef"));
 }
 
+
+static void test_request_fits(void)
+{
+    char *t = malloc(2100);
+    pl_arg_t a = { .key = "s", .str = "hello" };
+    CHECK(pl_request_fits("text", &a, 1));
+    memset(t, 'a', 2048);
+    t[2048] = 0;
+    a.str = t;
+    CHECK(pl_valid_text(t) && pl_request_fits("text", &a, 1));            /* the maximum plain text still fits */
+    memset(t, '"', 2048);
+    CHECK(pl_valid_text(t) && !pl_request_fits("text", &a, 1));           /* 2048 quotes escape to 4096 bytes + envelope */
+    memset(t, '"', 1900);
+    t[1900] = 0;
+    CHECK(pl_request_fits("text", &a, 1));
+    pl_arg_t bad = { .key = "", .str = "x" };
+    CHECK(!pl_request_fits("text", &bad, 1));
+    free(t);
+}
+
+/* A failing HMAC backend: nothing is verified, signed or derived from it (the review's fixed-MAC finding) */
+static void test_hmac_failure(void)
+{
+    env_t e;
+    pl_core_t *c = new_core(&e);
+    const char *good = ag_state(&e, 0, "mute", "1", 0);
+    char *saved = strdup(good);                       /* ag_state hands out a shared buffer */
+    pl_fault_hmac = true;
+    CHECK(rx(c, saved) == PL_E_UNAUTH && e.n_state == 0);                 /* rejected, never compared against a zero "MAC" */
+    int sent = e.nsent;
+    CHECK(pl_core_send_cmd(c, "ping", NULL, 0, NULL) == PL_E_INTERNAL && e.nsent == sent);   /* nothing unsigned goes out */
+    char out[PL_MAX_MSG + 1];
+    size_t on = 0;
+    uint8_t scratch[PL_CANON_MAX], nonce[PL_NONCE_LEN] = { 1 };
+    CHECK(pl_build_request(out, sizeof(out), &on, scratch, sizeof(scratch), g_token, DEVID, "p", 1, nonce, "ping", NULL, 0) == PL_E_INTERNAL);
+    CHECK(pl_build_request(out, sizeof(out), &on, scratch, sizeof(scratch), NULL, DEVID, "p", 1, nonce, "ping", NULL, 0) == PL_OK);   /* the unsigned pair path needs no MAC */
+    uint8_t sk[32] = { 5 }, pk[32], pa[32] = { 6 }, pb[32];
+    pl_pairkeys_t k;
+    memset(&k, 0x77, sizeof(k));
+    pl_fault_hmac = false;
+    CHECK(pl_x25519_pub(pk, sk) && pl_x25519_pub(pb, pa));
+    pl_fault_hmac = true;
+    CHECK(!pl_pair_derive(&k, sk, pk, pb, "123456", "dev-1"));            /* both confirm derivations abort */
+    uint8_t zero[sizeof(k)] = { 0 };
+    CHECK(memcmp(&k, zero, sizeof(k)) == 0);                             /* ... and leave no usable key behind */
+    pl_fault_hmac = false;
+    CHECK(pl_pair_derive(&k, sk, pk, pb, "123456", "dev-1"));
+    CHECK(rx(c, saved) == PL_OK && e.n_state == 1);                        /* the same message is fine once the backend works */
+    free(saved);
+    pl_core_deinit(c);
+    free(c);
+}
+
 void run_proto_tests(const char *fixtures)
 {
     if (!load_fixtures(fixtures)) {
@@ -1181,6 +1239,8 @@ void run_proto_tests(const char *fixtures)
     test_forgery_and_replay();
     test_malformed();
     test_core_send();
+    test_hmac_failure();
+    test_request_fits();
     if (g_dump) {
         fclose(g_dump);
         g_dump = NULL;

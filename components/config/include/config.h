@@ -112,8 +112,11 @@ typedef struct {
 esp_err_t config_init(void);
 /** Snapshot of the storage state. */
 void config_storage_info(config_storage_info_t *out);
-/** Erase the whole LittleFS partition (config, icons, fonts, scripts), re-mount and install the default config. */
-esp_err_t config_storage_format(void);
+/** Erase the whole LittleFS partition (config, icons, fonts, scripts), re-mount and install the default config.
+ *  *erased (optional) is true once the erase itself succeeded, even when the following re-mount / default config fails (the
+ *  call then returns that error): the caller must treat everything stored on LittleFS (e.g. the PC pairing) as gone. It stays
+ *  false when the erase failed. */
+esp_err_t config_storage_format(bool *erased);
 
 /** Validate a parsed config document. err receives a human readable reason. */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);

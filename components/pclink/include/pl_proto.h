@@ -180,6 +180,7 @@ bool pl_valid_text(const char *s);                          /* 1..2048 bytes, va
 bool pl_valid_launch(const char *s);                        /* 1..1024 bytes, valid UTF-8, no control characters */
 bool pl_valid_media(const char *s);                         /* play_pause next prev vol_up vol_down mute */
 bool pl_valid_run_id(const char *s);                        /* [A-Za-z0-9_.-]{1,64} */
+bool pl_request_fits(const char *cmd, const pl_arg_t *args, size_t nargs);  /* the SIGNED envelope with worst-case dev / id / ts fits PL_MAX_MSG (JSON escaping included) */
 bool pl_valid_dev_id(const char *s);                        /* [A-Za-z0-9_.:-]{1,64} (§3), also used for request ids */
 
 /** §2.2 pairing derivation. Everything is derived from the ephemeral secret, the agent's public key, the code and dev id. */

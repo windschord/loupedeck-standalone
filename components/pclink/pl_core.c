@@ -125,6 +125,33 @@ pl_err_t pl_build_pair(char *out, size_t cap, size_t *outlen, uint8_t *scratch, 
     return pl_build_request(out, cap, outlen, scratch, scratch_cap, NULL, dev, id, ts, nonce, "pair", a, 3);
 }
 
+/* ------------------------------------------------------------------ keep-alive scheduling */
+
+void pl_ka_init(pl_ka_t *k)
+{
+    memset(k, 0, sizeof(*k));
+}
+
+pl_ka_act_t pl_ka_poll(const pl_ka_t *k, uint32_t now, uint32_t every_ms, uint32_t timeout_ms)
+{
+    if (k->waiting) {
+        return now - k->last_at > timeout_ms ? PL_KA_TIMEOUT : PL_KA_IDLE;
+    }
+    return (!k->sent_once || now - k->last_at >= every_ms) ? PL_KA_SEND : PL_KA_IDLE;
+}
+
+void pl_ka_sent(pl_ka_t *k, uint32_t now)
+{
+    k->sent_once = true;
+    k->waiting = true;
+    k->last_at = now;
+}
+
+void pl_ka_answered(pl_ka_t *k)
+{
+    k->waiting = false;
+}
+
 /* ------------------------------------------------------------------ receiving */
 
 static void ack_untrusted(pl_core_t *c, uint32_t seq, uint64_t now, pl_err_t e)

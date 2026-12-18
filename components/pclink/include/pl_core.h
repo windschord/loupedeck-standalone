@@ -82,6 +82,24 @@ pl_err_t pl_core_rx(pl_core_t *c, const char *text, size_t len);
  */
 pl_err_t pl_core_send_cmd(pl_core_t *c, const char *cmd, const pl_arg_t *args, size_t nargs, char id_out[24]);
 
+/* Keep-alive scheduler of a session (pure, so the host tests cover it). The pong deadline is measured from a ping that REALLY
+ * went out: when the send is refused (rate limit), pl_ka_sent() is not called, nothing is waited for and the next poll offers
+ * the send again. Times are uint32 milliseconds (wrap-around safe). */
+typedef enum { PL_KA_IDLE = 0, PL_KA_SEND, PL_KA_TIMEOUT } pl_ka_act_t;
+typedef struct {
+    bool sent_once;         /* the first message (hello) went out */
+    bool waiting;           /* a ping is on the wire and its answer is awaited */
+    uint32_t last_at;       /* when the last ping was sent */
+} pl_ka_t;
+void pl_ka_init(pl_ka_t *k);
+/** PL_KA_SEND: a ping is due (the very first one at once, then every `every_ms` after the last send, never while waiting);
+ *  PL_KA_TIMEOUT: waiting for more than `timeout_ms` since the send. */
+pl_ka_act_t pl_ka_poll(const pl_ka_t *k, uint32_t now, uint32_t every_ms, uint32_t timeout_ms);
+/** The ping was sent (call ONLY after a successful send). */
+void pl_ka_sent(pl_ka_t *k, uint32_t now);
+/** The answer arrived. */
+void pl_ka_answered(pl_ka_t *k);
+
 /** Build the unsigned `pair` request (§2.1): code, name and our ephemeral public key. */
 pl_err_t pl_build_pair(char *out, size_t cap, size_t *outlen, uint8_t *scratch, size_t scratch_cap, const char *dev,
                        const char *id, uint64_t ts, const uint8_t nonce[PL_NONCE_LEN], const char *code, const char *name,

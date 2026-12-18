@@ -57,6 +57,7 @@ static const char *TAG = "pclink";
 /* ------------------------------------------------------------------ state */
 
 static SemaphoreHandle_t s_lock;        /* status, pairing record, overlays */
+static SemaphoreHandle_t s_pair_lock;   /* serialises the pairing record on flash: commit of a pairing vs unpair (lock order: s_pair_lock, then s_lock) */
 static SemaphoreHandle_t s_core_lock;   /* the pl_core_t and its scratch buffers */
 static SemaphoreHandle_t s_tx_lock;     /* socket writes + s_txf */
 static SemaphoreHandle_t s_cmd_lock;    /* one pclink_send() waiting for an answer at a time */
@@ -76,6 +77,8 @@ static char s_mute[4];
 static uint32_t s_dropped;
 static uint32_t s_generation;           /* bumped by unpair / a new pairing: ends the running session */
 static volatile int s_fd = -1;
+static int s_pair_fd = -1;              /* socket of the running pairing job (protected by s_lock): unpair shuts it down */
+static uint32_t s_run_gen;              /* generation the running pairing job started under (link task only) */
 static volatile bool s_redraw_pending;
 static uint8_t s_txf[PL_WS_MAX_MSG + 16];
 
@@ -87,6 +90,7 @@ static struct {
 
 static struct {                         /* the answer pclink_send() is waiting for (protected by s_core_lock) */
     bool active;
+    bool got;                           /* the answer arrived (stays true across a disconnect right after it) */
     char id[24];
     bool ok;
     char err[33];
@@ -393,6 +397,7 @@ static void on_response(void *ctx, const pl_msg_t *m)
     if (s_wait.active && strcmp(id, s_wait.id) == 0) {
         s_wait.ok = m->u.resp.ok;
         snprintf(s_wait.err, sizeof(s_wait.err), "%s", m->u.resp.err);
+        s_wait.got = true;
         s_wait.active = false;
         xSemaphoreGive(s_resp_sem);
         return;
@@ -518,7 +523,7 @@ size_t pclink_discover(pclink_agent_t *out, size_t max, uint32_t timeout_ms)
         return n;
     }
     pclink_agent_t tmp[DISC_CACHE_MAX];
-    size_t n = scan(tmp, DISC_CACHE_MAX, timeout_ms, DISCOVER_MAX_MS);
+    size_t n = scan(tmp, DISC_CACHE_MAX, timeout_ms, timeout_ms);   /* the caller's bound covers the PTR query AND the A lookups */
     LOCK(s_lock);
     memcpy(s_disc_cache, tmp, n * sizeof(tmp[0]));
     s_disc_n = n;
@@ -571,7 +576,11 @@ static void revert_display(void)
     request_redraw();
 }
 
-static bool send_ping(bool first)
+typedef enum { PING_SENT, PING_RATE_LIMITED, PING_FAILED } ping_res_t;
+
+/* PING_SENT only when a message really went out (that is what a pong deadline may be measured from). PING_RATE_LIMITED: nothing
+ * was sent, the caller retries once the window recovers. */
+static ping_res_t send_ping(bool first)
 {
     char id[24];
     LOCK(s_core_lock);
@@ -580,7 +589,7 @@ static bool send_ping(bool first)
         snprintf(s_ping_id, sizeof(s_ping_id), "%s", id);
     }
     UNLOCK(s_core_lock);
-    return e == PL_OK || e == PL_E_RATE_LIMITED;
+    return e == PL_OK ? PING_SENT : e == PL_E_RATE_LIMITED ? PING_RATE_LIMITED : PING_FAILED;
 }
 
 static void run_session(int fd, const pl_pairing_t *rec, const char *host, uint16_t port, uint32_t gen)
@@ -614,13 +623,24 @@ static void run_session(int fd, const pl_pairing_t *rec, const char *host, uint1
     LOCK(s_core_lock);
     s_core = core;
     UNLOCK(s_core_lock);
-    if (!send_ping(true)) {
-        set_error("send failed");
-        goto done;
-    }
-    uint32_t last_ping = mono_ms(), ping_sent = last_ping;
-    bool waiting_pong = true, connected = false;
+    pl_ka_t ka;
+    pl_ka_init(&ka);
+    bool connected = false;
     while (keep_going(gen)) {
+        pl_ka_act_t act = pl_ka_poll(&ka, mono_ms(), PING_EVERY_MS, PING_TIMEOUT_MS);
+        if (act == PL_KA_TIMEOUT) {
+            set_error("agent not answering");
+            break;
+        }
+        if (act == PL_KA_SEND) {
+            ping_res_t pr = send_ping(!ka.sent_once);       /* the first one is the hello */
+            if (pr == PING_SENT) {
+                pl_ka_sent(&ka, mono_ms());                 /* the pong deadline starts with a real send only */
+            } else if (pr == PING_FAILED) {
+                set_error("send failed");
+                break;
+            }                                               /* rate limited: nothing sent, no deadline, retry next round */
+        }
         pl_ws_ev_t ev = 0;
         int r = io_next(io, 500, &ev);
         if (r == IO_CLOSED) {
@@ -660,26 +680,13 @@ static void run_session(int fd, const pl_pairing_t *rec, const char *host, uint1
         }
         if (s_ping_answered) {
             s_ping_answered = false;
-            waiting_pong = false;
+            pl_ka_answered(&ka);
             if (!connected) {
                 connected = true;
                 set_error("");
                 set_state(PCLINK_CONNECTED);
                 ESP_LOGI(TAG, "connected to agent %s", rec->agent_id);
             }
-        }
-        uint32_t now = mono_ms();
-        if (waiting_pong && now - ping_sent > PING_TIMEOUT_MS) {
-            set_error("agent not answering");
-            break;
-        }
-        if (!waiting_pong && now - last_ping >= PING_EVERY_MS) {
-            if (!send_ping(false)) {
-                set_error("send failed");
-                break;
-            }
-            last_ping = ping_sent = now;
-            waiting_pong = true;
         }
         if (s_redraw_pending) {
             s_redraw_pending = false;
@@ -724,6 +731,11 @@ static bool resolve(const pl_pairing_t *rec, char *host, size_t hl, uint16_t *po
 static void pair_fail(const char *why)
 {
     LOCK(s_lock);
+    if (s_generation != s_run_gen) {
+        UNLOCK(s_lock);     /* the job was cancelled by unpair / format: its failure is not news, and must not clobber a newer attempt */
+        ESP_LOGI(TAG, "stale pairing job ended: %s", why);
+        return;
+    }
     s_pair_state = PCLINK_PAIR_FAILED;
     snprintf(s_pair_error, sizeof(s_pair_error), "%s", why);
     pl_utf8_trim(s_pair_error);     /* never expose a UTF-8 sequence cut in the middle */
@@ -742,10 +754,16 @@ static void do_pair(void)
     char code[8], host[64], want_id[33];
     uint16_t port;
     LOCK(s_lock);
+    if (!s_job.pending) {       /* cancelled by unpair between the link task's look and now */
+        UNLOCK(s_lock);
+        return;
+    }
+    s_run_gen = s_generation;
     snprintf(code, sizeof(code), "%s", s_job.code);
     snprintf(host, sizeof(host), "%s", s_job.host);
     snprintf(want_id, sizeof(want_id), "%s", s_job.agent_id);
-    port = s_job.port ? s_job.port : PCLINK_DEFAULT_PORT;
+    bool port_given = s_job.port != 0;
+    port = port_given ? s_job.port : PCLINK_DEFAULT_PORT;
     s_job.pending = false;
     UNLOCK(s_lock);
 
@@ -767,7 +785,9 @@ static void do_pair(void)
             return;
         }
         snprintf(host, sizeof(host), "%s", found[pick].host);
-        port = found[pick].port;
+        if (!port_given) {
+            port = found[pick].port;        /* mDNS decides the port only when the caller gave none */
+        }
         snprintf(want_id, sizeof(want_id), "%s", found[pick].id);
     }
     int fd = tcp_connect(host, port);
@@ -775,6 +795,9 @@ static void do_pair(void)
         pair_fail("cannot connect to the agent");
         return;
     }
+    LOCK(s_lock);
+    s_pair_fd = fd;
+    UNLOCK(s_lock);
     pl_ws_rx_t *rx = calloc(1, sizeof(*rx));
     io_t *io = calloc(1, sizeof(*io));
     uint8_t *scratch = malloc(PL_CANON_MAX);
@@ -801,7 +824,10 @@ static void do_pair(void)
         pair_fail("random number generator not available");
         goto out;
     }
-    pl_x25519_pub(pk_d, sk_d);
+    if (!pl_x25519_pub(pk_d, sk_d)) {
+        pair_fail("key generation failed");     /* never send an all-zero public key */
+        goto out;
+    }
     size_t ml = 0;
     if (pl_build_pair(msg, PL_MAX_MSG + 1, &ml, scratch, PL_CANON_MAX, s_dev_id, "pair-1", now, nonce, code, "Loupedeck", pk_d) != PL_OK ||
         !ws_send(fd, PL_WS_OP_TEXT, msg, ml)) {
@@ -900,7 +926,20 @@ static void do_pair(void)
             pair_fail("the agent did not accept the confirmation");
             goto out;
         }
+        /* Commit: token file + RAM state as ONE step against unpair (s_pair_lock). A job that was cancelled meanwhile (unpair,
+         * storage format) sees another generation and stores nothing, so an unpair that already answered 200 stays true. */
+        LOCK(s_pair_lock);
+        LOCK(s_lock);
+        bool fresh = s_generation == s_run_gen && !s_paired;
+        UNLOCK(s_lock);
+        if (!fresh) {
+            UNLOCK(s_pair_lock);
+            pl_wipe(&rec, sizeof(rec));
+            pair_fail("pairing cancelled");
+            goto out;
+        }
         if (pl_tokfile_save(PCLINK_TOKEN_PATH, &rec) != 0) {
+            UNLOCK(s_pair_lock);
             pl_wipe(&rec, sizeof(rec));
             pair_fail("cannot store the pairing (flash)");
             goto out;
@@ -913,6 +952,7 @@ static void do_pair(void)
         s_pair_error[0] = 0;
         s_state = PCLINK_WAITING;
         UNLOCK(s_lock);
+        UNLOCK(s_pair_lock);
         ESP_LOGI(TAG, "paired with agent %s", rec.agent_id);
         pl_wipe(&rec, sizeof(rec));
         break;
@@ -922,6 +962,9 @@ out:
     pl_wipe(&keys, sizeof(keys));
     pl_wipe(code, sizeof(code));
     ws_send(fd, PL_WS_OP_CLOSE, "\x03\xe8", 2);
+    LOCK(s_lock);
+    s_pair_fd = -1;             /* before close(): unpair must never shut down a recycled descriptor */
+    UNLOCK(s_lock);
     close(fd);
     free(rx);
     free(io);
@@ -961,6 +1004,10 @@ static void link_task(void *arg)
     uint32_t fails = 0;
     for (;;) {
         start_sntp();
+        if (s_redraw_pending) {         /* a redraw request that failed while no session ran (full queue) must not wait for the next session */
+            s_redraw_pending = false;
+            request_redraw();
+        }
         LOCK(s_lock);
         bool job = s_job.pending;
         bool paired = s_paired;
@@ -1018,19 +1065,36 @@ static void link_task(void *arg)
 
 /* ------------------------------------------------------------------ public API */
 
+static void free_sync(void)
+{
+    SemaphoreHandle_t *all[] = { &s_pair_lock, &s_core_lock, &s_tx_lock, &s_cmd_lock, &s_resp_sem };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+        if (*all[i]) {
+            vSemaphoreDelete(*all[i]);
+            *all[i] = NULL;
+        }
+    }
+}
+
 esp_err_t pclink_init(void)
 {
     if (s_lock) {
         return ESP_ERR_INVALID_STATE;
     }
-    s_lock = xSemaphoreCreateMutex();
+    s_pair_lock = xSemaphoreCreateMutex();
     s_core_lock = xSemaphoreCreateMutex();
     s_tx_lock = xSemaphoreCreateMutex();
     s_cmd_lock = xSemaphoreCreateMutex();
     s_resp_sem = xSemaphoreCreateBinary();
-    if (!s_lock || !s_core_lock || !s_tx_lock || !s_cmd_lock || !s_resp_sem) {
+    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+    if (!lock || !s_pair_lock || !s_core_lock || !s_tx_lock || !s_cmd_lock || !s_resp_sem) {
+        free_sync();        /* no half-initialised state: every entry point sees s_lock == NULL and refuses */
+        if (lock) {
+            vSemaphoreDelete(lock);
+        }
         return ESP_ERR_NO_MEM;
     }
+    s_lock = lock;          /* published last: s_lock != NULL means every object exists */
     pl_ov_init(&s_ov);
     if (!pl_crypto_selftest()) {
         s_disabled = true;
@@ -1044,6 +1108,15 @@ esp_err_t pclink_init(void)
     snprintf(s_dev_id, sizeof(s_dev_id), "ld-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     load_pairing();
     if (xTaskCreate(link_task, "pclink", TASK_STACK, NULL, 5, &s_task) != pdPASS) {
+        /* no task, no link: drop the objects and the loaded record so status / unpair / pair all see "not initialised" */
+        SemaphoreHandle_t l = s_lock;
+        s_lock = NULL;
+        s_task = NULL;
+        pl_wipe(&s_pair, sizeof(s_pair));
+        s_paired = false;
+        s_state = PCLINK_UNPAIRED;
+        free_sync();
+        vSemaphoreDelete(l);
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "device id %s, %s", s_dev_id, s_paired ? "paired" : "not paired");
@@ -1087,7 +1160,10 @@ bool pclink_connected(void)
 
 esp_err_t pclink_pair_start(const char *code, const char *host, uint16_t port, const char *agent_id)
 {
-    if (!s_lock || !code || strlen(code) != 6 || (host && !pl_host_valid(host)) || (agent_id && agent_id[0] && !pl_agent_id_valid(agent_id))) {
+    if (!s_lock || !s_task) {
+        return ESP_ERR_NOT_SUPPORTED;       /* not initialised, or its task could not be created: nobody would run the job (503) */
+    }
+    if (!code || strlen(code) != 6 || (host && !pl_host_valid(host)) || (agent_id && agent_id[0] && !pl_agent_id_valid(agent_id))) {
         return ESP_ERR_INVALID_ARG;
     }
     for (int i = 0; i < 6; i++) {
@@ -1126,15 +1202,26 @@ esp_err_t pclink_unpair(void)
     if (!s_lock) {
         return ESP_ERR_INVALID_STATE;
     }
+    /* One step against a pairing commit (s_pair_lock): afterwards no job may store a record any more. The queued job is cancelled,
+     * the running one is cut off (its socket) and, because the generation moved, can neither commit nor report. */
+    LOCK(s_pair_lock);
     LOCK(s_lock);
     pl_wipe(&s_pair, sizeof(s_pair));
     s_paired = false;
     s_generation++;
-    s_state = PCLINK_UNPAIRED;
+    s_job.pending = false;
+    if (s_pair_fd >= 0) {
+        shutdown(s_pair_fd, SHUT_RDWR);
+    }
     s_pair_state = PCLINK_PAIR_IDLE;
-    s_error[0] = 0;
+    s_pair_error[0] = 0;                    /* the failure of the attempt that is being forgotten */
+    if (!s_disabled) {                      /* a failed crypto self-test stays visible: DISABLED and its reason survive */
+        s_state = PCLINK_UNPAIRED;
+        s_error[0] = 0;
+    }
     UNLOCK(s_lock);
     esp_err_t r = pl_tokfile_delete(PCLINK_TOKEN_PATH) == 0 ? ESP_OK : ESP_FAIL;
+    UNLOCK(s_pair_lock);
     kick();
     revert_display();
     return r;
@@ -1167,6 +1254,7 @@ esp_err_t pclink_send(const char *target, const char *cmd, const pl_arg_t *args,
     }
     xSemaphoreTake(s_resp_sem, 0);       /* forget a stale wake-up */
     LOCK(s_core_lock);
+    s_wait.got = false;
     char id[24];
     pl_err_t e = s_core ? pl_core_send_cmd(s_core, cmd, args, nargs, id) : PL_E_INTERNAL;
     if (e == PL_OK && wait) {
@@ -1193,7 +1281,7 @@ esp_err_t pclink_send(const char *target, const char *cmd, const pl_arg_t *args,
             r = ESP_ERR_TIMEOUT;
         } else {
             LOCK(s_core_lock);
-            bool answered = s_wait.id[0] != 0 && !s_wait.active && s_core != NULL;
+            bool answered = s_wait.got;          /* this command's own answer arrived (also when the link dropped right after it) */
             bool ok = s_wait.ok;
             char err[33];
             snprintf(err, sizeof(err), "%s", s_wait.err);

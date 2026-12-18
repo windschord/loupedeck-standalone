@@ -19,11 +19,13 @@
 #include "mbedtls/platform_util.h"
 #include "pl_crypto.h"
 
-void pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
+bool pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
 {
     if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, klen, (const unsigned char *)msg, n, out) != 0) {
-        memset(out, 0, PL_SHA256_LEN);      /* never a usable MAC; the self-test catches a broken backend at boot */
+        memset(out, 0, PL_SHA256_LEN);      /* not a MAC: the caller must abort (sign nothing, accept nothing) */
+        return false;
     }
+    return true;
 }
 
 bool pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,

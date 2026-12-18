@@ -243,7 +243,10 @@ pl_err_t pl_build_request(char *out, size_t cap, size_t *outlen, uint8_t *scratc
     if (ok && token) {
         uint8_t mac[PL_MAC_LEN];
         char mb[64];
-        pl_hmac_sha256(token, PL_TOKEN_LEN, scratch, cl, mac);
+        if (!pl_hmac_sha256(token, PL_TOKEN_LEN, scratch, cl, mac)) {
+            pl_wipe(mac, sizeof(mac));
+            return PL_E_INTERNAL;       /* never send an unsigned / zero-MAC message */
+        }
         pl_b64_encode(mac, sizeof(mac), mb, sizeof(mb));
         ok = put_raw(out, cap, &p, ",\"mac\":\"", 8) && put_raw(out, cap, &p, mb, strlen(mb)) && put_raw(out, cap, &p, "\"", 1);
     }
@@ -662,7 +665,10 @@ bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const u
         return false;
     }
     uint8_t mac[PL_MAC_LEN];
-    pl_hmac_sha256(token, PL_TOKEN_LEN, scratch, w.len, mac);
+    if (!pl_hmac_sha256(token, PL_TOKEN_LEN, scratch, w.len, mac)) {
+        pl_wipe(mac, sizeof(mac));
+        return false;                   /* backend failure: reject without comparing */
+    }
     bool ok = pl_ct_eq(mac, m->mac, PL_MAC_LEN);
     pl_wipe(mac, sizeof(mac));
     return ok;
@@ -824,13 +830,38 @@ bool pl_pair_derive(pl_pairkeys_t *k, const uint8_t sk_d[32], const uint8_t pk_d
     if (w.over) {
         return false;
     }
-    pl_hmac_sha256(k->token, PL_TOKEN_LEN, tr, w.len, k->confirm_agent);
+    if (w.over || !pl_hmac_sha256(k->token, PL_TOKEN_LEN, tr, w.len, k->confirm_agent)) {
+        pl_wipe(k, sizeof(*k));
+        pl_wipe(tr, sizeof(tr));
+        return false;
+    }
     pl_w_init(&w, tr, sizeof(tr));
     pl_w_bytes(&w, cd, sizeof(cd) - 1);
     pl_w_lps(&w, label);
     pl_w_lps(&w, dev);
     pl_w_bytes(&w, pk_d, 32);
     pl_w_bytes(&w, pk_a, 32);
-    pl_hmac_sha256(k->token, PL_TOKEN_LEN, tr, w.len, k->confirm_device);
-    return !w.over;
+    bool ok = !w.over && pl_hmac_sha256(k->token, PL_TOKEN_LEN, tr, w.len, k->confirm_device);
+    pl_wipe(tr, sizeof(tr));
+    if (!ok) {
+        pl_wipe(k, sizeof(*k));
+    }
+    return ok;
+}
+
+bool pl_request_fits(const char *cmd, const pl_arg_t *args, size_t nargs)
+{
+    /* what the device really sends: dev "ld-" + 12 hex, an id up to "c4294967295", a 13 digit timestamp and a MAC */
+    char *out = malloc(PL_MAX_MSG + 1);
+    uint8_t *scratch = malloc(PL_CANON_MAX);
+    bool ok = false;
+    if (out && scratch) {
+        static const uint8_t token[PL_TOKEN_LEN] = { 0 }, nonce[PL_NONCE_LEN] = { 0 };
+        size_t n = 0;
+        ok = pl_build_request(out, PL_MAX_MSG + 1, &n, scratch, PL_CANON_MAX, token, "ld-0123456789ab", "c4294967295", 9999999999999ull,
+                              nonce, cmd, args, nargs) == PL_OK;
+    }
+    free(out);
+    free(scratch);
+    return ok;
 }

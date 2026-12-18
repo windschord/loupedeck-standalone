@@ -42,11 +42,11 @@ size_t pl_ws_encode(uint8_t *out, size_t cap, uint8_t opcode, const void *payloa
 
 typedef enum {
     PL_WS_EV_TEXT = 1,      /* rx->msg / rx->msg_len (NUL-terminated, valid UTF-8) */
-    PL_WS_EV_PING,          /* rx->msg: payload to echo in a pong */
+    PL_WS_EV_PING,          /* rx->ctl_buf / ctl_len: payload to echo in a pong (rx->msg may hold a TEXT message still being assembled) */
     PL_WS_EV_PONG,
     PL_WS_EV_CLOSE,
     PL_WS_EV_BINARY,        /* not accepted by the protocol: the caller answers BAD_REQUEST / closes */
-    PL_WS_EV_PROTO_ERR,     /* masked server frame, reserved bits, bad fragmentation, invalid UTF-8, bad control frame */
+    PL_WS_EV_PROTO_ERR,     /* masked server frame, reserved bits, bad fragmentation, invalid UTF-8, bad control frame, non-minimal length, invalid CLOSE payload */
     PL_WS_EV_TOO_BIG,       /* a message larger than PL_WS_MAX_MSG */
 } pl_ws_ev_t;
 
@@ -58,7 +58,7 @@ typedef struct {
     uint8_t opcode;
     bool in_msg;                    /* inside a fragmented data message */
     uint8_t msg_op;
-    uint8_t msg[PL_WS_MAX_MSG + 1]; /* data message being assembled / last control payload */
+    uint8_t msg[PL_WS_MAX_MSG + 1]; /* data message being assembled (control payloads go to ctl_buf) */
     size_t msg_len;
     uint8_t ctl_buf[PL_WS_MAX_CTRL + 1];
     size_t ctl_len;

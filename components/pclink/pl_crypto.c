@@ -101,7 +101,7 @@ void pl_sha256(const void *data, size_t n, uint8_t out[PL_SHA256_LEN])
     pl_sha256_final(&c, out);
 }
 
-void pl_soft_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
+bool pl_soft_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
 {
     uint8_t k[64] = { 0 };
     if (klen > 64) {
@@ -127,6 +127,7 @@ void pl_soft_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_
     pl_wipe(ipad, sizeof(ipad));
     pl_wipe(opad, sizeof(opad));
     pl_wipe(inner, sizeof(inner));
+    return true;                    /* the portable code cannot fail; the bool keeps the contract of the mbedTLS backend */
 }
 
 bool pl_ct_eq(const void *a, const void *b, size_t n)
@@ -399,10 +400,13 @@ bool pl_soft_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, s
     if (!out || l == 0 || l > PL_SHA256_LEN || infolen > sizeof(buf) - 1) {
         return false;                       /* out of range: the caller must see the failure (no usable key is produced) */
     }
-    pl_soft_hmac_sha256(salt, slen, ikm, ilen, prk);
     memcpy(buf, info, infolen);
     buf[infolen] = 1;
-    pl_soft_hmac_sha256(prk, sizeof(prk), buf, infolen + 1, t);
+    if (!pl_soft_hmac_sha256(salt, slen, ikm, ilen, prk) || !pl_soft_hmac_sha256(prk, sizeof(prk), buf, infolen + 1, t)) {
+        pl_wipe(prk, sizeof(prk));
+        pl_wipe(t, sizeof(t));
+        return false;
+    }
     memcpy(out, t, l);
     pl_wipe(prk, sizeof(prk));
     pl_wipe(t, sizeof(t));
@@ -577,9 +581,18 @@ bool pl_soft_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t poi
  * portable code. The known-answer self-test below runs against whichever backend is linked; the firmware runs it at boot
  * and keeps the link off when it fails. */
 #ifndef PL_CRYPTO_MBEDTLS
-void pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
+#ifdef PL_CRYPTO_FAULT_INJECT
+bool pl_fault_hmac, pl_fault_x25519;
+#endif
+bool pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN])
 {
-    pl_soft_hmac_sha256(key, klen, msg, n, out);
+#ifdef PL_CRYPTO_FAULT_INJECT
+    if (pl_fault_hmac) {
+        memset(out, 0, PL_SHA256_LEN);
+        return false;
+    }
+#endif
+    return pl_soft_hmac_sha256(key, klen, msg, n, out);
 }
 
 bool pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
@@ -590,14 +603,20 @@ bool pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t
 
 bool pl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32])
 {
+#ifdef PL_CRYPTO_FAULT_INJECT
+    if (pl_fault_x25519) {
+        memset(out, 0, 32);
+        return false;
+    }
+#endif
     return pl_soft_x25519(out, scalar, point);
 }
 #endif
 
-void pl_x25519_pub(uint8_t pk[32], const uint8_t sk[32])
+bool pl_x25519_pub(uint8_t pk[32], const uint8_t sk[32])
 {
     uint8_t base[32] = { 9 };
-    (void)pl_x25519(pk, sk, base);
+    return pl_x25519(pk, sk, base);
 }
 
 /* ------------------------------------------------------------------ boot-time known-answer self-test */
@@ -617,7 +636,7 @@ bool pl_crypto_selftest(void)
     /* RFC 4231 test case 1 */
     uint8_t key[20], mac[32];
     memset(key, 0x0b, sizeof(key));
-    pl_hmac_sha256(key, sizeof(key), "Hi There", 8, mac);
+    ok = ok && pl_hmac_sha256(key, sizeof(key), "Hi There", 8, mac);
     ok = ok && pl_unhex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", 64, exp, 32) && pl_ct_eq(mac, exp, 32);
     /* RFC 5869 test case 1 (first 32 bytes of the OKM) */
     uint8_t ikm[22], salt[13], info[10];

@@ -567,10 +567,11 @@ static esp_err_t h_test_action(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- wipes config, icons, fonts and scripts. */
+/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- wipes config, icons, fonts and scripts, and with them the PC
+ * pairing record. Destructive like pair / unpair, so password session only (an API token must not be able to drop the PC link). */
 static esp_err_t h_storage_format(httpd_req_t *req)
 {
-    AUTH_GUARD(req);
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
     webui_read_result_t rr;
     char *body = read_body(req, 256, NULL, &rr);
     if (!body) {
@@ -585,11 +586,17 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (!ok) {
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
-    esp_err_t r = config_storage_format();
+    bool erased = false;
+    esp_err_t r = config_storage_format(&erased);
+    if (erased) {
+        /* The pairing record lived in the wiped partition: forget it in RAM as well, also when the re-mount / default config
+         * afterwards failed (the 500 below then still tells the truth about storage, and the link no longer outlives its record). */
+        pclink_unpair();
+        request_redraw();
+    }
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }
-    pclink_unpair();    /* the pairing record lived in the wiped partition; forget it in RAM as well */
     /* credentials live in NVS (not LittleFS): a format leaves the password and API tokens untouched (REQ-0109) */
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
@@ -767,6 +774,7 @@ static const char *pc_state_name(pclink_state_t st)
 static esp_err_t h_pc_status(httpd_req_t *req)
 {
     AUTH_GUARD(req);
+    no_store(req);      /* docs/AUTH.md: protected reads are never cached (agent, mute state) */
     pclink_status_t st;
     pclink_get_status(&st);
     cJSON *j = cJSON_CreateObject();
@@ -793,6 +801,7 @@ static esp_err_t h_pc_status(httpd_req_t *req)
 static esp_err_t h_pc_discover(httpd_req_t *req)
 {
     AUTH_GUARD(req);
+    no_store(req);
     pclink_agent_t *a = calloc(6, sizeof(*a));
     if (!a) {
         return send_error(req, "500 Internal Server Error", "out of memory");
@@ -827,7 +836,8 @@ static esp_err_t h_pc_pair(httpd_req_t *req)
     const cJSON *aid = j ? cJSON_GetObjectItem(j, "agent_id") : NULL;
     esp_err_t r = ESP_ERR_INVALID_ARG;
     if (cJSON_IsString(code) && (!host || cJSON_IsString(host)) && (!aid || cJSON_IsString(aid)) &&
-        (!port || (cJSON_IsNumber(port) && port->valuedouble >= 1 && port->valuedouble <= 65535))) {
+        (!port || (cJSON_IsNumber(port) && port->valuedouble >= 1 && port->valuedouble <= 65535 &&
+                  port->valuedouble == (double)(uint16_t)port->valuedouble))) {     /* an integer: 47800.5 is not 47800 */
         r = pclink_pair_start(code->valuestring, host ? host->valuestring : NULL, port ? (uint16_t)port->valuedouble : 0,
                               aid ? aid->valuestring : NULL);
     }
@@ -839,7 +849,7 @@ static esp_err_t h_pc_pair(httpd_req_t *req)
         return send_error(req, "409 Conflict", "a pairing is already running");
     }
     if (r == ESP_ERR_NOT_SUPPORTED) {
-        return send_error(req, "503 Service Unavailable", "the PC link is disabled (crypto self-test failed)");
+        return send_error(req, "503 Service Unavailable", "the PC link is unavailable (crypto self-test failed or it could not start)");
     }
     if (r != ESP_OK) {
         return send_error(req, "400 Bad Request", "need code (6 digits); optional host, port (1..65535), agent_id");

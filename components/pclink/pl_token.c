@@ -196,7 +196,12 @@ int pl_tokfile_load(const char *path, pl_pairing_t *out)
     }
     uint8_t rec[PL_TOKFILE_SIZE + 1];
     size_t n = fread(rec, 1, sizeof(rec), f);   /* one byte more than the record: a longer file is corrupt */
+    bool rerr = ferror(f) != 0;                 /* EIO after a full record still returns n == PL_TOKFILE_SIZE */
     fclose(f);
+    if (rerr) {
+        pl_wipe(rec, sizeof(rec));
+        return -1;                              /* out untouched, nothing decoded */
+    }
     bool ok = pl_tokrec_decode(rec, n, out);
     pl_wipe(rec, sizeof(rec));
     return ok ? 0 : -1;

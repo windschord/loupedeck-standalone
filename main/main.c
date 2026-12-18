@@ -331,10 +331,15 @@ static void ui_task(void *arg)
 {
     (void)arg;
     uint16_t *buf = heap_caps_malloc(RENDER_KEY_PIXELS * sizeof(uint16_t), MALLOC_CAP_8BIT);
-    pc_scratch = heap_caps_malloc(PCLINK_IMG_BYTES_MAX, MALLOC_CAP_8BIT);   /* PC agent overlay image, copied per render */
-    if (!buf || !pc_scratch) {
+    if (!buf) {
         ESP_LOGE(TAG, "no memory for key buffer");
         vTaskDelete(NULL);
+    }
+    /* PC agent overlay image, copied per render. Optional: without it only the PC overlay IMAGES are off (pclink_apply_* get NULL
+     * and never copy one; labels / colours still apply), the UI task must keep running for the setup code / reset screens. */
+    pc_scratch = heap_caps_malloc(PCLINK_IMG_BYTES_MAX, MALLOC_CAP_8BIT);
+    if (!pc_scratch) {
+        ESP_LOGW(TAG, "no memory for the PC overlay image buffer: PC images disabled");
     }
     for (;;) {
         uint32_t bits = 0;

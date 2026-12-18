@@ -7,7 +7,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$(mktemp -d)}
 mkdir -p "$out"
-flags=""
+flags="-DPL_CRYPTO_FAULT_INJECT"   # host-only fault hooks of the portable crypto (pl_fault_hmac / pl_fault_x25519)
 [ "${COVERAGE:-0}" = 1 ] && flags="$flags --coverage -O0"
 [ "${SANITIZE:-0}" = 1 ] && flags="$flags -fsanitize=address,undefined -fno-sanitize-recover=all -g"
 cj=${CJSON_DIR:-}

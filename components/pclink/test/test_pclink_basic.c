@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include "pl_core.h"
 #include "pl_crypto.h"
 #include "pl_proto.h"
 #include "pl_token.h"
@@ -841,6 +842,149 @@ static void test_review_hardening(void)
     CHECK(!pl_agent_id_valid("") && !pl_agent_id_valid("a b") && pl_agent_id_valid("0123456789abcdef"));
 }
 
+
+/* ---- PR #46 review round: WebSocket strictness, keep-alive scheduling, crypto failure contract ---- */
+
+static void test_review_round2(void)
+{
+    pl_ws_rx_t *rx = calloc(1, sizeof(*rx));
+    pl_ws_ev_t evs[8];
+    size_t nev;
+    uint8_t f[300];
+    /* RFC 6455 5.2: the shortest length encoding only */
+    uint8_t nm16[7] = { 0x81, 126, 0, 5, 'h', 'e', 'l' };               /* 3 of 5 bytes would follow; rejected before the payload */
+    pl_ws_rx_init(rx);
+    feed_all(rx, nm16, sizeof(nm16), sizeof(nm16), evs, &nev, 8);
+    CHECK(nev == 1 && evs[0] == PL_WS_EV_PROTO_ERR);
+    uint8_t nm16b[4] = { 0x81, 126, 0, 125 };                            /* 125 in the 16-bit form */
+    pl_ws_rx_init(rx);
+    feed_all(rx, nm16b, sizeof(nm16b), 1, evs, &nev, 8);
+    CHECK(nev == 1 && evs[0] == PL_WS_EV_PROTO_ERR);
+    uint8_t nm64[10] = { 0x81, 127, 0, 0, 0, 0, 0, 0, 0x01, 0x2c };     /* 300 in the 64-bit form */
+    pl_ws_rx_init(rx);
+    feed_all(rx, nm64, sizeof(nm64), sizeof(nm64), evs, &nev, 8);
+    CHECK(nev == 1 && evs[0] == PL_WS_EV_PROTO_ERR);
+    uint8_t nm64b[10] = { 0x81, 127, 0, 0, 0, 0, 0, 0, 0xff, 0xff };    /* 65535 in the 64-bit form */
+    pl_ws_rx_init(rx);
+    feed_all(rx, nm64b, sizeof(nm64b), sizeof(nm64b), evs, &nev, 8);
+    CHECK(nev == 1 && evs[0] == PL_WS_EV_PROTO_ERR);
+    uint8_t pay126[126];
+    memset(pay126, 'a', sizeof(pay126));
+    size_t n = srv_frame(f, 0x81, pay126, 126);                         /* the shortest form of 126 is still accepted */
+    pl_ws_rx_init(rx);
+    feed_all(rx, f, n, n, evs, &nev, 8);
+    CHECK(nev == 1 && evs[0] == PL_WS_EV_TEXT && rx->msg_len == 126);
+
+    /* CLOSE payloads (RFC 6455 5.5.1 / 7.4) */
+    struct { const char *p; size_t n; bool ok; } cl[] = {
+        { "", 0, true }, { "\x03", 1, false }, { "\x03\xe8", 2, true }, { "\x03\xe8" "bye", 5, true },
+        { "\x03\xe8\xff\xfe", 4, false },             /* reason is not UTF-8 */
+        { "\x03\xed", 2, false },                     /* 1005: must never be on the wire */
+        { "\x03\xee", 2, false },                     /* 1006 */
+        { "\x03\xf7", 2, false },                     /* 1015 */
+        { "\x03\xe7", 2, false },                     /* 999 */
+        { "\x03\xec", 2, false },                     /* 1004 */
+        { "\x0b\xb7", 2, false },                     /* 2999 */
+        { "\x0b\xb8", 2, true },                      /* 3000 */
+        { "\x13\x88", 2, true },                      /* 5000 is out, 4999 is in: 0x1387 */
+    };
+    cl[12].p = "\x13\x87";
+    for (size_t i = 0; i < sizeof(cl) / sizeof(cl[0]); i++) {
+        n = srv_frame(f, 0x88, cl[i].p, cl[i].n);
+        pl_ws_rx_init(rx);
+        feed_all(rx, f, n, n, evs, &nev, 8);
+        CHECK(nev == 1 && evs[0] == (cl[i].ok ? PL_WS_EV_CLOSE : PL_WS_EV_PROTO_ERR));
+    }
+    n = srv_frame(f, 0x88, "\x13\x88", 2);                               /* 5000 */
+    pl_ws_rx_init(rx);
+    feed_all(rx, f, n, n, evs, &nev, 8);
+    CHECK(nev == 1 && evs[0] == PL_WS_EV_PROTO_ERR);
+
+    /* a PING inside a fragmented TEXT: payload in ctl_buf, the message being assembled stays in msg */
+    uint8_t *g = malloc(512);
+    size_t o = srv_frame(g, 0x01, "ab", 2);
+    o += srv_frame(g + o, 0x89, "zz", 2);
+    pl_ws_rx_init(rx);
+    feed_all(rx, g, o, o, evs, &nev, 8);
+    CHECK(nev == 1 && evs[0] == PL_WS_EV_PING && rx->ctl_len == 2 && memcmp(rx->ctl_buf, "zz", 2) == 0 && rx->in_msg && memcmp(rx->msg, "ab", 2) == 0);
+    free(g);
+    free(rx);
+
+    /* handshake: the header including its CRLFCRLF must fit PL_WS_MAX_HDR, whatever the chunking */
+    uint8_t key[16] = { 0 };
+    char req[256], kb[25], acc[29];
+    pl_ws_build_handshake(req, sizeof(req), "h", "/", key, kb);
+    pl_ws_accept_for(kb, acc);
+    static char hs[PL_WS_MAX_HDR + 200];
+    for (int extra = 0; extra < 2; extra++) {         /* extra = 0: header of exactly PL_WS_MAX_HDR bytes, 1: one byte more */
+        int base = snprintf(hs, sizeof(hs), "HTTP/1.1 101 x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\nX: ", acc);
+        size_t fill = PL_WS_MAX_HDR - (size_t)base - 4 + (size_t)extra;
+        memset(hs + base, 'a', fill);
+        memcpy(hs + base + fill, "\r\n\r\n", 5);
+        size_t hl = (size_t)base + fill + 4;
+        CHECK(hl == PL_WS_MAX_HDR + (size_t)extra);
+        size_t used = 0;
+        strcpy(hs + hl, "FRAME");                      /* data of the frame stream right behind the header */
+        pl_ws_hs_t whole = pl_ws_check_handshake(hs, hl + 5, kb, &used);
+        pl_ws_hs_t first = pl_ws_check_handshake(hs, PL_WS_MAX_HDR, kb, NULL);
+        if (!extra) {
+            CHECK(whole == PL_WS_HS_OK && used == hl && first == PL_WS_HS_OK);
+        } else {
+            CHECK(whole == PL_WS_HS_BAD && first == PL_WS_HS_BAD);      /* the same answer for both chunkings */
+        }
+    }
+    /* Connection token lists (RFC 9110 5.6.1): HTAB separators, several lines */
+    static const char *const okc[] = {
+        "Connection: keep-alive,\tUpgrade\r\n", "Connection: Upgrade\r\nConnection: keep-alive\r\n", "Connection: keep-alive\r\nConnection: Upgrade\r\n",
+        "Connection:\t keep-alive , \tupgrade \t\r\n", "Connection: UPGRADE\r\n",
+    };
+    static const char *const badc[] = { "Connection: xupgrade\r\n", "Connection: upgrade-x\r\n", "Connection: keep-alive\r\nConnection: close\r\n", "Connection: ,\r\n" };
+    for (size_t i = 0; i < sizeof(okc) / sizeof(okc[0]) + sizeof(badc) / sizeof(badc[0]); i++) {
+        bool good = i < sizeof(okc) / sizeof(okc[0]);
+        const char *cline = good ? okc[i] : badc[i - sizeof(okc) / sizeof(okc[0])];
+        snprintf(hs, sizeof(hs), "HTTP/1.1 101 x\r\n%sUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n", cline, acc);
+        CHECK(pl_ws_check_handshake(hs, strlen(hs), kb, NULL) == (good ? PL_WS_HS_OK : PL_WS_HS_BAD));
+    }
+
+    /* keep-alive scheduling: the pong deadline starts with a real send only */
+    pl_ka_t ka;
+    pl_ka_init(&ka);
+    CHECK(pl_ka_poll(&ka, 1000, 60000, 15000) == PL_KA_SEND);            /* the hello is due at once */
+    CHECK(pl_ka_poll(&ka, 1000 + 40000, 60000, 15000) == PL_KA_SEND);    /* rate limited, nothing sent: still due, never a timeout */
+    CHECK(!ka.waiting && !ka.sent_once);
+    pl_ka_sent(&ka, 50000);
+    CHECK(ka.waiting && pl_ka_poll(&ka, 50000 + 15000, 60000, 15000) == PL_KA_IDLE && pl_ka_poll(&ka, 50000 + 15001, 60000, 15000) == PL_KA_TIMEOUT);
+    pl_ka_answered(&ka);
+    CHECK(pl_ka_poll(&ka, 50000 + 59999, 60000, 15000) == PL_KA_IDLE && pl_ka_poll(&ka, 50000 + 60000, 60000, 15000) == PL_KA_SEND);
+    pl_ka_sent(&ka, 4294967000u);                                       /* wrap-around of the millisecond counter */
+    pl_ka_answered(&ka);
+    CHECK(pl_ka_poll(&ka, 4294967000u + 59999u, 60000, 15000) == PL_KA_IDLE && pl_ka_poll(&ka, 4294967000u + 60000u, 60000, 15000) == PL_KA_SEND);
+
+    /* crypto failure contract: HMAC / X25519 report it, nothing is derived from a failed call */
+    uint8_t mac[32], pk[32];
+    memset(mac, 0x55, sizeof(mac));
+    CHECK(pl_hmac_sha256((const uint8_t *)"k", 1, "m", 1, mac) && pl_soft_hmac_sha256((const uint8_t *)"k", 1, "m", 1, mac));
+    pl_fault_hmac = true;
+    CHECK(!pl_hmac_sha256((const uint8_t *)"k", 1, "m", 1, mac));
+    uint8_t zero[32] = { 0 };
+    CHECK(memcmp(mac, zero, 32) == 0);                                   /* a failure never leaves a plausible MAC behind */
+    CHECK(!pl_crypto_selftest());                                        /* a broken backend keeps the link off */
+    pl_fault_hmac = false;
+    CHECK(pl_crypto_selftest());
+    uint8_t sk[32];
+    memset(sk, 7, sizeof(sk));
+    CHECK(pl_x25519_pub(pk, sk) && memcmp(pk, zero, 32) != 0);
+    pl_fault_x25519 = true;
+    memset(pk, 0x55, sizeof(pk));
+    CHECK(!pl_x25519_pub(pk, sk) && memcmp(pk, zero, 32) == 0);
+    pl_fault_x25519 = false;
+
+    /* a pairing record that cannot be read (EIO) is never restored: here a directory, whose read fails with EISDIR */
+    pl_pairing_t q;
+    memset(&q, 0xee, sizeof(q));
+    CHECK(pl_tokfile_load("/tmp", &q) == -1 && (uint8_t)((uint8_t *)&q)[0] == 0xee);   /* out untouched */
+}
+
 void run_basic_tests(void)
 {
     test_sha256();
@@ -849,6 +993,7 @@ void run_basic_tests(void)
     test_utf8();
     test_validators();
     test_review_hardening();
+    test_review_round2();
     test_ws_handshake();
     test_ws_frames();
     test_token();

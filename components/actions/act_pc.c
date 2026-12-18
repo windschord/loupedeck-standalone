@@ -55,13 +55,15 @@ static esp_err_t validate(const cJSON *a, char *err, size_t n)
             return ESP_ERR_INVALID_ARG;
         }
     } else if (strcmp(cmd, "text") == 0) {
-        if (!str_field(a, "text", &s) || !pl_valid_text(s)) {
-            strlcpy(err, "pc text: text = 1..2048 bytes of UTF-8", n);
+        pl_arg_t ta = { .key = "s", .str = s };
+        if (!str_field(a, "text", &s) || !pl_valid_text(s) || (ta.str = s, !pl_request_fits("text", &ta, 1))) {
+            strlcpy(err, "pc text: text = 1..2048 bytes of UTF-8 (the escaped message must fit 4096 bytes)", n);
             return ESP_ERR_INVALID_ARG;
         }
     } else if (strcmp(cmd, "launch") == 0) {
-        if (!str_field(a, "open", &s) || !pl_valid_launch(s)) {
-            strlcpy(err, "pc launch: open = URL or allow-listed app (1..1024 bytes)", n);
+        pl_arg_t la = { .key = "target", .str = NULL };
+        if (!str_field(a, "open", &s) || !pl_valid_launch(s) || (la.str = s, !pl_request_fits("launch", &la, 1))) {
+            strlcpy(err, "pc launch: open = URL or allow-listed app (1..1024 bytes, the escaped message must fit 4096 bytes)", n);
             return ESP_ERR_INVALID_ARG;
         }
     } else if (strcmp(cmd, "media") == 0) {

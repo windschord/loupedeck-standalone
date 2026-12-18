@@ -43,14 +43,26 @@ static bool ieq(const char *a, size_t n, const char *b)
     return true;
 }
 
+/* RFC 9110 5.6.1 list: comma separated tokens, each with optional leading / trailing SP and HTAB */
 static bool icontains_token(const char *v, size_t n, const char *tok)
 {
-    size_t tl = strlen(tok);
-    for (size_t i = 0; i + tl <= n; i++) {
-        if (ieq(v + i, tl, tok) && (i == 0 || v[i - 1] == ' ' || v[i - 1] == ',') &&
-            (i + tl == n || v[i + tl] == ' ' || v[i + tl] == ',')) {
+    size_t i = 0;
+    while (i <= n) {
+        size_t s = i;
+        while (i < n && v[i] != ',') {
+            i++;
+        }
+        size_t e = i;
+        while (s < e && (v[s] == ' ' || v[s] == '\t')) {
+            s++;
+        }
+        while (e > s && (v[e - 1] == ' ' || v[e - 1] == '\t')) {
+            e--;
+        }
+        if (ieq(v + s, e - s, tok)) {
             return true;
         }
+        i++;        /* skip the comma */
     }
     return false;
 }
@@ -59,7 +71,8 @@ pl_ws_hs_t pl_ws_check_handshake(const char *buf, size_t len, const char *key_b6
 {
     size_t end = 0;
     bool found = false;
-    for (size_t i = 0; i + 3 < len && i < PL_WS_MAX_HDR; i++) {
+    /* the header including its CRLFCRLF must fit PL_WS_MAX_HDR, however the bytes were chunked on the wire */
+    for (size_t i = 0; i + 4 <= len && i + 4 <= PL_WS_MAX_HDR; i++) {
         if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
             end = i + 4;
             found = true;
@@ -108,7 +121,7 @@ pl_ws_hs_t pl_ws_check_handshake(const char *buf, size_t len, const char *key_b6
         if (ieq(name, nl, "upgrade")) {
             up = ieq(v, vl, "websocket");
         } else if (ieq(name, nl, "connection")) {
-            conn = icontains_token(v, vl, "upgrade");
+            conn = conn || icontains_token(v, vl, "upgrade");   /* any Connection line may carry it */
         } else if (ieq(name, nl, "sec-websocket-accept")) {
             acc = vl == 28 && memcmp(v, want, 28) == 0;
         } else if (ieq(name, nl, "sec-websocket-extensions") || ieq(name, nl, "sec-websocket-protocol")) {
@@ -163,6 +176,19 @@ static pl_ws_ev_t fail(pl_ws_rx_t *rx, pl_ws_ev_t e)
     rx->dead = true;
     rx->dead_ev = e;
     return e;
+}
+
+static bool close_payload_ok(const uint8_t *p, size_t n)
+{
+    if (n == 0) {
+        return true;
+    }
+    if (n == 1) {
+        return false;
+    }
+    unsigned code = (unsigned)p[0] << 8 | p[1];
+    bool code_ok = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+    return code_ok && pl_utf8_valid((const char *)p + 2, n - 2);
 }
 
 size_t pl_ws_rx_feed(pl_ws_rx_t *rx, const uint8_t *data, size_t n, pl_ws_ev_t *ev)
@@ -237,8 +263,9 @@ size_t pl_ws_rx_feed(pl_ws_rx_t *rx, const uint8_t *data, size_t n, pl_ws_ev_t *
             if (--rx->hdr_left) {
                 break;
             }
-            if (rx->plen_bytes == 8 && (rx->plen >> 63)) {
-                *ev = fail(rx, PL_WS_EV_PROTO_ERR);
+            if ((rx->plen_bytes == 8 && (rx->plen >> 63)) || (rx->plen_bytes == 2 && rx->plen < 126) ||
+                (rx->plen_bytes == 8 && rx->plen < 65536)) {
+                *ev = fail(rx, PL_WS_EV_PROTO_ERR);     /* RFC 6455 5.2: the shortest length encoding only */
                 return i;
             }
             goto have_len;
@@ -277,6 +304,10 @@ size_t pl_ws_rx_feed(pl_ws_rx_t *rx, const uint8_t *data, size_t n, pl_ws_ev_t *
         if (rx->ctl) {
             rx->ctl_len = (size_t)rx->plen;
             rx->ctl_buf[rx->ctl_len] = 0;
+            if (rx->opcode == PL_WS_OP_CLOSE && !close_payload_ok(rx->ctl_buf, rx->ctl_len)) {
+                *ev = fail(rx, PL_WS_EV_PROTO_ERR);     /* RFC 6455 5.5.1 / 7.4: 0 or >= 2 bytes, a code we may receive, UTF-8 reason */
+                return i;
+            }
             *ev = rx->opcode == PL_WS_OP_PING ? PL_WS_EV_PING : rx->opcode == PL_WS_OP_PONG ? PL_WS_EV_PONG : PL_WS_EV_CLOSE;
             return i;
         }

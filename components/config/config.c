@@ -239,13 +239,19 @@ void config_storage_info(config_storage_info_t *out)
     *out = s_info;
 }
 
-esp_err_t config_storage_format(void)
+esp_err_t config_storage_format(bool *erased)
 {
+    if (erased) {
+        *erased = false;
+    }
     ESP_LOGW(TAG, "formatting flash storage on request");
     esp_err_t err = esp_littlefs_format(PART_LABEL);
     if (err != ESP_OK) {
         note("format failed", esp_err_to_name(err));
         return err;
+    }
+    if (erased) {
+        *erased = true;     /* from here on everything that lived on LittleFS is gone, whatever the re-mount does */
     }
     if (!esp_littlefs_mounted(PART_LABEL) && (err = mount_fs()) != ESP_OK) {
         s_info.mounted = false;

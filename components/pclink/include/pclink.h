@@ -89,7 +89,7 @@ esp_err_t pclink_send(const char *target, const char *cmd, const pl_arg_t *args,
  * side screen about to be rendered. `scratch` (PCLINK_IMG_BYTES_MAX bytes) receives a copy of the overlay image;
  * k->image565 then points to it (valid until the next call with the same scratch).
  */
-void pclink_apply_key(int key_index, config_key_t *k, uint16_t *scratch);
+void pclink_apply_key(int key_index, config_key_t *k, uint16_t *scratch);   /* scratch may be NULL: overlay images are then skipped */
 void pclink_apply_side(int knob_id, config_knob_disp_t *d, uint16_t *scratch);
 
 #ifdef __cplusplus
