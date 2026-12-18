@@ -112,6 +112,50 @@ class SelfContradictionUnderToleranceTest(unittest.TestCase):
         self.assertEqual(len(reqctl.check_numeric_conflicts(reg)), 1)
 
 
+class RobustnessTest(unittest.TestCase):
+    def load(self, text, name="a.yaml"):
+        d = tempfile.mkdtemp()
+        (Path(d) / name).write_text(text, encoding="utf-8")
+        return d, reqctl.load_registry(Path(d))
+
+    def test_datetime_decided_at_does_not_crash(self):
+        d, reg = self.load(
+            "requirements:\n  - id: REQ-1\n    status: active\n    statement: x\n"
+            "    rationale:\n      why: 十分に長い理由の文章です\n      source: s\n"
+            "      decided_at: 2026-12-18T02:43:33Z\n")
+        reqctl.check_rationale(reg)  # 例外にならないこと
+
+    def test_non_string_rationale_is_schema_error(self):
+        d, reg = self.load(
+            "requirements:\n  - id: REQ-1\n    status: active\n"
+            "    rationale:\n      why: [a, b]\n      source: 3\n")
+        out = reqctl.check_rationale(reg)
+        self.assertIn("E-SCHEMA", codes(reg.type_errors))
+        self.assertIn("E-RATIONALE", codes(out))
+
+    def test_non_string_alias_is_schema_error(self):
+        d, reg = self.load("terms:\n  - name: T\n    definition: d\n    aliases: [1]\n"
+                           "requirements:\n  - id: REQ-1\n    status: active\n    statement: x 1\n")
+        self.assertIn("E-SCHEMA", codes(reg.type_errors))
+        reqctl.check_quality(reg)
+
+    def test_null_status_stats_does_not_crash(self):
+        d, reg = self.load("requirements:\n  - id: REQ-1\n    status:\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(reqctl.run_stats(reg), 0)
+
+    def test_duplicate_term_is_load_error(self):
+        d, reg = self.load("terms:\n  - name: T\n    definition: a\n  - name: T\n    definition: b\n")
+        self.assertTrue(any("用語が重複" in msg for _, msg in reg.load_errors))
+
+    def test_check_tests_long_ref_is_missing_not_crash(self):
+        reg = make_reg({"REQ-1": {"statement": "システムは動作しなければならない",
+                                  "verification": [{"kind": "test", "ref": "あ" * 300}]}})
+        with tempfile.TemporaryDirectory() as d:
+            out = reqctl.check_coverage(reg, True, Path(d))
+        self.assertIn("E-TESTMISS", codes(out))
+
+
 class LoadErrorGateTest(unittest.TestCase):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()

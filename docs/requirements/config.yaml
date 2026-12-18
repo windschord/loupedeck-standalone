@@ -100,7 +100,7 @@ requirements:
     stories: [US-004]
     rationale:
       why: 書き込み中の停電や再起動でも設定が壊れて起動不能にならないようにするため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 3。README の components/config の記載に由来）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 3。README の components/config の記載に由来）"
       decided_at: 2026-12-17
     verification:
       - kind: review
@@ -119,7 +119,7 @@ requirements:
     stories: [US-004]
     rationale:
       why: 内蔵フラッシュの書き込み寿命を守りつつ、再起動後も状態が戻る利便性を得るため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1 の見直しと 4）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1 の見直しと 4）"
       decided_at: 2026-12-17
     asserts:
       - key: storage.frequent_state.medium
@@ -131,7 +131,7 @@ requirements:
         value: internal_flash
     verification:
       - kind: manual
-        ref: hw-verify（Waveshare ESP32-P4-ETH で SD に状態が保存され、内蔵フラッシュに書かれないこと。Issue #29）
+        ref: "hw-verify（Waveshare ESP32-P4-ETH で SD に状態が保存され、内蔵フラッシュに書かれないこと。Issue #29）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/29
       - https://github.com/windschord/loupedeck-standalone/issues/15
@@ -146,11 +146,11 @@ requirements:
     depends_on: [REQ-0207]
     rationale:
       why: 利用者が選んだページで再起動後も再開できるようにし、フラッシュの書き込み寿命は SD カード側に保存することで守るため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1）"
       decided_at: 2026-12-17
     verification:
       - kind: manual
-        ref: hw-verify（ボタン操作とスクリプトによるページ切り替え後の再起動で、同じページから再開すること。Issue #15）
+        ref: "hw-verify（ボタン操作とスクリプトによるページ切り替え後の再起動で、同じページから再開すること。Issue #15）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/15
       - https://github.com/windschord/loupedeck-standalone/issues/29
@@ -165,14 +165,14 @@ requirements:
     depends_on: [REQ-0207]
     rationale:
       why: SD カードがないときに内蔵フラッシュへ書き込むと書き込み寿命を消費するため、書き込まずに利用者へ挿入を促すため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1 の見直し）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 1 の見直し）"
       decided_at: 2026-12-17
     forbids:
       - key: storage.frequent_state.medium
         value: internal_flash
     verification:
       - kind: manual
-        ref: hw-verify（SD カード未挿入で起動し、本体の画面と Web UI の表示と、内蔵フラッシュに書かれないことを確認する。Issue #29）
+        ref: "hw-verify（SD カード未挿入で起動し、本体の画面と Web UI の表示と、内蔵フラッシュに書かれないことを確認する。Issue #29）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/29
 
@@ -186,7 +186,7 @@ requirements:
     depends_on: [REQ-0207]
     rationale:
       why: 書き込み中の電源断で状態が壊れないようにしつつ、短時間に連続する変更で SD カードへの書き込み回数が増えるのを避けるため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4）"
       decided_at: 2026-12-17
     measures:
       - subject: storage.sd.write.coalesce
@@ -199,6 +199,6 @@ requirements:
         unit: s
     verification:
       - kind: manual
-        ref: hw-verify（連続した変更が 1 秒から 2 秒でまとまり、書き込み中の電源断後も状態が壊れないこと。Issue #29）
+        ref: "hw-verify（連続した変更が 1 秒から 2 秒でまとまり、書き込み中の電源断後も状態が壊れないこと。Issue #29）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/29

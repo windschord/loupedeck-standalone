@@ -38,7 +38,7 @@ requirements:
         value: "0x2ec2"
     verification:
       - kind: review
-        ref: components/loupedeck/loupedeck.c のデバイス表（s_devs）と docs/PROTOCOL.md 1章の突き合わせ
+        ref: "components/loupedeck/loupedeck.c のデバイス表（s_devs）と docs/PROTOCOL.md 1章の突き合わせ"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/16
 
@@ -373,7 +373,7 @@ requirements:
 
   - id: REQ-0026
     title: 対象デバイスは Loupedeck Live のみ
-    statement: USB デバイスが接続された時、システムは VID 0x2ec2 かつ PID 0x0004（Live）のデバイスだけを対象として扱い、PID 0x0006（Live S）を含むそれ以外のデバイスを対象として扱ってはならない
+    statement: USB デバイスが接続された時、システムは VID 0x2ec2 かつ PID 0x0004（Live）のデバイスだけを対象として扱い、PID 0x0006（Live S）や VID 0x1532 の Razer Stream Controller を含むそれ以外のデバイスを対象として扱ってはならない
     type: constraint
     status: active
     priority: must
@@ -381,7 +381,7 @@ requirements:
     supersedes: [REQ-0002]
     rationale:
       why: 所有しているのが Loupedeck Live だけで Live S を実機で検証できないため、検証できない機種を対応対象に含めず、対象外機種を誤って制御しないようにするため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 6）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 6）"
       decided_at: 2026-12-17
     asserts:
       - key: device.usb.vid
@@ -391,32 +391,38 @@ requirements:
     forbids:
       - key: device.usb.pid
         value: "0x0006"
+      - key: device.usb.vid
+        value: "0x1532"
     verification:
       - kind: review
-        ref: components/loupedeck/loupedeck.c のデバイス表（s_devs）と docs/PROTOCOL.md 1章の突き合わせ（Live S の行を除く）
+        ref: "components/loupedeck/loupedeck.c のデバイス表（s_devs）と docs/PROTOCOL.md 1章の突き合わせ（Live S と Razer Stream Controller の行を除く）。現状の main は両方の行を受け付けており、除外は Issue #44 で追跡する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/16
       - https://github.com/windschord/loupedeck-standalone/pull/28
+      - https://github.com/windschord/loupedeck-standalone/issues/44
 
   - id: REQ-0027
     title: PSRAM の速度とモード
-    statement: システムは、PSRAM を 200MHz の HEX モード（ESP-IDF の初期設定）で動作させ、Waveshare ESP32-P4-ETH（チップリビジョン v1.3）に合わせて CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y と CONFIG_ESP32P4_REV_MIN_100=y を設定しなければならない
+    statement: "システムは、PSRAM を 200MHz の HEX モードで動作させ（ESP-IDF v5.4.1 では CONFIG_IDF_EXPERIMENTAL_FEATURES=y と CONFIG_SPIRAM_SPEED_200M=y を明示する。v6.0.1 では 200MHz が既定）、Waveshare ESP32-P4-ETH（チップリビジョン v1.3）に合わせて CONFIG_ESP32P4_REV_MIN_100=y を設定し、CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y はそれを持つ IDF（v6.0.1。PR #40 で更新中、未マージ）への更新時に設定しなければならない"
     type: constraint
     status: draft
     priority: should
     stories: [US-012]
     rationale:
-      why: 同じボード（Waveshare ESP32-P4-ETH、rev v1.3）で quad-ipkvm が 200MHz の HEX モードを 48 時間以上安定して動かしており、20MHz の既定より描画とスクリプトに余裕を持たせられるため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 7、tsk の報告）
+      why: 同じボード（Waveshare ESP32-P4-ETH、rev v1.3）で quad-ipkvm が 200MHz の HEX モードを 48 時間以上安定して動かしており、v5.4.1 の既定（20MHz）より描画とスクリプトに余裕を持たせられるため
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 7、tsk の報告）"
       decided_at: 2026-12-17
     asserts:
       - key: device.psram.speed
         value: 200MHz
     verification:
+      - kind: review
+        ref: ".github/workflows/build.yml の「Assert chip revision / PSRAM config in generated sdkconfig」ステップで、生成された sdkconfig の PSRAM 設定とチップリビジョン設定を確認する"
       - kind: manual
-        ref: hw-verify（本ファームで 200MHz HEX を有効にして 48 時間以上の連続動作を確認する。Issue #10）
+        ref: "hw-verify（本ファームで 200MHz HEX を有効にして 48 時間以上の連続動作を確認する。Issue #10）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/10
+      - https://github.com/windschord/loupedeck-standalone/pull/40
 
   - id: REQ-0028
     title: ノブ横の画面への表示
@@ -427,10 +433,10 @@ requirements:
     stories: [US-003]
     rationale:
       why: ノブ横の画面を、ダイヤルの現在の役割や値の表示に今すぐ使えるようにしたいという要望があり、現行スコープに入れると決定したため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）"
       decided_at: 2026-12-17
     verification:
       - kind: manual
-        ref: hw-verify（左右の画面への画像、ラベル、色の表示。Issue #31）
+        ref: "hw-verify（左右の画面への画像、ラベル、色の表示。Issue #31）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/31

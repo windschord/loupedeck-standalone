@@ -57,5 +57,6 @@ policy:
     - 基本的に
     - 原則として
     - 極力
+    - など
   multi_value_keys: []
   stale_days: 365

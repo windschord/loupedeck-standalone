@@ -134,10 +134,10 @@ requirements:
     stories: [US-001]
     rationale:
       why: 1 回の操作で複数の機器や処理を続けて実行したいため。ロードマップの機能として「やる」と決定したため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）"
       decided_at: 2026-12-17
     verification:
       - kind: review
-        ref: 受け入れ条件は実装時に定義する（Issue #32）
+        ref: "受け入れ条件は実装時に定義する（Issue #32）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/32

@@ -9,7 +9,7 @@ requirements:
     stories: [US-010]
     rationale:
       why: コンポーネントレジストリの依存解決を含むビルドの成否を継続的に検証し、書き込み可能な成果物を得るため
-      source: PR #16 本文
+      source: "PR #16 本文"
       decided_at: 2026-12-16
     verification:
       - kind: review
@@ -26,11 +26,11 @@ requirements:
     stories: [US-010]
     rationale:
       why: ESP-IDF が既定で 4 種類の警告に -Wno-error を付けるため、-Wall -Wextra -Werror を足すだけではエラーにならず警告のまま通ってしまうため
-      source: docs/TESTING.md 1章（-Werror の正確な範囲） / PR #19 本文
+      source: "docs/TESTING.md 1章（-Werror の正確な範囲） / PR #19 本文"
       decided_at: 2026-12-16
     verification:
       - kind: review
-        ref: cmake/ld_strict.cmake と CI の firmware ジョブ（PR #19）
+        ref: "cmake/ld_strict.cmake と CI の firmware ジョブ（PR #19）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/19
 
@@ -43,11 +43,11 @@ requirements:
     stories: [US-010]
     rationale:
       why: -Werror の適用漏れに備えた安全網とするため
-      source: docs/TESTING.md 1章（警告 grep） / PR #19 本文
+      source: "docs/TESTING.md 1章（警告 grep） / PR #19 本文"
       decided_at: 2026-12-16
     verification:
       - kind: review
-        ref: .github/workflows/build.yml の「Fail on warnings from our sources」ステップ（PR #19）
+        ref: ".github/workflows/build.yml の「Fail on warnings from our sources」ステップ（PR #19）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/19
 
@@ -60,11 +60,11 @@ requirements:
     stories: [US-010, US-011]
     rationale:
       why: メモリ破壊や未定義動作をホストで検出し、警告を見逃さないため。Berry の悪性スクリプトテストは firmware と同じ 32KB の pthread スタックでも実行する
-      source: docs/TESTING.md 1章・2章・6章 / PR #19 本文 / PR #20 本文
+      source: "docs/TESTING.md 1章・2章・6章 / PR #19 本文 / PR #20 本文"
       decided_at: 2026-12-17
     verification:
       - kind: review
-        ref: .github/workflows/build.yml の host-tests ジョブと scripts/host_tests_hardening.sh（PR #20）
+        ref: ".github/workflows/build.yml の host-tests ジョブと scripts/host_tests_hardening.sh（PR #20）"
       - kind: test
         ref: scripts/host_tests_hardening.sh
     design_refs:
@@ -80,7 +80,7 @@ requirements:
     stories: [US-010]
     rationale:
       why: 計測値（導入時点で 94.1%）に余裕を見た下限を設け、カバレッジの低下を検出するため。向上したら値を引き上げ、通すために下げない運用とする
-      source: docs/TESTING.md 1章（品質ゲート） / PR #19 本文（閾値ゲートは当初未導入）
+      source: "docs/TESTING.md 1章（品質ゲート） / PR #19 本文（閾値ゲートは当初未導入）"
       decided_at: 2026-12-17
     measures:
       - subject: quality.coverage.line_min
@@ -109,7 +109,7 @@ requirements:
       decided_at: 2026-12-17
     verification:
       - kind: review
-        ref: .github/workflows/build.yml の「Collect dependency lock」ステップ（PR #19）
+        ref: ".github/workflows/build.yml の「Collect dependency lock」ステップ（PR #19）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/pull/19
 
@@ -139,10 +139,10 @@ requirements:
     stories: [US-012]
     rationale:
       why: ホストテストで担保できない範囲（USB、Ethernet、LittleFS、描画結果、スクリプトの強制停止など）を明示し、検証漏れを防ぐため
-      source: README.md ステータス / 未検証事項 / Issue #1 から #10
+      source: "README.md ステータス / 未検証事項 / Issue #1 から #10"
       decided_at: 2026-12-16
     verification:
       - kind: review
-        ref: README.md の未検証事項節と Issue #1 から #10 の棚卸し（リリース前）
+        ref: "README.md の未検証事項節と Issue #1 から #10 の棚卸し（リリース前）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/1

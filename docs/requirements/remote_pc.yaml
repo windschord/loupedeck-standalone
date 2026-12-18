@@ -3,18 +3,18 @@
 requirements:
   - id: REQ-0601
     title: pc アクション
-    statement: type が pc のアクションを実行する時、システムは target、cmd、keys などに従って PC エージェントへコマンドを送り、Berry からも pc.send で同じ操作ができなければならない
+    statement: type が pc のアクションを実行する時、システムは アクションの設定（target、cmd、keys）に従って PC エージェントへコマンドを送り、Berry からも pc.send で同じ操作ができなければならない
     type: functional
     status: draft
     priority: should
     stories: [US-005]
     rationale:
       why: Stream Deck のように、キーやダイヤルでネットワーク上の PC を操作できるようにするため
-      source: Issue #23 / Issue #24
+      source: "Issue #23 / Issue #24"
       decided_at: 2026-12-17
     verification:
       - kind: test
-        ref: ホストテストでメッセージの生成と HMAC を検証する（Issue #24 の受け入れ条件）
+        ref: "ホストテストでメッセージの生成と HMAC を検証する（Issue #24 の受け入れ条件）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/23
       - https://github.com/windschord/loupedeck-standalone/issues/24
@@ -28,13 +28,13 @@ requirements:
     stories: [US-005]
     rationale:
       why: 本体と PC 常駐エージェントの間の通信を決め、PC を LAN 上で検出して接続できるようにするため
-      source: Issue #24（仕様案）
+      source: "Issue #24（仕様案）"
       decided_at: 2026-12-17
     depends_on: [REQ-0601]
     terms: [PCエージェント]
     verification:
       - kind: review
-        ref: docs/PC_AGENT_PROTOCOL.md に仕様を記載する（Issue #24 の受け入れ条件）
+        ref: "docs/PC_AGENT_PROTOCOL.md に仕様を記載する（Issue #24 の受け入れ条件）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/24
 
@@ -46,14 +46,14 @@ requirements:
     priority: must
     stories: [US-005]
     rationale:
-      why: 認証のない接続から PC を操作されるのを防ぎ、メッセージの改ざんと再送を検出するため。認証は #14 と #21 と同じ仕組みに揃える
-      source: Issue #24 / Issue #25 / Issue #23
+      why: "認証のない接続から PC を操作されるのを防ぎ、メッセージの改ざんと再送を検出するため。認証は #14 と #21 と同じ仕組みに揃える"
+      source: "Issue #24 / Issue #25 / Issue #23"
       decided_at: 2026-12-17
     depends_on: [REQ-0113]
     terms: [ペアリング]
     verification:
       - kind: test
-        ref: ホストテストで HMAC の検証を行う（Issue #24 の受け入れ条件）
+        ref: "ホストテストで HMAC の検証を行う（Issue #24 の受け入れ条件）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/24
       - https://github.com/windschord/loupedeck-standalone/issues/25
@@ -67,12 +67,12 @@ requirements:
     stories: [US-005]
     rationale:
       why: ホットキー、文字入力、アプリや URL の起動、再生、音量、ミュートの操作を、Stream Deck のように手元から実行できるようにするため
-      source: Issue #24 / Issue #25
+      source: "Issue #24 / Issue #25"
       decided_at: 2026-12-17
     depends_on: [REQ-0603]
     verification:
       - kind: test
-        ref: ペアリング、hotkey、text、media をホストテストまたは結合テストで確認する（Issue #25 の受け入れ条件）
+        ref: "ペアリング、hotkey、text、media をホストテストまたは結合テストで確認する（Issue #25 の受け入れ条件）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -85,7 +85,7 @@ requirements:
     stories: [US-005]
     rationale:
       why: 認証されたメッセージ経由であっても、任意コマンド実行を許すと PC 全体が乗っ取られる経路になるため
-      source: Issue #24 / Issue #25（セキュリティ）
+      source: "Issue #24 / Issue #25（セキュリティ）"
       decided_at: 2026-12-17
     depends_on: [REQ-0604]
     forbids:
@@ -93,20 +93,20 @@ requirements:
         value: arbitrary_command
     verification:
       - kind: test
-        ref: 登録外の ID を指定した run がエラーで拒否され、何も実行されないことをテストする（受け入れ条件。PR #28 で決定）
+        ref: "登録外の ID を指定した run がエラーで拒否され、何も実行されないことをテストする（受け入れ条件。PR #28 で決定）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
   - id: REQ-0606
     title: PC の状態のキー表示
-    statement: PC のミュート状態などが切り替わった時、システムは 1 秒以内に本体の LVGL キー表示へその状態を反映しなければならない
+    statement: PC のミュート状態が切り替わった時、システムは 1 秒以内に本体の LVGL キー表示へその状態を反映しなければならない
     type: functional
     status: draft
     priority: should
     stories: [US-005]
     rationale:
       why: PC 側で変化した状態（ミュートなど）を、手元のキーで確認できるようにするため
-      source: Issue #24（状態の通知）
+      source: "Issue #24（状態の通知）"
       decided_at: 2026-12-17
     depends_on: [REQ-0602]
     measures:
@@ -116,7 +116,7 @@ requirements:
         unit: s
     verification:
       - kind: manual
-        ref: PC のミュートを切り替えてから 1 秒以内にキーの表示が変わることを実機で確認する（受け入れ条件。PR #28 で決定）
+        ref: "PC のミュートを切り替えてから 1 秒以内にキーの表示が変わることを実機で確認する（受け入れ条件。PR #28 で決定）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/24
 
@@ -129,7 +129,7 @@ requirements:
     stories: [US-005]
     rationale:
       why: エージェントが使えない状態を利用者が把握でき、復帰時に自動で操作を再開できるようにするため
-      source: Issue #24（受け入れ条件）
+      source: "Issue #24（受け入れ条件）"
       decided_at: 2026-12-17
     depends_on: [REQ-0602]
     measures:
@@ -139,7 +139,7 @@ requirements:
         unit: s
     verification:
       - kind: manual
-        ref: エージェントを停止してキーが「未接続」になること、再起動後 30 秒以内に自動で再接続することを確認する（受け入れ条件。PR #28 で決定）
+        ref: "エージェントを停止してキーが「未接続」になること、再起動後 30 秒以内に自動で再接続することを確認する（受け入れ条件。PR #28 で決定）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/24
 
@@ -152,14 +152,14 @@ requirements:
     stories: [US-005]
     rationale:
       why: 常駐したときのフットプリントの小ささと安全性を優先して Rust と決定し、利用者の PC の OS を広く対象にするため
-      source: Issue #25（決定事項）
+      source: "Issue #25（決定事項）"
       decided_at: 2026-12-17
     asserts:
       - key: remote_pc.agent.language
         value: Rust
     verification:
       - kind: test
-        ref: 3 OS で CI のビルドとテストが通る（Issue #25 の受け入れ条件）
+        ref: "3 OS で CI のビルドとテストが通る（Issue #25 の受け入れ条件）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -172,13 +172,13 @@ requirements:
     stories: [US-005]
     rationale:
       why: 利用者が PC 側で常駐状態と自動起動を管理し、本体から検出してペアリングできるようにするため
-      source: Issue #25（要件）
+      source: "Issue #25（要件）"
       decided_at: 2026-12-17
     depends_on: [REQ-0610, REQ-0602]
     terms: [PCエージェント, ペアリング]
     verification:
       - kind: test
-        ref: ペアリングをホストテストまたは結合テストで確認する（Issue #25 の受け入れ条件）
+        ref: "ペアリングをホストテストまたは結合テストで確認する（Issue #25 の受け入れ条件）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -191,12 +191,12 @@ requirements:
     stories: [US-005]
     rationale:
       why: macOS のアクセシビリティ権限と Wayland の uinput 権限がないと入力の送出ができないため
-      source: Issue #25（要件）
+      source: "Issue #25（要件）"
       decided_at: 2026-12-17
     depends_on: [REQ-0610]
     verification:
       - kind: manual
-        ref: macOS で権限なし、Linux で input グループ未所属の状態でエージェントを起動し、案内が表示されることを手動で確認する（受け入れ条件。PR #28 で決定）
+        ref: "macOS で権限なし、Linux で input グループ未所属の状態でエージェントを起動し、案内が表示されることを手動で確認する（受け入れ条件。PR #28 で決定）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -209,7 +209,7 @@ requirements:
     stories: [US-005, US-010]
     rationale:
       why: 常駐して入力を送出する権限の高いプログラムであり、メモリ安全性と依存の脆弱性を継続的に検査して安全性を保つため
-      source: Issue #25（セキュリティ）
+      source: "Issue #25（セキュリティ）"
       decided_at: 2026-12-17
     depends_on: [REQ-0610]
     verification:
@@ -227,12 +227,12 @@ requirements:
     stories: [US-005]
     rationale:
       why: LAN の外や未承認の相手から PC を操作されるのを防ぐため
-      source: Issue #25（セキュリティ）
+      source: "Issue #25（セキュリティ）"
       decided_at: 2026-12-17
     depends_on: [REQ-0603]
     verification:
       - kind: test
-        ref: 未ペアリングの相手と LAN 外からの接続が拒否されることをホストテストまたは結合テストで確認する（受け入れ条件。PR #28 で決定）
+        ref: "未ペアリングの相手と LAN 外からの接続が拒否されることをホストテストまたは結合テストで確認する（受け入れ条件。PR #28 で決定）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -245,12 +245,12 @@ requirements:
     stories: [US-005]
     rationale:
       why: 署名のない更新を適用すると、改ざんされた実行ファイルが PC 上で常駐してしまうため
-      source: Issue #25（自動アップデート）
+      source: "Issue #25（自動アップデート）"
       decided_at: 2026-12-17
     depends_on: [REQ-0610]
     verification:
       - kind: test
-        ref: 署名の確認に失敗したら更新を拒否するテスト（Issue #25 の受け入れ条件）
+        ref: "署名の確認に失敗したら更新を拒否するテスト（Issue #25 の受け入れ条件）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -263,7 +263,7 @@ requirements:
     stories: [US-005]
     rationale:
       why: 自動アップデートが署名の確認を前提とするため、配布物の署名を再現可能な CI で行う必要があるため
-      source: Issue #25（自動アップデート）
+      source: "Issue #25（自動アップデート）"
       decided_at: 2026-12-17
     depends_on: [REQ-0615]
     verification:
@@ -281,12 +281,12 @@ requirements:
     stories: [US-006]
     rationale:
       why: PC にエージェントを入れなくても、ネットワーク API を持つアプリを本体から直接操作できるようにするため
-      source: Issue #26
+      source: "Issue #26"
       decided_at: 2026-12-17
-      retired_why: OBS Studio を使う予定がないため、保留と決定して要求から外した（必要になった時点で新しい要求として追加する）。PR #28 での決定
+      retired_why: "OBS Studio を使う予定がないため、保留と決定して要求から外した（必要になった時点で新しい要求として追加する）。PR #28 での決定"
     verification:
       - kind: review
-        ref: OBS 操作と状態表示の検証手段は Issue #26 では未定義（要確認）
+        ref: "OBS 操作と状態表示の検証手段は Issue #26 では未定義（要確認）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/26
 
@@ -299,12 +299,12 @@ requirements:
     stories: [US-006]
     rationale:
       why: PC にエージェントを入れなくても、ネットワーク API を持つアプリを本体から直接操作できるようにするため
-      source: Issue #26
+      source: "Issue #26"
       decided_at: 2026-12-17
-      retired_why: Home Assistant を使う予定がないため、保留と決定して要求から外した（必要になった時点で新しい要求として追加する）。PR #28 での決定
+      retired_why: "Home Assistant を使う予定がないため、保留と決定して要求から外した（必要になった時点で新しい要求として追加する）。PR #28 での決定"
     verification:
       - kind: review
-        ref: Home Assistant 操作と状態表示の検証手段は Issue #26 では未定義（要確認）
+        ref: "Home Assistant 操作と状態表示の検証手段は Issue #26 では未定義（要確認）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/26
 
@@ -317,12 +317,12 @@ requirements:
     stories: [US-005]
     rationale:
       why: PC に何も入れずにキー入力やメディア操作を行いたい場面に対応するため（将来対応）
-      source: Issue #27 / Issue #23（後回し）。PR #28 で、必要になるまで保留（今回は実装しない）と決定した
+      source: "Issue #27 / Issue #23（後回し）。PR #28 で、必要になるまで保留（今回は実装しない）と決定した"
       decided_at: 2026-12-17
     depends_on: [REQ-0601]
     verification:
       - kind: review
-        ref: 保留中のため検証手段は未定義（KVM 側のコマンド API が未定。必要になった時点で定義する。Issue #27）
+        ref: "保留中のため検証手段は未定義（KVM 側のコマンド API が未定。必要になった時点で定義する。Issue #27）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/27
 
@@ -336,11 +336,11 @@ requirements:
     depends_on: [REQ-0610]
     rationale:
       why: 当面は個人用であり、macOS の Apple 署名と公証（年 99 ドル）や Windows の署名の費用と手間をかけずに使い始めるため。困った時点で macOS の Apple 署名と公証、Windows の Azure Trusted Signing などの署名を導入し、Linux の deb、rpm、Flatpak は後回しとする
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 9、9b）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 9、9b）"
       decided_at: 2026-12-17
     verification:
       - kind: review
-        ref: Release の配布物に OS の署名がないことと、Linux が自己更新だけであることの確認（Issue #25）
+        ref: "Release の配布物に OS の署名がないことと、Linux が自己更新だけであることの確認（Issue #25）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -354,11 +354,11 @@ requirements:
     depends_on: [REQ-0610]
     rationale:
       why: Windows の UIPI により、昇格したウィンドウへの入力には uiAccess=true が必要で、そのためには署名と Program Files への配置が要り、当面の署名なしの配布方針と両立しないため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 9b）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 9b）"
       decided_at: 2026-12-17
     verification:
       - kind: review
-        ref: エージェントの利用者向け文書に対象外であることを記載する（Issue #25）
+        ref: "エージェントの利用者向け文書に対象外であることを記載する（Issue #25）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/25
 
@@ -372,11 +372,11 @@ requirements:
     depends_on: [REQ-0602, REQ-0603, REQ-0028]
     rationale:
       why: PC のミュート状態などを手元のキーで分かるようにするため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 8c、Issue #35）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 8c、Issue #35）"
       decided_at: 2026-12-17
     verification:
       - kind: test
-        ref: 設定ファイルのルールとコマンドの両方で画像、ラベル、色が書き換わることをホストテストまたは結合テストで確認する（Issue #35）
+        ref: "設定ファイルのルールとコマンドの両方で画像、ラベル、色が書き換わることをホストテストまたは結合テストで確認する（Issue #35）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/35
 
@@ -390,7 +390,7 @@ requirements:
     depends_on: [REQ-0633]
     rationale:
       why: ミュートの切り替えを手元で遅れなく確認でき、エージェントが使えない時に古い表示が残って誤解されないようにするため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 8c、Issue #35）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 8c、Issue #35）"
       decided_at: 2026-12-17
     measures:
       - subject: remote_pc.ui_push.reflect.latency
@@ -399,7 +399,7 @@ requirements:
         unit: s
     verification:
       - kind: manual
-        ref: 送信から 1 秒以内に表示が変わることと、切断で設定どおりの表示に戻ることを実機で確認する（Issue #35）
+        ref: "送信から 1 秒以内に表示が変わることと、切断で設定どおりの表示に戻ることを実機で確認する（Issue #35）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/35
 
@@ -413,10 +413,10 @@ requirements:
     depends_on: [REQ-0633, REQ-0603]
     rationale:
       why: 壊れた画像による描画の異常を防ぎ、認証されていない相手に本体の表示を書き換えられないようにするため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 8c、Issue #35）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 8c、Issue #35）"
       decided_at: 2026-12-17
     verification:
       - kind: test
-        ref: 不正な画像と未ペアリングの相手からの書き換えが拒否されることをホストテストまたは結合テストで確認する（Issue #35）
+        ref: "不正な画像と未ペアリングの相手からの書き換えが拒否されることをホストテストまたは結合テストで確認する（Issue #35）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/35

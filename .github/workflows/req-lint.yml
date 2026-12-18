@@ -1,23 +1,25 @@
 # 要求台帳（docs/requirements）の検査
-# 注: --check-tests は付けていない。verification が参照するテストの一部が、
-#     未マージのスタック PR（#17 から #20）上にのみ存在するため。
-#     スタックが main にマージされた後に --check-tests を追加する。
+# --check-tests で、verification の kind: test が指すファイルの存在も確認する。
+# 参照先のテストが変わる PR でも起動するよう、paths に components/**/test/** と scripts/** を含める。
 name: req-lint
 
 on:
   pull_request:
     paths:
       - "docs/requirements/**"
-      - "scripts/reqctl.py"
-      - "scripts/test_reqctl.py"
+      - "scripts/**"
+      - "components/**/test/**"
       - ".github/workflows/req-lint.yml"
   push:
     branches: [main]
     paths:
       - "docs/requirements/**"
-      - "scripts/reqctl.py"
-      - "scripts/test_reqctl.py"
+      - "scripts/**"
+      - "components/**/test/**"
       - ".github/workflows/req-lint.yml"
+
+permissions:
+  contents: read
 
 jobs:
   validate:
@@ -30,10 +32,10 @@ jobs:
           python-version: "3.11"
 
       - name: Install PyYAML
-        run: pip install pyyaml
+        run: pip install "pyyaml==6.0.3"
 
       - name: Validate requirements
-        run: python3 scripts/reqctl.py validate --strict
+        run: python3 scripts/reqctl.py validate --strict --check-tests
 
       - name: Check generated docs are up to date
         run: |

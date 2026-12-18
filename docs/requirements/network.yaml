@@ -229,21 +229,22 @@ requirements:
 
   - id: REQ-0113
     title: Web UI と API の認証
-    statement: システムは、ブラウザにはパスワードとセッション Cookie を、それ以外のクライアントには名前付き API トークン（Authorization Bearer）を求め、未認証の要求による設定変更と保護された API の利用を拒否しなければならない
+    statement: システムは、ブラウザにはパスワードとセッション Cookie を、それ以外のクライアントには名前付き API トークン（Authorization Bearer）を求め、未認証の要求による設定変更と保護された API の利用を拒否しなければならない。認証なしで受け付けるのは GET /、GET /api/health、GET /api/auth/status だけとし、ログインとログアウトは CSRF 検査だけで受け付け、読み取り（GET）を含むそれ以外のすべての API を認証必須としなければならない。Bearer で認証され、かつ我々のセッション Cookie を伴わない要求は、REQ-0110 の X-LD-Request と Origin の検査の対象外としなければならない
     type: functional
-    status: active
+    status: draft
     priority: must
     stories: [US-013, US-007, US-015, US-016]
     rationale:
       why: 現在は LAN 内から誰でも設定変更できるため。ブラウザでの使いやすさと、PC アプリや Docker / Kubernetes / Rancher Desktop など自動化クライアントからの呼びやすさを両立するため
-      tradeoff: 当面は家庭 LAN 内での平文 HTTP を許容する。同じ LAN で通信を観測できる者にはパスワード・Cookie・トークンが見えるが、家庭内での個人利用であることと実装量を考慮して受け入れる。LAN 外からは VPN 経由で使う。暗号化は REQ-0643 で後から追加する
-      source: "Issue #14 決定コメント（2026-12-18 プロダクトオーナー決定）"
+      tradeoff: 当面は家庭 LAN 内での平文 HTTP を許容する。同じ LAN で通信を観測できる者にはパスワード・Cookie・トークンが見えるが、家庭内での個人利用であることと実装量を考慮して受け入れる。LAN 外からは VPN 経由で使う。暗号化は REQ-0643 で後から追加する。読み取りも認証必須にするのは、config.json の http アクションの headers や mqtt.uri、スクリプト本文に秘密が入り得るため。Bearer を CSRF 検査から外すのは、ブラウザが自動で付けない資格情報であり CSRF の経路にならないため
+      source: "Issue #14 決定コメント（2026-12-18 プロダクトオーナー決定）/ PR #28 Fable レビュー指摘への決定（保護範囲は PR #42 の実装どおり）"
       decided_at: 2026-12-18
     verification:
       - kind: test
-        ref: "ホストテストで、未認証・不正 Cookie・不正トークンの要求が保護対象 API で拒否されることを確認する（Issue #14）"
+        ref: "ホストテストで、未認証・不正 Cookie・不正トークンの要求が、公開 3 エンドポイントを除くすべての API（読み取りを含む）で拒否されること、ログイン・ログアウトが CSRF 検査だけで受け付けられること、Bearer のみの要求が X-LD-Request / Origin 検査を免除され Cookie を伴う要求は免除されないことを確認する（PR #42 の auth_decide）。PR #42 のマージ後に実在するテストファイルへの参照へ置き換える"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0114
     title: スクリプト操作の認証必須化
@@ -265,7 +266,7 @@ requirements:
 
   - id: REQ-0115
     title: スクリプト機能の無効化設定
-    statement: システムは、スクリプト機能を Kconfig（LDP_SCRIPT_ENABLE など）と実行時のフラグで無効にできなければならない
+    statement: システムは、スクリプト機能を Kconfig の CONFIG_LDP_SCRIPT_ENABLE と実行時のフラグで無効にできなければならない
     type: functional
     status: draft
     priority: should
@@ -289,37 +290,38 @@ requirements:
     stories: [US-002]
     rationale:
       why: 本体を PC に接続し直さなくてもファームウェアを更新できるようにするため。ロードマップの機能として「やる」と決定したため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 5）"
       decided_at: 2026-12-17
     verification:
       - kind: review
-        ref: 受け入れ条件は実装時に定義する（Issue #33。パーティションに約 9MB の余白がある）
+        ref: "受け入れ条件は実装時に定義する（Issue #33。パーティションに約 9MB の余白がある）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/33
 
   - id: REQ-0636
     title: 初期パスワードを持たない初回設定
-    statement: パスワードが未設定の時、システムは初回設定画面を表示し、パスワード設定 API 以外の保護された操作を拒否しなければならない。パスワード設定 API はパスワードが未設定の間だけ、本体の画面に表示した一時コード（起動ごと・設定完了ごとに作り直し、試行回数を制限する）が一致した場合に限り受け付けなければならない
+    statement: パスワードが未設定の時、システムは初回設定画面を表示し、パスワード設定 API 以外の保護された操作のうち、未認証の要求を拒否しなければならない。有効な API トークンによる要求は、パスワードが未設定の間も受け付けなければならない（物理リセット後もコンテナ側の自動化を止めないため。REQ-0642、US-017）。パスワード設定 API はパスワードが未設定の間だけ、本体の画面に表示した 6 桁の一時コード（起動ごと・設定完了ごと・物理リセットごとに作り直し、5 回誤ると別のコードに入れ替え、誤入力は REQ-0639 と同じ待ち時間に加算する）が一致した場合に限り受け付けなければならない
     type: functional
-    status: active
+    status: draft
     priority: must
     stories: [US-015]
     rationale:
-      why: 共通の初期パスワードは推測されやすく、変更されないまま使われやすいため。新品時と物理リセット後に、同じ LAN の他人がオーナーより先にパスワードを登録するのを防ぐため、本体を見られる人だけが設定できるようにする
+      why: 共通の初期パスワードは推測されやすく、変更されないまま使われやすいため。新品時と物理リセット後に、同じ LAN の他人がオーナーより先にパスワードを登録するのを防ぐため、本体を見られる人だけが設定できるようにする。トークンを未設定の間も使えるようにするのは、US-017 の「トークンや設定を作り直さずに使い続けられる」ことを守るため（リセット時にトークンを消さない決定は REQ-0642）
       source: "Issue #14 決定コメント（2026-12-18）/ PR #28 CodeRabbit 指摘（CWE-306）"
       decided_at: 2026-12-18
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、未設定時に保護 API が拒否されること、一時コードが無い・違う設定要求と試行回数超過が拒否されること、設定済み時にパスワード設定 API が拒否されることを確認する"
+        ref: "ホストテストで、未設定時に未認証の保護 API が拒否され有効なトークンは受け付けられること、一時コードが無い・違う設定要求と試行回数超過が拒否されること、設定済み時にパスワード設定 API が拒否されることを確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0637
     title: パスワードの文字種と長さ
-    statement: システムは、12 文字以上で、半角の英数字と記号（0x21〜0x7E）だけからなるパスワードを受け付け、それ以外（スペース、日本語などの非 ASCII、制御文字）を理由を示して拒否しなければならない。複雑さ（文字種の混在など）は検査してはならない
+    statement: システムは、12 文字以上 128 文字以下で、半角の英数字と記号（0x21〜0x7E）だけからなるパスワードを受け付け、それ以外（スペース、日本語を含む非 ASCII、制御文字）を理由を示して拒否しなければならない。複雑さ（文字種の混在）は検査してはならない
     type: constraint
-    status: active
+    status: draft
     priority: must
     stories: [US-015]
     rationale:
@@ -329,20 +331,33 @@ requirements:
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで 11 文字・12 文字・スペース・非 ASCII・制御文字の境界を確認する。ブラウザ側とサーバー側の両方で検査する"
+        ref: "ホストテストで、11 文字・12 文字・128 文字・129 文字、スペース、非 ASCII、制御文字の境界をサーバー側の検査で確認する"
+      - kind: manual
+        ref: "hw-verify（実ブラウザでの入力欄のブラウザ側検査。拒否理由が表示されること）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0638
     title: 認証情報の保存
-    statement: システムは、パスワードを PBKDF2-HMAC-SHA256（ランダムな salt と記録された反復回数）で、API トークンを SHA-256 ハッシュで保存し、平文を保存・ログ出力・エクスポートしてはならない。認証情報は config.json と分けて NVS（LittleFS の外）にアトミックに保存し、ストレージ初期化 API（REQ-0109）で消えないようにし、比較は定数時間で行わなければならない
+    statement: システムは、パスワードを PBKDF2-HMAC-SHA256（16 バイト以上のランダムな salt と、100,000 回以上でレコードごとに記録された反復回数）で、API トークンを SHA-256 ハッシュで保存し、平文を保存・ログ出力・エクスポートしてはならない。認証情報は config.json と分けて NVS（LittleFS の外）にアトミックに保存し、ストレージ初期化 API（REQ-0109）で消えないようにし、比較は定数時間で行わなければならない
     type: constraint
-    status: active
+    status: draft
     priority: must
     stories: [US-015, US-016]
+    measures:
+      - subject: auth.pbkdf2.iterations
+        op: ">="
+        value: 100000
+        unit: count
+      - subject: auth.pbkdf2.salt_len
+        op: ">="
+        value: 16
+        unit: byte
     rationale:
       why: 本体のファイルや設定のエクスポートが漏れても、パスワードやトークンを取り出せないようにするため。タイミング差から推測されないようにするため
-      source: "Issue #14 決定コメント（2026-12-18、パスワード管理の徹底はユーザー要望）"
+      tradeoff: NVS は NVS 暗号化かフラッシュ暗号化を有効にしない限り平文で、保存するのはハッシュだけとする。本体のフラッシュを読み出せる者はハッシュを得てオフラインで総当たりできるが、物理的に触れる者は REQ-0642 でリセットできるため、家庭内利用として受け入れる
+      source: "Issue #14 決定コメント（2026-12-18、パスワード管理の徹底はユーザー要望）/ PR #28 レビュー指摘による LittleFS から NVS への変更（9afef0e）と反復回数の下限（PR #28 Fable レビュー指摘への決定）"
       decided_at: 2026-12-18
     depends_on: [REQ-0113]
     verification:
@@ -350,32 +365,56 @@ requirements:
         ref: "ホストテストで、保存レコードに平文が含まれないこと、レコード破損時の扱い、アトミック保存の失敗時の扱い、ストレージ初期化後も認証情報が残り未認証で設定できないことを確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0639
     title: ログイン失敗時の待ち時間
-    statement: ログインの失敗が続いた時、システムは次の試行を受け付けるまでの待ち時間を上限付きで指数的に延ばさなければならない
+    statement: ログインの失敗が続いた時、システムは次の試行を受け付けるまでの待ち時間を、送信元 IP ごと（許容 2 回、その後 1 秒から倍々、上限 5 分）と全体（許容 9 回、その後 1 秒から倍々、上限 1 分）の 2 段で延ばさなければならない。待ち中の要求は資格情報を検証せず、429 と Retry-After を返さなければならない
     type: functional
-    status: active
+    status: draft
     priority: must
     stories: [US-015]
+    measures:
+      - subject: auth.backoff.per_ip_cap
+        op: "<="
+        value: 300
+        unit: s
+      - subject: auth.backoff.global_cap
+        op: "<="
+        value: 60
+        unit: s
     rationale:
-      why: LAN 内からのパスワードの総当たりを現実的でなくするため
+      why: LAN 内からのパスワードの総当たりを現実的でなくするため。IP 別だけでは送信元を替えて回避され、全体だけでは誤入力を送り続けるだけでオーナーを締め出せる。そのため 2 段にし、全体側の上限を短く（1 分）して締め出しを限定する
       source: "Issue #14 決定コメント（2026-12-18）"
       decided_at: 2026-12-18
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、失敗回数に応じた待ち時間、上限、成功後のリセットを確認する"
+        ref: "ホストテストで、IP 別と全体それぞれの許容回数・待ち時間の増え方・上限、待ち中の 429 と Retry-After、成功後のリセット、一時コードの誤入力の加算を確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0640
     title: ブラウザのセッション
-    statement: システムは、256bit の乱数のセッション ID を HttpOnly、SameSite=Strict、Path=/ の Cookie で発行し、有効期限、ログアウト、再起動時の破棄、パスワード変更時の全セッション破棄を行わなければならない。パスワード変更には現在のパスワードを求め、Cookie で認証した変更操作には既存の Origin 検査を続けなければならない
+    statement: システムは、256bit の乱数のセッション ID を HttpOnly、SameSite=Strict、Path=/ の Cookie で発行し、無操作 2 時間と発行から最長 12 時間の有効期限、同時 8 セッションまでの上限（超過時は最後の利用が最も古いものを破棄）、ログアウト、再起動時の破棄、パスワード変更時の全セッション破棄を行わなければならない。パスワード変更には現在のパスワードを求め、Cookie で認証した変更操作には既存の Origin 検査を続けなければならない
     type: functional
-    status: active
+    status: draft
     priority: must
     stories: [US-015]
+    measures:
+      - subject: auth.session.idle_timeout
+        op: "<="
+        value: 7200
+        unit: s
+      - subject: auth.session.max_lifetime
+        op: "<="
+        value: 43200
+        unit: s
+      - subject: auth.session.max_count
+        op: "<="
+        value: 8
+        unit: count
     rationale:
       why: 盗まれたセッションの悪用範囲を限り、CSRF を防ぐため
       source: "Issue #14 決定コメント（2026-12-18）"
@@ -383,51 +422,64 @@ requirements:
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、期限切れ、ログアウト、パスワード変更後のセッション無効化、Origin 不一致の拒否を確認する"
+        ref: "ホストテストで、無操作期限と最長期限での失効、9 件目の発行時に最も古いセッションが破棄されること、ログアウト、パスワード変更後のセッション無効化、Origin 不一致の拒否を確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0641
     title: 名前付き API トークン
-    statement: システムは、呼び出し元ごとに名前付きの API トークンを発行し、発行時に一度だけ表示し、名前・作成日時・最終使用日時を一覧で示し、トークンを個別に無効化できなければならない
+    statement: システムは、呼び出し元ごとに名前付きの API トークンを発行し、発行時に一度だけ表示し、名前・作成日時・最終使用日時を一覧で示し、トークンを個別に無効化できなければならない。トークンは 256bit 以上の乱数とし、保持できるのは 8 個まで、名前は 32 バイト（UTF-8）までとしなければならない。トークンの発行・一覧・無効化とパスワード変更は、パスワードでログインしたセッションだけに許し、Bearer では拒否しなければならない
     type: functional
-    status: active
+    status: draft
     priority: must
     stories: [US-016]
+    measures:
+      - subject: auth.token.entropy
+        op: ">="
+        value: 256
+        unit: bit
+      - subject: auth.token.max_count
+        op: "<="
+        value: 8
+        unit: count
     rationale:
-      why: PC アプリ、スクリプト、Docker / Kubernetes / Rancher Desktop から使うため。漏れたトークンだけを止められるようにするため
+      why: PC アプリ、スクリプト、Docker / Kubernetes / Rancher Desktop から使うため。漏れたトークンだけを止められるようにするため。トークンでトークン管理やパスワード変更をできなくするのは、漏れたトークンから別のトークンを作られると、無効化しても攻撃者が残るため。トークンは権限の範囲分けも期限もなく全権限を持つが、個人利用として受け入れる
       source: "2026-12-18 プロダクトオーナー決定（音声）"
       decided_at: 2026-12-18
     depends_on: [REQ-0113, REQ-0638]
     verification:
       - kind: test
-        ref: "ホストテストで、発行、一覧、最終使用日時の更新、無効化後の拒否を確認する"
+        ref: "ホストテストで、発行、一覧、最終使用日時の更新、無効化後の拒否、9 個目の発行の拒否、Bearer でのトークン管理 API とパスワード変更の拒否を確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0642
     title: 本体の物理操作によるパスワードリセット
-    statement: 起動から 60 秒以内に指定の丸ボタンが 10 秒間押し続けられ、その後 15 秒以内に画面の確認で再度押された時、システムはパスワードと全ブラウザセッションを消去し初回設定状態に戻らなければならない。API トークン、設定、スクリプトは保持しなければならない。ネットワーク越しのリセット手段を提供してはならない
+    statement: 起動または Loupedeck の接続から 60 秒以内に、右端の丸ボタン（ハードウェア ID 0x0e、index 7）が 10 秒間押し続けられ、その後 15 秒以内に画面の確認で同じボタンが再度押された時、システムはパスワードと全ブラウザセッションを消去し初回設定状態に戻らなければならない。API トークン、設定、スクリプトは保持しなければならない。時間窓の間とリセット操作中は、そのボタンに割り当てたアクションを実行してはならない。ネットワーク越しのリセット手段を提供してはならない
     type: functional
-    status: active
+    status: draft
     priority: must
     stories: [US-017]
     rationale:
-      why: 本体に触れられる人だけがリセットできるようにし、LAN から勝手に初期化されないようにするため。コンテナ側の設定をやり直す手間を避けるためトークンは残す
-      source: "2026-12-18 プロダクトオーナー決定（音声）"
+      why: 本体に触れられる人だけがリセットできるようにし、LAN から勝手に初期化されないようにするため。コンテナ側の設定をやり直す手間を避けるためトークンは残す（プロダクトオーナーの明示的な決定）
+      tradeoff: パスワードが漏れた・他人に設定された後にリセットしても、その間に発行されたトークンは有効なまま残る。トークンの一覧と無効化は、初回設定後にパスワードでログインして行う。オーナーの決定として受け入れる
+      source: "2026-12-18 プロダクトオーナー決定（音声）/ PR #28 Fable レビュー指摘への決定"
       decided_at: 2026-12-18
     depends_on: [REQ-0113]
     verification:
       - kind: test
         ref: "ホストテストで、時間窓、長押し、確認、取り消し、トークン保持を確認する"
-      - kind: review
-        ref: "実機で長押し・画面表示・リセット後の初回設定を確認する（US-012 の実機検証一覧に追加）"
+      - kind: manual
+        ref: "hw-verify（実機で右端の丸ボタンの長押し・画面表示・リセット後の初回設定とトークン保持を確認する。US-012 の実機検証一覧に追加）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
+      - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0643
     title: 資格情報を送る通信の暗号化
-    statement: システムは、パスワード、セッション Cookie、API トークンを含む要求を HTTPS などの暗号化された通信で受け付けられなければならない
+    statement: システムは、パスワード、セッション Cookie、API トークンを含む要求を HTTPS（TLS）による暗号化された通信で受け付けられなければならない
     type: constraint
     status: draft
     priority: could

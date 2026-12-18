@@ -151,7 +151,7 @@ requirements:
 
   - id: REQ-0408
     title: ハンドラの協調停止
-    statement: スクリプトのハンドラが LDP_SCRIPT_BUDGET_MS（既定 3000 ミリ秒、net.http などの待ち時間は数えない）を超えた時、システムは VM のハートビートで timeout_error を投げ、期限を過ぎている間はハートビートのたびに再度投げなければならない
+    statement: スクリプトのハンドラが LDP_SCRIPT_BUDGET_MS（既定 3000 ミリ秒、net.http の待ち時間は数えない）を超えた時、システムは VM のハートビートで timeout_error を投げ、期限を過ぎている間はハートビートのたびに再度投げなければならない
     type: quality
     status: active
     priority: must
@@ -195,7 +195,7 @@ requirements:
 
   - id: REQ-0410
     title: 監視タイマーによる再起動フォールバック
-    statement: ハンドラがネイティブ呼び出しなどで強制停止後も戻らない時、システムは監視タイマーで理由をログに残して esp_restart し、次の起動をセーフモードにしなければならない（net.http 実行中は猶予を 60 秒に延ばす）
+    statement: ハンドラがネイティブ呼び出しで強制停止後も戻らない時、システムは監視タイマーで理由をログに残して esp_restart し、次の起動をセーフモードにしなければならない（net.http 実行中は猶予を 60 秒に延ばす）
     type: quality
     status: active
     priority: should
@@ -399,7 +399,7 @@ requirements:
     stories: [US-007, US-009]
     rationale:
       why: 安全のため。LAN 経由で配置されたスクリプトが、本体のファイルや OS の機能に触れられないようにするため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4。確認済み）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4。確認済み）"
       decided_at: 2026-12-17
     verification:
       - kind: test
@@ -418,14 +418,14 @@ requirements:
     depends_on: [REQ-0207]
     rationale:
       why: フラッシュの書き込み寿命を守りつつ、再起動後もスクリプトの状態が戻る利便性を得るため
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 4）"
       decided_at: 2026-12-17
     forbids:
       - key: storage.frequent_state.medium
         value: internal_flash
     verification:
       - kind: manual
-        ref: hw-verify（オーバーレイ、保存データ、ログが SD に残り、内蔵フラッシュに書かれないこと。Issue #29）
+        ref: "hw-verify（オーバーレイ、保存データ、ログが SD に残り、内蔵フラッシュに書かれないこと。Issue #29）"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/29
 
@@ -439,7 +439,7 @@ requirements:
     supersedes: [REQ-0407]
     rationale:
       why: 循環や深いネストによる無限再帰を避け、ユーザー定義 tostring がダンプ中に走るのを防ぎ、HTTP 応答など外部入力の深いネストから保護するため。第 2 引数も型を限定して予期しない値の処理を避ける
-      source: PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 2）
+      source: "PR #28 でのプロダクトオーナー決定（2026-12-17）（決定 2）"
       decided_at: 2026-12-17
     measures:
       - subject: scripting.json.nest

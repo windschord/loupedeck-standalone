@@ -72,9 +72,10 @@ MAP_ELEMENT_FIELDS = ("verification", "measures", "asserts", "forbids")
 # 要素が文字列でなければならないフィールド（辞書・集合の検索キーに使うため）
 STR_ELEMENT_FIELDS = (
     "stories", "depends_on", "refines", "supersedes", "conflicts_with",
-    "terms", "tags", "design_refs",
+    "terms", "tags", "design_refs", "aliases",
 )
 REQ_MAP_FIELDS = ("rationale",)
+RATIONALE_STR_FIELDS = ("why", "source", "tradeoff", "retired_why")
 REQ_STR_FIELDS = ("id", "title", "statement", "type", "status", "priority")
 STORY_LIST_FIELDS = ("acceptance",)
 STORY_STR_FIELDS = ("id", "as_a", "i_want", "so_that", "status")
@@ -209,6 +210,9 @@ def load_registry(root: Path) -> Registry:
             if not isinstance(name, str) or not name:
                 reg.load_errors.append((rel, f"用語の name が文字列ではありません: {name!r}"))
                 continue
+            if name in reg.terms:
+                reg.load_errors.append((rel, f"用語が重複しています: {name}"))
+                continue
             reg.terms[name] = item
 
         if "policy" in data and data["policy"] is not None:
@@ -313,6 +317,8 @@ def normalize_registry(reg: "Registry") -> None:
     """読み込み直後に全項目の型を正規化し、`reg.type_errors` に記録する."""
     for rid, r in reg.requirements.items():
         reg.type_errors += _normalize(r, rid, REQ_LIST_FIELDS, REQ_MAP_FIELDS, REQ_STR_FIELDS)
+        if isinstance(r.get("rationale"), dict):
+            reg.type_errors += _normalize(r["rationale"], f"{rid}.rationale", (), (), RATIONALE_STR_FIELDS)
     for sid, story in reg.stories.items():
         reg.type_errors += _normalize(story, sid, STORY_LIST_FIELDS, (), STORY_STR_FIELDS)
     for name, term in reg.terms.items():
@@ -413,6 +419,8 @@ def check_rationale(reg: Registry) -> list[dict]:
 
 def _parse_date(value) -> datetime.date:
     """YAMLの日付値を date に変換する（不正なら ValueError）."""
+    if isinstance(value, datetime.datetime):  # date のサブクラスなので先に判定する
+        return value.date()
     if isinstance(value, datetime.date):
         return value
     return datetime.datetime.strptime(str(value), "%Y-%m-%d").date()
@@ -835,7 +843,11 @@ def check_coverage(reg: Registry, check_tests: bool, repo_root: Path) -> list[di
                     continue
                 ref = str(v.get("ref") or "")
                 path = repo_root / ref.split("::", 1)[0]
-                if not path.exists():
+                try:
+                    exists = path.exists()
+                except OSError:  # ENAMETOOLONG 等。パスとして不正な ref は「存在しない」扱い
+                    exists = False
+                if not exists:
                     out.append(finding(LEVEL_ERROR, "E-TESTMISS", rid,
                                        f"verification が指すテストファイルが存在しません: {ref}"))
 
@@ -1095,7 +1107,8 @@ def run_stats(reg: Registry) -> int:
     """要求・ストーリー・用語の件数サマリを出力する."""
     counts: dict[str, int] = {}
     for r in reg.requirements.values():
-        counts[r.get("status", "?")] = counts.get(r.get("status", "?"), 0) + 1
+        st = r.get("status") or "?"
+        counts[st] = counts.get(st, 0) + 1
     print(f"要求: {len(reg.requirements)} 件")
     for status in sorted(counts):
         print(f"  {status}: {counts[status]}")
