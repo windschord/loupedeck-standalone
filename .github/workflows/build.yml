@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
-          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|berry/port))/" ; then
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|pclink|berry/port))/" ; then
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi
@@ -54,6 +54,10 @@ jobs:
         run: components/loupedeck/test/run_host_test.sh /tmp/proto
       - name: Berry script smoke test (host build of the VM + stubbed ld/net modules, -Wall -Wextra -Werror)
         run: components/script/test/run_host_test.sh /tmp/script
+      - name: PC agent link tests (-Wall -Wextra -Werror, ASan+UBSan, interop vectors from pc-agent)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
+          SANITIZE=1 components/pclink/test/run_host_test.sh /tmp/pclink
       - name: TTF validator tests (-Wall -Wextra -Werror)
         run: |
           gcc -Wall -Wextra -Werror -Icomponents/render/include \

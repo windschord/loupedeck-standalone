@@ -227,7 +227,10 @@ uint32_t render_key_sig(const config_key_t *k)
     h = fnv(h, "|", 1);
     h = fnv(h, k->label, strnlen(k->label, sizeof(k->label)));
     uint8_t t[5] = { k->label_r, k->label_g, k->label_b, k->label_size, k->label_pos };
-    return fnv(h, t, sizeof(t));
+    h = fnv(h, t, sizeof(t));
+    uint8_t has_img = k->image565 != NULL;
+    h = fnv(h, &has_img, 1);
+    return has_img ? fnv(h, &k->image_gen, sizeof(k->image_gen)) : h;
 }
 
 void render_invalidate(void)
@@ -268,6 +271,7 @@ typedef struct {
     bool has_value;             /* side screens: number + bar */
     double value, vmin, vmax;
     uint8_t bar;                /* config_bar_t */
+    const uint16_t *ram_image;  /* RGB565 LE w*h, replaces the icon file when set (PC agent overlay) */
 } surface_t;
 
 static lv_color_t color565(uint16_t c)
@@ -359,10 +363,12 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         load_fonts();
     }
 
-    /* Icon: raw RGB565 LE (w*h*2 bytes), wrapped as an LVGL image descriptor (read-only, no copy). */
+    /* Icon: raw RGB565 LE (w*h*2 bytes), wrapped as an LVGL image descriptor (read-only, no copy). A RAM image (PC agent
+     * overlay) takes the place of the icon file. */
     const size_t icon_bytes = (size_t)sf->w * sf->h * 2;
-    uint8_t *icon = NULL;
-    if (sf->present && sf->icon[0] && config_icon_name_valid(sf->icon)) {
+    uint8_t *icon = NULL;                    /* heap copy of the icon file (owned) */
+    const uint8_t *icon_src = sf->ram_image ? (const uint8_t *)sf->ram_image : NULL;
+    if (!icon_src && sf->present && sf->icon[0] && config_icon_name_valid(sf->icon)) {
         char path[96];
         snprintf(path, sizeof(path), CONFIG_ICON_DIR "/%s", sf->icon);
         FILE *f = fopen(path, "rb");
@@ -379,11 +385,12 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         } else {
             ESP_LOGW(TAG, "icon %s not found", sf->icon);
         }
+        icon_src = icon;
     }
     lv_image_dsc_t dsc = {
         .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = sf->w, .h = sf->h, .stride = sf->w * 2 },
         .data_size = icon_bytes,
-        .data = icon,
+        .data = icon_src,
     };
 
     /*
@@ -402,16 +409,16 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
     lv_obj_remove_style_all(root);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, sf->w, sf->h);
-    if (icon) {
+    if (icon_src) {
         lv_obj_t *img = lv_image_create(root);
         lv_image_set_src(img, &dsc);
         lv_obj_set_pos(img, 0, 0);
     }
     if (sf->present && sf->has_value) {
-        draw_value(root, sf, icon != NULL);
+        draw_value(root, sf, icon_src != NULL);
     } else if (sf->present && sf->label[0]) {
         int sz = sf->size <= CONFIG_LABEL_LARGE ? sf->size : CONFIG_LABEL_MEDIUM;
-        lv_obj_t *lb = new_label(root, sf, sf->w - 4, sz, sf->label, icon != NULL);
+        lv_obj_t *lb = new_label(root, sf, sf->w - 4, sz, sf->label, icon_src != NULL);
         lv_align_t al = sf->pos == CONFIG_LABEL_TOP ? LV_ALIGN_TOP_MID
                       : sf->pos == CONFIG_LABEL_BOTTOM ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_CENTER;
         lv_obj_align(lb, al, 0, sf->pos == CONFIG_LABEL_TOP ? 2 : sf->pos == CONFIG_LABEL_BOTTOM ? -2 : 0);
@@ -437,6 +444,7 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
     surface_t sf = {
         .w = KEY_W, .h = KEY_H, .present = k->present, .bg565 = k->bg565, .icon = k->icon, .label = k->label,
         .r = k->label_r, .g = k->label_g, .b = k->label_b, .size = k->label_size, .pos = k->label_pos,
+        .ram_image = k->image565,
     };
     return render_surface(&sf, out);
 }
@@ -450,6 +458,7 @@ esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
         .w = LD_SIDE_W, .h = LD_SIDE_H, .present = d->present, .bg565 = d->bg565, .icon = d->icon, .label = d->label,
         .r = d->label_r, .g = d->label_g, .b = d->label_b, .size = d->label_size, .pos = d->label_pos,
         .has_value = d->has_value, .value = d->value, .vmin = d->vmin, .vmax = d->vmax, .bar = d->bar,
+        .ram_image = d->image565,
     };
     return render_surface(&sf, out);
 }
@@ -467,6 +476,11 @@ uint32_t render_side_sig(const config_knob_disp_t *d)
     h = fnv(h, d->label, strnlen(d->label, sizeof(d->label)));
     uint8_t t[6] = { d->label_r, d->label_g, d->label_b, d->label_size, d->label_pos, d->bar };
     h = fnv(h, t, sizeof(t));
+    uint8_t has_img = d->image565 != NULL;
+    h = fnv(h, &has_img, 1);
+    if (has_img) {
+        h = fnv(h, &d->image_gen, sizeof(d->image_gen));
+    }
     h = fnv(h, &d->has_value, 1);
     if (d->has_value) {
         h = fnv(h, &d->value, sizeof(d->value));

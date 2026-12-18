@@ -1,0 +1,7 @@
+idf_component_register(SRCS "pclink.c" "pl_crypto.c" "pl_proto.c" "pl_ws.c" "pl_token.c" "pl_ui.c" "pl_core.c"
+                       INCLUDE_DIRS "include"
+                       REQUIRES config json esp_netif
+                       PRIV_REQUIRES netif_eth mdns lwip esp_timer esp_hw_support freertos log)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ld_strict.cmake)
+ld_strict_warnings()

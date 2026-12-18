@@ -63,6 +63,10 @@ typedef struct {
     uint8_t label_r, label_g, label_b;  /* default white */
     uint8_t label_size;         /* config_label_size_t, default medium */
     uint8_t label_pos;          /* config_label_pos_t, default center */
+    /* RAM image drawn instead of `icon` (PC agent overlay, docs/PC_AGENT_PROTOCOL.md section 10): RGB565 LE, 90x90 for a key.
+     * NULL = none. Only valid for the duration of the render call; image_gen changes whenever the pixels do (signature). */
+    const uint16_t *image565;
+    uint32_t image_gen;
 } config_key_t;
 
 typedef enum { CONFIG_BAR_NONE = 0, CONFIG_BAR_HORIZONTAL, CONFIG_BAR_VERTICAL } config_bar_t;
@@ -79,6 +83,8 @@ typedef struct {
     uint8_t bar;                /* config_bar_t, default horizontal (only drawn while has_value) */
     bool has_value;             /* a value was set at runtime (overlay) */
     double value, vmin, vmax;
+    const uint16_t *image565;   /* RAM image (PC agent overlay), RGB565 LE 60x90; see config_key_t */
+    uint32_t image_gen;
 } config_knob_disp_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;

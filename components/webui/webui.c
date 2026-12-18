@@ -18,6 +18,7 @@
 #include "esp_littlefs.h"
 #include "render.h"
 #include "script.h"
+#include "pclink.h"
 #include "webui.h"
 #include "webui_util.h"
 
@@ -502,6 +503,7 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }
+    pclink_unpair();    /* the pairing record lived in the wiped partition; forget it in RAM as well */
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -648,11 +650,116 @@ static esp_err_t h_script_log(httpd_req_t *req)
     return send_cjson(req, script_log_json(since));
 }
 
+/*
+ * ---- PC agent link: /api/pc ----
+ *   GET    /api/pc            status (never contains the token)
+ *   GET    /api/pc/discover   mDNS scan for agents (blocks ~2 s)
+ *   POST   /api/pc/pair       body {"code":"123456","host":"192.168.1.20","port":47800,"agent_id":"..."}  (host/port/agent_id optional) -> 202
+ *   DELETE /api/pc            forget the pairing
+ * TODO(feat/auth): these endpoints change what the device may do to a PC (pairing = a credential for remote keystrokes).
+ * Web UI authentication (feat/auth) must protect all four -- and GET /api/pc, which discloses the paired agent -- once it
+ * lands; until then the CSRF guard below is the only gate, like every other state-changing endpoint in this file.
+ */
+static const char *pc_state_name(pclink_state_t st)
+{
+    switch (st) {
+    case PCLINK_UNPAIRED: return "unpaired";
+    case PCLINK_WAITING: return "waiting";
+    case PCLINK_CONNECTING: return "connecting";
+    case PCLINK_CONNECTED: return "connected";
+    case PCLINK_AUTH_FAILED: return "auth_failed";
+    }
+    return "unknown";
+}
+
+static esp_err_t h_pc_status(httpd_req_t *req)
+{
+    pclink_status_t st;
+    pclink_get_status(&st);
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "state", pc_state_name(st.state));
+    cJSON_AddBoolToObject(j, "paired", st.paired);
+    cJSON_AddBoolToObject(j, "time_synced", st.time_synced);
+    if (st.paired) {
+        cJSON_AddStringToObject(j, "agent_id", st.agent_id);
+        cJSON_AddStringToObject(j, "agent_name", st.agent_name);
+        cJSON_AddStringToObject(j, "host", st.host);
+        cJSON_AddNumberToObject(j, "port", st.port);
+    }
+    cJSON_AddStringToObject(j, "error", st.error);
+    static const char *const ps[] = { "idle", "running", "ok", "failed" };
+    cJSON *p = cJSON_AddObjectToObject(j, "pair");
+    cJSON_AddStringToObject(p, "state", ps[st.pair_state <= PCLINK_PAIR_FAILED ? st.pair_state : 0]);
+    cJSON_AddStringToObject(p, "error", st.pair_error);
+    cJSON_AddStringToObject(j, "mute", st.mute);
+    cJSON_AddNumberToObject(j, "overlays", st.overlays);
+    cJSON_AddNumberToObject(j, "rx_dropped", st.rx_dropped);
+    return send_cjson(req, j);
+}
+
+static esp_err_t h_pc_discover(httpd_req_t *req)
+{
+    pclink_agent_t *a = calloc(6, sizeof(*a));
+    if (!a) {
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    size_t n = pclink_discover(a, 6, 2000);
+    cJSON *arr = cJSON_CreateArray();
+    for (size_t i = 0; i < n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "id", a[i].id);
+        cJSON_AddStringToObject(o, "name", a[i].name);
+        cJSON_AddStringToObject(o, "host", a[i].host);
+        cJSON_AddNumberToObject(o, "port", a[i].port);
+        cJSON_AddItemToArray(arr, o);
+    }
+    free(a);
+    return send_cjson(req, arr);
+}
+
+static esp_err_t h_pc_pair(httpd_req_t *req)
+{
+    CSRF_GUARD(req);
+    webui_read_result_t rr;
+    char *body = read_body(req, 512, NULL, &rr);
+    if (!body) {
+        return body_failed(req, rr, "body {\"code\":\"123456\"} required");
+    }
+    cJSON *j = config_json_parse_limited(body, NULL, 0);
+    free(body);   /* the code is single-use but still not kept around */
+    const cJSON *code = j ? cJSON_GetObjectItem(j, "code") : NULL;
+    const cJSON *host = j ? cJSON_GetObjectItem(j, "host") : NULL;
+    const cJSON *port = j ? cJSON_GetObjectItem(j, "port") : NULL;
+    const cJSON *aid = j ? cJSON_GetObjectItem(j, "agent_id") : NULL;
+    esp_err_t r = ESP_ERR_INVALID_ARG;
+    if (cJSON_IsString(code) && (!host || cJSON_IsString(host)) && (!aid || cJSON_IsString(aid)) &&
+        (!port || (cJSON_IsNumber(port) && port->valuedouble >= 1 && port->valuedouble <= 65535))) {
+        r = pclink_pair_start(code->valuestring, host ? host->valuestring : NULL, port ? (uint16_t)port->valuedouble : 0,
+                              aid ? aid->valuestring : NULL);
+    }
+    cJSON_Delete(j);
+    if (r == ESP_ERR_INVALID_STATE) {
+        return send_error(req, "409 Conflict", "a pairing is already running");
+    }
+    if (r != ESP_OK) {
+        return send_error(req, "400 Bad Request", "need code (6 digits); optional host, port (1..65535), agent_id");
+    }
+    return send_json(req, "202 Accepted", "{\"ok\":true,\"pending\":true}");
+}
+
+static esp_err_t h_pc_unpair(httpd_req_t *req)
+{
+    CSRF_GUARD(req);
+    esp_err_t r = pclink_unpair();
+    request_redraw();
+    return r == ESP_OK ? send_json(req, "200 OK", "{\"ok\":true}") : send_error(req, "500 Internal Server Error", "could not delete the pairing record");
+}
+
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 16384; /* JSON depth is capped at CONFIG_JSON_MAX_DEPTH before parsing; the font probe runs LVGL/stb_truetype here */
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
@@ -677,6 +784,10 @@ esp_err_t webui_start(void)
         { .uri = "/api/fonts/label.ttf", .method = HTTP_DELETE, .handler = h_delete_font },
         { .uri = "/api/actions/test",   .method = HTTP_POST,   .handler = h_test_action },
         { .uri = "/api/storage/format", .method = HTTP_POST,   .handler = h_storage_format },
+        { .uri = "/api/pc",             .method = HTTP_GET,    .handler = h_pc_status },
+        { .uri = "/api/pc",             .method = HTTP_DELETE, .handler = h_pc_unpair },
+        { .uri = "/api/pc/discover",    .method = HTTP_GET,    .handler = h_pc_discover },
+        { .uri = "/api/pc/pair",        .method = HTTP_POST,   .handler = h_pc_pair },
         /* specific script URIs first: the wildcard below would also match them */
         { .uri = "/api/scripts",        .method = HTTP_GET,    .handler = h_list_scripts },
         { .uri = "/api/scripts/reload", .method = HTTP_POST,   .handler = h_reload_scripts },

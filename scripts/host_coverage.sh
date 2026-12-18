@@ -12,21 +12,22 @@ trap 'rm -rf "$work"' EXIT
 rm -rf "$cov"; mkdir -p "$cov"
 COVERAGE=1 "$root/components/loupedeck/test/run_host_test.sh" "$work/proto"
 COVERAGE=1 ASAN=0 "$root/components/script/test/run_host_test.sh" "$work/script"
+COVERAGE=1 "$root/components/pclink/test/run_host_test.sh" "$work/pclink"
 # Berry upstream sources are copied under $work/script/src and are not instrumented; report only our code.
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/pclink/" \
     --exclude "$root/components/.*/test/" \
     --txt "$cov/summary.txt" --txt-metric branch --html-details "$cov/index.html" --json-summary "$cov/summary.json" \
     --print-summary
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/pclink/" \
     --exclude "$root/components/.*/test/" --txt - 
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/pclink/" \
     --exclude "$root/components/.*/test/" --txt - --txt-metric branch
 # Threshold gate (runs last so the reports above are always produced).
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/pclink/" \
     --exclude "$root/components/.*/test/" --fail-under-line "$LD_COV_MIN_LINE" > /dev/null \
     || { echo "COVERAGE GATE FAILED: total line coverage is below ${LD_COV_MIN_LINE}%" >&2; exit 2; }
 echo "coverage gate OK (>= ${LD_COV_MIN_LINE}% lines)"
