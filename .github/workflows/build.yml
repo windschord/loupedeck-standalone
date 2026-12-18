@@ -27,7 +27,11 @@ jobs:
           grep -E 'SPIRAM_(SPEED|MODE)|ESP32P4_(SELECTS|REV_MIN)' sdkconfig || true
           # IDF v6.0.1: rev <3.0 chips (v1.3 board) need ESP32P4_SELECTS_REV_LESS_V3 for REV_MIN_100
           # (esp_hw_support/port/esp32p4/Kconfig.hw_support); PSRAM 200MHz HEX is explicit (esp_psram/esp32p4/Kconfig.spiram).
-          for l in CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y \
+          # TEST BRANCH (rev v3.x board): assert the rev-less-v3 options are OFF instead.
+          if grep -q '^CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' sdkconfig; then
+            echo "::error::rev v3 test build must not select rev <3"; exit 1
+          fi
+          for l in CONFIG_SPIRAM=y \
                    CONFIG_SPIRAM_MODE_HEX=y CONFIG_SPIRAM_SPEED_200M=y CONFIG_SPIRAM_SPEED=200; do
             if ! grep -qx "$l" sdkconfig; then
               echo "::error::$l missing from generated sdkconfig"
