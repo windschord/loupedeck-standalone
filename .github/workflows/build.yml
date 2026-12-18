@@ -42,6 +42,13 @@ jobs:
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi
+      - name: Fail on libc stubs linked (unimplemented syscalls, safety net)
+        shell: bash
+        run: |
+          if grep -E 'is not implemented and will always fail' build.log; then
+            echo "::error::libc stub linked (unimplemented syscall)"
+            exit 1
+          fi
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt
