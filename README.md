@@ -95,7 +95,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
                     "label": "Vol", "bg": "#102030", "label_color": "#FFFFFF", "bar": "horizontal" },
       { "index": 4, "label": "Bass", "icon": "bass.rgb565", "label_size": "small", "label_pos": "bottom" }
     ],
-    "buttons": [ { "index": 0, "color": "#FF0000", "action": { "type": "wol", "mac": "aa:bb:cc:dd:ee:ff" } } ]
+    "button_color": "#00A0FF"
   }]
 }
 ```
@@ -110,7 +110,11 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
   * `icon` は **60x90 の RGB565 LE 生データ (10800 バイト)**。キー用 (16200 バイト) と同じアイコン置き場・同じ名前規則で、`POST /api/icons/{name}` はどちらのサイズも受け付ける。**ファイルサイズで用途を判別**し、サイズの合わないファイルは無視する (キー用アイコンを横画面に指定しても出ない)。
   * `bar`: 値を表示するときの形 (`none` = 数字だけ / `horizontal` = 下に横バー (既定) / `vertical` = 右端に縦バー)。値そのものは Berry の `ld.knob_value()` で渡す (設定ファイルには書かない)。
   * ページを切り替えると、ダイヤル横の表示もそのページの内容に切り替わる。再描画は変化した枠だけ (キーと同じ署名方式)。
-* ボタン `index`: 0..7 (下の丸ボタン)。`color` で LED 色。
+* **下の丸ボタン (8 個) はページ切替専用**: ボタン `i` (0..7) を押すと、ページ `i` (0 始まり) が存在すればそのページへ切り替える (`page` アクションと同じ実行時の切替で、フラッシュには書かない)。ページが無いボタンを押しても何もしない (ログのみ)。9 ページ目以降には丸ボタンでは行けない (キーの `page` アクションで切り替える)。
+  * LED: ページが存在するボタンはそのページの色で点灯する。**アクティブなページのボタンは全輝度、それ以外は 25% に減光** (各チャンネル。点灯チャンネルは暗い色でも消えないよう最低 16 を保つ)。ページが無いボタンは**消灯** (`#000000`)。ページ切替・設定保存・スクリプト再読込・Loupedeck 再接続のたびに更新される。
+  * ページの `button_color` (`#RRGGBB`, 省略可): そのページのボタンの色。省略時はページ番号ごとの固定パレット: 0=白 `#FFFFFF`, 1=赤 `#FF0000`, 2=緑 `#00C800`, 3=青 `#0064FF`, 4=黄 `#FFC800`, 5=紫 `#C800FF`, 6=シアン `#00C8C8`, 7=橙 `#FF6400`。Web UI のページ設定で色を選べる (8 個のボタンのプレビュー付き)。
+  * 旧 `buttons[]` (`index`/`color`/`action`) は後方互換のため検証には通るが、**アクションも色も無視される**。Web UI では編集できない。
+  * スクリプトの `ld.button_color(id, "#RRGGBB")` は実行時オーバーレイとして上に重なる (ページの有無に関係なくその色になる)。`on_button` イベントは従来どおりスクリプトにも届く。
 * アクション `type`:
   * `http`: `{method, url, body?, headers?{}, timeout_ms?}` (https は証明書バンドルで検証)
   * `mqtt`: `{topic, payload?, qos?, retain?}` (ブローカーは `mqtt.uri`)

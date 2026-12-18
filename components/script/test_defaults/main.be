@@ -4,8 +4,6 @@ var touch = [0,0,0,0,0,0,0,0,0,0,0,0]
 var knob = {1:0, 2:0, 3:0, 4:0, 5:0, 6:0}
 # ノブの位置に近いキー: 左列 TL/CL/BL = キー 0/4/8、右列 TR/CR/BR = キー 3/7/11
 var knob_key = {1:0, 2:4, 3:8, 4:3, 5:7, 6:11}
-var btn_cnt = [0,0,0,0,0,0,0,0]
-var COLORS = ['#FF0000','#00FF00','#0000FF','#FFFF00','#FF00FF','#00FFFF','#FFFFFF','#FF8000']
 
 def show_knob(id, pressed)
   var k = knob_key[id]
@@ -33,11 +31,8 @@ def on_knob_press(id, pressed)
 end
 
 def on_button(id, pressed)
+  # the round buttons are page selectors: their LEDs follow the page colours, so only log here
   print('button ' + str(id) + (pressed ? ' down' : ' up'))
-  if pressed
-    btn_cnt[id] += 1
-    ld.button_color(id, COLORS[(id + btn_cnt[id]) % 8])
-  end
 end
 
 def on_touch(key, kind)

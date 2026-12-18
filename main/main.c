@@ -76,6 +76,26 @@ static void ui_notify(uint32_t bits)
     }
 }
 
+/* The 8 round buttons are page selectors: button i switches to page i (runtime only, like the "page" action), if that
+ * page exists. NULL (nothing to do) otherwise, or when that page is already active. */
+static cJSON *page_button_action(int button)
+{
+    if (button >= config_page_count()) {
+        ESP_LOGI(TAG, "button %d: no page %d", button, button);
+        return NULL;
+    }
+    if (button == config_active_page()) {
+        ESP_LOGD(TAG, "button %d: page already active", button);
+        return NULL;
+    }
+    cJSON *a = cJSON_CreateObject();
+    if (a) {
+        cJSON_AddStringToObject(a, "type", "page");
+        cJSON_AddNumberToObject(a, "page", button);
+    }
+    return a;
+}
+
 static void run_action(cJSON *a)
 {
     if (a) {
@@ -111,7 +131,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         if (e->pressed) {
             haptic_press();
             if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
-                act = config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST);
+                act = page_button_action(e->id - LD_ID_BUTTON_FIRST);
             } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
                 act = config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS);
             }
@@ -201,9 +221,10 @@ static void redraw_all(uint16_t *buf, bool force)
     if (bright != s_sent_brightness) {
         s_sent_brightness = ld_set_brightness((uint8_t)bright) == ESP_OK ? bright : -1;
     }
-    for (uint8_t i = 0; i < LD_NUM_BUTTONS; i++) {
-        uint8_t c[3] = { 0, 0, 0 };
-        config_get_button_color(-1, i, &c[0], &c[1], &c[2]); /* unset -> off */
+    uint8_t leds[CONFIG_BUTTON_COUNT][3];
+    config_get_button_leds(leds);   /* page colours (active page full, others dimmed, no page = off) + script overlays */
+    for (uint8_t i = 0; i < LD_NUM_BUTTONS && i < CONFIG_BUTTON_COUNT; i++) {
+        const uint8_t *c = leds[i];
         if (s_sent_btn_valid[i] && !memcmp(s_sent_btn[i], c, 3)) {
             continue;
         }

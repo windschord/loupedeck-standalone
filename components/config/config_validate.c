@@ -39,6 +39,72 @@ bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b)
     return true;
 }
 
+/* ---------------------------------------------------------------- page buttons (pure mapping to LED colours) */
+
+static const uint8_t k_default_btn_color[CONFIG_BUTTON_COUNT][3] = {
+    { 0xFF, 0xFF, 0xFF },   /* page 0: white  */
+    { 0xFF, 0x00, 0x00 },   /* page 1: red    */
+    { 0x00, 0xC8, 0x00 },   /* page 2: green  */
+    { 0x00, 0x64, 0xFF },   /* page 3: blue   */
+    { 0xFF, 0xC8, 0x00 },   /* page 4: yellow */
+    { 0xC8, 0x00, 0xFF },   /* page 5: purple */
+    { 0x00, 0xC8, 0xC8 },   /* page 6: cyan   */
+    { 0xFF, 0x64, 0x00 },   /* page 7: orange */
+};
+
+bool config_default_button_color(int page_index, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    if (page_index < 0 || page_index >= CONFIG_BUTTON_COUNT) {
+        return false;
+    }
+    *r = k_default_btn_color[page_index][0];
+    *g = k_default_btn_color[page_index][1];
+    *b = k_default_btn_color[page_index][2];
+    return true;
+}
+
+static uint8_t dim_channel(uint8_t c)
+{
+    uint8_t d = (uint8_t)(c * CONFIG_BUTTON_DIM_PERCENT / 100);
+    uint8_t floor_v = c < CONFIG_BUTTON_DIM_MIN ? c : CONFIG_BUTTON_DIM_MIN;   /* a lit channel never vanishes */
+    return d > floor_v ? d : floor_v;
+}
+
+void config_button_dim(uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    *r = dim_channel(*r);
+    *g = dim_channel(*g);
+    *b = dim_channel(*b);
+}
+
+void config_page_button_leds(int page_count, int active_page, const config_rgb_opt_t page_color[CONFIG_BUTTON_COUNT],
+                             const config_rgb_opt_t overlay[CONFIG_BUTTON_COUNT], uint8_t out[CONFIG_BUTTON_COUNT][3])
+{
+    for (int i = 0; i < CONFIG_BUTTON_COUNT; i++) {
+        uint8_t r = 0, g = 0, b = 0;
+        if (i < page_count) {
+            if (page_color && page_color[i].has) {
+                r = page_color[i].r;
+                g = page_color[i].g;
+                b = page_color[i].b;
+            } else {
+                config_default_button_color(i, &r, &g, &b);
+            }
+            if (i != active_page) {
+                config_button_dim(&r, &g, &b);
+            }
+        }
+        if (overlay && overlay[i].has) {   /* a script override wins over everything, also on a button without a page */
+            r = overlay[i].r;
+            g = overlay[i].g;
+            b = overlay[i].b;
+        }
+        out[i][0] = r;
+        out[i][1] = g;
+        out[i][2] = b;
+    }
+}
+
 bool config_icon_name_valid(const char *name)
 {
     if (!name) {
@@ -212,6 +278,14 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 return ESP_ERR_INVALID_ARG;
             }
         }
+        const cJSON *bcol = cJSON_GetObjectItem(page, "button_color");
+        if (bcol) {
+            uint8_t r, g, b;
+            if (!cJSON_IsString(bcol) || !config_parse_color(bcol->valuestring, &r, &g, &b)) {
+                SET_ERR("pages[%d].button_color must be \"#RRGGBB\"", pi);
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
         seen = 0;
         const cJSON *knobs = cJSON_GetObjectItem(page, "knobs");
         if (knobs && !cJSON_IsArray(knobs)) {
@@ -267,6 +341,7 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
             }
         }
         seen = 0;
+        /* legacy: buttons[] is still accepted (backward compatible) but its action/colour are no longer used */
         const cJSON *btns = cJSON_GetObjectItem(page, "buttons");
         if (btns && !cJSON_IsArray(btns)) {
             SET_ERR("pages[%d].buttons must be an array", pi);
