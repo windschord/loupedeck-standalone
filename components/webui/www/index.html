@@ -124,7 +124,7 @@ function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
  s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';
- $('hapOn').checked=!!(cfg.haptic&&cfg.haptic.enabled);$('hapStr').value=(cfg.haptic&&cfg.haptic.strength)||'short';}
+ $('hapOn').checked=!(cfg.haptic&&cfg.haptic.enabled===false);$('hapStr').value=(cfg.haptic&&cfg.haptic.strength)||'short';}
 async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];}
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};

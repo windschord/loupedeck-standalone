@@ -4,7 +4,7 @@
  * config.json schema:
  * {
  *   "brightness": 0..10,
- *   "haptic": { "enabled": false, "strength": "short|medium|long" },   (vibrate on press; default off)
+ *   "haptic": { "enabled": true, "strength": "short|medium|long" },   (vibrate on press; default on; only "enabled": false disables)
  *   "active_page": 0,
  *   "mqtt": { "uri": "mqtt://host:1883" },
  *   "pages": [ {
@@ -109,8 +109,8 @@ int config_active_page(void);
 esp_err_t config_set_active_page(int idx);
 esp_err_t config_set_active_page_by_name(const char *name);
 int config_brightness(void);
-/** Vibration pattern for a physical press (ld_vibrate() argument: short 1, medium 10, long 15), or 0 when "haptic" is
- *  disabled / unset. Reads the live config, so a saved change applies to the very next press. */
+/** Vibration pattern for a physical press (ld_vibrate() argument: short 1, medium 10, long 15), or 0 only when "haptic" has
+ *  "enabled": false (unset = on). Reads the live config, so a saved change applies to the very next press. */
 int config_haptic_pattern(void);
 /** Copy MQTT uri (empty string if unset). */
 void config_mqtt_uri(char *out, size_t len);
