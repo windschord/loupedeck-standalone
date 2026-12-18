@@ -13,7 +13,6 @@ pl_err_t pl_core_init(pl_core_t *c, const pl_core_cfg_t *cfg, const uint8_t toke
     memcpy(c->token, token, PL_TOKEN_LEN);
     strcpy(c->dev, dev);
     pl_reasm_init(&c->reasm);
-    pl_seen_init(&c->seen);
     c->tx_milli = PL_TX_BURST * 1000u;
     return PL_OK;
 }
@@ -27,7 +26,9 @@ void pl_core_deinit(pl_core_t *c)
 void pl_core_reset(pl_core_t *c)
 {
     pl_reasm_reset(&c->reasm);
-    pl_seen_init(&c->seen);
+    pl_wipe(c->cnonce, sizeof(c->cnonce));
+    c->have_cnonce = false;
+    c->last_n = 0;
     c->tx_at = 0;
     c->tx_milli = PL_TX_BURST * 1000u;
 }
@@ -77,6 +78,12 @@ static pl_err_t send_cmd(pl_core_t *c, const char *cmd, const pl_arg_t *args, si
     if (id_out) {
         strcpy(id_out, id);
     }
+    if (!strcmp(cmd, "hello") || !strcmp(cmd, "pair_confirm")) {
+        /* §2.3: this nonce is the connection's cnonce; the agent starts counting agent -> device messages afresh */
+        memcpy(c->cnonce, nonce, PL_NONCE_LEN);
+        c->have_cnonce = true;
+        c->last_n = 0;
+    }
     return c->cfg.send(c->cfg.ctx, c->tx, n) ? PL_OK : PL_E_INTERNAL;
 }
 
@@ -97,7 +104,8 @@ static void send_ack(pl_core_t *c, uint32_t seq, pl_err_t err)
 }
 
 pl_err_t pl_build_pair(char *out, size_t cap, size_t *outlen, uint8_t *scratch, size_t scratch_cap, const char *dev,
-                       const char *id, uint64_t ts, const uint8_t nonce[PL_NONCE_LEN], const char *code, const char *name)
+                       const char *id, uint64_t ts, const uint8_t nonce[PL_NONCE_LEN], const char *code, const char *name,
+                       const uint8_t pk[32])
 {
     if (!code || strlen(code) != 6) {
         return PL_E_BAD_REQUEST;
@@ -107,8 +115,12 @@ pl_err_t pl_build_pair(char *out, size_t cap, size_t *outlen, uint8_t *scratch, 
             return PL_E_BAD_REQUEST;
         }
     }
-    pl_arg_t a[2] = { { .key = "code", .str = code }, { .key = "name", .str = name } };
-    return pl_build_request(out, cap, outlen, scratch, scratch_cap, NULL, dev, id, ts, nonce, "pair", a, 2);
+    char pkb[48];
+    if (!pk || pl_b64_encode(pk, 32, pkb, sizeof(pkb)) == 0) {
+        return PL_E_BAD_REQUEST;
+    }
+    pl_arg_t a[3] = { { .key = "code", .str = code }, { .key = "name", .str = name }, { .key = "pk", .str = pkb } };
+    return pl_build_request(out, cap, outlen, scratch, scratch_cap, NULL, dev, id, ts, nonce, "pair", a, 3);
 }
 
 /* ------------------------------------------------------------------ receiving */
@@ -160,7 +172,11 @@ pl_err_t pl_core_rx(pl_core_t *c, const char *text, size_t len)
         return PL_E_NO_CLOCK;               /* cannot judge freshness: drop, do not apply */
     }
     /* order of the reference receiver: MAC first (so garbage cannot touch any state), then time, then replay */
-    if (!pl_msg_verify(m, c->token, c->chunk, c->canon, sizeof(c->canon))) {
+    if (!c->have_cnonce) {
+        c->n_dropped++;                     /* §2.3: nothing is expected before our hello went out */
+        return PL_E_UNAUTH;
+    }
+    if (!pl_msg_verify(m, c->token, c->cnonce, c->chunk, c->canon, sizeof(c->canon))) {
         c->n_dropped++;
         if (has_seq) {
             ack_untrusted(c, seq, now, PL_E_UNAUTH);
@@ -174,13 +190,14 @@ pl_err_t pl_core_rx(pl_core_t *c, const char *text, size_t len)
         }
         return PL_E_STALE;
     }
-    if (!pl_seen_check_insert(&c->seen, m->mac, now)) {
+    if (m->n <= c->last_n) {
         c->n_dropped++;
         if (has_seq) {
             send_ack(c, seq, PL_E_REPLAY);
         }
         return PL_E_REPLAY;
     }
+    c->last_n = m->n;                       /* §8.1: only a verified, fresh message moves the counter */
     pl_update_t u;
     bool done = false;
     switch (m->kind) {

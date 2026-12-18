@@ -114,14 +114,15 @@ typedef struct {
 typedef struct {
     pl_msg_kind_t kind;
     uint64_t ts;
+    uint64_t n;                 /* §8.1 per-connection counter (state / ui / ui_chunk / ui_clear) */
     uint8_t mac[PL_MAC_LEN];
     union {
         struct {
             char id[PL_ID_MAX + 1];
             bool ok;
             char err[33];
-            bool has_token;
-            uint8_t token[PL_TOKEN_LEN];
+            bool has_pk, has_confirm;       /* §2.1 pair answer: agent public key + key confirmation */
+            uint8_t pk[32], confirm[32];
             char agent_id[33];
             char agent_name[65];
         } resp;
@@ -160,9 +161,9 @@ typedef struct {
  */
 pl_err_t pl_msg_parse(const char *text, size_t len, pl_msg_t *out, uint8_t *chunk_buf, size_t chunk_cap);
 
-/** §8 / §10 MAC verification for a parsed event (constant time). chunk_data = the decoded chunk bytes. */
-bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const uint8_t *chunk_data,
-                   uint8_t *scratch, size_t scratch_cap);
+/** §8 / §10 MAC verification for a parsed event (constant time), cnonce = nonce of our hello (§8.1). chunk_data = the decoded chunk bytes. */
+bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const uint8_t cnonce[PL_NONCE_LEN],
+                   const uint8_t *chunk_data, uint8_t *scratch, size_t scratch_cap);
 /** §10.1: key 0..11, knob 0..5. */
 bool pl_target_valid(const pl_target_t *t);
 /** |ts - now| <= PL_MAX_SKEW_MS (§5). */
@@ -179,18 +180,17 @@ bool pl_valid_text(const char *s);                          /* 1..2048 bytes, va
 bool pl_valid_launch(const char *s);                        /* 1..1024 bytes, valid UTF-8, no control characters */
 bool pl_valid_media(const char *s);                         /* play_pause next prev vol_up vol_down mute */
 bool pl_valid_run_id(const char *s);                        /* [A-Za-z0-9_.-]{1,64} */
-bool pl_valid_dev_id(const char *s);                        /* 1..64 printable ASCII (no space / quotes / backslash) */
+bool pl_valid_dev_id(const char *s);                        /* [A-Za-z0-9_.:-]{1,64} (§3), also used for request ids */
 
-/* ---- replay protection for pushed events ---- */
-#define PL_SEEN_MAX 64
-#define PL_SEEN_WINDOW_MS 60000   /* §5 nonce window, applied to event MACs */
+/** §2.2 pairing derivation. Everything is derived from the ephemeral secret, the agent's public key, the code and dev id. */
 typedef struct {
-    struct { uint8_t tag[8]; uint64_t at; bool used; } e[PL_SEEN_MAX];
-    size_t next;
-} pl_seen_t;
-void pl_seen_init(pl_seen_t *s);
-/** Record a verified event MAC. false (PL_E_REPLAY) if the same MAC was already accepted within the window. */
-bool pl_seen_check_insert(pl_seen_t *s, const uint8_t mac[PL_MAC_LEN], uint64_t now_ms);
+    uint8_t token[PL_TOKEN_LEN];
+    uint8_t confirm_agent[32];
+    uint8_t confirm_device[32];
+} pl_pairkeys_t;
+/** false when the shared secret is all zero (low-order agent key, §2.1 step 4) or the arguments are invalid. */
+bool pl_pair_derive(pl_pairkeys_t *k, const uint8_t sk_d[32], const uint8_t pk_d[32], const uint8_t pk_a[32], const char *code,
+                    const char *dev);
 
 #ifdef __cplusplus
 }

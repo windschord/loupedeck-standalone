@@ -187,8 +187,7 @@ bool pl_json_str(char *out, size_t cap, size_t *pos, const char *s)
 
 static bool id_ok(const char *s)
 {
-    size_t n = s ? strlen(s) : 0;
-    return n >= 1 && n <= PL_ID_MAX;
+    return pl_valid_dev_id(s);
 }
 
 pl_err_t pl_build_request(char *out, size_t cap, size_t *outlen, uint8_t *scratch, size_t scratch_cap,
@@ -419,16 +418,21 @@ static pl_err_t parse_response(const cJSON *r, pl_msg_t *m)
         return PL_E_BAD_REQUEST;
     }
     if (d) {
-        const cJSON *tok = get(d, "token");
-        if (tok) {
-            uint8_t tmp[PL_TOKEN_LEN + 3];
-            int n = cJSON_IsString(tok) ? pl_b64_decode(tok->valuestring, strlen(tok->valuestring), tmp, sizeof(tmp)) : -1;
-            if (n != PL_TOKEN_LEN) {
+        const cJSON *pk = get(d, "pk"), *cf = get(d, "confirm");
+        uint8_t tmp[35];
+        if (pk) {
+            if (!cJSON_IsString(pk) || pl_b64_decode(pk->valuestring, strlen(pk->valuestring), tmp, sizeof(tmp)) != 32) {
                 return PL_E_BAD_REQUEST;
             }
-            memcpy(m->u.resp.token, tmp, PL_TOKEN_LEN);
-            m->u.resp.has_token = true;
-            pl_wipe(tmp, sizeof(tmp));
+            memcpy(m->u.resp.pk, tmp, 32);
+            m->u.resp.has_pk = true;
+        }
+        if (cf) {
+            if (!cJSON_IsString(cf) || pl_b64_decode(cf->valuestring, strlen(cf->valuestring), tmp, sizeof(tmp)) != 32) {
+                return PL_E_BAD_REQUEST;
+            }
+            memcpy(m->u.resp.confirm, tmp, 32);
+            m->u.resp.has_confirm = true;
         }
         const cJSON *a = get(d, "agent_id"), *nm = get(d, "name");
         if ((a && !str_into(a, m->u.resp.agent_id, sizeof(m->u.resp.agent_id), 0)) ||
@@ -441,15 +445,16 @@ static pl_err_t parse_response(const cJSON *r, pl_msg_t *m)
 
 static pl_err_t parse_ui(const cJSON *r, pl_msg_t *m)
 {
-    static const char *const f[] = { "event", "seq", "target", "label", "fg", "bg", "image", "ts", "mac" };
-    uint64_t seq, ts;
+    static const char *const f[] = { "event", "n", "seq", "target", "label", "fg", "bg", "image", "ts", "mac" };
+    uint64_t seq, ts, n;
     pl_err_t err = PL_E_BAD_REQUEST;
-    if (!only_fields(r, f, 9) || !num_u(get(r, "seq"), 0xffffffffu, &seq) || !num_u(get(r, "ts"), UINT64_MAX, &ts) ||
+    if (!only_fields(r, f, 10) || !num_u(get(r, "n"), UINT64_MAX, &n) || !num_u(get(r, "seq"), 0xffffffffu, &seq) || !num_u(get(r, "ts"), UINT64_MAX, &ts) ||
         !mac_into(get(r, "mac"), m->mac)) {
         return PL_E_BAD_REQUEST;
     }
     m->kind = PL_MSG_UI;
     m->ts = ts;
+    m->n = n;
     m->u.ui.seq = (uint32_t)seq;
     if (!target_from(get(r, "target"), &m->u.ui.target, &err)) {
         return err;
@@ -489,10 +494,10 @@ static pl_err_t parse_ui(const cJSON *r, pl_msg_t *m)
 
 static pl_err_t parse_chunk(const cJSON *r, pl_msg_t *m, uint8_t *buf, size_t cap)
 {
-    static const char *const f[] = { "event", "seq", "offset", "data", "last", "ts", "mac" };
-    uint64_t seq, off, ts;
+    static const char *const f[] = { "event", "n", "seq", "offset", "data", "last", "ts", "mac" };
+    uint64_t seq, off, ts, n;
     const cJSON *d = get(r, "data");
-    if (!only_fields(r, f, 7) || !num_u(get(r, "seq"), 0xffffffffu, &seq) || !num_u(get(r, "offset"), 0xffffffffu, &off) ||
+    if (!only_fields(r, f, 8) || !num_u(get(r, "n"), UINT64_MAX, &n) || !num_u(get(r, "seq"), 0xffffffffu, &seq) || !num_u(get(r, "offset"), 0xffffffffu, &off) ||
         !num_u(get(r, "ts"), UINT64_MAX, &ts) || !cJSON_IsBool(get(r, "last")) || !cJSON_IsString(d) || !mac_into(get(r, "mac"), m->mac)) {
         return PL_E_BAD_REQUEST;
     }
@@ -503,18 +508,19 @@ static pl_err_t parse_chunk(const cJSON *r, pl_msg_t *m, uint8_t *buf, size_t ca
     if (dl > 4 * ((PL_CHUNK_MAX + 2) / 3)) {
         return PL_E_UI_SEQ;   /* more than 2048 raw bytes (§10.3) */
     }
-    int n = pl_b64_decode(d->valuestring, dl, buf, cap);
-    if (n < 0) {
+    int dn = pl_b64_decode(d->valuestring, dl, buf, cap);
+    if (dn < 0) {
         return PL_E_BAD_REQUEST;
     }
-    if (n > PL_CHUNK_MAX) {
+    if (dn > PL_CHUNK_MAX) {
         return PL_E_UI_SEQ;
     }
     m->kind = PL_MSG_UI_CHUNK;
     m->ts = ts;
+    m->n = n;
     m->u.chunk.seq = (uint32_t)seq;
     m->u.chunk.offset = (uint32_t)off;
-    m->u.chunk.len = (size_t)n;
+    m->u.chunk.len = (size_t)dn;
     m->u.chunk.last = cJSON_IsTrue(get(r, "last"));
     return PL_OK;
 }
@@ -540,13 +546,14 @@ pl_err_t pl_msg_parse(const char *text, size_t len, pl_msg_t *out, uint8_t *chun
     } else if (!cJSON_IsString(ev)) {
         err = PL_E_BAD_REQUEST;
     } else if (strcmp(ev->valuestring, "state") == 0) {
-        static const char *const f[] = { "event", "key", "value", "ts", "mac" };
-        uint64_t ts;
-        if (only_fields(r, f, 5) && num_u(get(r, "ts"), UINT64_MAX, &ts) && mac_into(get(r, "mac"), out->mac) &&
+        static const char *const f[] = { "event", "n", "key", "value", "ts", "mac" };
+        uint64_t ts, n;
+        if (only_fields(r, f, 6) && num_u(get(r, "n"), UINT64_MAX, &n) && num_u(get(r, "ts"), UINT64_MAX, &ts) && mac_into(get(r, "mac"), out->mac) &&
             str_into(get(r, "key"), out->u.state.key, sizeof(out->u.state.key), 1) &&
             str_into(get(r, "value"), out->u.state.value, sizeof(out->u.state.value), 0)) {
             out->kind = PL_MSG_STATE;
             out->ts = ts;
+            out->n = n;
             err = PL_OK;
         }
     } else if (strcmp(ev->valuestring, "ui") == 0) {
@@ -554,13 +561,14 @@ pl_err_t pl_msg_parse(const char *text, size_t len, pl_msg_t *out, uint8_t *chun
     } else if (strcmp(ev->valuestring, "ui_chunk") == 0) {
         err = parse_chunk(r, out, chunk_buf, chunk_cap);
     } else if (strcmp(ev->valuestring, "ui_clear") == 0) {
-        static const char *const f[] = { "event", "target", "ts", "mac" };
-        uint64_t ts;
-        if (!only_fields(r, f, 4) || !num_u(get(r, "ts"), UINT64_MAX, &ts) || !mac_into(get(r, "mac"), out->mac)) {
+        static const char *const f[] = { "event", "n", "target", "ts", "mac" };
+        uint64_t ts, n;
+        if (!only_fields(r, f, 5) || !num_u(get(r, "n"), UINT64_MAX, &n) || !num_u(get(r, "ts"), UINT64_MAX, &ts) || !mac_into(get(r, "mac"), out->mac)) {
             err = PL_E_BAD_REQUEST;
         } else if (target_from(get(r, "target"), &out->u.clear.target, &err)) {
             out->kind = PL_MSG_UI_CLEAR;
             out->ts = ts;
+            out->n = n;
             err = PL_OK;
         }
     } else {
@@ -579,14 +587,16 @@ static void put_target(pl_w_t *w, const pl_target_t *t)
     pl_w_u32(w, t->id);
 }
 
-bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const uint8_t *chunk_data,
-                   uint8_t *scratch, size_t scratch_cap)
+bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const uint8_t cnonce[PL_NONCE_LEN],
+                   const uint8_t *chunk_data, uint8_t *scratch, size_t scratch_cap)
 {
     pl_w_t w;
     pl_w_init(&w, scratch, scratch_cap);
     switch (m->kind) {
     case PL_MSG_STATE:
         pl_w_lps(&w, "ldp-agent/v1/event");
+        pl_w_bytes(&w, cnonce, PL_NONCE_LEN);
+        pl_w_u64(&w, m->n);
         pl_w_lps(&w, "state");
         pl_w_lps(&w, m->u.state.key);
         pl_w_lps(&w, m->u.state.value);
@@ -594,6 +604,8 @@ bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const u
         break;
     case PL_MSG_UI:
         pl_w_lps(&w, "ldp-agent/v1/ui");
+        pl_w_bytes(&w, cnonce, PL_NONCE_LEN);
+        pl_w_u64(&w, m->n);
         pl_w_u64(&w, m->ts);
         pl_w_u32(&w, m->u.ui.seq);
         put_target(&w, &m->u.ui.target);
@@ -620,6 +632,8 @@ bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const u
         break;
     case PL_MSG_UI_CHUNK:
         pl_w_lps(&w, "ldp-agent/v1/ui_chunk");
+        pl_w_bytes(&w, cnonce, PL_NONCE_LEN);
+        pl_w_u64(&w, m->n);
         pl_w_u64(&w, m->ts);
         pl_w_u32(&w, m->u.chunk.seq);
         pl_w_u32(&w, m->u.chunk.offset);
@@ -628,6 +642,8 @@ bool pl_msg_verify(const pl_msg_t *m, const uint8_t token[PL_TOKEN_LEN], const u
         break;
     case PL_MSG_UI_CLEAR:
         pl_w_lps(&w, "ldp-agent/v1/ui_clear");
+        pl_w_bytes(&w, cnonce, PL_NONCE_LEN);
+        pl_w_u64(&w, m->n);
         pl_w_u64(&w, m->ts);
         put_target(&w, &m->u.clear.target);
         break;
@@ -729,37 +745,51 @@ bool pl_valid_dev_id(const char *s)
         return false;
     }
     for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c <= 0x20 || c >= 0x7f || c == '"' || c == '\\') {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':' || c == '-')) {
             return false;
         }
     }
     return true;
 }
 
-/* ------------------------------------------------------------------ event replay ring */
-
-void pl_seen_init(pl_seen_t *s)
+bool pl_pair_derive(pl_pairkeys_t *k, const uint8_t sk_d[32], const uint8_t pk_d[32], const uint8_t pk_a[32], const char *code,
+                    const char *dev)
 {
-    memset(s, 0, sizeof(*s));
-}
-
-bool pl_seen_check_insert(pl_seen_t *s, const uint8_t mac[PL_MAC_LEN], uint64_t now_ms)
-{
-    for (size_t i = 0; i < PL_SEEN_MAX; i++) {
-        if (!s->e[i].used) {
-            continue;
-        }
-        uint64_t age = now_ms > s->e[i].at ? now_ms - s->e[i].at : s->e[i].at - now_ms;
-        if (age > PL_SEEN_WINDOW_MS) {
-            s->e[i].used = false;
-        } else if (memcmp(s->e[i].tag, mac, sizeof(s->e[i].tag)) == 0) {
-            return false;
-        }
+    uint8_t shared[32], info[16 + PL_ID_MAX], tr[256];
+    static const char label[] = "ldp-pair-v1";
+    if (!pl_valid_dev_id(dev) || !code || strlen(code) != 6) {
+        return false;
     }
-    memcpy(s->e[s->next].tag, mac, sizeof(s->e[s->next].tag));
-    s->e[s->next].at = now_ms;
-    s->e[s->next].used = true;
-    s->next = (s->next + 1) % PL_SEEN_MAX;
-    return true;
+    if (!pl_x25519(shared, sk_d, pk_a)) {
+        pl_wipe(shared, sizeof(shared));
+        return false;
+    }
+    size_t il = sizeof(label) - 1;
+    memcpy(info, label, il);
+    memcpy(info + il, dev, strlen(dev));
+    il += strlen(dev);
+    pl_hkdf_sha256(shared, 32, (const uint8_t *)code, 6, info, il, k->token, PL_TOKEN_LEN);
+    pl_wipe(shared, sizeof(shared));
+    /* "confirm-xxxxx" || lp("ldp-pair-v1") || lp(dev) || pk_d || pk_a */
+    static const char ca[] = "confirm-agent", cd[] = "confirm-device";
+    pl_w_t w;
+    pl_w_init(&w, tr, sizeof(tr));
+    pl_w_bytes(&w, ca, sizeof(ca) - 1);
+    pl_w_lps(&w, label);
+    pl_w_lps(&w, dev);
+    pl_w_bytes(&w, pk_d, 32);
+    pl_w_bytes(&w, pk_a, 32);
+    if (w.over) {
+        return false;
+    }
+    pl_hmac_sha256(k->token, PL_TOKEN_LEN, tr, w.len, k->confirm_agent);
+    pl_w_init(&w, tr, sizeof(tr));
+    pl_w_bytes(&w, cd, sizeof(cd) - 1);
+    pl_w_lps(&w, label);
+    pl_w_lps(&w, dev);
+    pl_w_bytes(&w, pk_d, 32);
+    pl_w_bytes(&w, pk_a, 32);
+    pl_hmac_sha256(k->token, PL_TOKEN_LEN, tr, w.len, k->confirm_device);
+    return !w.over;
 }

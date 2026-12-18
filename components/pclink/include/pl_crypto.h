@@ -30,6 +30,15 @@ void pl_sha256(const void *data, size_t n, uint8_t out[PL_SHA256_LEN]);
 /** HMAC-SHA256 (RFC 2104). Any key length. */
 void pl_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[PL_SHA256_LEN]);
 
+/** HKDF-SHA256 (RFC 5869) for a single output block, L <= 32. */
+void pl_hkdf_sha256(const uint8_t *ikm, size_t ilen, const uint8_t *salt, size_t slen, const uint8_t *info, size_t infolen,
+                    uint8_t *out, size_t l);
+
+/** X25519 (RFC 7748). out = scalar * point. Returns false when the result is all zero (low-order point). */
+bool pl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);
+/** Public key for a secret: X25519(sk, 9). */
+void pl_x25519_pub(uint8_t pk[32], const uint8_t sk[32]);
+
 /** Constant-time equality of n bytes. */
 bool pl_ct_eq(const void *a, const void *b, size_t n);
 

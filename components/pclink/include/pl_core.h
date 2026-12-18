@@ -41,7 +41,10 @@ typedef struct {
     uint8_t token[PL_TOKEN_LEN];
     char dev[PL_ID_MAX + 1];
     pl_reasm_t reasm;
-    pl_seen_t seen;
+    /* §2.3 / §8.1: nonce of our hello / pair_confirm on this connection, and the highest agent counter seen */
+    uint8_t cnonce[PL_NONCE_LEN];
+    bool have_cnonce;
+    uint64_t last_n;
     uint32_t id_ctr;
     /* token bucket for everything we send */
     uint64_t tx_at;
@@ -59,7 +62,7 @@ typedef struct {
 pl_err_t pl_core_init(pl_core_t *c, const pl_core_cfg_t *cfg, const uint8_t token[PL_TOKEN_LEN], const char *dev);
 /** Wipe the token and drop every transfer. */
 void pl_core_deinit(pl_core_t *c);
-/** Connection lost / new connection: drop transfers and the replay ring (§10.6). Overlays are the callee's business. */
+/** Connection lost / new connection: drop transfers, cnonce and counter (§10.6). Overlays are the callee's business. */
 void pl_core_reset(pl_core_t *c);
 /** Periodic housekeeping (transfer timeout). */
 void pl_core_tick(pl_core_t *c);
@@ -78,9 +81,10 @@ pl_err_t pl_core_rx(pl_core_t *c, const char *text, size_t len);
  */
 pl_err_t pl_core_send_cmd(pl_core_t *c, const char *cmd, const pl_arg_t *args, size_t nargs, char id_out[24]);
 
-/** Build the unsigned `pair` request (§2). Not tied to a session token: usable on a core-less path. */
+/** Build the unsigned `pair` request (§2.1): code, name and our ephemeral public key. */
 pl_err_t pl_build_pair(char *out, size_t cap, size_t *outlen, uint8_t *scratch, size_t scratch_cap, const char *dev,
-                       const char *id, uint64_t ts, const uint8_t nonce[PL_NONCE_LEN], const char *code, const char *name);
+                       const char *id, uint64_t ts, const uint8_t nonce[PL_NONCE_LEN], const char *code, const char *name,
+                       const uint8_t pk[32]);
 
 #ifdef __cplusplus
 }

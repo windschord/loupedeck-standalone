@@ -499,11 +499,11 @@ static void revert_display(void)
     request_redraw();
 }
 
-static bool send_ping(void)
+static bool send_ping(bool first)
 {
     char id[24];
     LOCK(s_core_lock);
-    pl_err_t e = s_core ? pl_core_send_cmd(s_core, "ping", NULL, 0, id) : PL_E_INTERNAL;
+    pl_err_t e = s_core ? pl_core_send_cmd(s_core, first ? "hello" : "ping", NULL, 0, id) : PL_E_INTERNAL;
     if (e == PL_OK) {
         snprintf(s_ping_id, sizeof(s_ping_id), "%s", id);
     }
@@ -542,7 +542,7 @@ static void run_session(int fd, const pl_pairing_t *rec, const char *host, uint1
     LOCK(s_core_lock);
     s_core = core;
     UNLOCK(s_core_lock);
-    if (!send_ping()) {
+    if (!send_ping(true)) {
         set_error("send failed");
         goto done;
     }
@@ -602,7 +602,7 @@ static void run_session(int fd, const pl_pairing_t *rec, const char *host, uint1
             break;
         }
         if (!waiting_pong && now - last_ping >= PING_EVERY_MS) {
-            if (!send_ping()) {
+            if (!send_ping(false)) {
                 set_error("send failed");
                 break;
             }
@@ -658,8 +658,14 @@ static void pair_fail(const char *why)
     ESP_LOGW(TAG, "pairing failed: %s", why);
 }
 
+static char s_pair_tmp_name[33];       /* agent name between the two pairing steps (link task only) */
+
 static void do_pair(void)
 {
+    uint8_t sk_d[32] = { 0 }, pk_d[32] = { 0 };
+    pl_pairkeys_t keys;
+    int stage = 1;                  /* 1: waiting for the pair answer, 2: waiting for the pair_confirm answer */
+    memset(&keys, 0, sizeof(keys));
     char code[8], host[64], want_id[33];
     uint16_t port;
     LOCK(s_lock);
@@ -718,8 +724,11 @@ static void do_pair(void)
     }
     uint8_t nonce[PL_NONCE_LEN];
     esp_fill_random(nonce, sizeof(nonce));
+    /* §2.1: a throw-away X25519 key pair per attempt; sk_d never leaves this function and is wiped after the derivation */
+    esp_fill_random(sk_d, sizeof(sk_d));
+    pl_x25519_pub(pk_d, sk_d);
     size_t ml = 0;
-    if (pl_build_pair(msg, PL_MAX_MSG + 1, &ml, scratch, PL_CANON_MAX, s_dev_id, "pair-1", now, nonce, code, "Loupedeck") != PL_OK ||
+    if (pl_build_pair(msg, PL_MAX_MSG + 1, &ml, scratch, PL_CANON_MAX, s_dev_id, "pair-1", now, nonce, code, "Loupedeck", pk_d) != PL_OK ||
         !ws_send(fd, PL_WS_OP_TEXT, msg, ml)) {
         pair_fail("cannot send the pairing request");
         goto out;
@@ -747,7 +756,7 @@ static void do_pair(void)
             goto out;
         }
         pl_err_t pe = pl_msg_parse((const char *)rx->msg, rx->msg_len, m, chunk, sizeof(chunk));
-        bool is_resp = pe == PL_OK && m->kind == PL_MSG_RESPONSE && strcmp(m->u.resp.id, "pair-1") == 0;
+        bool is_resp = pe == PL_OK && m->kind == PL_MSG_RESPONSE && strcmp(m->u.resp.id, stage == 1 ? "pair-1" : "pair-2") == 0;
         if (!is_resp) {
             free(m);
             continue;       /* an event pushed before the answer, or noise: wait for the response */
@@ -759,22 +768,53 @@ static void do_pair(void)
             pair_fail(why);
             goto out;
         }
+        if (stage == 1) {
+            /* §2.1 step 4: derive, check the agent's key confirmation in constant time, then forget sk_d */
+            bool good = m->u.resp.has_pk && m->u.resp.has_confirm &&
+                        pl_pair_derive(&keys, sk_d, pk_d, m->u.resp.pk, code, s_dev_id) &&
+                        pl_ct_eq(keys.confirm_agent, m->u.resp.confirm, 32);
+            pl_wipe(sk_d, sizeof(sk_d));
+            snprintf(want_id, sizeof(want_id), "%s", m->u.resp.agent_id[0] ? m->u.resp.agent_id : want_id);
+            snprintf(s_pair_tmp_name, sizeof(s_pair_tmp_name), "%.32s", m->u.resp.agent_name[0] ? m->u.resp.agent_name : "pc");
+            pl_wipe(m, sizeof(*m));
+            free(m);
+            if (!good) {
+                pl_wipe(&keys, sizeof(keys));
+                pair_fail("wrong code, or the agent's answer was not valid");
+                goto out;
+            }
+            /* step 5: signed pair_confirm on the same connection (it doubles as hello) */
+            char cfb[48];
+            pl_b64_encode(keys.confirm_device, 32, cfb, sizeof(cfb));
+            pl_arg_t carg = { .key = "confirm", .str = cfb };
+            uint64_t n2 = wall_ms(NULL);
+            esp_fill_random(nonce, sizeof(nonce));
+            if (!n2 || pl_build_request(msg, PL_MAX_MSG + 1, &ml, scratch, PL_CANON_MAX, keys.token, s_dev_id, "pair-2", n2, nonce,
+                                        "pair_confirm", &carg, 1) != PL_OK ||
+                !ws_send(fd, PL_WS_OP_TEXT, msg, ml)) {
+                pl_wipe(&keys, sizeof(keys));
+                pair_fail("cannot send the pairing confirmation");
+                goto out;
+            }
+            stage = 2;
+            t0 = mono_ms();
+            continue;
+        }
+        bool ok2 = m->u.resp.ok;
+        pl_wipe(m, sizeof(*m));
+        free(m);
         pl_pairing_t rec;
         memset(&rec, 0, sizeof(rec));
         snprintf(rec.dev_id, sizeof(rec.dev_id), "%s", s_dev_id);
-        snprintf(rec.agent_id, sizeof(rec.agent_id), "%s", m->u.resp.agent_id[0] ? m->u.resp.agent_id : want_id);
-        snprintf(rec.agent_name, sizeof(rec.agent_name), "%.32s", m->u.resp.agent_name[0] ? m->u.resp.agent_name : "pc");
+        snprintf(rec.agent_id, sizeof(rec.agent_id), "%s", want_id);
+        snprintf(rec.agent_name, sizeof(rec.agent_name), "%s", s_pair_tmp_name);
         snprintf(rec.host, sizeof(rec.host), "%s", host);
         rec.port = port;
-        bool ok = m->u.resp.has_token;
-        if (ok) {
-            memcpy(rec.token, m->u.resp.token, PL_TOKEN_LEN);
-        }
-        pl_wipe(m, sizeof(*m));
-        free(m);
-        if (!ok || !pl_pairing_valid(&rec)) {
+        memcpy(rec.token, keys.token, PL_TOKEN_LEN);
+        pl_wipe(&keys, sizeof(keys));
+        if (!ok2 || !pl_pairing_valid(&rec)) {
             pl_wipe(&rec, sizeof(rec));
-            pair_fail("the agent's answer was not usable");
+            pair_fail("the agent did not accept the confirmation");
             goto out;
         }
         if (pl_tokfile_save(PCLINK_TOKEN_PATH, &rec) != 0) {
@@ -795,6 +835,9 @@ static void do_pair(void)
         break;
     }
 out:
+    pl_wipe(sk_d, sizeof(sk_d));
+    pl_wipe(&keys, sizeof(keys));
+    pl_wipe(code, sizeof(code));
     ws_send(fd, PL_WS_OP_CLOSE, "\x03\xe8", 2);
     close(fd);
     free(rx);
