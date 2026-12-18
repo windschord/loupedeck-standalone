@@ -228,7 +228,17 @@ static esp_err_t h_list_icons(httpd_req_t *req)
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
             if (config_icon_name_valid(e->d_name)) {
-                cJSON_AddItemToArray(arr, cJSON_CreateString(e->d_name));
+                char path[sizeof(CONFIG_ICON_DIR) + 256];   /* d_name is up to 255 bytes (the name rule keeps it <= 39) */
+                struct stat st;
+                snprintf(path, sizeof(path), CONFIG_ICON_DIR "/%s", e->d_name);
+                cJSON *o = cJSON_CreateObject();
+                if (o && stat(path, &st) == 0) {   /* size tells key icons (16200) from side-screen icons (10800) */
+                    cJSON_AddStringToObject(o, "name", e->d_name);
+                    cJSON_AddNumberToObject(o, "size", (double)st.st_size);
+                    cJSON_AddItemToArray(arr, o);
+                } else {
+                    cJSON_Delete(o);
+                }
             }
         }
         closedir(d);

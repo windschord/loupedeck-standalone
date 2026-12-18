@@ -96,10 +96,18 @@ bool ld_side_slot(uint8_t knob_id, uint16_t *x, uint16_t *y);
 int ld_bar_fill(double value, double vmin, double vmax, int len);
 
 /**
- * Text for a knob value: integral values print without decimals ("42", "-3"), others with one ("0.5"); NaN, infinities
- * and magnitudes >= 1e9 print "--". Always NUL-terminates (out_len >= 1). Returns the length written.
+ * Text for a knob value: the value is rounded to one decimal first; integral results print without decimals ("42",
+ * "-3", and "0" for anything that rounds to zero, never "-0"), others with one ("0.5"); NaN, infinities and results of
+ * magnitude >= 1e9 print "--". Always NUL-terminates (out_len >= 1). Returns the length written.
  */
 size_t ld_format_value(char *out, size_t out_len, double value);
+
+/**
+ * Short form for values that do not fit the screen: like ld_format_value() below 1000 (rounded magnitude < 999.95),
+ * else k/M/G notation with one decimal ("12.3k", "-1.2M", "100k"; trailing ".0" dropped, 999.96k -> "1M"). NaN,
+ * infinities and magnitudes >= 999.95G print "--".
+ */
+size_t ld_format_value_short(char *out, size_t out_len, double value);
 
 #ifdef __cplusplus
 }
