@@ -29,7 +29,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
   | CRS_DV / RXD0 / RXD1 | GPIO28 / GPIO29 / GPIO30 |
 
   同じ Waveshare ESP32-P4-ETH 上で動作実績のある兄弟プロジェクト (quad-ipkvm) の値と一致させている (回路図との照合は未実施)。リンクが上がらない場合はまずここを疑う。
-* チップリビジョン: ESP-IDF 6.0.1 では rev v1.x (本ボードは v1.3) 向けに `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` + `CONFIG_ESP32P4_REV_MIN_100=y` が必要 (`sdkconfig.defaults` 設定済み)。rev v3.x チップ向けは SELECTS_REV_LESS_V3 を外す (v1.x とは排他、未検証)。
+* チップリビジョン: ESP32-P4 rev v3.x のみ対応 (rev v1.x は非対応、2026-12-18 決定)。実機の Waveshare ESP32-P4-ETH は rev v3.2。ESP-IDF 6.0.1 の既定の最小リビジョン (`CONFIG_ESP32P4_REV_MIN_301`) をそのまま使い、`CONFIG_ESP32P4_SELECTS_REV_LESS_V3` / `REV_MIN_100` は設定しない。
 
 ## ビルド / 書き込み
 

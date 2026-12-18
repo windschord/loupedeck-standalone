@@ -25,9 +25,13 @@ jobs:
         run: |
           # Print the effective values first so the log shows what IDF v6.0.1 really resolved.
           grep -E 'SPIRAM_(SPEED|MODE)|ESP32P4_(SELECTS|REV_MIN)' sdkconfig || true
-          # IDF v6.0.1: rev <3.0 chips (v1.3 board) need ESP32P4_SELECTS_REV_LESS_V3 for REV_MIN_100
-          # (esp_hw_support/port/esp32p4/Kconfig.hw_support); PSRAM 200MHz HEX is explicit (esp_psram/esp32p4/Kconfig.spiram).
-          for l in CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y \
+          # Only ESP32-P4 rev v3.x is supported (rev v1.x intentionally unsupported): rev-less-v3 must be off and the
+          # IDF v6.0.1 default minimum (REV_MIN_301) must apply. PSRAM 200MHz HEX is explicit (esp_psram/esp32p4/Kconfig.spiram).
+          if grep -q '^CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' sdkconfig; then
+            echo "::error::CONFIG_ESP32P4_SELECTS_REV_LESS_V3 must not be y (rev v1.x unsupported)"
+            exit 1
+          fi
+          for l in CONFIG_ESP32P4_REV_MIN_301=y CONFIG_SPIRAM=y \
                    CONFIG_SPIRAM_MODE_HEX=y CONFIG_SPIRAM_SPEED_200M=y CONFIG_SPIRAM_SPEED=200; do
             if ! grep -qx "$l" sdkconfig; then
               echo "::error::$l missing from generated sdkconfig"
