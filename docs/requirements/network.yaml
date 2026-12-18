@@ -300,7 +300,7 @@ requirements:
 
   - id: REQ-0636
     title: 初期パスワードを持たない初回設定
-    statement: パスワードが未設定の時、システムは初回設定画面を表示し、パスワード設定 API 以外の保護された操作のうち、未認証の要求を拒否しなければならない。有効な API トークンによる要求は、パスワードが未設定の間も受け付けなければならない（物理リセット後もコンテナ側の自動化を止めないため。REQ-0642、US-017）。パスワード設定 API はパスワードが未設定の間だけ、本体の画面に表示した 6 桁の一時コード（起動ごと・設定完了ごと・物理リセットごとに作り直し、5 回誤ると別のコードに入れ替え、誤入力は REQ-0639 と同じ待ち時間に加算する）が一致した場合に限り受け付けなければならない
+    statement: パスワードが未設定の時、システムは初回設定画面を表示し、パスワード設定 API 以外の保護された操作のうち、未認証の要求を拒否しなければならない。有効な API トークンによる要求は、パスワードが未設定の間も受け付けなければならない（物理リセット後もコンテナ側の自動化を止めないため。REQ-0642、US-017）。パスワード設定 API はパスワードが未設定の間だけ、本体の画面に表示した 6 桁の一時コード（起動ごと・設定完了ごと・物理リセットごとに作り直し、5 回誤ると別のコードに入れ替え、誤入力は REQ-0639 と同じ待ち時間に加算する）が一致した場合に限り受け付けなければならない。コードの誤入力が起動またはリセットからの累計で 20 回に達した後は、本体の物理ボタン操作でコードが作り直されてカウンタが消えるまで、初回設定を拒否しなければならない
     type: functional
     status: draft
     priority: must
@@ -312,7 +312,7 @@ requirements:
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、未設定時に未認証の保護 API が拒否され有効なトークンは受け付けられること、一時コードが無い・違う設定要求と試行回数超過が拒否されること、設定済み時にパスワード設定 API が拒否されることを確認する"
+        ref: "ホストテストで、未設定時に未認証の保護 API が拒否され有効なトークンは受け付けられること、一時コードが無い・違う設定要求と試行回数超過が拒否されること、累計 20 回の失敗後は物理ボタン操作でコードを作り直すまで拒否されカウンタが消えること、設定済み時にパスワード設定 API が拒否されることを確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
       - https://github.com/windschord/loupedeck-standalone/pull/42
@@ -340,7 +340,7 @@ requirements:
 
   - id: REQ-0638
     title: 認証情報の保存
-    statement: システムは、パスワードを PBKDF2-HMAC-SHA256（16 バイト以上のランダムな salt と、100,000 回以上でレコードごとに記録された反復回数）で、API トークンを SHA-256 ハッシュで保存し、平文を保存・ログ出力・エクスポートしてはならない。認証情報は config.json と分けて NVS（LittleFS の外）にアトミックに保存し、ストレージ初期化 API（REQ-0109）で消えないようにし、比較は定数時間で行わなければならない
+    statement: システムは、パスワードを PBKDF2-HMAC-SHA256（16 バイト以上のランダムな salt と、100,000 回以上でレコードごとに記録された反復回数）で、API トークンを SHA-256 ハッシュで保存し、平文を保存・ログ出力・エクスポートしてはならない。認証情報は config.json と分けて NVS（LittleFS の外）にアトミックに保存し、ストレージ初期化 API（REQ-0109）で消えないようにし、比較は定数時間で行わなければならない。起動時に PBKDF2 の既知解テスト（known-answer test）を実行し、失敗した時は認証を fail closed（保護 API も初回設定も拒否）にしなければならない。NVS の消去による認証情報の喪失を検出した時は、ログに記録し本体の画面に「CREDENTIALS LOST」と表示しなければならない
     type: constraint
     status: draft
     priority: must
@@ -362,14 +362,14 @@ requirements:
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、保存レコードに平文が含まれないこと、レコード破損時の扱い、アトミック保存の失敗時の扱い、ストレージ初期化後も認証情報が残り未認証で設定できないことを確認する"
+        ref: "ホストテストで、保存レコードに平文が含まれないこと、レコード破損時の扱い、アトミック保存の失敗時の扱い、起動時の既知解テストの失敗で fail closed になること、NVS 消去の検出時のログと「CREDENTIALS LOST」表示、ストレージ初期化後も認証情報が残り未認証で設定できないことを確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
       - https://github.com/windschord/loupedeck-standalone/pull/42
 
   - id: REQ-0639
     title: ログイン失敗時の待ち時間
-    statement: ログインの失敗が続いた時、システムは次の試行を受け付けるまでの待ち時間を、送信元 IP ごと（許容 2 回、その後 1 秒から倍々、上限 5 分）と全体（許容 9 回、その後 1 秒から倍々、上限 1 分）の 2 段で延ばさなければならない。待ち中の要求は資格情報を検証せず、429 と Retry-After を返さなければならない
+    statement: ログインの失敗が続いた時、システムは次の試行を受け付けるまでの待ち時間を、送信元 IP ごと（許容 2 回、その後 1 秒から倍々、上限 5 分）と全体（許容 9 回、その後 1 秒から倍々、上限 1 分）の 2 段で延ばさなければならない。起動後にログインまたは初回設定に成功した送信元 IP（RAM 上に最大 4 件）は全体側の待ち時間の対象外とし、IP 別の待ち時間は引き続き適用しなければならない。待ち中の要求は資格情報を検証せず、429 と Retry-After を返さなければならない
     type: functional
     status: draft
     priority: must
@@ -384,13 +384,13 @@ requirements:
         value: 60
         unit: s
     rationale:
-      why: LAN 内からのパスワードの総当たりを現実的でなくするため。IP 別だけでは送信元を替えて回避され、全体だけでは誤入力を送り続けるだけでオーナーを締め出せる。そのため 2 段にし、全体側の上限を短く（1 分）して締め出しを限定する
+      why: LAN 内からのパスワードの総当たりを現実的でなくするため。IP 別だけでは送信元を替えて回避され、全体だけでは誤入力を送り続けるだけでオーナーを締め出せる。そのため 2 段にし、全体側の上限を短く（1 分）して締め出しを限定する。さらに、認証済みの IP を全体側から除外し、認証なしの LAN 内の端末が誤入力を送り続けてオーナーをログインできなくすることを防ぐ
       source: "Issue #14 決定コメント（2026-12-18）"
       decided_at: 2026-12-18
     depends_on: [REQ-0113]
     verification:
       - kind: test
-        ref: "ホストテストで、IP 別と全体それぞれの許容回数・待ち時間の増え方・上限、待ち中の 429 と Retry-After、成功後のリセット、一時コードの誤入力の加算を確認する"
+        ref: "ホストテストで、IP 別と全体それぞれの許容回数・待ち時間の増え方・上限、待ち中の 429 と Retry-After、成功後のリセット、認証済み IP が全体側の待ち時間を受けないこと（IP 別は適用されること、5 件目の IP は除外されないこと）、一時コードの誤入力の加算を確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
       - https://github.com/windschord/loupedeck-standalone/pull/42
@@ -429,7 +429,7 @@ requirements:
 
   - id: REQ-0641
     title: 名前付き API トークン
-    statement: システムは、呼び出し元ごとに名前付きの API トークンを発行し、発行時に一度だけ表示し、名前・作成日時・最終使用日時を一覧で示し、トークンを個別に無効化できなければならない。トークンは 256bit 以上の乱数とし、保持できるのは 8 個まで、名前は 32 バイト（UTF-8）までとしなければならない。トークンの発行・一覧・無効化とパスワード変更は、パスワードでログインしたセッションだけに許し、Bearer では拒否しなければならない
+    statement: システムは、呼び出し元ごとに名前付きの API トークンを発行し、発行時に一度だけ表示し、名前・作成日時・最終使用日時を一覧で示し、トークンを個別に無効化できなければならない。トークンは 256bit 以上の乱数とし、保持できるのは 8 個まで、名前は 32 バイト（UTF-8）までとしなければならない。トークンの発行・一覧・無効化とパスワード変更は、パスワードでログインしたセッションだけに許し、Bearer では拒否しなければならない。本体に時計がないため、クライアントが送る時刻のヒント（now）は、ログインまたは初回設定に成功した後の要求でだけ受け付け、作成日時の記録に使わなければならない
     type: functional
     status: draft
     priority: must
@@ -450,7 +450,7 @@ requirements:
     depends_on: [REQ-0113, REQ-0638]
     verification:
       - kind: test
-        ref: "ホストテストで、発行、一覧、最終使用日時の更新、無効化後の拒否、9 個目の発行の拒否、Bearer でのトークン管理 API とパスワード変更の拒否を確認する"
+        ref: "ホストテストで、発行、一覧、最終使用日時の更新、無効化後の拒否、9 個目の発行の拒否、Bearer でのトークン管理 API とパスワード変更の拒否、未認証の要求の時刻ヒントが無視されることを確認する"
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
       - https://github.com/windschord/loupedeck-standalone/pull/42
@@ -495,3 +495,20 @@ requirements:
     design_refs:
       - https://github.com/windschord/loupedeck-standalone/issues/14
 
+  - id: REQ-0644
+    title: 認証に使う乱数
+    statement: システムは、セッション ID、API トークン、salt、セットアップコードを、初期化時に真のエントロピーで初期化した CTR_DRBG から生成しなければならない。ESP32-P4 には無線がないため、初期化時のシード取得の間は bootloader_random_enable でエントロピー源を有効にしなければならない
+    type: constraint
+    status: draft
+    priority: must
+    stories: [US-015, US-016]
+    rationale:
+      why: セッション ID とトークンは推測できないことが安全性の前提であり、ESP32-P4 は無線がなくハードウェア乱数の既定のエントロピーが十分とは限らないため、シード取得時に真のエントロピーを使う
+      source: "PR #42 のセキュリティレビューへの対応（2026-12-18）"
+      decided_at: 2026-12-18
+    depends_on: [REQ-0113]
+    verification:
+      - kind: manual
+        ref: "hw-verify（ESP32-P4 実機で、起動ごとに異なる乱数列が得られ、シード取得時にエントロピー源が有効になること。PR #42 の未検証項目）"
+    design_refs:
+      - https://github.com/windschord/loupedeck-standalone/pull/42
