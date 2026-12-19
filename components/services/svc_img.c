@@ -49,6 +49,9 @@ static struct { uint64_t key; int64_t until_us; } s_fail[IMG_FAILS];
 static int s_fail_next;
 static TaskHandle_t s_task;
 static bool s_redraw_pending;
+static int64_t s_retry_wake_us;            /* earliest failure deadline not yet announced with a redraw (0 = none); under s_mx */
+#define IMG_WORK_RETRY_MS 2000             /* the work buffer could not be allocated: look again after this (ms) */
+static bool s_enabled;                     /* services_start(): the worker may exist (it needs the config lock) */
 
 static bool failed_recently(uint64_t key, int64_t now)
 {
@@ -62,6 +65,9 @@ static bool failed_recently(uint64_t key, int64_t now)
 
 static void note_fail(uint64_t key, int64_t until_us)
 {
+    if (s_retry_wake_us == 0 || until_us < s_retry_wake_us) {
+        s_retry_wake_us = until_us;   /* the picture is asked for again by a redraw at that time (the cache has no other trigger) */
+    }
     for (int i = 0; i < IMG_FAILS; i++) {
         if (s_fail[i].key == key) {
             s_fail[i].until_us = until_us;
@@ -176,16 +182,59 @@ static void run_job(const job_t *j, uint16_t *work)
     }
 }
 
+/* How long the worker may sleep: a pending redraw, the next retry deadline, or a failed work-buffer allocation with jobs waiting. */
+static TickType_t worker_wait(const uint16_t *work)
+{
+    TickType_t w = portMAX_DELAY;
+    if (s_redraw_pending) {
+        w = pdMS_TO_TICKS(300);
+    }
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (s_retry_wake_us) {
+        int64_t left = s_retry_wake_us - esp_timer_get_time();
+        TickType_t t = left <= 0 ? 0 : pdMS_TO_TICKS((left + 999) / 1000) + 1;
+        w = t < w ? t : w;
+    }
+    if (!work && s_nq > 0) {
+        TickType_t t = pdMS_TO_TICKS(IMG_WORK_RETRY_MS);
+        w = t < w ? t : w;
+    }
+    xSemaphoreGive(s_mx);
+    return w;
+}
+
+/* A retry deadline passed: ask for a redraw so that the key asks for its picture again; arm the next later deadline. */
+static void retry_due(void)
+{
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (s_retry_wake_us && now >= s_retry_wake_us) {
+        int64_t next = 0;
+        for (int i = 0; i < IMG_FAILS; i++) {
+            if (s_fail[i].until_us > now && (next == 0 || s_fail[i].until_us < next)) {
+                next = s_fail[i].until_us;
+            }
+        }
+        s_retry_wake_us = next;
+        s_redraw_pending = true;
+    }
+    xSemaphoreGive(s_mx);
+}
+
 static void worker(void *arg)
 {
     (void)arg;
-    uint16_t *work = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint16_t *work = NULL;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, s_redraw_pending ? pdMS_TO_TICKS(300) : portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE, worker_wait(work));
+        retry_due();
         for (;;) {
             job_t j = { 0 };
+            if (!work) {   /* retried on every round: a failure must not make the worker drop jobs for good */
+                work = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            }
             xSemaphoreTake(s_mx, portMAX_DELAY);
-            bool have = s_nq > 0;
+            bool have = s_nq > 0 && work;
             if (have) {
                 j = s_q[0];
                 memmove(&s_q[0], &s_q[1], sizeof(s_q[0]) * (size_t)(s_nq - 1));
@@ -196,9 +245,7 @@ static void worker(void *arg)
             if (!have) {
                 break;
             }
-            if (work) {
-                run_job(&j, work);
-            }
+            run_job(&j, work);
             xSemaphoreTake(s_mx, portMAX_DELAY);
             s_inflight = 0;
             xSemaphoreGive(s_mx);
@@ -232,7 +279,7 @@ bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
     for (int q = 0; q < s_nq && !queued; q++) {
         queued = s_q[q].key == key;
     }
-    if (!queued && !failed_recently(key, now) && s_nq < IMG_QUEUE) {
+    if (!queued && s_enabled && !failed_recently(key, now) && s_nq < IMG_QUEUE) {
         s_q[s_nq].key = key;
         s_q[s_nq].owner = owner;
         strlcpy(s_q[s_nq].url, url, sizeof(s_q[s_nq].url));
@@ -256,4 +303,9 @@ void svc_img_init(void)
     if (!s_mx) {
         s_mx = xSemaphoreCreateMutexStatic(&s_mx_buf);
     }
+}
+
+void svc_img_start(void)
+{
+    s_enabled = true;
 }

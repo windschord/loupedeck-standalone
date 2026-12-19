@@ -180,10 +180,12 @@ static esp_err_t fetch_state(spotify_np_t *out)
 static void cache_volume(int v, uint32_t gen)
 {
     CACHE_LOCK();
-    s_np.volume = v;
-    s_np_valid = true;
-    s_np_us = esp_timer_get_time();   /* only after a PUT that succeeded: skipped (already at 0 / 100) steps never refresh it */
-    s_np_gen = gen;
+    if (s_np_valid && s_np_gen == gen) {
+        s_np.volume = v;
+        s_np_us = esp_timer_get_time();   /* only after a PUT that succeeded: skipped (already at 0 / 100) steps never refresh it */
+    } else {
+        s_np_valid = false;   /* a snapshot of another link must not be revived (and shown) by a volume write: re-read instead */
+    }
     CACHE_UNLOCK();
 }
 
@@ -494,6 +496,10 @@ esp_err_t spotify_now_playing(spotify_np_t *np, char *err, size_t err_len)
 /* ---------------------------------------------------------------- now-playing poll, key faces, track list page */
 
 static spotify_poll_t s_poll;                  /* s_cache_lock */
+static spotify_np_t s_np_shown;                /* the player state the last redraw was requested for (worker only, under s_cache_lock) */
+static bool s_np_shown_valid;
+static uint32_t s_cand_gen[SVC_DIAL_KEYS];     /* services_link_gen() when the candidate of that binding was shown (s_cache_lock) */
+static uint32_t s_seen_link_gen;               /* worker: the link generation the caches below belong to */
 static TaskHandle_t s_worker;
 static volatile bool s_redraw_dirty;           /* a redraw request failed (event queue full): the worker asks again */
 
@@ -565,21 +571,17 @@ typedef struct {
     int page, total, n;                         /* page: shown (0-based), total: tracks in the list (-1 unknown), n: tracks on the page */
     spotify_track_t t[SPOTIFY_TL_PER_PAGE];
     int pending_delta;                          /* rotation not yet applied */
-    int play_req;                               /* track index to play, -1 none */
+    int play_req;                               /* key of the pressed track, -1 none */
+    char play_uri[SPOTIFY_URI_MAX];             /* the track that key showed when it was pressed (the page may be replaced before the worker runs) */
+    uint32_t gen;                               /* services_link_gen() the list belongs to: another link / client id closes it */
+    uint32_t seq;                               /* bumped each time a page is committed (tl_load_page) */
+    uint32_t drawn_seq[SPOTIFY_TL_PER_PAGE];    /* per track key: the seq of the page its last tl_vp_key() render came from (0 = never) */
     int fail_idx;                               /* key to show with a warning symbol until fail_until_ms (-1 none) */
     int64_t fail_until_ms;
 } tl_t;
 static tl_t s_tl;                               /* s_cache_lock */
 static spotify_track_t s_tl_tmp[SPOTIFY_TL_PER_PAGE];   /* parse buffer: only used with the io lock held */
 static int s_tl_variant;                        /* playlists: 0 = /tracks, 1 = /items (whichever the API answered) */
-
-static bool tl_active(void)
-{
-    CACHE_LOCK();
-    bool a = s_tl.active;
-    CACHE_UNLOCK();
-    return a;
-}
 
 static void tl_close(void)
 {
@@ -588,10 +590,25 @@ static void tl_close(void)
     s_tl.active = false;
     s_tl.pending_delta = 0;
     s_tl.play_req = -1;
+    s_tl.play_uri[0] = 0;
     CACHE_UNLOCK();
     if (was) {
         ui_changed();
     }
+}
+
+/* Is the track list shown? A list of another link (unlinked / re-linked / client id changed) is closed here, whoever asks. */
+static bool tl_active(void)
+{
+    CACHE_LOCK();
+    bool a = s_tl.active;
+    uint32_t g = s_tl.gen;
+    CACHE_UNLOCK();
+    if (a && g != services_link_gen(&SPOTIFY)) {
+        tl_close();
+        return false;
+    }
+    return a;
 }
 
 /* Load page `page` of the list (io lock held). On success s_tl shows it. */
@@ -645,6 +662,10 @@ static esp_err_t tl_load_page(int page)
         }
     }
     CACHE_LOCK();
+    if (s_tl.gen != services_link_gen(&SPOTIFY)) {   /* re-linked while the page was loading: it belongs to the old account */
+        CACHE_UNLOCK();
+        return ESP_ERR_INVALID_STATE;
+    }
     memcpy(s_tl.t, s_tl_tmp, sizeof(s_tl_tmp[0]) * (size_t)n);
     s_tl.n = n;
     s_tl.page = page;
@@ -653,6 +674,7 @@ static esp_err_t tl_load_page(int page)
     }
     strlcpy(s_tl.album_art, art, sizeof(s_tl.album_art));
     s_tl.loading = false;
+    s_tl.seq++;   /* touches stay ignored until tl_vp_key() has rendered this page on the key */
     CACHE_UNLOCK();
     ui_changed();
     return ESP_OK;
@@ -662,6 +684,11 @@ static esp_err_t tl_load_page(int page)
 static esp_err_t tl_open(const cJSON *p)
 {
     char ctx[SPOTIFY_URI_MAX] = "", msg[96];
+    if (!s_worker) {   /* the page is driven by the worker: without it key presses and paging would do nothing */
+        svc_set_error(&SPOTIFY, "曲リストは利用できません (バックグラウンドタスクを起動できませんでした)");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    uint32_t gen = services_link_gen(&SPOTIFY);   /* read before anything is fetched: a link change in between invalidates the list */
     const char *u = svc_param_str(p, "uri");
     if (u && u[0]) {
         if (!spotify_normalize_uri(u, SPOTIFY_T_CONTEXT, ctx, sizeof(ctx), msg, sizeof(msg))) {
@@ -696,6 +723,7 @@ static esp_err_t tl_open(const cJSON *p)
     s_tl.total = -1;
     s_tl.play_req = -1;
     s_tl.fail_idx = -1;
+    s_tl.gen = gen;
     CACHE_UNLOCK();
     ui_changed();   /* the page appears at once, with a loading symbol */
     esp_err_t e = tl_load_page(0);
@@ -725,9 +753,11 @@ static void tl_work(void)
     page = spotify_tl_wrap(s_tl.page, delta, pages);
     strlcpy(ctx, s_tl.ctx, sizeof(ctx));
     uri[0] = 0;
-    if (play >= 0 && play < s_tl.n) {
-        strlcpy(uri, s_tl.t[play].uri, sizeof(uri));
+    if (play >= 0 && s_tl.play_uri[0]) {
+        strlcpy(uri, s_tl.play_uri, sizeof(uri));   /* the track that was on the key when it was pressed */
     }
+    s_tl.play_uri[0] = 0;
+    uint32_t tl_gen = s_tl.gen;
     if (delta && page != s_tl.page) {
         s_tl.loading = true;
     } else {
@@ -752,7 +782,8 @@ static void tl_work(void)
         char *body = spotify_body_play_offset(ctx, uri);
         esp_err_t e = body ? svc_io_lock(&SPOTIFY, TL_IO_WAIT_MS) : ESP_ERR_NO_MEM;
         if (body && e == ESP_OK) {
-            e = player(SVC_HTTP_PUT, "/play", body);
+            /* the link of the list must still be the current one (checked with the io lock held: no re-link can start meanwhile) */
+            e = tl_gen == services_link_gen(&SPOTIFY) ? player(SVC_HTTP_PUT, "/play", body) : ESP_ERR_INVALID_STATE;
             svc_io_unlock(&SPOTIFY);
         }
         free(body);
@@ -793,6 +824,7 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
     memset(&t, 0, sizeof(t));
     if (role == SPOTIFY_KEY_TRACK) {
         t = s_tl.t[ti];
+        s_tl.drawn_seq[ti] = s_tl.seq;   /* this render shows the committed page (a failed draw is redone, which sets it again) */
         failed = s_tl.fail_idx == ti && mono_ms() < s_tl.fail_until_ms;
     }
     CACHE_UNLOCK();
@@ -851,16 +883,22 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
 
 static bool tl_vp_touch(int idx)
 {
+    bool linked = tl_active();   /* closes a list of another link */
     CACHE_LOCK();
     int ti = -1;
     spotify_key_role_t role = spotify_tl_key_role(idx, s_tl.n, &ti);
-    if (role == SPOTIFY_KEY_TRACK) {
+    bool accept = false;
+    if (role == SPOTIFY_KEY_TRACK && linked && s_tl.active && !s_tl.loading && s_tl.drawn_seq[ti] == s_tl.seq) {
+        /* bound to what is on screen: while a page is being fetched, or committed but not yet rendered on this key, the key
+         * still shows the old page, and the press must not be applied to whatever the new page puts on it */
         s_tl.play_req = ti;
+        strlcpy(s_tl.play_uri, s_tl.t[ti].uri, sizeof(s_tl.play_uri));
+        accept = true;
     }
     CACHE_UNLOCK();
     if (role == SPOTIFY_KEY_BACK) {
         tl_close();
-    } else if (role == SPOTIFY_KEY_TRACK) {
+    } else if (accept) {
         wake_worker();
     }
     return true;   /* every key of the generated page is ours: the configured keys underneath do not fire */
@@ -982,8 +1020,9 @@ static void poll_once(void)
     }
     spotify_np_t before, after;
     CACHE_LOCK();
-    before = s_np;
-    bool had = s_np_valid;
+    before = s_np_shown;   /* compared with what the screen was last told about, not with the shared fetch cache (Berry may refresh that) */
+    bool had = s_np_shown_valid;
+    spotify_poll_begin(&s_poll);   /* a command kicked while this runs still gets its own poll */
     CACHE_UNLOCK();
     __atomic_store_n(&s_ra429, -2, __ATOMIC_RELEASE);
     esp_err_t e = fetch_state(&after);
@@ -991,8 +1030,43 @@ static void poll_once(void)
     svc_io_unlock(&SPOTIFY);
     CACHE_LOCK();
     spotify_poll_done(&s_poll, mono_ms(), e == ESP_OK, ra == -2 ? 0 : (ra > 0 ? ra : 30));   /* 429 without a usable header: 30 s */
+    bool changed = e == ESP_OK && (!had || np_changed(&before, &after));
+    if (changed) {
+        s_np_shown = after;
+        s_np_shown_valid = true;
+    }
     CACHE_UNLOCK();
-    if (e == ESP_OK && (!had || np_changed(&before, &after))) {
+    if (changed) {
+        ui_changed();
+    }
+}
+
+/* The link changed (unlinked, re-linked, client id changed): drop everything shown or cached for the old account, close the track
+ * list and ask for one redraw (nothing else would redraw an unlinked device). */
+static void link_changed(void)
+{
+    uint32_t g = services_link_gen(&SPOTIFY);
+    if (g == s_seen_link_gen) {
+        return;
+    }
+    s_seen_link_gen = g;
+    CACHE_LOCK();
+    memset(&s_np, 0, sizeof(s_np));
+    s_np.volume = -1;
+    s_np_valid = false;
+    memset(&s_np_shown, 0, sizeof(s_np_shown));
+    s_np_shown_valid = false;
+    s_npl = -1;
+    s_ndev = -1;
+    s_nnames = 0;
+    s_applied[0] = 0;
+    for (int k = 0; k < SVC_DIAL_KEYS; k++) {
+        spotify_cand_set(s_cand, SVC_DIAL_KEYS, k, NULL);
+    }
+    bool had_list = s_tl.active;
+    CACHE_UNLOCK();
+    tl_close();   /* redraws when it was open */
+    if (!had_list) {
         ui_changed();
     }
 }
@@ -1003,6 +1077,7 @@ static void worker(void *arg)
     int64_t last_scan = -NEEDS_SCAN_MS;
     bool needed = false;
     for (;;) {
+        link_changed();
         int64_t now = mono_ms();
         if (now - last_scan >= NEEDS_SCAN_MS) {
             needed = display_needs_state();
@@ -1178,6 +1253,14 @@ static int sp_dial_current(const svc_service_t *s, int knob, const svc_mode_t *m
     return cur;
 }
 
+/* s_cache_lock held: forget the recorded candidate of a binding when it was shown under another link generation. */
+static void cand_expire(int knob)
+{
+    if (knob >= 0 && knob < SVC_DIAL_KEYS && s_cand_gen[knob] != services_link_gen(&SPOTIFY)) {
+        spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
+    }
+}
+
 static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx)
 {
     (void)s;
@@ -1196,6 +1279,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
             CACHE_UNLOCK();
         } else {
             CACHE_LOCK();
+            cand_expire(knob);   /* a candidate shown for another link is not applied (nor is the list it came from) */
             idx = spotify_cand_find_playlist(s_cand, SVC_DIAL_KEYS, knob, s_pl, s_npl > 0 ? s_npl : 0);
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
             if (idx >= 0 && idx < s_npl) {
@@ -1221,6 +1305,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
         spotify_device_t d = { 0 };
         bool ok = false;
         CACHE_LOCK();
+        cand_expire(knob);
         idx = spotify_cand_find_device(s_cand, SVC_DIAL_KEYS, knob, s_dev, s_ndev > 0 ? s_ndev : 0);
         spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
         if (idx >= 0 && idx < s_ndev) {
@@ -1292,6 +1377,9 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         } else if (cand >= 0 && cand < s_npl) {
             svc_utf8_copy(out->text, sizeof(out->text), s_pl[cand].name);
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_pl[cand].uri);
+            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
+                s_cand_gen[knob] = services_link_gen(&SPOTIFY);
+            }
         } else if (s_applied[0]) {
             svc_utf8_copy(out->text, sizeof(out->text), s_applied);
         } else {
@@ -1301,6 +1389,9 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         if (cand >= 0 && cand < s_ndev) {
             svc_utf8_copy(out->text, sizeof(out->text), s_dev[cand].name);
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_dev[cand].id);
+            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
+                s_cand_gen[knob] = services_link_gen(&SPOTIFY);
+            }
         } else if (s_np_valid && s_np.active && s_np.device[0]) {
             svc_utf8_copy(out->text, sizeof(out->text), s_np.device);
         } else {
@@ -1342,10 +1433,20 @@ esp_err_t spotify_init(void)
     s_tl.play_req = -1;
     s_tl.fail_idx = -1;
     s_tl.total = -1;
-    esp_err_t e = services_register(&SPOTIFY);
-    if (e == ESP_OK && xTaskCreate(worker, "sp_worker", WORKER_STACK, NULL, 3, &s_worker) != pdPASS) {
+    return services_register(&SPOTIFY);
+}
+
+esp_err_t spotify_start(void)
+{
+    if (s_worker) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* The worker reads the config at once (display_needs_state): it may only exist after config_init() created its lock. */
+    s_seen_link_gen = services_link_gen(&SPOTIFY);
+    if (xTaskCreate(worker, "sp_worker", WORKER_STACK, NULL, 3, &s_worker) != pdPASS) {
         s_worker = NULL;
         ESP_LOGW("spotify", "worker task: no memory (no now-playing poll, no track list paging)");
+        return ESP_ERR_NO_MEM;
     }
-    return e;
+    return ESP_OK;
 }

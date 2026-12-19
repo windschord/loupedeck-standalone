@@ -24,6 +24,9 @@ extern "C" {
 /** Create the service task and register the "service" / "service_dial" action types. Call after actions_init() and before
  *  config_init() (the config validator must know the types). */
 esp_err_t services_init(void);
+/** Start the background tasks (dial task, image fetcher). Call after config_init() succeeded: they read the config at once.
+ *  Dials and cover art do nothing before this. */
+esp_err_t services_start(void);
 bool services_available(void);
 /** Register a service (call after services_init(), before config_init()). Loads its NVS state. */
 esp_err_t services_register(const svc_service_t *s);
@@ -104,8 +107,11 @@ typedef struct {
     char last_error[256];
 } svc_status_t;
 void services_status(const svc_service_t *s, svc_status_t *out);
-/** A different client id drops the link (the refresh token belongs to one app); both are stored in one NVS commit, so a failed
- *  save keeps the old client id and link. "" clears it. */
+/** A different client id drops the link (the refresh token belongs to one app). Not one atomic NVS commit: the old refresh
+ *  record is erased first (to never resurrect an old one), then the client id is stored, each in its own commit. If the
+ *  client id save fails, the old client id and link stay in RAM and the erased refresh record is written back; if that
+ *  restore fails too, the refresh record is marked dirty and the next token use retries saving it (which may also fail), so a
+ *  reboot before it succeeds loses the link. "" clears the client id. */
 esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *err, size_t err_len);
 esp_err_t services_auth_start(const svc_service_t *s, char *url, size_t url_len, char *err, size_t err_len);
 /** Exchange the pasted redirect URL / code for tokens on the actions worker; waits at most wait_ms. */
@@ -137,7 +143,8 @@ esp_err_t services_call_until(const char *service, const char *op, const cJSON *
 /* ---- dials (main.c event handler) ---- */
 
 /** The knob has a "dial" on the active page: its rotation / press is handled by the service task. Never blocks. Returns false
- *  when the knob has no dial (the caller then runs the configured cw/ccw/press actions). */
+ *  only when the knob has no dial (the caller then runs the configured cw/ccw/press actions); true also when the input could not
+ *  be queued (it is dropped: a dial replaces the legacy actions, they never run instead). */
 bool services_dial_rotate(int knob_id, int delta);
 bool services_dial_press(int knob_id);
 /** Config reloaded / page switched: rebind dials and redraw their side screens. Never blocks. */

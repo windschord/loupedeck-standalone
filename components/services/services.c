@@ -892,7 +892,9 @@ esp_err_t services_auth_finish(const svc_service_t *s, const char *input, uint32
         } else {
             r->fin_state = SVC_FIN_ABANDONED;
             ST_LOCK(r);
-            if (r->gen == job_gen && r->attempt == job_attempt) {   /* the 504 discards THIS authorization (not a newer one / a saved link) */
+            /* the 504 discards THIS authorization (not a newer one / a saved link). A job that was never queued (queue full: 503,
+             * "retry later") leaves it alone: the same URL can be pasted again. */
+            if (e == ESP_ERR_TIMEOUT && r->gen == job_gen && r->attempt == job_attempt) {
                 r->pending_us = 0;
                 memset(r->verifier, 0, sizeof(r->verifier));
                 memset(r->state, 0, sizeof(r->state));
@@ -1028,13 +1030,15 @@ esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *e
     if (e == ESP_OK) {
         e = nvs_put(r, NVS_KEY_CLIENT, id);
         if (e != ESP_OK && r->refresh[0]) {
-            (void)refresh_put(r, r->refresh);   /* best effort: put the record of the unchanged link back */
+            /* best effort: put the record of the unchanged link back. If that fails too the link lives in RAM only: remember
+             * to write it again (token_get retries refresh_dirty), so a later successful call persists it. */
+            r->refresh_dirty = refresh_put(r, r->refresh) != ESP_OK;
         }
     }
     if (e != ESP_OK) {
         ST_UNLOCK(r);
         if (err && err_len) {
-            strlcpy(err, "NVS への保存に失敗しました (設定は変更されていません)", err_len);
+            strlcpy(err, "NVS への保存に失敗しました (Client ID は変更されていません)", err_len);
         }
         return e;
     }
@@ -1403,13 +1407,18 @@ esp_err_t services_init(void)
     if (e == ESP_OK) {
         e = actions_register(&ACTION_TYPE_SERVICE_DIAL);
     }
-    if (e == ESP_OK) {
-        /* The dial task is optional: without it dials do nothing (svc_dial_* check the task handle), but the action types
-         * and the services' schemas must stay registered so a stored config that uses them still validates. */
-        esp_err_t te = svc_task_start();
-        if (te != ESP_OK) {
-            ESP_LOGE(TAG, "dial task: %s (continuing without dial modes)", esp_err_to_name(te));
-        }
-    }
     return e;
+}
+
+esp_err_t services_start(void)
+{
+    /* Tasks that read the config (the dial task rebinds from it at its first wake, the image worker asks for redraws) start only
+     * once config_init() has created the config lock. The dial task is optional: without it dials do nothing (svc_dial_* check
+     * the task handle); the action types and schemas stay registered either way. */
+    svc_img_start();
+    esp_err_t te = svc_task_start();
+    if (te != ESP_OK) {
+        ESP_LOGE(TAG, "dial task: %s (continuing without dial modes)", esp_err_to_name(te));
+    }
+    return te;
 }

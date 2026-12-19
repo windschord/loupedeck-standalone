@@ -59,26 +59,24 @@ static in_evt_t s_inq[INQ_LEN];
 static int s_inq_head, s_inq_n;
 static portMUX_TYPE s_inq_mux = portMUX_INITIALIZER_UNLOCKED;
 
-/* Returns false only when the event could not be kept (queue full and nothing to merge it with). Consecutive presses of the
- * same page+knob merge into one counted entry and consecutive rotations are summed, so a burst never fills the queue. */
+/* Returns false only when the event could not be kept (queue full and the tail is not mergeable). Consecutive presses of the
+ * same page+knob merge into one counted entry and consecutive rotations are summed, so a burst of one kind never fills the queue. */
 static bool inq_push(int page, int knob, bool press, int delta)
 {
     portENTER_CRITICAL(&s_inq_mux);
     bool done = false;
-    for (int i = s_inq_n - 1; i >= 0 && !done; i--) {   /* newest event of this knob */
-        in_evt_t *e = &s_inq[(s_inq_head + i) % INQ_LEN];
-        if (e->knob != knob) {
-            continue;
+    if (s_inq_n > 0) {   /* only the queue TAIL: merging with an older entry would reorder the input around the events in between */
+        in_evt_t *e = &s_inq[(s_inq_head + s_inq_n - 1) % INQ_LEN];
+        if (e->knob == knob && e->page == page) {
+            if (!press && !e->press) {
+                long v = (long)e->delta + delta;
+                e->delta = v > ROT_MAX ? ROT_MAX : (v < -ROT_MAX ? -ROT_MAX : (int)v);
+                done = true;
+            } else if (press && e->press && e->n_press < UINT8_MAX) {
+                e->n_press++;
+                done = true;
+            }
         }
-        if (!press && !e->press && e->page == page) {
-            long v = (long)e->delta + delta;
-            e->delta = v > ROT_MAX ? ROT_MAX : (v < -ROT_MAX ? -ROT_MAX : (int)v);
-            done = true;
-        } else if (press && e->press && e->page == page && e->n_press < UINT8_MAX) {
-            e->n_press++;
-            done = true;
-        }
-        break;
     }
     if (!done && s_inq_n < INQ_LEN) {
         s_inq[(s_inq_head + s_inq_n) % INQ_LEN] = (in_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, delta };
@@ -117,12 +115,16 @@ static void show(dial_t *d)
     memset(&v, 0, sizeof(v));
     const svc_mode_t *m = d->modes[d->st.cur];
     bool err = d->failed && now_ms() < d->err_until;
-    if (err) {
-        strlcpy(v.text, "ERR", sizeof(v.text));
-    } else {
+    if (!err) {
         d->failed = false;
-        d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
-                          d->st.acc + d->st.inflight, &v);
+    }
+    /* Also while ERR is shown: the service records the identity of the candidate it displays inside dial_view(), and the next
+     * apply uses it (a retry during the error display must find the candidate that was turned to). */
+    d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
+                      d->st.acc + d->st.inflight, &v);
+    if (err) {
+        memset(&v, 0, sizeof(v));
+        strlcpy(v.text, "ERR", sizeof(v.text));
     }
     /* Head line = the mode's symbol (never tofu); the Japanese label is only for the Web UI. Error: warning symbol. */
     const char *head = err ? SVC_SYM_WARNING : (m->icon && m->icon[0] ? m->icon : m->label);
@@ -480,7 +482,7 @@ bool services_dial_rotate(int knob_id, int delta)
     if (!kept) {
         ESP_LOGW(TAG, "input queue full: rotation of knob %d dropped", knob_id);
     }
-    return kept;
+    return true;   /* the dial owns the knob either way: a dropped input must never fall back to the legacy cw/ccw action */
 }
 
 bool services_dial_press(int knob_id)
@@ -494,7 +496,7 @@ bool services_dial_press(int knob_id)
     if (!kept) {
         ESP_LOGW(TAG, "input queue full: press of knob %d dropped", knob_id);
     }
-    return kept;
+    return true;   /* see services_dial_rotate() */
 }
 
 void services_dial_redraw(void)

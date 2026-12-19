@@ -479,11 +479,17 @@ void app_main(void)
     }
     /* The "service" / "service_dial" types (and the services' schemas) must exist before config_init() validates the stored
      * config. Optional like scripting: without them such actions fail validation / do nothing, the rest keeps working. */
+    bool have_services = false, have_spotify = false;
     err = services_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "services_init: %s (continuing without services)", esp_err_to_name(err));
-    } else if ((err = spotify_init()) != ESP_OK) {
-        ESP_LOGE(TAG, "spotify_init: %s (continuing without Spotify)", esp_err_to_name(err));
+    } else {
+        have_services = true;
+        if ((err = spotify_init()) != ESP_OK) {
+            ESP_LOGE(TAG, "spotify_init: %s (continuing without Spotify)", esp_err_to_name(err));
+        } else {
+            have_spotify = true;
+        }
     }
     config_set_action_validator(actions_validate);
     if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {
@@ -500,6 +506,15 @@ void app_main(void)
     err = config_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
+    } else {
+        /* Tasks that read the config at once (dial task, image fetcher, Spotify worker) only start after config_init(): they
+         * would take the config mutex before it exists. */
+        if (have_services && (err = services_start()) != ESP_OK) {
+            ESP_LOGE(TAG, "services_start: %s", esp_err_to_name(err));
+        }
+        if (have_spotify && (err = spotify_start()) != ESP_OK) {
+            ESP_LOGE(TAG, "spotify_start: %s", esp_err_to_name(err));
+        }
     }
     ESP_ERROR_CHECK(auth_service_init(nvs_was_erased));   /* loads the credential record from NVS (nvs_flash_init() ran above) */
     auth_service_set_ui_notify(auth_ui_notify);
