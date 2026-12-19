@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <string.h>
 #include "render_text.h"
 
@@ -154,51 +155,35 @@ bool rt_words_fit(const char *text, int max_w, rt_width_fn width, void *ctx)
     if (!text || !width) {
         return true;
     }
-    char w[64];
-    size_t n = 0;
-    long acc = 0;   /* width of the pieces of the current word measured so far */
-    for (const char *p = text;; p++) {
-        if (*p == 0 || *p == ' ' || *p == '\n') {
-            if (n > 0) {
-                w[n] = 0;
-                acc += width(ctx, w);
-                n = 0;
-            }
-            if (acc > max_w) {
-                return false;
-            }
-            acc = 0;
-            if (*p == 0) {
-                return true;
-            }
-        } else if (n < sizeof(w) - 1) {
-            w[n++] = *p;
-        } else {   /* a long word is measured in pieces (cut at a character boundary) and the widths are added up */
-            size_t keep = 0;
-            if (((unsigned char)*p & 0xC0) == 0x80) {   /* *p continues a character that started inside w */
-                size_t k = n;
-                while (k > 0 && ((unsigned char)w[k - 1] & 0xC0) == 0x80) {
-                    k--;
-                }
-                if (k > 0) {
-                    k--;   /* the lead byte */
-                }
-                keep = n - k;
-                if (k == 0) {
-                    keep = 0;   /* (no boundary at all: invalid text, measure as is) */
-                }
-            }
-            char carry[sizeof(w)];
-            memcpy(carry, w + n - keep, keep);
-            w[n - keep] = 0;
-            acc += width(ctx, w);
-            if (acc > max_w) {
-                return false;
-            }
-            memcpy(w, carry, keep);
-            n = keep;
-            w[n++] = *p;
+    char stack[128];
+    const char *p = text;
+    for (;;) {
+        while (*p == ' ' || *p == '\n') {
+            p++;
         }
+        if (*p == 0) {
+            return true;
+        }
+        const char *e = p;
+        while (*e && *e != ' ' && *e != '\n') {
+            e++;
+        }
+        /* The whole word goes to the width function in ONE call: widths need not be additive (kerning, ligatures, shaping). */
+        size_t len = (size_t)(e - p);
+        char *buf = len < sizeof(stack) ? stack : malloc(len + 1);
+        if (!buf) {
+            return false;   /* cannot measure: report "does not fit" (the caller shrinks / wraps) */
+        }
+        memcpy(buf, p, len);
+        buf[len] = 0;
+        long w = width(ctx, buf);
+        if (buf != stack) {
+            free(buf);
+        }
+        if (w > max_w) {
+            return false;
+        }
+        p = e;
     }
 }
 

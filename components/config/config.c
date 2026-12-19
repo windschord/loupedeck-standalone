@@ -20,6 +20,7 @@ ESP_EVENT_DEFINE_BASE(CONFIG_EVENT);
 static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static int s_active_page;
+static uint32_t s_cfg_gen;                   /* bumped (under s_lock) together with every config swap; read with config_generation() */
 static config_storage_info_t s_info;
 
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
@@ -118,11 +119,20 @@ static void swap_in(cJSON *root)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     cJSON *old = s_root;
     s_root = root;
+    __atomic_add_fetch(&s_cfg_gen, 1, __ATOMIC_ACQ_REL);   /* same critical section as the swap: a reader that sees the old value saw (or will re-check against) the old config */
     const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
     s_active_page = cJSON_IsNumber(ap) ? (int)ap->valuedouble : 0;
     xSemaphoreGive(s_lock);
     cJSON_Delete(old);
-    esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100));
+    if (esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100)) != ESP_OK) {
+        /* not fatal: consumers that cache config-derived state compare config_generation() (the dial task does at every wake) */
+        ESP_LOGW(TAG, "config reload event not posted (event queue full)");
+    }
+}
+
+uint32_t config_generation(void)
+{
+    return __atomic_load_n(&s_cfg_gen, __ATOMIC_ACQUIRE);
 }
 
 static const char *const PART_LABEL = "littlefs";
@@ -705,6 +715,11 @@ esp_err_t config_overlay_brightness(int level)
     return ESP_OK;
 }
 
+esp_err_t config_overlay_notify_cleared(void)
+{
+    return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CLEARED, NULL, 0, 0);
+}
+
 esp_err_t config_overlay_clear(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -717,7 +732,7 @@ esp_err_t config_overlay_clear(void)
     memset(s_btn_has, 0, sizeof(s_btn_has));
     s_bright_ov = -1;
     xSemaphoreGive(s_lock);
-    return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CLEARED, NULL, 0, 0);
+    return config_overlay_notify_cleared();
 }
 
 esp_err_t config_request_redraw(void)

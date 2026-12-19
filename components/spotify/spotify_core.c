@@ -541,3 +541,44 @@ int spotify_active_device(const spotify_device_t *d, int n)
     }
     return -1;
 }
+
+/* ---------------------------------------------------------------- candidate identity per dial binding */
+
+void spotify_cand_set(spotify_cand_t *tab, int nkeys, int key, const char *id)
+{
+    if (!tab || key < 0 || key >= nkeys) {
+        return;
+    }
+    tab[key].valid = id != NULL;
+    if (id) {
+        snprintf(tab[key].id, sizeof(tab[key].id), "%s", id);
+    } else {
+        tab[key].id[0] = 0;
+    }
+}
+
+int spotify_cand_find_playlist(const spotify_cand_t *tab, int nkeys, int key, const spotify_playlist_t *l, int n)
+{
+    if (!tab || key < 0 || key >= nkeys || !tab[key].valid) {
+        return SPOTIFY_CAND_NONE;
+    }
+    for (int i = 0; l && i < n; i++) {
+        if (!strcmp(l[i].uri, tab[key].id)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int spotify_cand_find_device(const spotify_cand_t *tab, int nkeys, int key, const spotify_device_t *l, int n)
+{
+    if (!tab || key < 0 || key >= nkeys || !tab[key].valid) {
+        return SPOTIFY_CAND_NONE;
+    }
+    for (int i = 0; l && i < n; i++) {
+        if (!strcmp(l[i].id, tab[key].id)) {
+            return i;
+        }
+    }
+    return -1;
+}

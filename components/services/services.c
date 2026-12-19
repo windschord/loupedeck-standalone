@@ -686,6 +686,15 @@ static void fin_record_locked(rt_t *r, uint32_t id, esp_err_t e)
     r->fin_state = SVC_FIN_DONE;
 }
 
+/* True while attempt id is still the current, waited-for one (a superseded / abandoned job must not start the token exchange). */
+static bool fin_still_waiting(rt_t *r, uint32_t id)
+{
+    FIN_LOCK(r);
+    bool w = r->fin_id == id && r->fin_state == SVC_FIN_WAITING;
+    FIN_UNLOCK(r);
+    return w;
+}
+
 /* Runs on the actions worker (op "_link"), io lock held. fin_id: the attempt this worker serves (see services_auth_finish);
  * gen / attempt: the link generation and authorization attempt captured when the job was queued. */
 static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int64_t deadline_us, uint32_t fin_id, uint32_t gen,
@@ -848,6 +857,15 @@ esp_err_t services_auth_finish(const svc_service_t *s, const char *input, uint32
     if (res == SVC_FIN_RES_RESULT) {
         e = r->fin_result;
         strlcpy(werr, r->fin_err, sizeof(werr));
+        if (e == ESP_ERR_TIMEOUT) {   /* the worker recorded the timeout first (e.g. http_do ran out of time before the request started): same 504 */
+            ST_LOCK(r);
+            if (r->gen == job_gen && r->attempt == job_attempt) {
+                r->pending_us = 0;
+                memset(r->verifier, 0, sizeof(r->verifier));
+                memset(r->state, 0, sizeof(r->state));
+            }
+            ST_UNLOCK(r);
+        }
     } else {
         werr[0] = 0;
         if (res == SVC_FIN_RES_SUPERSEDED) {
@@ -1154,12 +1172,20 @@ static esp_err_t act_execute(const cJSON *a)
             }
             lock_ms = left_ms < (int64_t)lock_ms ? (uint32_t)left_ms : lock_ms;
         }
+        uint32_t job_fin = cJSON_IsNumber(fid) ? (uint32_t)fid->valuedouble : 0;
+        if (!fin_still_waiting(r, job_fin)) {   /* superseded / abandoned while queued: never start the exchange */
+            return ESP_ERR_INVALID_STATE;
+        }
         esp_err_t e = svc_io_lock(s, lock_ms);
         if (e != ESP_OK) {
             return e;
         }
+        if (!fin_still_waiting(r, job_fin)) {   /* re-check: the lock wait may have outlived the attempt */
+            svc_io_unlock(s);
+            return ESP_ERR_INVALID_STATE;
+        }
         const cJSON *jg = cJSON_GetObjectItem(a, "gen"), *ja = cJSON_GetObjectItem(a, "attempt");
-        e = do_link(s, r, in, dl_us, cJSON_IsNumber(fid) ? (uint32_t)fid->valuedouble : 0,
+        e = do_link(s, r, in, dl_us, job_fin,
                     cJSON_IsNumber(jg) ? (uint32_t)jg->valuedouble : 0, cJSON_IsNumber(ja) ? (uint32_t)ja->valuedouble : 0);
         svc_io_unlock(s);
         return e;
