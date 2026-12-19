@@ -717,7 +717,7 @@ esp_err_t config_overlay_clear(void)
     memset(s_btn_has, 0, sizeof(s_btn_has));
     s_bright_ov = -1;
     xSemaphoreGive(s_lock);
-    return config_request_redraw();
+    return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CLEARED, NULL, 0, 0);
 }
 
 esp_err_t config_request_redraw(void)

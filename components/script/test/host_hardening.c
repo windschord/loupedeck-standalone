@@ -643,6 +643,7 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "spotify.cmd(1)", "type_error" },
     { "spotify.cmd('next', [1])", "type_error" },
     { "spotify.cmd('next', 1, 2)", "type_error" },
+    { "spotify.cmd('volume_set', 0.0)", "type_error" },   /* a real is no integer argument */
     { "spotify.cmd('next')", "runtime_error" },
     { "spotify.error(1)", "type_error" },
 };

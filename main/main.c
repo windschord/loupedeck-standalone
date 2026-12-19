@@ -138,7 +138,7 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
         s_notified_page = idx;
         strlcpy(s_notified_name, name, sizeof(s_notified_name));
     }
-    if (id == CONFIG_EVT_RELOADED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
+    if (id == CONFIG_EVT_RELOADED || id == CONFIG_EVT_OVERLAY_CLEARED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
         services_dial_config_changed();   /* rebind dials / redraw their side screens (the service task does the work) */
     }
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);

@@ -547,6 +547,9 @@ static int m_sp_cmd(bvm *vm)
     bool has_arg = present(vm, 2);
     const char *str = (has_arg && be_isstring(vm, 2)) ? be_tostring(vm, 2) : NULL;
     bool has_value = has_arg && !str;
+    if (has_value && !be_isint(vm, 2)) {   /* a real (0.0) would be read as raw integer storage by be_toint() */
+        be_raise(vm, "type_error", USE);
+    }
     int value = has_value ? to_int(vm, 2, USE) : 0;
     if (!H->spotify_cmd) {
         be_raise(vm, "runtime_error", "spotify: not available");
