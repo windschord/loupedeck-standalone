@@ -178,6 +178,9 @@ static void cb_enter(void *ctx, int mode)
 {
     dial_t *d = ctx;
     d->failed = false;
+    if (!services_network_ready()) {
+        return;   /* no IP yet: no request, no error; on_ip_event rebinds the dials once the network is up */
+    }
     if (svc_io_lock(d->svc, ENTER_WAIT_MS) != ESP_OK) {
         mark_failed(d, -1);   /* the mode was not initialised: say so instead of showing it as ready */
         return;

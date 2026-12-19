@@ -152,7 +152,13 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    (void)arg; (void)base; (void)id; (void)data;
+    (void)arg; (void)base; (void)data;
+    if (id == IP_EVENT_ETH_LOST_IP) {
+        services_set_network_ready(false);
+        return;
+    }
+    services_set_network_ready(true);   /* services / Spotify / cover art stay off the network until now */
+    spotify_network_ready();
     ui_notify(UI_MQTT);
     services_dial_config_changed();   /* a dial bound before the network was up shows a connect error: rebind now that we have an IP */
 }
@@ -340,6 +346,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_event_handler_register(CONFIG_EVENT, ESP_EVENT_ANY_ID, on_config_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, ESP_EVENT_ANY_ID, on_ld_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, on_ip_event, NULL));
 
     err = config_init();
     if (err != ESP_OK) {

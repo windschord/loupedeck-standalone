@@ -148,6 +148,12 @@ static void store(uint64_t key, const uint16_t *pix)
 static void run_job(const job_t *j, uint16_t *work)
 {
     int64_t now = esp_timer_get_time();
+    if (!services_network_ready()) {
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        note_fail(j->key, now + IMG_BUSY_RETRY_US);   /* no IP yet: look again shortly, quietly */
+        xSemaphoreGive(s_mx);
+        return;
+    }
     if (svc_io_lock(j->owner, IMG_LOCK_WAIT_MS) != ESP_OK) {
         xSemaphoreTake(s_mx, portMAX_DELAY);
         note_fail(j->key, now + IMG_BUSY_RETRY_US);   /* the service is busy: try again shortly, not a failure of the picture */
