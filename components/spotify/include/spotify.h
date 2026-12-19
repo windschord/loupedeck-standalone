@@ -18,8 +18,8 @@ extern "C" {
 esp_err_t spotify_init(void);
 
 /** GET /me/player (blocking, up to ~10 s; script task / actions worker only). ESP_OK with np->active == false when nothing is
- *  active. Used by the Berry spotify.now_playing(). */
-esp_err_t spotify_now_playing(spotify_np_t *np);
+ *  active. Used by the Berry spotify.now_playing(). err (optional) gets the reason of this call on failure. */
+esp_err_t spotify_now_playing(spotify_np_t *np, char *err, size_t err_len);
 /** Last error text of the service ("" if none). */
 void spotify_last_error(char *out, size_t len);
 

@@ -1093,7 +1093,7 @@ bool svc_parse_token(const char *json, char *access, size_t access_cap, char *re
             strcpy(refresh, rt);
         }
         const cJSON *ex = cJSON_GetObjectItem(root, "expires_in");
-        if (cJSON_IsNumber(ex) && ex->valuedouble >= 1 && ex->valuedouble <= 86400) {
+        if (expires_in && cJSON_IsNumber(ex) && ex->valuedouble >= 1 && ex->valuedouble <= 86400) {
             *expires_in = (int)ex->valuedouble;
         }
     }
@@ -1127,4 +1127,18 @@ void svc_parse_api_error(const char *json, char *out, size_t cap)
         }
     }
     cJSON_Delete(root);
+}
+
+int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_ms)
+{
+    int64_t left = (int64_t)total_ms - (now_us - start_us) / 1000;
+    if (left <= 0 || per_op_ms <= 0) {
+        return 0;
+    }
+    return left < per_op_ms ? (int)left : per_op_ms;
+}
+
+int svc_body_tail(int extra_read_result)
+{
+    return extra_read_result < 0 ? -1 : (extra_read_result > 0 ? 1 : 0);
 }

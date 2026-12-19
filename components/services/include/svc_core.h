@@ -197,6 +197,13 @@ int svc_dial_wait_ms(const svc_dial_t *d, uint32_t now);
 
 /** strlcpy that never cuts a UTF-8 sequence in half. */
 void svc_utf8_copy(char *dst, size_t cap, const char *src);
+
+/** Time budget of the next socket operation of a request with an overall deadline: min(per_op_ms, time left of total_ms since
+ *  start_us), 0 when the deadline has passed (the caller aborts). */
+int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_ms);
+/** Result of the one extra read after the body buffer filled up: 0 = the body ended exactly there (accept), 1 = more data (too
+ *  large), -1 = the read failed / timed out (the response is incomplete). */
+int svc_body_tail(int extra_read_result);
 /** Copy at most max_chars UTF-8 characters (and < cap bytes), appending "…" when cut. Never splits a character. */
 void svc_utf8_clip(char *dst, size_t cap, const char *src, int max_chars);
 /** Side screen label: mode label + "\n" + clipped text (text may be empty). */

@@ -401,9 +401,7 @@ static int m_http(bvm *vm)
     }
     script_http_res_t res;
     memset(&res, 0, sizeof(res));
-    uint32_t t0 = H->now_ms();
-    int r = H->http(&req, &res);
-    script_vm_extend_deadline(H->now_ms() - t0);
+    int r = H->http(&req, &res);   /* the host extends the deadline by the time spent inside */
     if (r != 0 && res.status == 0 && !res.error[0]) {
         strcpy(res.error, "request failed");
     }
@@ -520,9 +518,7 @@ static int m_sp_now_playing(bvm *vm)
     memset(&np, 0, sizeof(np));
     np.volume = -1;
     s_spotify_err[0] = 0;
-    uint32_t t0 = H->now_ms();
     int r = H->spotify_now_playing(&np, s_spotify_err, sizeof(s_spotify_err));
-    script_vm_extend_deadline(H->now_ms() - t0);
     if (r != 0 || !np.active) {
         if (r != 0 && !s_spotify_err[0]) {
             strcpy(s_spotify_err, "request failed");
@@ -556,9 +552,7 @@ static int m_sp_cmd(bvm *vm)
         be_raise(vm, "runtime_error", "spotify: not available");
     }
     s_spotify_err[0] = 0;
-    uint32_t t0 = H->now_ms();
     int r = H->spotify_cmd(op, str, value, has_value, s_spotify_err, sizeof(s_spotify_err));
-    script_vm_extend_deadline(H->now_ms() - t0);
     if (r != 0 && !s_spotify_err[0]) {
         strcpy(s_spotify_err, "request failed");
     }

@@ -169,15 +169,16 @@ Client Secret を機器に置かない PKCE を使う。Redirect URI は `https`
 
 ```berry
 # main.be
-var last = nil
+var last = nil                   # [テキスト, 再生中か] 変わらなければ再描画しない
 
 def refresh()
   var np = spotify.now_playing()
   var text = np ? np['title'] : '(停止中)'
-  if text == last return end     # 変わらなければ再描画しない
-  last = text
+  var playing = np ? np['is_playing'] : false
+  if last && last[0] == text && last[1] == playing return end   # 曲名が同じでも一時停止/再開で背景色が変わる
+  last = [text, playing]
   ld.label(0, text)              # 47 バイトを超える分は切り捨て。日本語はフォントのアップロードが必要
-  ld.bg(0, (np && np['is_playing']) ? '#1DB954' : '#202020')
+  ld.bg(0, playing ? '#1DB954' : '#202020')
 end
 
 def on_tick() refresh() end

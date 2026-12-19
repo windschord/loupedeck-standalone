@@ -28,6 +28,7 @@
 
 static const svc_service_t SPOTIFY;   /* defined at the bottom */
 static SemaphoreHandle_t s_cache_lock;
+static StaticSemaphore_t s_cache_lock_buf;   /* static: spotify_init() cannot fail for lack of memory (registration is needed to validate saved configs) */
 #define CACHE_LOCK()   xSemaphoreTake(s_cache_lock, portMAX_DELAY)
 #define CACHE_UNLOCK() xSemaphoreGive(s_cache_lock)
 
@@ -35,6 +36,7 @@ static SemaphoreHandle_t s_cache_lock;
 static spotify_np_t s_np;
 static bool s_np_valid;
 static int64_t s_np_us;
+static uint32_t s_np_gen;                    /* services_link_gen() when s_np was read: a cache of an older link is never used */
 static spotify_playlist_t *s_pl;             /* PSRAM, SPOTIFY_PLAYLISTS_MAX entries (allocated on the first fetch) */
 static int s_npl = -1;                       /* -1 = not loaded */
 static spotify_device_t s_dev[SPOTIFY_DEVICES_MAX];
@@ -129,6 +131,7 @@ static esp_err_t fetch_state(spotify_np_t *out)
 {
     spotify_np_t np;
     svc_resp_t r;
+    uint32_t gen = services_link_gen(&SPOTIFY);
     esp_err_t e = call(SVC_HTTP_GET, PLAYER_URL "?additional_types=episode", NULL, &r);
     if (e != ESP_OK) {
         return e;
@@ -149,6 +152,7 @@ static esp_err_t fetch_state(spotify_np_t *out)
     s_np = np;
     s_np_valid = true;
     s_np_us = esp_timer_get_time();
+    s_np_gen = gen;
     CACHE_UNLOCK();
     if (out) {
         *out = np;
@@ -156,12 +160,13 @@ static esp_err_t fetch_state(spotify_np_t *out)
     return ESP_OK;
 }
 
-static void cache_volume(int v)
+static void cache_volume(int v, uint32_t gen)
 {
     CACHE_LOCK();
     s_np.volume = v;
     s_np_valid = true;
-    s_np_us = esp_timer_get_time();
+    s_np_us = esp_timer_get_time();   /* only after a PUT that succeeded: skipped (already at 0 / 100) steps never refresh it */
+    s_np_gen = gen;
     CACHE_UNLOCK();
 }
 
@@ -169,9 +174,10 @@ static esp_err_t volume_put(int v)
 {
     char path[64];
     snprintf(path, sizeof(path), "/volume?volume_percent=%d", v);
+    uint32_t gen = services_link_gen(&SPOTIFY);
     esp_err_t e = player(SVC_HTTP_PUT, path, NULL);
     if (e == ESP_OK) {
-        cache_volume(v);
+        cache_volume(v, gen);
     } else {
         CACHE_LOCK();
         s_np_valid = false;   /* unknown now: re-read next time */
@@ -185,7 +191,8 @@ static esp_err_t volume_put(int v)
 static esp_err_t current_volume(int *vol)
 {
     CACHE_LOCK();
-    bool fresh = s_np_valid && s_np.active && s_np.volume >= 0 && esp_timer_get_time() - s_np_us < VOL_CACHE_US;
+    bool fresh = s_np_valid && s_np.active && s_np.volume >= 0 && esp_timer_get_time() - s_np_us < VOL_CACHE_US &&
+                 s_np_gen == services_link_gen(&SPOTIFY);   /* an unlink / client id change invalidates it */
     int v = s_np.volume;
     CACHE_UNLOCK();
     if (fresh) {
@@ -440,23 +447,28 @@ static int sp_exec(const svc_service_t *s, const char *op, const cJSON *p)
     return ESP_ERR_INVALID_ARG;
 }
 
-esp_err_t spotify_now_playing(spotify_np_t *np)
+esp_err_t spotify_now_playing(spotify_np_t *np, char *err, size_t err_len)
 {
+    if (err && err_len) {
+        err[0] = 0;
+    }
     if (!np) {
         return ESP_ERR_INVALID_ARG;
     }
     esp_err_t e = svc_io_lock(&SPOTIFY, IO_WAIT_SCRIPT_MS);
+    if (e == ESP_OK) {
+        e = fetch_state(np);
+        if (e != ESP_OK && err && err_len) {
+            svc_last_error(&SPOTIFY, err, err_len);   /* this call's reason, read before another operation can replace it */
+        }
+        svc_io_unlock(&SPOTIFY);
+    } else if (err && err_len) {
+        svc_last_error(&SPOTIFY, err, err_len);
+    }
     if (e != ESP_OK) {
         memset(np, 0, sizeof(*np));
         np->volume = -1;
-        return e;
     }
-    e = fetch_state(np);
-    if (e != ESP_OK) {
-        memset(np, 0, sizeof(*np));
-        np->volume = -1;
-    }
-    svc_io_unlock(&SPOTIFY);
     return e;
 }
 
@@ -720,10 +732,7 @@ static const svc_service_t SPOTIFY = {
 
 esp_err_t spotify_init(void)
 {
-    s_cache_lock = xSemaphoreCreateMutex();
-    if (!s_cache_lock) {
-        return ESP_ERR_NO_MEM;
-    }
+    s_cache_lock = xSemaphoreCreateMutexStatic(&s_cache_lock_buf);
     s_np.volume = -1;
     return services_register(&SPOTIFY);
 }

@@ -781,7 +781,7 @@ static esp_err_t h_services_post(httpd_req_t *req)
     }
     if (!strcmp(what, "unlink")) {
         if (services_unlink(s) != ESP_OK) {
-            return send_error(req, "500 Internal Server Error", "NVS write failed");
+            return send_error(req, "500 Internal Server Error", "NVS delete failed: the link is disabled but still stored, retry unlink");
         }
         return send_json(req, "200 OK", "{\"ok\":true}");
     }

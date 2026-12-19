@@ -48,7 +48,7 @@ typedef struct {
     int retry_after;   /* seconds, 0 if absent */
 } svc_resp_t;
 void svc_resp_free(svc_resp_t *r);
-/** One HTTPS request (certificate bundle verified, 5 s per socket operation, body limited to 48 KiB). bearer, ctype, body
+/** One HTTPS request (certificate bundle verified, 5 s per socket operation and 15 s for the whole request, body limited to 48 KiB). bearer, ctype, body
  *  may be NULL. ESP_OK when a complete HTTP answer arrived (any status). */
 esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body, svc_resp_t *r);
 /** svc_http() with the service's access token (refreshed when needed, refresh-token rotation handled) and one retry after
@@ -61,18 +61,22 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
 
 typedef struct {
     bool linked;                                  /* a refresh token is stored (auth none: always true) */
+    bool unlink_pending;                          /* unlinked in RAM (operations fail) but the NVS delete failed: retry */
     bool client_id_set;
     char client_id[SVC_CLIENT_ID_MAX + 1];        /* not a secret */
     bool auth_pending;                            /* authorization started and not yet finished */
     char last_error[256];
 } svc_status_t;
 void services_status(const svc_service_t *s, svc_status_t *out);
-/** A different client id drops the link (the refresh token belongs to one app). "" clears it. */
+/** A different client id drops the link (the refresh token belongs to one app); both are stored in one NVS commit, so a failed
+ *  save keeps the old client id and link. "" clears it. */
 esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *err, size_t err_len);
 esp_err_t services_auth_start(const svc_service_t *s, char *url, size_t url_len, char *err, size_t err_len);
 /** Exchange the pasted redirect URL / code for tokens on the actions worker; waits at most wait_ms. */
 esp_err_t services_auth_finish(const svc_service_t *s, const char *input, uint32_t wait_ms, char *err, size_t err_len);
 esp_err_t services_unlink(const svc_service_t *s);
+/** Changes whenever the link is dropped or the client id changes: values cached from the old link must not be reused. */
+uint32_t services_link_gen(const svc_service_t *s);
 /** [ {describe..., "status": {...}} ... ] for GET /api/services. No secrets. */
 cJSON *services_list_json(void);
 

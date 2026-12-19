@@ -15,8 +15,19 @@
 #include "loupedeck.h"
 #include "script.h"
 #include "script_priv.h"
+#include "script_vm.h"
 #include "services.h"
 #include "spotify.h"
+
+/* Leaves the native section of a slow call (net.http, spotify): the time spent inside does not count against the script's
+ * budget. The deadline is extended BEFORE leaving, so the supervisor never sees the short post-native limit with the old
+ * deadline (this is the only place that adds the time; the Berry wrappers do not). */
+static void native_leave_extend(int64_t t0_us)
+{
+    int64_t ms = (esp_timer_get_time() - t0_us) / 1000;
+    script_vm_extend_deadline(ms > 0 ? (uint32_t)ms : 0);
+    script_native_leave();
+}
 
 /* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
 #define NATIVE(expr) ({ script_native_enter(); __typeof__(expr) _r = (expr); script_native_leave(); _r; })
@@ -282,6 +293,7 @@ static char *dup_or_null(const char *s) { return s ? strdup(s) : NULL; }
  * headers, body read, truncated body, out of memory, deadline) returns -1 with status 0 and an error text. */
 static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
 {
+    int64_t t0_us = esp_timer_get_time();
     script_native_enter();
     int ret = -1;
     esp_http_client_method_t m = method_of(rq->method);
@@ -349,7 +361,7 @@ static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
     }
     job_release(j);
 out:
-    script_native_leave();
+    native_leave_extend(t0_us);
     return ret;
 }
 
@@ -408,10 +420,7 @@ static void sp_task(void *arg)
 {
     sp_job_t *j = arg;
     if (j->now_playing) {
-        j->e = spotify_now_playing(&j->np);
-        if (j->e != ESP_OK) {
-            spotify_last_error(j->err, sizeof(j->err));
-        }
+        j->e = spotify_now_playing(&j->np, j->err, sizeof(j->err));
     } else {
         j->e = services_call("spotify", j->op, j->params, j->err, sizeof(j->err));
     }
@@ -428,6 +437,7 @@ static void sp_task(void *arg)
  * with state DONE, or NULL after writing the reason to err. */
 static sp_job_t *sp_run(bool now_playing, const char *op, cJSON *params, char *err, size_t err_len)
 {
+    int64_t t0_us = esp_timer_get_time();
     script_native_enter();
     sp_job_t *j = NULL;
     if (__atomic_add_fetch(&s_sp_inflight, 1, __ATOMIC_ACQ_REL) > SP_MAX_INFLIGHT) {
@@ -466,7 +476,7 @@ static sp_job_t *sp_run(bool now_playing, const char *op, cJSON *params, char *e
         j = NULL;
     }
 out:
-    script_native_leave();
+    native_leave_extend(t0_us);
     return j;
 }
 

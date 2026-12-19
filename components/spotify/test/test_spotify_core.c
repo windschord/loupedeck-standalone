@@ -243,6 +243,16 @@ static void test_player_json(void)
     CHECK(spotify_parse_player(js, &np), "long strings parse");
     CHECK(strlen(np.title) == 93 && strlen(np.artist) <= 95 && strlen(np.device) == 45, "cut at char boundary: %zu %zu %zu", strlen(np.title), strlen(np.artist), strlen(np.device));
     CHECK(strlen(np.title) % 3 == 0 && strlen(np.artist) % 3 == 0 && strlen(np.device) % 3 == 0, "no split sequences");
+    {   /* the separator is only added when at least one character of the next name fits */
+        char a94[100], js2[400];
+        memset(a94, 'a', 94);
+        a94[94] = 0;
+        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", a94);
+        CHECK(spotify_parse_player(js2, &np) && !strcmp(np.artist, a94), "no dangling separator (%zu)", strlen(np.artist));
+        a94[92] = 0;   /* 92 chars + ", " + 1 char = 95 <= 95 */
+        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", a94);
+        CHECK(spotify_parse_player(js2, &np) && strlen(np.artist) == 92 + 3 && !strcmp(np.artist + 92, ", B"), "name that just fits is kept");
+    }
     CHECK(strstr(np.artist, ", ") == NULL || strlen(np.artist) < sizeof(np.artist), "artist stays inside the buffer");
 }
 

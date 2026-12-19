@@ -381,16 +381,17 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
         const cJSON *ar;
         cJSON_ArrayForEach(ar, artists) {
             const char *an = str_of(ar, "name");
-            if (an) {
-                if (out->artist[0]) {
+            if (an && an[0]) {
+                size_t before = strlen(out->artist);
+                if (before) {
                     append_utf8(out->artist, sizeof(out->artist), ", ");
                 }
+                size_t mid = strlen(out->artist);
                 append_utf8(out->artist, sizeof(out->artist), an);
+                if (strlen(out->artist) == mid) {   /* not even one character of the next name fits: drop the separator too */
+                    out->artist[before] = 0;
+                }
             }
-        }
-        size_t al = strlen(out->artist);
-        if (al >= 2 && !strcmp(out->artist + al - 2, ", ")) {   /* the next name did not fit */
-            out->artist[al - 2] = 0;
         }
         if (!out->artist[0]) {   /* podcast episode: the show */
             const char *sn = str_of(cJSON_GetObjectItem(item, "show"), "name");

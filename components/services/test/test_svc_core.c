@@ -682,6 +682,7 @@ static void test_token_and_error_json(void)
     CHECK(svc_parse_token("{\"access_token\":\"BQabc\",\"expires_in\":0}", at, sizeof(at), rt, sizeof(rt), &ex) && ex == 3600, "bad expires_in -> default");
     CHECK(svc_parse_token("{\"access_token\":\"BQabc\",\"expires_in\":999999}", at, sizeof(at), rt, sizeof(rt), &ex) && ex == 3600, "huge expires_in -> default");
     CHECK(svc_parse_token("{\"access_token\":\"BQabc\"}", at, sizeof(at), NULL, 0, NULL), "NULL optional outputs");
+    CHECK(svc_parse_token("{\"access_token\":\"BQabc\",\"expires_in\":3600}", at, sizeof(at), NULL, 0, NULL), "expires_in present, NULL expires_in output");
     CHECK(!svc_parse_token("{\"access_token\":\"0123456789\"}", at, 10, rt, sizeof(rt), &ex), "access token too long for buffer");
     CHECK(svc_parse_token("{\"access_token\":\"a\",\"refresh_token\":\"0123456789\"}", at, sizeof(at), rt, 10, &ex) && !rt[0], "refresh too long: ignored");
     CHECK(!svc_parse_token("{\"error\":\"invalid_grant\"}", at, sizeof(at), rt, sizeof(rt), &ex) && !at[0], "error body");
@@ -711,8 +712,18 @@ static void test_token_and_error_json(void)
     svc_parse_api_error("{}", NULL, 0);   /* must not crash */
 }
 
+static void test_deadline_and_tail(void)
+{
+    CHECK(svc_time_left_ms(0, 0, 15000, 5000) == 5000, "full per-op budget at the start");
+    CHECK(svc_time_left_ms(0, 11000 * 1000LL, 15000, 5000) == 4000, "remaining time caps the per-op budget");
+    CHECK(svc_time_left_ms(0, 15000 * 1000LL, 15000, 5000) == 0 && svc_time_left_ms(0, 99000 * 1000LL, 15000, 5000) == 0, "deadline passed");
+    CHECK(svc_time_left_ms(1000000, 1000000, 100, 5000) == 100 && svc_time_left_ms(0, 0, 15000, 0) == 0, "total below per-op / no per-op");
+    CHECK(svc_body_tail(0) == 0 && svc_body_tail(1) == 1 && svc_body_tail(-1) == -1 && svc_body_tail(-0x7002) == -1, "body tail");
+}
+
 int main(void)
 {
+    test_deadline_and_tail();
     test_registry();
     test_def_check();
     test_action_validation();

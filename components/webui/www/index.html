@@ -621,7 +621,13 @@ const svcPost=(id,what,body)=>api('/api/services/'+id+'/'+what,Object.assign({me
 async function spLoad(){const box=$('svcList');
  try{await svcLoad();}catch(e){}
  if(!SVC.length){box.textContent='サービスを取得できませんでした (ファームウェアが対応していないか、初期化に失敗しています)';return;}
- const keep={};box.querySelectorAll('input[data-cid]').forEach(i=>{if(document.activeElement===i)keep[i.dataset.cid]=i.value;});
+ /* An edited, unsaved Client ID survives the redraw (not only while focused): it differs from what the server had when the
+  * field was drawn. The authorize link / pasted text survive only while the server still has that authorization pending, so
+  * they disappear after an unlink / client id change. */
+ const keep={},auth={};
+ box.querySelectorAll('input[data-cid]').forEach(i=>{if(i.value!==i.dataset.saved)keep[i.dataset.cid]=i.value;});
+ box.querySelectorAll('a[data-lnk]').forEach(a=>{if(a.style.display!=='none')auth[a.dataset.lnk]={href:a.href};});
+ box.querySelectorAll('textarea[data-paste]').forEach(t=>{(auth[t.dataset.paste]=auth[t.dataset.paste]||{}).paste=t.value;});
  box.replaceChildren();
  for(const s of SVC){
   const st=s.status||{},card=document.createElement('div');card.className='panel';card.style.marginBottom='12px';
@@ -632,11 +638,13 @@ async function spLoad(){const box=$('svcList');
   if(st.last_error)card.append(h('p',{textContent:'直近のエラー: '+st.last_error,style:'color:#f88'}));
   if(s.setup_help)card.append(h('p',{textContent:s.setup_help,style:'color:#aaa'}));
   if(s.auth==='oauth_pkce'){
-   const cid=h('input',{size:40,placeholder:'Client ID',autocomplete:'off',value:keep[s.id]!==undefined?keep[s.id]:(st.client_id||'')});cid.dataset.cid=s.id;
+   const cid=h('input',{size:40,placeholder:'Client ID',autocomplete:'off',value:keep[s.id]!==undefined?keep[s.id]:(st.client_id||'')});cid.dataset.cid=s.id;cid.dataset.saved=st.client_id||'';
    card.append(h('div',{className:'row'},cid,h('button',{textContent:'Client ID を保存',onclick:async()=>{try{await svcPost(s.id,'client',{client_id:cid.value.trim()});msg('Client ID を保存しました');}catch(e){msg(e.message,1);}spLoad();}})));
    card.append(h('p',{className:'hint',textContent:'Redirect URI に '+s.redirect_uri+' を登録してください。Client ID を変更すると連携は解除されます。'}));
    const link=h('a',{href:'#',target:'_blank',rel:'noopener noreferrer',textContent:'ログインして許可する',style:'display:none;color:#8cf'});
    const paste=h('textarea',{spellcheck:false,placeholder:s.redirect_uri+'?code=...&state=...'});paste.style.height='60px';
+   link.dataset.lnk=s.id;paste.dataset.paste=s.id;
+   const pa=auth[s.id];if(st.auth_pending&&pa){if(pa.href){link.href=pa.href;link.style.display='';}if(pa.paste)paste.value=pa.paste;}
    card.append(h('div',{className:'row'},h('button',{textContent:'認可を開始',onclick:async()=>{try{const r=await svcPost(s.id,'auth/start');link.href=r.url;link.style.display='';msg('リンクを開いて許可してください');}catch(e){msg(e.message,1);}}}),link));
    card.append(h('p',{className:'hint',textContent:'許可後、ブラウザは '+s.redirect_uri.replace(/^https?:\/\//,'').split('/')[0]+' を開けずエラーになりますが正常です。アドレスバーの URL 全体 (?code=...&state=... を含む) をコピーして下に貼り付けてください (code だけでも可)。'}),paste);
    card.append(h('div',{className:'row'},h('button',{textContent:'連携を完了',onclick:async()=>{const v=paste.value.trim();if(!v)return msg('URL またはコードを貼り付けてください',1);
