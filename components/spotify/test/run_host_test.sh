@@ -18,9 +18,14 @@ if [ -n "$cj" ]; then
     # vendored cJSON is third-party code: compiled without -Werror
     cc -std=gnu99 $flags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON.o"
     cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" -I"$cj" \
-       "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" "$out/cJSON.o" -lm -o "$out/test_spotify_core"
+       "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" "$here/../../services/svc_img_core.c" "$out/cJSON.o" -lm -o "$out/test_spotify_core"
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" -I"$cj" \
+       "$here/test_spotify_view_core.c" "$here/../spotify_view_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" "$here/../../services/svc_img_core.c" "$out/cJSON.o" -lm -o "$out/test_spotify_view_core"
 else
     cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" -I/usr/include/cjson \
-       "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" -lcjson -lm -o "$out/test_spotify_core"
+       "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" "$here/../../services/svc_img_core.c" -lcjson -lm -o "$out/test_spotify_core"
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" -I/usr/include/cjson \
+       "$here/test_spotify_view_core.c" "$here/../spotify_view_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" "$here/../../services/svc_img_core.c" -lcjson -lm -o "$out/test_spotify_view_core"
 fi
 "$out/test_spotify_core"
+"$out/test_spotify_view_core"

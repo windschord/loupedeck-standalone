@@ -63,6 +63,36 @@ esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, con
 esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *url, const char *ctype, const char *body,
                        svc_resp_t *r);
 
+/** Largest body svc_http_get_limited() accepts. */
+#define SVC_HTTP_LIMITED_MAX (256 * 1024)
+/** GET without credentials for a binary download (cover art): same helper task, certificate bundle and hard deadline as
+ *  svc_http(), but the body may be up to max_bytes (<= SVC_HTTP_LIMITED_MAX; a longer one fails with ESP_ERR_INVALID_SIZE).
+ *  deadline_us: absolute esp_timer time (0 = the standard 15 s). The caller holds the io lock of the service it works for. */
+esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadline_us, svc_resp_t *r);
+
+/* ---- images (cover art): fetch + JPEG decode + fit to a key + small PSRAM cache, shared by all services ---- */
+
+/** The picture behind `url` as a SVC_FACE_W x SVC_FACE_H RGB565 LE image: copied to out (SVC_FACE_PIXELS) and true when it is in
+ *  the cache. Otherwise false and a background fetch is queued (once; a failed URL is retried after a minute), run under
+ *  `owner`'s io lock, and a redraw is requested when it arrives. Never blocks on the network. */
+bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out);
+/** Cached? (no copy, no fetch) */
+bool svc_image_cached(const char *url);
+
+/* ---- keys (main.c) ---- */
+
+/** What the service of a configured key action wants that key to show (symbol / album art / caption). action: the key's action
+ *  object; plain: the key has no label / icon of its own. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
+bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
+/** A service page of keys (Spotify track list) is shown instead of the active config page. */
+bool services_vpage_active(void);
+bool services_vpage_key(int idx, uint16_t *img, svc_face_t *out);
+bool services_vpage_touch(int idx);       /* consumed? never blocks */
+bool services_vpage_rotate(int delta);    /* consumed? never blocks */
+void services_vpage_close(void);
+/** Redraw the side screens of the dials of the active page (the state a dial shows changed behind its back). Never blocks. */
+void services_dial_redraw(void);
+
 /* ---- linking (Web UI, /api/services/<id>/auth/...) ---- */
 
 typedef struct {

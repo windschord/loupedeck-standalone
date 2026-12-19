@@ -31,6 +31,7 @@ managed component は全て `idf_component.yml` で CI が解決した版に `~x
 | espressif/usb_host_cdc_acm | ~2.4.1 (解決: 2.4.1) |
 | joltwallet/littlefs | ~1.23.4 (解決: 1.23.4) |
 | lvgl/lvgl | ~9.2.2 (解決: 9.2.2) |
+| espressif/esp_jpeg | ~1.3.0 (解決: CI の dependencies-lock で確認) — ジャケットの JPEG デコード (`esp_jpeg_decode()` / `esp_jpeg_get_image_info()` は 1.3.0 以降) |
 
 `dependencies.lock` は `.gitignore` のままにしている。開発サンドボックスからコンポーネントレジストリに到達できず、ロックを生成・検証できないため。代わりに (1) 上記の `~` 固定で解決範囲を狭め、(2) CI が実際に解決したロックを artifact `dependencies-lock` に保存する。更新するときは CI の artifact で版を確認して `idf_component.yml` と本表を同時に更新する。
 
@@ -107,6 +108,8 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script+config(con
 | `components/config/test/test_config.c` (約 500 チェック) | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置/バーのパーサ、ダイヤル横画面 (ノブ項目の label/icon/bg/label_color/label_size/label_pos/bar、47/48 バイト、ノブ 0 は不可) を含む `config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited` |
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
 | `components/services/test/test_svc_core.c` (約 380 チェック) | `svc_core.c` | レジストリ (登録/重複/満杯/定義検査)、パラメータ・アクション・ダイヤル設定の検証表 (未知キー、範囲、enum、URI/URI リスト、モードの重複・個数)、`/api/services` 用の JSON 生成、ダイヤル状態機械 (DELTA の合成と間引き、SELECT のデバウンスと輪、押し込みでの確定とモード送り、32bit 時刻の折り返し)、UTF-8 の切り詰めとラベル、OAuth/PKCE ヘルパ (RFC 7636 付録 B、base64url、認可 URL/フォーム、貼り付け入力の解析) |
-| `components/spotify/test/test_spotify_core.c` (約 130 チェック) | `spotify_core.c` | URI / URL の正規化 (各形式・クエリ・地域・旧形式・不正 ID)、op / モードのスキーマ表の整合、音量・リピート・シークの計算、リクエスト本文、`GET /me/player` / プレイリスト / デバイスの JSON 解析 (null、エピソード、UTF-8 切り詰め)、デバイス検索。`host_coverage.sh` の対象にも含まれる |
+| `components/services/test/test_svc_img_core.c` (約 50 チェック) | `svc_img_core.c` | ジャケット URL の検査 (https のみ、長さ、空白・引用符)、JPEG デコード縮小率の選択、中央切り出し + 箱型縮小 (一様色、平均、拡大、横長 / 縦長、1 画素幅の細長い画像)、キャッシュキーと LRU (空き優先、カウンタの折り返し) |
+| `components/spotify/test/test_spotify_view_core.c` (約 130 チェック) | `spotify_view_core.c` | コントロールキーのアイコン選択と状態の色、キャプション、曲リストのレイアウト・ページ送り、トラック一覧 JSON、URL と `offset.uri` の本文、ポーリングの間隔 / 失敗時の延長 / `Retry-After` / 操作後の追加ポーリング |
+| `components/spotify/test/test_spotify_core.c` (約 180 チェック) | `spotify_core.c` | URI / URL の正規化 (各形式・クエリ・地域・旧形式・不正 ID)、op / モードのスキーマ表の整合、音量・リピート・シークの計算、リクエスト本文、`GET /me/player` / プレイリスト / デバイスの JSON 解析 (null、エピソード、UTF-8 切り詰め)、デバイス検索。`host_coverage.sh` の対象にも含まれる |
 
-未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `spotify.c` (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`config.c` の LittleFS 経路 (`.bad` 退避、マウント失敗のデグレード、空パーティション判定、format)、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `svc_img.c` (JPEG デコードと PSRAM キャッシュ) / `spotify.c` (ポーリングタスク、曲リストの通信) / `render.c` の `render_key_face` (シンボル + ジャケット + キャプションの LVGL 描画) (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`config.c` の LittleFS 経路 (`.bad` 退避、マウント失敗のデグレード、空パーティション判定、format)、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。

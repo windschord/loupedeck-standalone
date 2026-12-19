@@ -56,7 +56,7 @@ static bool dial(const char *json, char *err, size_t n)
 static void test_tables(void)
 {
     static const char *const ops[] = { "play_pause", "play", "pause", "next", "prev", "volume_up", "volume_down", "volume_set", "shuffle",
-                                       "repeat", "play_track", "play_playlist", "transfer_device" };
+                                       "repeat", "play_track", "play_playlist", "transfer_device", "now_playing", "track_list_page" };
     CHECK(SPOTIFY_NOPS == (int)(sizeof(ops) / sizeof(ops[0])), "op count %d", (int)SPOTIFY_NOPS);
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
         CHECK(svc_find_op(&sp, ops[i]) != NULL, "op %s exists", ops[i]);
@@ -91,6 +91,15 @@ static void test_tables(void)
         { "{\"service\":\"spotify\",\"op\":\"transfer_device\",\"device\":\"Living Room\"}", true },
         { "{\"service\":\"spotify\",\"op\":\"transfer_device\",\"device\":\"\"}", false },
         { "{\"service\":\"spotify\",\"op\":\"transfer_device\"}", false },
+        { "{\"service\":\"spotify\",\"op\":\"now_playing\"}", true },
+        { "{\"service\":\"spotify\",\"op\":\"now_playing\",\"caption\":\"title\"}", true },
+        { "{\"service\":\"spotify\",\"op\":\"now_playing\",\"caption\":\"artist\"}", true },
+        { "{\"service\":\"spotify\",\"op\":\"now_playing\",\"caption\":\"lyrics\"}", false },
+        { "{\"service\":\"spotify\",\"op\":\"track_list_page\"}", true },
+        { "{\"service\":\"spotify\",\"op\":\"track_list_page\",\"uri\":\"spotify:playlist:" PLS "\"}", true },
+        { "{\"service\":\"spotify\",\"op\":\"track_list_page\",\"uri\":\"https://open.spotify.com/album/" TRK "\"}", true },
+        { "{\"service\":\"spotify\",\"op\":\"track_list_page\",\"uri\":\"spotify:track:" TRK "\"}", false },
+        { "{\"service\":\"spotify\",\"op\":\"track_list_page\",\"page\":2}", false },
         { "{\"service\":\"spotify\",\"op\":\"_link\",\"input\":\"x\"}", false },
         { "{\"service\":\"spotify\",\"op\":\"bogus\"}", false },
         { "{\"type\":\"spotify\",\"op\":\"next\"}", false },
@@ -109,7 +118,7 @@ static void test_tables(void)
     CHECK(!dial("{\"service\":\"spotify\",\"modes\":[{\"mode\":\"volume\",\"step\":26}]}", err, sizeof(err)), "volume step range");
     CHECK(!dial("{\"service\":\"spotify\",\"modes\":[{\"mode\":\"seek\",\"seconds\":0}]}", err, sizeof(err)), "seek range");
     cJSON *d = svc_describe(&sp);
-    CHECK(d && cJSON_GetArraySize(cJSON_GetObjectItem(d, "ops")) == 13 && cJSON_GetArraySize(cJSON_GetObjectItem(d, "modes")) == 5, "describe");
+    CHECK(d && cJSON_GetArraySize(cJSON_GetObjectItem(d, "ops")) == 15 && cJSON_GetArraySize(cJSON_GetObjectItem(d, "modes")) == 5, "describe");
     cJSON_Delete(d);
 }
 
@@ -209,6 +218,56 @@ static void test_values_and_bodies(void)
     CHECK(b && !strcmp(b, "{\"device_ids\":[\"abc\\\"d\"],\"play\":true}"), "transfer body (escaped): %s", b ? b : "(null)");
     free(b);
     CHECK(!spotify_body_play_uri(NULL) && !spotify_body_play_context(NULL) && !spotify_body_transfer(NULL), "NULL bodies");
+}
+
+static void test_player_art(void)
+{
+    spotify_np_t np;
+    const char *js = "{\"is_playing\":true,\"context\":{\"uri\":\"spotify:playlist:" PLS "\",\"type\":\"playlist\"},"
+                     "\"item\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"T\",\"album\":{\"images\":["
+                     "{\"url\":\"https://i.scdn.co/image/L\",\"width\":640},{\"url\":\"https://i.scdn.co/image/M\",\"width\":300},"
+                     "{\"url\":\"https://i.scdn.co/image/S\",\"width\":64}]}}}";
+    CHECK(spotify_parse_player(js, &np) && !strcmp(np.art, "https://i.scdn.co/image/M") && !strcmp(np.track_uri, "spotify:track:" TRK) &&
+          !strcmp(np.context_uri, "spotify:playlist:" PLS), "art, track uri and context: %s %s %s", np.art, np.track_uri, np.context_uri);
+    CHECK(spotify_parse_player("{\"context\":{\"uri\":\"spotify:user:me:collection\"},\"item\":{\"name\":\"x\"}}", &np) &&
+          !np.context_uri[0] && !np.art[0] && !np.track_uri[0], "liked songs: no playable context, no art");
+    CHECK(spotify_parse_player("{\"context\":null,\"item\":{\"uri\":\"spotify:episode:" TRK "\",\"images\":[{\"url\":\"https://i.scdn.co/image/E\",\"width\":300}]}}", &np) &&
+          !strcmp(np.art, "https://i.scdn.co/image/E") && !strcmp(np.track_uri, "spotify:episode:" TRK), "episode images");
+    CHECK(spotify_parse_player("{\"item\":{\"show\":{\"images\":[{\"url\":\"https://i.scdn.co/image/Z\",\"width\":300}]}}}", &np) &&
+          !strcmp(np.art, "https://i.scdn.co/image/Z"), "show images");
+    CHECK(spotify_parse_player("{\"item\":{\"uri\":\"spotify:local:a:b:c:1\",\"album\":{\"images\":3}}}", &np) && !np.track_uri[0] && !np.art[0],
+          "local file / bad images");
+}
+
+static void test_images(void)
+{
+    char url[SVC_IMG_URL_MAX];
+    cJSON *im = cJSON_Parse("[{\"url\":\"https://i.scdn.co/image/L\",\"width\":640},{\"url\":\"https://i.scdn.co/image/M\",\"width\":300},"
+                            "{\"url\":\"https://i.scdn.co/image/S\",\"width\":64}]");
+    CHECK(spotify_pick_image(im, 90, url, sizeof(url)) && !strcmp(url, "https://i.scdn.co/image/M"), "smallest >= 90 is the 300 one: %s", url);
+    CHECK(spotify_pick_image(im, 300, url, sizeof(url)) && !strcmp(url, "https://i.scdn.co/image/M"), "exactly 300");
+    CHECK(spotify_pick_image(im, 301, url, sizeof(url)) && !strcmp(url, "https://i.scdn.co/image/L"), "next size up");
+    CHECK(spotify_pick_image(im, 1000, url, sizeof(url)) && !strcmp(url, "https://i.scdn.co/image/L"), "none covers: the largest");
+    CHECK(spotify_pick_image(im, 0, url, sizeof(url)) && !strcmp(url, "https://i.scdn.co/image/S"), "min 0: the smallest");
+    cJSON_Delete(im);
+    im = cJSON_Parse("[{\"url\":\"https://i.scdn.co/image/S\",\"width\":64},{\"url\":\"https://i.scdn.co/image/T\",\"width\":32},"
+                     "{\"url\":\"https://i.scdn.co/image/U\",\"width\":null}]");
+    CHECK(spotify_pick_image(im, 90, url, sizeof(url)) && !strcmp(url, "https://i.scdn.co/image/S"), "too small: the largest known width");
+    cJSON_Delete(im);
+    im = cJSON_Parse("[{\"url\":\"https://i.scdn.co/image/A\"},{\"url\":\"https://i.scdn.co/image/B\"}]");
+    CHECK(spotify_pick_image(im, 90, url, sizeof(url)) && !strcmp(url, "https://i.scdn.co/image/A"), "no widths: the first");
+    cJSON_Delete(im);
+    im = cJSON_Parse("[{\"url\":\"http://plain/x\",\"width\":300},{\"width\":300},{\"url\":5},3,{\"url\":\"https://ok/x\",\"width\":-5}]");
+    CHECK(spotify_pick_image(im, 90, url, sizeof(url)) && !strcmp(url, "https://ok/x"), "unusable entries skipped, negative width = unknown");
+    cJSON_Delete(im);
+    im = cJSON_Parse("[{\"url\":\"https://i.scdn.co/image/long\",\"width\":300}]");
+    CHECK(!spotify_pick_image(im, 90, url, 10) && url[0] == 0, "does not fit the buffer: never truncated");
+    cJSON_Delete(im);
+    CHECK(!spotify_pick_image(NULL, 90, url, sizeof(url)) && !url[0], "no array");
+    im = cJSON_Parse("{}");
+    CHECK(!spotify_pick_image(im, 90, url, sizeof(url)), "object, not array");
+    cJSON_Delete(im);
+    CHECK(!spotify_pick_image(NULL, 90, NULL, 0), "no buffer");
 }
 
 static void test_player_json(void)
@@ -356,7 +415,9 @@ int main(void)
     test_tables();
     test_uri();
     test_values_and_bodies();
+    test_images();
     test_player_json();
+    test_player_art();
     test_lists();
     test_cand();
     printf("%d checks, %d failed\n", g_checks, g_fail);

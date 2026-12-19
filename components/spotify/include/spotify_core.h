@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "cJSON.h"
 #include "svc_core.h"
+#include "svc_img_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,7 +22,7 @@ extern "C" {
 
 /* ---- tables handed to the service registry (spotify.c adds the hooks) ---- */
 extern const svc_oauth_t SPOTIFY_OAUTH;
-#define SPOTIFY_NOPS 13
+#define SPOTIFY_NOPS 15
 #define SPOTIFY_NMODES 5
 extern const svc_op_t SPOTIFY_OPS[SPOTIFY_NOPS];
 extern const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES];
@@ -76,7 +77,16 @@ typedef struct {
     char device[48];
     int progress_ms;      /* -1 unknown */
     int duration_ms;      /* -1 unknown */
+    char track_uri[SPOTIFY_URI_MAX];   /* spotify:track:ID / spotify:episode:ID of the item ("" unknown) */
+    char context_uri[SPOTIFY_URI_MAX]; /* normalised playlist / album / artist / show URI being played ("" none, e.g. liked songs) */
+    char art[SVC_IMG_URL_MAX];         /* cover art URL: smallest image >= SPOTIFY_ART_MIN_PX ("" none) */
 } spotify_np_t;
+
+#define SPOTIFY_ART_MIN_PX 90          /* a key is 90x90: the smallest cover that covers it (typically the 300px one) */
+
+/** images: JSON array of {"url","width","height"} (Web API image objects). Picks the smallest image at least min_px wide, else the
+ *  largest one; entries without a usable https URL (or one that would not fit in cap) are skipped. false when nothing usable. */
+bool spotify_pick_image(const cJSON *images, int min_px, char *url, size_t cap);
 
 /** Parse GET /me/player. false: not valid JSON. A body without "item" still yields active=true (e.g. between tracks). */
 bool spotify_parse_player(const char *json, spotify_np_t *out);

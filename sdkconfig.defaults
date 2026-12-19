@@ -54,6 +54,8 @@ CONFIG_LV_OS_NONE=y
 CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
+# large symbols (play / pause / next ... icons on keys); the symbols are part of every built-in Montserrat size
+CONFIG_LV_FONT_MONTSERRAT_48=y
 CONFIG_LV_USE_TINY_TTF=y
 CONFIG_LV_TINY_TTF_FILE_SUPPORT=n
 # Keep LVGL image caches off: key icons are wrapped as stack-allocated lv_image_dsc_t (render.c); a cache keyed by

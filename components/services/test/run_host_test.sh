@@ -19,8 +19,13 @@ if [ -n "$cj" ]; then
     cc -std=gnu99 $flags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON.o"
     cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$cj" \
        "$here/test_svc_core.c" "$here/../svc_core.c" "$out/cJSON.o" -lm -o "$out/test_svc_core"
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" \
+       "$here/test_svc_img_core.c" "$here/../svc_img_core.c" -o "$out/test_svc_img_core"
 else
     cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I/usr/include/cjson \
        "$here/test_svc_core.c" "$here/../svc_core.c" -lcjson -lm -o "$out/test_svc_core"
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" \
+       "$here/test_svc_img_core.c" "$here/../svc_img_core.c" -o "$out/test_svc_img_core"
 fi
 "$out/test_svc_core"
+"$out/test_svc_img_core"

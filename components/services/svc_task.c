@@ -41,6 +41,7 @@ typedef struct {
 _Static_assert(CONFIG_MAX_PAGES <= SVC_DIAL_MAX_PAGES && KNOBS <= 8, "SVC_DIAL_KEY must stay unique per page and knob");
 static dial_t s_dials[CONFIG_MAX_PAGES][KNOBS];
 static uint32_t s_cfg_dirty;
+static uint32_t s_show_dirty;      /* services_dial_redraw(): show every bound dial of the active page again */
 static uint32_t s_seen_gen;
 static TaskHandle_t s_task;
 
@@ -394,6 +395,14 @@ static void task(void *arg)
             drop_stale_bindings();
             rebind_active_page();
         }
+        if (__atomic_exchange_n(&s_show_dirty, 0, __ATOMIC_ACQ_REL)) {
+            int ap = config_active_page();
+            for (int k = 1; ap >= 0 && ap < CONFIG_MAX_PAGES && k < KNOBS; k++) {
+                if (s_dials[ap][k].bound) {
+                    show(&s_dials[ap][k]);
+                }
+            }
+        }
         in_evt_t ev;
         while (inq_pop(&ev)) {   /* input in arrival order, each on the page it happened on */
             if (ev.page < 0 || ev.page >= CONFIG_MAX_PAGES || ev.knob < 1 || ev.knob >= KNOBS) {
@@ -486,6 +495,14 @@ bool services_dial_press(int knob_id)
         ESP_LOGW(TAG, "input queue full: press of knob %d dropped", knob_id);
     }
     return kept;
+}
+
+void services_dial_redraw(void)
+{
+    if (s_task) {
+        __atomic_store_n(&s_show_dirty, 1, __ATOMIC_RELEASE);
+        xTaskNotifyGive(s_task);
+    }
 }
 
 void services_dial_config_changed(void)

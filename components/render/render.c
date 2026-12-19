@@ -277,6 +277,9 @@ typedef struct {
     double value, vmin, vmax;
     uint8_t bar;                /* config_bar_t */
     bool side;                  /* side screen: the label is "head\ntext" lines, drawn by draw_side_text() */
+    const uint16_t *image;      /* key face: RGB565 LE w*h picture drawn instead of the icon file (cover art) */
+    const char *symbol;         /* key face: LVGL symbol, large and centred */
+    const char *caption;        /* key face: short text on a dark strip along the bottom */
 } surface_t;
 
 static lv_color_t color565(uint16_t c)
@@ -548,6 +551,47 @@ static const uint8_t *icon_cached(const char *name, size_t bytes)
     return data;
 }
 
+/* Large built-in font for symbols (the symbols exist in every built-in Montserrat size, a user TTF may lack them). */
+static const lv_font_t *symbol_font(void)
+{
+#if defined(LV_FONT_MONTSERRAT_48) && LV_FONT_MONTSERRAT_48
+    return &lv_font_montserrat_48;
+#else
+    return &lv_font_montserrat_28;
+#endif
+}
+
+/* Key face: a symbol centred (shifted up when there is a caption) and a caption on a dark strip at the bottom: one line when it
+ * fits, else two lines with an ellipsis. Text the font cannot draw is dropped like on the side screens (no tofu boxes). */
+static void draw_face(lv_obj_t *root, const surface_t *sf)
+{
+    bool cap = sf->caption && sf->caption[0];
+    char clean[96] = "";
+    if (cap) {
+        rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)font_for(CONFIG_LABEL_SMALL), NULL);
+        cap = clean[0] != 0;
+    }
+    if (sf->symbol) {
+        lv_obj_t *sy = lv_label_create(root);
+        lv_obj_set_style_text_font(sy, symbol_font(), 0);
+        lv_obj_set_style_text_color(sy, lv_color_make(sf->r, sf->g, sf->b), 0);
+        lv_label_set_text(sy, sf->symbol);
+        lv_obj_align(sy, LV_ALIGN_CENTER, 0, cap ? -10 : 0);
+    }
+    if (!cap) {
+        return;
+    }
+    const int w = sf->w - 4;
+    const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
+    const int lh = lv_font_get_line_height(f);
+    bool one = text_width(clean, f) <= w;
+    lv_obj_t *lb = new_label(root, sf, w, CONFIG_LABEL_SMALL, clean, true);
+    lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lb, one ? lh : 2 * lh);
+    lv_obj_set_style_bg_opa(lb, LV_OPA_70, 0);
+    lv_obj_align(lb, LV_ALIGN_BOTTOM_MID, 0, -1);
+}
+
 static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
 {
     if (ensure_lock() != ESP_OK) {
@@ -569,6 +613,9 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
     const uint8_t *icon = NULL;
     if (sf->present && sf->icon[0] && config_icon_name_valid(sf->icon)) {
         icon = icon_cached(sf->icon, icon_bytes);
+    }
+    if (sf->image) {
+        icon = (const uint8_t *)sf->image;   /* generated picture (cover art): the caller keeps it alive during this call */
     }
     lv_image_dsc_t dsc = {
         .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = sf->w, .h = sf->h, .stride = sf->w * 2 },
@@ -596,6 +643,9 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         lv_obj_t *img = lv_image_create(root);
         lv_image_set_src(img, &dsc);
         lv_obj_set_pos(img, 0, 0);
+    }
+    if (sf->present && (sf->symbol || (sf->caption && sf->caption[0]))) {
+        draw_face(root, sf);
     }
     /* Side screens: replace what the font cannot draw (no tofu boxes; e.g. a Japanese track title without a user TTF). */
     char clean[96];
@@ -638,6 +688,39 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
         .r = k->label_r, .g = k->label_g, .b = k->label_b, .size = k->label_size, .pos = k->label_pos,
     };
     return render_surface(&sf, out);
+}
+
+esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out)
+{
+    if (!k || !f || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    surface_t sf = {
+        .w = KEY_W, .h = KEY_H, .present = true, .bg565 = f->has_bg ? f->bg565 : (k->present ? k->bg565 : 0), .icon = k->icon, .label = "",
+        .r = f->has_fg ? f->fg[0] : k->label_r, .g = f->has_fg ? f->fg[1] : k->label_g, .b = f->has_fg ? f->fg[2] : k->label_b,
+        .size = k->label_size, .pos = k->label_pos,
+        .image = f->image, .symbol = f->symbol,
+        .caption = k->label[0] ? k->label : f->caption,   /* a label the user configured wins over the service's caption */
+    };
+    return render_surface(&sf, out);
+}
+
+uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f)
+{
+    uint32_t h = render_key_sig(k);
+    h = fnv(h, "F", 1);
+    h = fnv(h, &f->sig, sizeof(f->sig));
+    uint8_t t[7] = { f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL };
+    h = fnv(h, t, sizeof(t));
+    h = fnv(h, &f->bg565, sizeof(f->bg565));
+    if (f->symbol) {
+        h = fnv(h, f->symbol, strlen(f->symbol));
+    }
+    h = fnv(h, "|", 1);
+    if (f->caption) {
+        h = fnv(h, f->caption, strlen(f->caption));
+    }
+    return h;
 }
 
 esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
