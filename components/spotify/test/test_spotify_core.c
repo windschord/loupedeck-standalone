@@ -298,6 +298,54 @@ static void test_lists(void)
           !spotify_parse_name("{\"name\":\"\"}", nm, sizeof(nm)), "playlist name");
 }
 
+#define NKEYS 128
+static void test_cand(void)
+{
+    static spotify_cand_t tab[NKEYS];
+    memset(tab, 0, sizeof(tab));
+    spotify_playlist_t pl[3] = { { "A", "spotify:playlist:aaa" }, { "B", "spotify:playlist:bbb" }, { "C", "spotify:playlist:ccc" } };
+    spotify_device_t dv[2] = { { "dev1", "Phone", false, 10 }, { "dev2", "PC", true, 20 } };
+    int k0 = SVC_DIAL_KEY(0, 3), k1 = SVC_DIAL_KEY(1, 3), k2 = SVC_DIAL_KEY(2, 3);
+    CHECK(k0 != k1 && k1 != k2 && k0 != SVC_DIAL_KEY(0, 4), "keys are unique per page and knob");
+    CHECK(SVC_DIAL_KEY(15, 6) < NKEYS && SVC_DIAL_KEYS == NKEYS, "key range");
+
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, pl, 3) == SPOTIFY_CAND_NONE, "nothing recorded: abort marker, never an index");
+    spotify_cand_set(tab, NKEYS, k0, "spotify:playlist:bbb");
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, pl, 3) == 1, "playlist found by identity");
+    /* the list is re-fetched and reordered: the identity still names the same playlist */
+    spotify_playlist_t re[3] = { { "C", "spotify:playlist:ccc" }, { "A", "spotify:playlist:aaa" }, { "B", "spotify:playlist:bbb" } };
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, re, 3) == 2, "list reorder: identity, not index");
+    spotify_playlist_t gone[2] = { { "A", "spotify:playlist:aaa" }, { "C", "spotify:playlist:ccc" } };
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, gone, 2) == -1, "removed from the list: -1");
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, NULL, 0) == -1, "empty list: -1");
+
+    /* page switch: the same hardware knob on another page redraws; it must not touch this page's candidate */
+    spotify_cand_set(tab, NKEYS, k1, NULL);   /* page 1 redraw with no candidate */
+    spotify_cand_set(tab, NKEYS, k2, "spotify:playlist:aaa");
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, pl, 3) == 1, "page switch redraw keeps page 0's candidate");
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k1, pl, 3) == SPOTIFY_CAND_NONE, "page 1 has none");
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k2, pl, 3) == 0, "page 2 has its own");
+    spotify_cand_set(tab, NKEYS, k0, NULL);
+    CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, pl, 3) == SPOTIFY_CAND_NONE, "forgotten after apply / redraw");
+
+    spotify_cand_set(tab, NKEYS, k0, "dev2");
+    CHECK(spotify_cand_find_device(tab, NKEYS, k0, dv, 2) == 1, "device by id");
+    spotify_device_t dv2[2] = { { "dev2", "PC", true, 20 }, { "dev1", "Phone", false, 10 } };
+    CHECK(spotify_cand_find_device(tab, NKEYS, k0, dv2, 2) == 0, "device list reorder");
+    spotify_cand_set(tab, NKEYS, k0, NULL);
+    CHECK(spotify_cand_find_device(tab, NKEYS, k0, dv2, 2) == SPOTIFY_CAND_NONE, "no device identity: abort marker");
+    spotify_cand_set(tab, NKEYS, -1, "x");
+    spotify_cand_set(tab, NKEYS, NKEYS, "x");
+    spotify_cand_set(NULL, NKEYS, 0, "x");
+    CHECK(spotify_cand_find_device(tab, NKEYS, -1, dv, 2) == SPOTIFY_CAND_NONE && spotify_cand_find_playlist(tab, NKEYS, NKEYS, pl, 3) == SPOTIFY_CAND_NONE,
+          "out-of-range keys are ignored");
+    char longid[SPOTIFY_URI_MAX + 20];
+    memset(longid, 'z', sizeof(longid) - 1);
+    longid[sizeof(longid) - 1] = 0;
+    spotify_cand_set(tab, NKEYS, k0, longid);   /* truncated, NUL-terminated */
+    CHECK(strlen(tab[k0].id) == SPOTIFY_URI_MAX - 1, "over-long identity is truncated");
+}
+
 int main(void)
 {
     setup();
@@ -310,6 +358,7 @@ int main(void)
     test_values_and_bodies();
     test_player_json();
     test_lists();
+    test_cand();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

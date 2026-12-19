@@ -208,6 +208,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 {
     (void)arg; (void)base; (void)id; (void)data;
     ui_notify(UI_MQTT);
+    services_dial_config_changed();   /* a dial bound before the network was up shows a connect error: rebind now that we have an IP */
 }
 
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */

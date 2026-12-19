@@ -108,6 +108,20 @@ int spotify_find_device(const spotify_device_t *d, int n, const char *query);
 /** Index of the active device or -1. */
 int spotify_active_device(const spotify_device_t *d, int n);
 
+/* Identity (playlist URI / device id) of the candidate each dial binding (SVC_DIAL_KEY(page, knob)) last SHOWED from a shared
+ * list. The dial state machine only keeps an index and the lists are shared and re-fetched, so the index alone can point to
+ * another item by the time it is applied. Entries are per binding: another page's / knob's redraw never touches them. */
+typedef struct {
+    bool valid;
+    char id[SPOTIFY_URI_MAX];
+} spotify_cand_t;
+#define SPOTIFY_CAND_NONE (-2)   /* nothing recorded for the binding: the caller must abort (never fall back to the index) */
+/** Record (id != NULL) or forget (NULL) the shown identity of binding key. Out-of-range keys are ignored. */
+void spotify_cand_set(spotify_cand_t *tab, int nkeys, int key, const char *id);
+/** Index of the recorded identity of key in the list, -1 when it is not there any more, SPOTIFY_CAND_NONE when none is recorded. */
+int spotify_cand_find_playlist(const spotify_cand_t *tab, int nkeys, int key, const spotify_playlist_t *l, int n);
+int spotify_cand_find_device(const spotify_cand_t *tab, int nkeys, int key, const spotify_device_t *l, int n);
+
 #ifdef __cplusplus
 }
 #endif

@@ -44,11 +44,9 @@ static int s_ndev = -1;
 static struct { char uri[SPOTIFY_URI_MAX]; char name[48]; } s_names[NAME_CACHE_MAX];   /* names of fixed playlists */
 static int s_nnames;
 static char s_applied[48];                   /* name of the playlist the dial applied last */
-/* Identity (playlist URI / device id) of the candidate each knob last SHOWED from a shared list. The dial state machine only keeps
- * an index; the lists are shared between knobs and refreshed by every enter(), so the index alone could point to another item
- * when the candidate is finally applied. apply() resolves the shown identity again and refuses when it is gone. */
-#define CAND_KNOBS 7
-static struct { bool valid; char id[SPOTIFY_URI_MAX]; } s_cand[CAND_KNOBS];
+/* Identity (playlist URI / device id) of the candidate each dial binding (page + knob, SVC_DIAL_KEY) last SHOWED from a shared
+ * list (see spotify_core.h). apply() resolves the shown identity again and aborts when it is gone or was never recorded. */
+static spotify_cand_t s_cand[SVC_DIAL_KEYS];
 
 void spotify_last_error(char *out, size_t len)
 {
@@ -606,21 +604,6 @@ static int sp_dial_current(const svc_service_t *s, int knob, const svc_mode_t *m
     return cur;
 }
 
-/* The index of the shown candidate in the current list (by identity), or -1 when it is not there any more. cache lock held. */
-static int cand_resolve_locked(int knob, bool devices, int idx)
-{
-    if (knob < 1 || knob >= CAND_KNOBS || !s_cand[knob].valid) {
-        return idx;   /* nothing recorded: the index is all there is */
-    }
-    int n = devices ? (s_ndev > 0 ? s_ndev : 0) : (s_npl > 0 ? s_npl : 0);
-    for (int i = 0; i < n; i++) {
-        if (!strcmp(devices ? s_dev[i].id : s_pl[i].uri, s_cand[knob].id)) {
-            return i;
-        }
-    }
-    return -1;
-}
-
 static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx)
 {
     (void)s;
@@ -639,10 +622,8 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
             CACHE_UNLOCK();
         } else {
             CACHE_LOCK();
-            idx = cand_resolve_locked(knob, false, idx);
-            if (knob >= 1 && knob < CAND_KNOBS) {
-                s_cand[knob].valid = false;
-            }
+            idx = spotify_cand_find_playlist(s_cand, SVC_DIAL_KEYS, knob, s_pl, s_npl > 0 ? s_npl : 0);
+            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
             if (idx >= 0 && idx < s_npl) {
                 strcpy(uri, s_pl[idx].uri);
                 strlcpy(name, s_pl[idx].name, sizeof(name));
@@ -659,17 +640,15 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
                 CACHE_UNLOCK();
             }
         } else {
-            svc_set_error(&SPOTIFY, "選択した候補が一覧から消えました。もう一度選んでください");
+            svc_set_error(&SPOTIFY, "選択した候補を特定できません。もう一度選んでください");   /* gone from the list, or no identity was recorded: no request */
             e = ESP_ERR_NOT_FOUND;
         }
     } else if (is_mode(m, "device")) {
         spotify_device_t d = { 0 };
         bool ok = false;
         CACHE_LOCK();
-        idx = cand_resolve_locked(knob, true, idx);
-        if (knob >= 1 && knob < CAND_KNOBS) {
-            s_cand[knob].valid = false;
-        }
+        idx = spotify_cand_find_device(s_cand, SVC_DIAL_KEYS, knob, s_dev, s_ndev > 0 ? s_ndev : 0);
+        spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
         if (idx >= 0 && idx < s_ndev) {
             d = s_dev[idx];
             ok = true;
@@ -678,7 +657,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
         if (ok) {
             e = transfer_to(&d);
         } else {
-            svc_set_error(&SPOTIFY, "選択した候補が一覧から消えました。もう一度選んでください");
+            svc_set_error(&SPOTIFY, "選択した候補を特定できません。もう一度選んでください");   /* gone from the list, or no identity was recorded: no request */
             e = ESP_ERR_NOT_FOUND;
         }
     }
@@ -691,9 +670,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
     (void)s;
     memset(out, 0, sizeof(*out));
     CACHE_LOCK();
-    if (knob >= 1 && knob < CAND_KNOBS) {
-        s_cand[knob].valid = false;   /* set again below when a candidate of a shared list is shown */
-    }
+    spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);   /* set again below when a candidate of a shared list is shown */
     if (is_mode(m, "track")) {
         svc_utf8_copy(out->text, sizeof(out->text), s_np_valid && s_np.active && s_np.title[0] ? s_np.title : "--");
     } else if (is_mode(m, "volume")) {
@@ -731,10 +708,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             svc_utf8_copy(out->text, sizeof(out->text), nm ? nm : "?");
         } else if (cand >= 0 && cand < s_npl) {
             svc_utf8_copy(out->text, sizeof(out->text), s_pl[cand].name);
-            if (knob >= 1 && knob < CAND_KNOBS) {
-                s_cand[knob].valid = true;
-                strlcpy(s_cand[knob].id, s_pl[cand].uri, sizeof(s_cand[knob].id));
-            }
+            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_pl[cand].uri);
         } else if (s_applied[0]) {
             svc_utf8_copy(out->text, sizeof(out->text), s_applied);
         } else {
@@ -743,10 +717,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
     } else if (is_mode(m, "device")) {
         if (cand >= 0 && cand < s_ndev) {
             svc_utf8_copy(out->text, sizeof(out->text), s_dev[cand].name);
-            if (knob >= 1 && knob < CAND_KNOBS) {
-                s_cand[knob].valid = true;
-                strlcpy(s_cand[knob].id, s_dev[cand].id, sizeof(s_cand[knob].id));
-            }
+            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_dev[cand].id);
         } else if (s_np_valid && s_np.active && s_np.device[0]) {
             svc_utf8_copy(out->text, sizeof(out->text), s_np.device);
         } else {

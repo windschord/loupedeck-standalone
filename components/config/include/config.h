@@ -204,6 +204,12 @@ esp_err_t config_overlay_knob_label(int page, int knob_id, const config_knob_lab
 esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double vmin, double vmax);
 /** Drop every overlay. The redraw request can fail (see config_request_redraw()): the overlays are gone anyway. */
 esp_err_t config_overlay_clear(void);
+/** Post only CONFIG_EVT_OVERLAY_CLEARED (never clears anything): for retrying after config_overlay_clear() cleared the overlays
+ *  but could not post the event (queue full). */
+esp_err_t config_overlay_notify_cleared(void);
+/** Counter incremented with every config replacement (before the new config is visible to readers). Lets a consumer detect that
+ *  state derived from the config is stale even when the reload event was lost. */
+uint32_t config_generation(void);
 /** Ask the UI task to redraw keys whose signature changed (no force). Non-blocking: ESP_ERR_TIMEOUT when the event
  *  queue is full -- the caller must keep its "needs redraw" state and ask again. */
 esp_err_t config_request_redraw(void);

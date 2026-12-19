@@ -119,7 +119,7 @@ struct svc_service {
     uint8_t nmodes;
     /* run one operation; the services layer holds the service's io lock and has validated the parameters */
     int (*exec)(const svc_service_t *s, const char *op, const cJSON *params);
-    /* dial hooks; knob = hardware id 1..6, cfg = this mode's entry of the knob config (options) */
+    /* dial hooks; knob = the binding key SVC_DIAL_KEY(page, hardware id 1..6) (unique per page and knob), cfg = this mode's entry of the knob config (options) */
     int (*dial_enter)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_step)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int net);
     int (*dial_count)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
@@ -166,6 +166,11 @@ bool svc_validate_dial(const cJSON *d, char *err, size_t err_len);
 cJSON *svc_describe(const svc_service_t *s);
 
 /* ---------------------------------------------------------------- dial state machine (time injected) */
+
+/** Key identifying one dial binding (page + knob): what the dial hooks receive as "knob". 8 knob slots per page. */
+#define SVC_DIAL_KEY(page, knob) ((page) * 8 + (knob))
+#define SVC_DIAL_MAX_PAGES       16   /* >= CONFIG_MAX_PAGES (checked in svc_task.c) */
+#define SVC_DIAL_KEYS            SVC_DIAL_KEY(SVC_DIAL_MAX_PAGES, 0)
 
 typedef struct {
     void *ctx;

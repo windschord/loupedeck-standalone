@@ -28,6 +28,18 @@ static int w8(void *ctx, const char *s)   /* 8 px per byte */
     return (int)strlen(s) * 8;
 }
 
+static int wkern(void *ctx, const char *s)   /* 8 px per byte, -1 px for each "AV" pair: NOT additive over fragments */
+{
+    (void)ctx;
+    int w = (int)strlen(s) * 8;
+    for (const char *p = s; p[0] && p[1]; p++) {
+        if (p[0] == 'A' && p[1] == 'V') {
+            w--;
+        }
+    }
+    return w;
+}
+
 static void san(const char *in, const char *want, int want_dropped, rt_glyph_fn f)
 {
     char o[64];
@@ -93,6 +105,15 @@ int main(void)
     w64[64] = 0;
     CHECK(!rt_words_fit(w64, 504, w8, NULL), "a word split across the measuring buffer is measured as a whole");
     CHECK(rt_words_fit(w64, 512, w8, NULL), "...and fits its exact width");
+    char kw[65];   /* 62 x + "AV" = one word: 64 * 8 - 1 (kerning) = 511; summing fragments would give 512 */
+    memset(kw, 'x', 62);
+    memcpy(kw + 62, "AV", 3);
+    CHECK(rt_words_fit(kw, 511, wkern, NULL), "a kerned word is measured in one call (fits its real width)");
+    CHECK(!rt_words_fit(kw, 510, wkern, NULL), "...and not narrower");
+    char kl[201];   /* longer than the stack buffer: still ONE call */
+    memset(kl, 'x', 198);
+    memcpy(kl + 198, "AV", 3);
+    CHECK(rt_words_fit(kl, 200 * 8 - 1, wkern, NULL) && !rt_words_fit(kl, 200 * 8 - 2, wkern, NULL), "long kerned word");
     CHECK(rt_is_symbol_line("\xEF\x80\xA8"), "symbol");
     CHECK(rt_is_symbol_line("\xEF\x80\xA8\n58"), "only the first line counts");
     CHECK(rt_is_symbol_line(" \xEF\x80\xA8 "), "spaces around");
