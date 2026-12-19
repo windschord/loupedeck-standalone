@@ -1,0 +1,139 @@
+# サービスレジストリ (外部サービス連携の共通基盤)
+
+Spotify のような「外部サービスをキー/ダイヤルから操作する」機能を、サービスごとに別のアクション型や UI を作らずに追加できるようにした共通基盤。`components/services` が次を提供し、各サービス (`components/spotify` など) は **const のテーブルとフック関数を登録するだけ**で済む。
+
+* **レジストリ**: サービス ID・表示名・認証方式・操作 (op)・ダイヤルモードと、それぞれのパラメータのスキーマ。
+* **汎用アクション** `{"type":"service","service":"<id>","op":"<op>", ...パラメータ}`。スキーマで検証する。
+* **サービスダイヤル**: ノブに割り当てるモードのリスト。押すとモードが切り替わり、回すと現在のモードの操作になる。状態は実行時のみ (フラッシュに書かない)。
+* **スキーマ駆動の Web UI**: `GET /api/services` が返すスキーマから、アクション入力・ダイヤルエディタ・「連携」タブが自動生成される。**サービスを足しても UI のコードは変更不要。**
+* **共通の認証モジュール**: OAuth2 PKCE (verifier / challenge / state、認可 URL、貼り付けた URL の解析、トークン交換・更新、refresh token のローテーション)。秘密は NVS にサービスごとの名前空間で保存し、どの API にも出さない。
+
+## 構成
+
+```
+キー/ボタン ─ アクションワーカー ──┐
+Berry (script タスク) ─ services_call ─┤→ svc->exec()  ─HTTPS→ サービスの API
+ノブ ─ USB 受信 (ブロックしない) → 原子カウンタ → サービスタスク → 状態機械 → svc->dial_*() ─HTTPS→ …
+                                                     └→ 側画面 (config オーバーレイ)
+Web UI ─ GET /api/services, POST /api/services/<id>/… ─ 認証モジュール ─HTTPS→ 認証サーバー
+```
+
+| ファイル | 役割 |
+|---|---|
+| `components/services/include/svc_core.h`, `svc_core.c` | ESP-IDF に依存しない純粋なロジック: スキーマ型、レジストリ、パラメータ/アクション/ダイヤルの検証、`GET /api/services` 用の JSON 生成、ダイヤルの状態機械 (時刻を引数で渡す)、OAuth2 PKCE のヘルパ、UTF-8 の切り詰め。ホストテスト対象 |
+| `components/services/include/services.h`, `services.c` | 登録、NVS、PSA (乱数/SHA-256)、`esp_http_client` (証明書バンドルで検証)、トークン更新と 401 の再試行 (`svc_api_call`)、`service` / `service_dial` アクション型 |
+| `components/services/svc_task.c` | サービスタスク (ダイヤルの実行と側画面の描画) |
+| `components/spotify/` | Spotify サービス (`spotify_core.c` が純粋部分、`spotify.c` がフック) |
+| `components/webui/webui.c`, `www/index.html` | `/api/services*` とスキーマ駆動のフォーム |
+
+初期化順序 (`main.c`): `actions_init()` → `script_init()` → `services_init()` → `spotify_init()` (= `services_register`) → `config_init()`。設定の検証が `service` / `service_dial` 型とスキーマを知っている必要があるため、`config_init()` より前に登録する。`services_init()` に失敗してもほかの機能は動き、Web UI の `/api/services` は 503、ダイヤルは通常の cw/ccw/press アクションに戻る。
+
+## スキーマ (`svc_core.h`)
+
+```c
+static const svc_param_t P_STEP[] = {
+    { .name = "step", .label = "音量の刻み (%)", .type = SVC_P_INT, .min = 1, .max = 100, .def = 5 },
+};
+static const svc_op_t OPS[] = {
+    { "volume_up", "音量を上げる", SVC_IN_ANY, P_STEP, 1 },
+    ...
+};
+static const svc_mode_t MODES[] = {
+    { "volume", "音量", SVC_MODE_DELTA, 250 /* flush_ms */, PM_VOLUME, 1 },
+    { "device", "デバイス", SVC_MODE_SELECT, 1000 /* デバウンス */, NULL, 0 },
+};
+```
+
+* **パラメータ型**: `SVC_P_INT` (min/max/def)、`SVC_P_STRING`、`SVC_P_ENUM` (`choices = "a|b|c"`、`choice_labels` で日本語表示)、`SVC_P_URI` (文字列 + `check` 関数で意味の検証、例: Spotify の URI/URL の正規化)、`SVC_P_URILIST` (文字列の配列、各要素を `check`)。`required` / `max_len` / `max_items` / `hint` (入力欄のプレースホルダ)。未知のキーは**拒否**する (綴り間違いを黙って無視しない)。
+* **op の `inputs`**: そのオペレーションが向く入力 (`SVC_IN_KEY` = キー/ボタン、`SVC_IN_KNOB_ROTATE` = ノブの右/左回し、`SVC_IN_KNOB_PRESS`)。ファームウェアはどの入力にも割り当てを許すが、Web UI は向かない入力では「(この入力には不向き)」と表示する。
+* op ID・モード ID・パラメータ名は `[a-z0-9_]`、ID は 16 文字まで。`_` で始まる op は内部用 (`_link`) で、ユーザーのアクションとしては受け付けない。
+* 定義自体は登録時に `svc_def_check()` で検査される (ID の重複、範囲の矛盾、enum とラベルの個数、必要なフックの欠落など)。
+
+## ダイヤルモード
+
+ノブの設定に `dial` を書く (ノブ 1〜6 のみ)。
+
+```json
+{ "index": 5,
+  "dial": { "type": "service_dial", "service": "spotify",
+            "modes": [ {"mode":"track"}, {"mode":"playlist"}, {"mode":"device"},
+                       {"mode":"volume","step":2}, {"mode":"seek","seconds":10} ] } }
+```
+
+* `modes` は 1〜8 個、**並び順がモードの切り替え順** (同じモードは 2 回書けない)。各要素の `mode` 以外のキーはそのモードのパラメータ (スキーマで検証)。
+* `dial` があるノブでは、**押し込み = 次のモード、回す = 現在のモードの操作**。そのノブの `cw` / `ccw` / `press` のアクションは使われない (Berry の `on_knob` / `on_knob_press` は従来どおり呼ばれる)。
+* モードの状態 (今どのモードか、選択中の候補) は**実行時のみ**で、ページ × ノブごとに持つ。再起動でリセット (先頭のモード)。設定を保存し直しても、そのノブの `dial` が変わっていなければ現在のモードは保たれる。
+
+### モードの種類と状態機械 (`svc_dial_*`)
+
+| 種類 | 回したとき | 例 |
+|---|---|---|
+| `SVC_MODE_DELTA` | 目盛りを足し合わせ、`flush_ms` ごとに**正味の値 1 回**だけ `dial_step(net)` を呼ぶ。最初の 1 目盛りはすぐ送る (反応の良さ)、続く目盛りは次の送信まで溜める。0 なら毎イベント | 音量 (250ms)、シーク、曲送り |
+| `SVC_MODE_SELECT` | 手元で候補を動かすだけ (一覧の端は輪になる)。**最後の目盛りから `flush_ms` (既定 1 秒) 止まったら** `dial_apply(index)` で確定。回している間は通信しない | プレイリスト、デバイス |
+
+* **押し込みで確定 + 次のモード**: 候補が未確定のうちに押すと、先にその候補を確定してから次のモードへ移る。溜まっている DELTA の目盛りも先に送る。
+* 一覧が空のとき (まだ読み込めていない等) は回しても何も起きない。
+* 状態機械は時刻を引数で受け取る純粋な関数で、ホストテストで検証している (`svc_dial_rotate/press/tick/wait_ms`)。
+
+### 側画面 (ダイヤル横の 60x90)
+
+サービスタスクが `dial_view()` の結果をオーバーレイ (`config_overlay_knob_show()`) として側画面に出す (ページごと、実行時のみ)。1 行目がモード名、続けて値:
+
+* `has_value` なら数字 + バー (音量など)。モード名 1 行 + 数字。
+* それ以外はモード名の下にテキスト (曲名、プレイリスト名、デバイス名、シーク位置など)。**全角 18 文字**で切って `…` を付ける (60px 幅の枠に折り返して収まる量)。
+* 選択型で候補を動かしている間は候補の名前、確定前であることが分かる。
+* 通信に失敗すると 3 秒間「エラー」と出てから元の表示に戻る (理由は連携タブの「直近のエラー」とログ)。
+* 表示の色・背景・バーの形は、そのノブの設定 (`label_color` / `bg` / `bar` など) に従う。`label` は dial が使うので設定しても上書きされる。
+
+## 認証モジュール
+
+`auth` が `SVC_AUTH_OAUTH_PKCE` のサービスは `svc_oauth_t` (`authorize_url`、`token_url`、`redirect_uri`、`scopes`) を渡すだけで、次を共通モジュールが行う。
+
+1. **Client ID** の保存 (`POST /api/services/<id>/client`)。変更するとその Client ID に紐づく連携は解除される。
+2. **認可の開始** (`.../auth/start`): `code_verifier` (乱数 64 バイトの base64url) / `state` を RAM に作り、`code_challenge = BASE64URL(SHA256(verifier))` 付きの認可 URL を返す。30 分で失効。
+3. **貼り付けて完了** (`.../auth/finish`): ブラウザが開けないリダイレクト先 (Spotify は `http://127.0.0.1:8888/callback`) の**URL 全体 (または `?code=…`、コードだけ)** を貼る。`state` を照合し、トークン交換は**アクションワーカー**で行う (httpd タスクで HTTPS しない)。
+4. **更新**: access token は期限の 60 秒前に refresh token で更新。応答に新しい refresh token があれば NVS を更新 (**ローテーション対応**)。API が 401 を返したら 1 回だけ更新して再試行 (`svc_api_call`)。
+5. **解除** (`.../unlink`): refresh token を消す。
+
+| 項目 | 保存先 | API への出力 |
+|---|---|---|
+| refresh token | **NVS** 名前空間 `svc_<id>`、キー `refresh` | しない |
+| Client ID | NVS (同名前空間、`client_id`) | 返す (秘密ではない) |
+| access token / verifier / state | RAM のみ | しない |
+
+* `config.json` に秘密は入らない。NVS は暗号化していない (README の「認証は未実装」と同じ前提)。
+* 変更系の API は既存と同じ CSRF ガード (`X-LD-Request: 1` ヘッダと Origin/Host の一致、`CSRF_GUARD`)。今後 Web UI 認証 (#42) が入ったら、同じハンドラ構造のまま共通のガードに載る。
+
+## REST API
+
+| メソッド | パス | 内容 |
+|---|---|---|
+| GET | `/api/services` | `[ {id, name, auth, setup_help, redirect_uri?, ops:[{id,label,inputs:["key","rotate","press"],params:[…]}], modes:[{id,label,kind:"delta"|"select",params:[…]}], status:{linked, client_id_set, client_id, auth_pending, last_error}} ]`。パラメータは `{name,label,type,required,min/max/default | choices | max_len,max_items,hint}`。**トークン類は含まない** |
+| POST | `/api/services/<id>/client` | `{"client_id":"…"}` |
+| POST | `/api/services/<id>/auth/start` | `{"url":"…"}` |
+| POST | `/api/services/<id>/auth/finish` | `{"input":"…"}` (最大 14 秒待つ。タイムアウトは 504) |
+| POST | `/api/services/<id>/unlink` | 連携解除 |
+
+## スレッドとロック
+
+* **USB の受信コールバック (イベントループ) はブロックしない**: ノブの回転/押し込みは `services_dial_rotate/press()` が原子カウンタに足してサービスタスクを起こすだけ (目盛りは失われない)。
+* **ネットワークはワーカー/専用タスクで**: `service` アクションはアクションワーカー (12KB スタック)、ダイヤルは専用のサービスタスク (`svc_dial`, 12KB)、Berry は script タスク上で同期実行。**httpd タスクは HTTPS をしない** (トークン交換はワーカーに投げて待つ)。
+* サービスごとに **io ロック** (1 度に 1 リクエスト。最大 15 秒待つ) と、短い **状態ロック** (Client ID・トークン・最後のエラー。ネットワーク中は持たないので Web UI の状態取得が詰まらない)。`exec` / `dial_enter` / `dial_step` / `dial_apply` は io ロックを持った状態で呼ばれる。`dial_view` / `dial_count` / `dial_current` は持たずに呼ばれるので、サービス側のキャッシュは別の小さいロックで守る。
+* ダイヤルの連続操作はアクションワーカーのキュー (16 件) を使わずに、サービスタスク内の状態機械でまとめる (音量なら 250ms に 1 回)。
+* エラーメッセージは日本語で `last_error` に保持し、連携タブとログに出す。
+
+## 新しいサービスの追加手順
+
+1. `components/<name>/` を作り、`REQUIRES services` (`idf_component_register`)、`ld_strict_warnings()` を付ける。
+2. **純粋ロジック** (パラメータの検証、応答の JSON パース等) を `<name>_core.c` に書き、ホストテストを足す (`components/spotify/test` が雛形)。
+3. **テーブル**: `svc_param_t` / `svc_op_t` / (ダイヤルを提供するなら) `svc_mode_t`、認証が OAuth なら `svc_oauth_t`。
+4. **フック**: `exec(svc, op, params)` (io ロック付きで呼ばれる。成功は 0、失敗は `esp_err_t`。ユーザー向けの理由は `svc_set_error()`、API 呼び出しは `svc_api_call()`)。ダイヤルを出すなら `dial_enter / dial_step / dial_count / dial_current / dial_apply / dial_view`。
+5. **登録**: `svc_service_t` を const で定義して `services_register()`。`main.c` で `services_init()` の後に自分の `<name>_init()` を呼ぶ。
+6. `main/CMakeLists.txt` の `REQUIRES` と、CI の警告 grep (`.github/workflows/build.yml`) に `<name>` を足す。
+7. ホストテストを `scripts/host_tests_hardening.sh` / `scripts/host_coverage.sh` に足す。
+
+**Web UI は変更不要** (スキーマから、アクションの「サービス」種類・ダイヤルエディタ・連携タブが出る)。OAuth のサービスは `svc_oauth_t` を渡すだけで連携タブにカードが出る。
+
+## テスト
+
+`components/services/test/run_host_test.sh` (ASan/UBSan、`-Wall -Wextra -Werror`): レジストリ (登録・重複・満杯・定義の検査)、パラメータ/アクション/ダイヤルの検証表、`GET /api/services` 用 JSON、ダイヤル状態機械 (合成・デバウンス・押し込み確定・32bit 時刻の折り返し)、UTF-8 切り詰め、OAuth ヘルパ (RFC 7636 のテストベクタ、URL/フォーム、貼り付け URL の解析)。`components/webui/test/test_action_form.js` はフォームのスキーマ駆動部 (サービスアクション / ダイヤルの往復変換と検証)。詳細は [`TESTING.md`](TESTING.md)。

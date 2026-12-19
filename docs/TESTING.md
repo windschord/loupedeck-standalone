@@ -6,7 +6,7 @@
 
 | ゲート | 内容 |
 |---|---|
-| ファームウェアビルド | ESP-IDF v6.0.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script, spotify) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
+| ファームウェアビルド | ESP-IDF v6.0.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script, services, spotify) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
 | 警告 grep (安全網) | ビルドログに自前ソースパスの `warning:` があれば失敗 |
 | ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 92%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
 | 依存ロック artifact | CI が解決した `dependencies.lock` を artifact `dependencies-lock` として保存 |
@@ -103,8 +103,9 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script+config(con
 
 | テスト | 対象 | 内容 |
 |---|---|---|
-| `components/config/test/test_config.c` (約 420 チェック) | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置/バーのパーサ、ダイヤル横画面 (ノブ項目の label/icon/bg/label_color/label_size/label_pos/bar、47/48 バイト、ノブ 0 は不可) を含む `config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited` |
+| `components/config/test/test_config.c` (約 500 チェック) | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置/バーのパーサ、ダイヤル横画面 (ノブ項目の label/icon/bg/label_color/label_size/label_pos/bar、47/48 バイト、ノブ 0 は不可) を含む `config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited` |
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
-| `components/spotify/test/test_spotify_core.c` (約 300 チェック) | `spotify_core.c` | RFC 7636 付録 B のテストベクタ、base64url (RFC 4648 ベクタ・容量境界)、verifier/Client ID の規則、URL エンコードと認可 URL/トークンフォームの生成 (容量境界を全走査)、貼り付けた URL/クエリ/コードの解析 (state 不一致、`error=`、不正な `%`、長さ境界)、`spotify` アクション引数の検証表、音量の丸め (オーバーフロー込み)、`GET /me/player` / トークン / エラー応答の JSON 解析 (null、エピソード、UTF-8 境界での切り詰め)。`host_coverage.sh` の対象にも含まれる |
+| `components/services/test/test_svc_core.c` (約 380 チェック) | `svc_core.c` | レジストリ (登録/重複/満杯/定義検査)、パラメータ・アクション・ダイヤル設定の検証表 (未知キー、範囲、enum、URI/URI リスト、モードの重複・個数)、`/api/services` 用の JSON 生成、ダイヤル状態機械 (DELTA の合成と間引き、SELECT のデバウンスと輪、押し込みでの確定とモード送り、32bit 時刻の折り返し)、UTF-8 の切り詰めとラベル、OAuth/PKCE ヘルパ (RFC 7636 付録 B、base64url、認可 URL/フォーム、貼り付け入力の解析) |
+| `components/spotify/test/test_spotify_core.c` (約 130 チェック) | `spotify_core.c` | URI / URL の正規化 (各形式・クエリ・地域・旧形式・不正 ID)、op / モードのスキーマ表の整合、音量・リピート・シークの計算、リクエスト本文、`GET /me/player` / プレイリスト / デバイスの JSON 解析 (null、エピソード、UTF-8 切り詰め)、デバイス検索。`host_coverage.sh` の対象にも含まれる |
 
-未テスト (実機/ESP-IDF が必要): `spotify.c` (NVS・PSA・`esp_http_client`・トークン更新・Player 呼び出し・実際の Spotify との通信。ビルドは CI)、`config.c` の LittleFS 経路 (`.bad` 退避、マウント失敗のデグレード、空パーティション判定、format)、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `spotify.c` (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`config.c` の LittleFS 経路 (`.bad` 退避、マウント失敗のデグレード、空パーティション判定、format)、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。

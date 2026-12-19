@@ -57,12 +57,14 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
-| `components/spotify/` | Spotify Web API での再生操作 (`spotify` アクション、OAuth PKCE、トークンは NVS)。詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md) |
+| `components/services/` | 外部サービス連携の共通基盤: サービスレジストリ、`service` アクション、ノブの**ダイヤルモード**、共通の OAuth2 PKCE (トークンは NVS)、`/api/services`。詳細は [`docs/SERVICES.md`](docs/SERVICES.md) |
+| `components/spotify/` | Spotify サービス (再生操作、プレイリスト/デバイス/音量/シークのダイヤル)。詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md) |
 | `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
 | `components/script/` | スクリプト実行: 専用タスク、`ld`/`net`/`spotify` モジュール、`script` アクション、スクリプト保存 |
 | `components/render/` | 90x90 RGB565 キー画像・60x90 のダイヤル横画面の合成 (背景色 + アイコン + LVGL v9 によるラベル/値バー) |
 | `components/webui/` | REST API と埋め込み Web エディタ |
 | `docs/PROTOCOL.md` | プロトコルの調査結果 (上流 foxxyz/loupedeck の行番号つき) |
+| `docs/SERVICES.md` | サービスレジストリ、ダイヤルモード、認証モジュール、サービスの追加手順 |
 | `docs/SPOTIFY.md` | Spotify 操作の設計・セットアップ・設定例・トラブルシューティング |
 
 スレッド方針: USB の受信コールバックは**ブロックしない** (イベントを `esp_event_post(..., 0)` するだけ)。アクションは専用ワーカータスク、描画は UI タスクで実行する。
@@ -98,8 +100,9 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
   * `repeat` (省略可): `"step"` (既定) = 1 回の回転イベントが複数コマ (`|delta|` > 1) のとき `cw`/`ccw` を**コマ数だけ繰り返し実行**する / `"once"` = イベントごとに 1 回だけ実行する。暴走防止のため 1 イベントあたり最大 10 回。`press` には影響しない。Berry の `on_knob(id, delta)` には常に実際の `delta` が渡る。
+* `dial` (省略可、ノブ 1〜6): サービスの**ダイヤルモード**。`{"type":"service_dial","service":"spotify","modes":[{"mode":"volume","step":2},{"mode":"track"},{"mode":"playlist"}]}`。**押し込み = 次のモード、回す = 現在のモードの操作**になり (モードは実行時のみ保持)、そのノブの `cw`/`ccw`/`press` は使われない。側画面にモード名と値が出る。詳細は [`docs/SERVICES.md`](docs/SERVICES.md)。
 * **Web UI のダイヤル編集**: キーのグリッドの左右に、実機と同じ並びで細い枠 (60x90) が 3 つずつ出る (左: TL/CL/BL = 1〜3、右: TR/CR/BR = 4〜6)。枠には設定したラベル・背景色・アイコンが表示され、クリックで選択 (黄枠) すると右のパネルがダイヤル編集に切り替わる。ダイヤル横の画面の項目 (ラベル/文字色/サイズ/位置/背景色/アイコン (60x90, 画像から変換してアップロード可)/バー)、回転の実行回数 (`repeat`)、`cw` (右回し)・`ccw` (左回し)・`press` (押し込み) の action JSON を編集でき、各 action は「テスト実行」(`POST /api/actions/test`) で試せる。「ダイヤルに反映」で設定に入れ、「ダイヤル削除」でそのエントリを消す。どちらも「保存」を押すまでフラッシュには書かれない。Live S (横画面なし) では表示の項目を隠し、アクションだけ編集できる (`GET /api/state` の `loupedeck.side_screens` で判定。未接続のときは表示の項目も出す)。
-* **Web UI のアクション入力フォーム** (キーの action、ダイヤルの `cw` / `ccw` / `press` で共通): 「種類」(なし / http / mqtt / wol / page / script) を選ぶと種類ごとの入力欄が出る。
+* **Web UI のアクション入力フォーム** (キーの action、ダイヤルの `cw` / `ccw` / `press` で共通): 「種類」(なし / http / mqtt / wol / page / script / サービス) を選ぶと種類ごとの入力欄が出る。
   * `http`: method (GET/POST/PUT/PATCH/DELETE/HEAD)、URL (`http://` か `https://`)、body、headers (名前/値の行を追加・削除)、`timeout_ms` (最大 10000)。
   * `mqtt`: topic (必須)、payload、qos (0〜2)、retain。 `wol`: MAC アドレス (`aa:bb:cc:dd:ee:ff`)、broadcast (省略可、IPv4)。
   * `page`: 「ページを指定」(既存ページから選択) か「前後に移動」(+1 / -1)。 `script`: `fn` (関数名)、`args` (最大 8 個。文字列 / 数値 / 真偽 / null / JSON)。
@@ -118,7 +121,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
   * `wol`: `{mac, broadcast?}` (UDP 9)
   * `page`: `{page: <index|name>}` または `{delta: +1|-1}`
   * `script`: `{fn, args?[]}` グローバル関数 `fn` を Berry で呼ぶ (下記「スクリプト」)
-  * `spotify`: `{op, step?, value?, device_id?}` Spotify の再生操作 (`op` = `play_pause`/`play`/`pause`/`next`/`prev`/`volume_up`/`volume_down`/`volume_set`/`shuffle`/`repeat`)。下記「Spotify」
+  * `service`: `{service, op, ...op のパラメータ}` 外部サービスの操作 (例 `{"type":"service","service":"spotify","op":"play_pause"}`)。op とパラメータはサービスのスキーマで検証される (`GET /api/services`)。下記「Spotify」/ [`docs/SERVICES.md`](docs/SERVICES.md)
 
 ## スクリプト (Berry)
 
@@ -169,7 +172,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | 関数 | 説明 |
 |---|---|
 | `spotify.now_playing()` | `{"title","artist","device","is_playing","shuffle","repeat" [,"volume"]}`。アクティブなデバイスが無い/失敗は `nil` |
-| `spotify.cmd(op [, value])` | `spotify` アクションと同じ `op` を同期実行。`bool` |
+| `spotify.cmd(op [, int\|string])` | `service` アクション (Spotify) と同じ `op` を同期実行。第 2 引数は音量/step (整数) または URI・デバイス名 (文字列)。`bool` |
 | `spotify.error()` | 直近の失敗理由 |
 
 `net` (ネットワーク)
@@ -280,17 +283,20 @@ components/script/test/run_host_test.sh   # Berry をホストでビルドして
                                           #                  通常ビルドと ASan+UBSan (リークも検出) の両方で実行 (ASAN=0 で後者を省略)
 ```
 
-## Spotify
+## 外部サービス連携 (Spotify)
 
-Spotify Web API で、キー/ノブ/ボタンから再生・一時停止・次/前・音量・シャッフル・リピートを PC なしで操作する (`spotify` アクション) 。Berry からは `spotify.now_playing()` で再生中の曲名などを取得して、キーに表示できる。
-**Spotify Premium が必要**で、この機器自体は音を出さず、アカウントのアクティブな Spotify デバイスを操作する。認可は PKCE (Client Secret 不要)。リダイレクト先 `http://127.0.0.1:8888/callback` は開けないので、Web UI の「Spotify」タブに**ブラウザのアドレスバーの URL を貼り付けて**連携する。トークンは NVS に保存され、`config.json` にも API にも出ない。
+外部サービスは**サービスレジストリ**に登録して扱う (`{"type":"service","service":"spotify","op":"..."}` アクションと、ノブの**ダイヤルモード**)。Web UI は `GET /api/services` のスキーマから入力欄を作るので、サービスを足しても UI の変更は不要。認可 (OAuth2 PKCE、Client Secret 不要) は Web UI の「連携」タブで行い、トークンは NVS に保存され、`config.json` にも API にも出ない。
+
+Spotify は Web API で、再生・一時停止・次/前・音量・シャッフル・リピート・曲/プレイリストの再生・デバイス切替を PC なしで操作する。**Premium が必要**で、この機器自体は音を出さず、アカウントの Spotify デバイスを操作する。リダイレクト先 `http://127.0.0.1:8888/callback` は開けないので、**ブラウザのアドレスバーの URL を貼り付けて**連携する。Berry からは `spotify.now_playing()` で再生中の曲名などを取得できる。
 
 ```json
-{ "index": 5, "cw": {"type":"spotify","op":"volume_up","step":5}, "ccw": {"type":"spotify","op":"volume_down","step":5},
-  "press": {"type":"spotify","op":"play_pause"} }
+{ "index": 5, "dial": { "type": "service_dial", "service": "spotify",
+    "modes": [ {"mode":"volume","step":2}, {"mode":"track"}, {"mode":"playlist"}, {"mode":"device"}, {"mode":"seek","seconds":10} ] } }
 ```
 
-セットアップ手順、設計 (スレッド/トークン/エラー処理)、設定例、Berry の例、トラブルシューティングは [`docs/SPOTIFY.md`](docs/SPOTIFY.md)。
+(ノブを押すたびに 音量 → 曲送り → プレイリスト → デバイス → シーク と切り替わり、回すと現在のモードを操作する。)
+
+レジストリの設計・サービスの追加手順は [`docs/SERVICES.md`](docs/SERVICES.md)。Spotify のセットアップ、ダイヤルモード、設定例、Berry の例、トラブルシューティングは [`docs/SPOTIFY.md`](docs/SPOTIFY.md)。
 
 ## ラベル描画と日本語フォント
 
@@ -331,11 +337,11 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
-| GET | `/api/spotify` | Spotify の状態 `{linked, client_id_set, client_id, auth_pending, last_error, redirect_uri}` (トークン類は返さない) |
-| POST | `/api/spotify/client` | `{"client_id":"..."}` を NVS に保存 (変更すると連携解除) |
-| POST | `/api/spotify/auth/start` | 認可 URL `{"url":"https://accounts.spotify.com/authorize?..."}` を返す |
-| POST | `/api/spotify/auth/finish` | `{"input":"<貼り付けた URL または code>"}` でトークン交換 (最大 14 秒待つ) |
-| POST | `/api/spotify/unlink` | 連携解除 (refresh token を消す) |
+| GET | `/api/services` | サービスのスキーマ (op・モード・パラメータ) と状態 `status:{linked, client_id_set, client_id, auth_pending, last_error}` (トークン類は返さない) |
+| POST | `/api/services/<id>/client` | `{"client_id":"..."}` を NVS に保存 (変更すると連携解除) |
+| POST | `/api/services/<id>/auth/start` | 認可 URL `{"url":"..."}` を返す |
+| POST | `/api/services/<id>/auth/finish` | `{"input":"<貼り付けた URL または code>"}` でトークン交換 (最大 14 秒待つ) |
+| POST | `/api/services/<id>/unlink` | 連携解除 (refresh token を消す) |
 | POST | `/api/storage/format` | フラッシュ (LittleFS) を全消去して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
