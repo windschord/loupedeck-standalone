@@ -29,6 +29,9 @@ bool config_overlay_page_valid(int page);
 void config_knob_overlay_set_label(knob_overlay_t *o, const config_knob_label_ov_t *ov);
 void config_knob_overlay_set_value(knob_overlay_t *o, double value, double vmin, double vmax);
 
+/** Replace the whole overlay by a label (<= 47 bytes, "" = none) and optionally a value (callers validated both). */
+void config_knob_overlay_show(knob_overlay_t *o, const char *label, bool has_value, double value, double vmin, double vmax);
+
 /** Defaults for a side screen (white small label, centred, horizontal bar), then the configured fields of the "knobs"
  *  entry `k` (may be NULL); sets out->present when the entry has any display field. */
 void config_knob_disp_init(config_knob_disp_t *out);

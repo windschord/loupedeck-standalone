@@ -184,7 +184,7 @@ esp_err_t actions_init(void)
     actions_register(&ACTION_TYPE_PAGE);
     actions_register(&ACTION_TYPE_SCRIPT);
     actions_register(&ACTION_TYPE_PC);
-    if (xTaskCreate(worker, "act_worker", 8192, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(worker, "act_worker", 12288, NULL, 4, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

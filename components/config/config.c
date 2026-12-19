@@ -518,6 +518,25 @@ cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which)
     return a;
 }
 
+bool config_knob_has_dial(int page, int knob_id, int *page_out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool has = cJSON_IsObject(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "dial"));
+    if (page_out) {
+        *page_out = page < 0 ? s_active_page : page;
+    }
+    xSemaphoreGive(s_lock);
+    return has;
+}
+
+cJSON *config_dup_knob_dial(int page, int knob_id)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cJSON *d = dup_item(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "dial"));
+    xSemaphoreGive(s_lock);
+    return d;
+}
+
 bool config_knob_repeat_once(int page, int knob_id)
 {
     bool once = false;
@@ -670,6 +689,31 @@ esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double 
     knob_overlay_t *o = knob_slot(page, knob_id);
     if (o) {
         config_knob_overlay_set_value(o, value, vmin, vmax);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_show(int page, int knob_id, const char *label, bool has_value, double value, double vmin, double vmax)
+{
+    if ((label && strlen(label) > 47) || (has_value && !config_knob_value_valid(value, vmin, vmax))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        config_knob_overlay_show(o, label, has_value, value, vmin, vmax);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_reset(int page, int knob_id)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        memset(o, 0, sizeof(*o));
     }
     xSemaphoreGive(s_lock);
     return o ? ESP_OK : ESP_ERR_INVALID_ARG;

@@ -17,21 +17,23 @@ COVERAGE=1 ASAN=0 "$root/components/script/test/run_host_test.sh" "$work/script"
 COVERAGE=1 "$root/components/auth/test/run_host_test.sh" "$work/auth"
 COVERAGE=1 "$root/components/config/test/run_host_test.sh" "$work/config"
 COVERAGE=1 "$root/components/pclink/test/run_host_test.sh" "$work/pclink"
+COVERAGE=1 "$root/components/services/test/run_host_test.sh" "$work/services"
+COVERAGE=1 "$root/components/spotify/test/run_host_test.sh" "$work/spotify"
 # Berry upstream sources are copied under $work/script/src and are not instrumented; report only our code.
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" --filter "$root/components/services/" --filter "$root/components/spotify/" \
     --exclude "$root/components/.*/test/" --exclude "$root/components/script/script_store.c" \
     --txt "$cov/summary.txt" --txt-metric branch --html-details "$cov/index.html" --json-summary "$cov/summary.json" \
     --print-summary
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" --filter "$root/components/services/" --filter "$root/components/spotify/" \
     --exclude "$root/components/.*/test/" --exclude "$root/components/script/script_store.c" --txt - 
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" --filter "$root/components/services/" --filter "$root/components/spotify/" \
     --exclude "$root/components/.*/test/" --exclude "$root/components/script/script_store.c" --txt - --txt-metric branch
 # Threshold gate (runs last so the reports above are always produced).
 gcovr -r "$root" --object-directory "$work" \
-    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" \
+    --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" --filter "$root/components/pclink/" --filter "$root/components/auth/" --filter "$root/components/services/" --filter "$root/components/spotify/" \
     --exclude "$root/components/.*/test/" --exclude "$root/components/script/script_store.c" --fail-under-line "$LD_COV_MIN_LINE" > /dev/null \
     || { echo "COVERAGE GATE FAILED: total line coverage is below ${LD_COV_MIN_LINE}%" >&2; exit 2; }
 echo "coverage gate OK (>= ${LD_COV_MIN_LINE}% lines)"

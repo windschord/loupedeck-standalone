@@ -401,9 +401,7 @@ static int m_http(bvm *vm)
     }
     script_http_res_t res;
     memset(&res, 0, sizeof(res));
-    uint32_t t0 = H->now_ms();
-    int r = H->http(&req, &res);
-    script_vm_extend_deadline(H->now_ms() - t0);
+    int r = H->http(&req, &res);   /* the host extends the deadline by the time spent inside */
     if (r != 0 && res.status == 0 && !res.error[0]) {
         strcpy(res.error, "request failed");
     }
@@ -468,6 +466,114 @@ static const bntvmodobj_t net_attrs[] = {
 
 const bntvmodule_t be_native_module_net = {
     "net", net_attrs, sizeof(net_attrs) / sizeof(net_attrs[0]), NULL
+};
+
+/* ---------------------------------------------------------------- spotify
+ * spotify.now_playing() -> {"title","artist","device","is_playing","shuffle","repeat" [,"volume"]} or nil (nothing active
+ *                          or an error: see spotify.error())
+ * spotify.cmd(op [, arg]) -> bool      op = play_pause|play|pause|next|prev|volume_up|volume_down|volume_set|shuffle|repeat|
+ *                                            play_track|play_playlist|transfer_device
+ *                                       arg: int for volume_up/down (step) and volume_set (target); string for play_track /
+ *                                       play_playlist (URI or open.spotify.com URL) and transfer_device (device name or id)
+ * spotify.error() -> text of the last failure ("" if the last call worked)
+ * Both calls block the script task (HTTPS to api.spotify.com, ~0.3-1 s; bounded by the host); like net.http the time
+ * does not count against the handler budget. */
+
+static char s_spotify_err[SCRIPT_SPOTIFY_ERR_LEN];   /* script task only */
+static const script_spotify_np_t *s_np;              /* input of np_build */
+
+static void map_set_bool(bvm *vm, const char *k, bool v)
+{
+    be_pushstring(vm, k);
+    be_pushbool(vm, v);
+    be_data_insert(vm, -3);
+    be_pop(vm, 2);
+}
+
+static int np_build(bvm *vm)
+{
+    const script_spotify_np_t *np = s_np;
+    be_stack_require(vm, 6 + BE_STACK_FREE_MIN);
+    be_newobject(vm, "map");
+    map_set_str(vm, "title", np->title);
+    map_set_str(vm, "artist", np->artist);
+    map_set_str(vm, "device", np->device);
+    map_set_str(vm, "repeat", np->repeat);
+    map_set_bool(vm, "is_playing", np->playing);
+    map_set_bool(vm, "shuffle", np->shuffle);
+    if (np->volume >= 0) {
+        map_set_int(vm, "volume", (bint)np->volume);
+    }
+    be_pop(vm, 1);
+    be_return(vm);
+}
+
+static int m_sp_now_playing(bvm *vm)
+{
+    check_count(vm, 0, 0, "spotify.now_playing()");
+    if (!H->spotify_now_playing) {
+        be_raise(vm, "runtime_error", "spotify: not available");
+    }
+    script_spotify_np_t np;
+    memset(&np, 0, sizeof(np));
+    np.volume = -1;
+    s_spotify_err[0] = 0;
+    int r = H->spotify_now_playing(&np, s_spotify_err, sizeof(s_spotify_err));
+    if (r != 0 || !np.active) {
+        if (r != 0 && !s_spotify_err[0]) {
+            strcpy(s_spotify_err, "request failed");
+        }
+        be_pushnil(vm);
+        be_return(vm);
+    }
+    s_np = &np;
+    be_pushntvfunction(vm, np_build);
+    int pr = be_pcall(vm, 0);   /* map allocation can raise memory_error: np is on the C stack, nothing to free */
+    s_np = NULL;
+    if (pr != 0) {
+        if (pr == BE_EXCEPTION && be_top(vm) >= 2 && be_isstring(vm, -2) && be_isstring(vm, -1)) {
+            be_raise(vm, be_tostring(vm, -2), be_tostring(vm, -1));
+        }
+        be_raise(vm, "memory_error", "spotify.now_playing: out of memory");
+    }
+    be_return(vm);
+}
+
+static int m_sp_cmd(bvm *vm)
+{
+    static const char USE[] = "spotify.cmd(op:string [, arg:int|string])";
+    check_count(vm, 1, 2, USE);
+    const char *op = to_str(vm, 1, USE);
+    bool has_arg = present(vm, 2);
+    const char *str = (has_arg && be_isstring(vm, 2)) ? be_tostring(vm, 2) : NULL;
+    bool has_value = has_arg && !str;
+    int value = has_value ? to_int(vm, 2, USE) : 0;
+    if (!H->spotify_cmd) {
+        be_raise(vm, "runtime_error", "spotify: not available");
+    }
+    s_spotify_err[0] = 0;
+    int r = H->spotify_cmd(op, str, value, has_value, s_spotify_err, sizeof(s_spotify_err));
+    if (r != 0 && !s_spotify_err[0]) {
+        strcpy(s_spotify_err, "request failed");
+    }
+    return ret_bool(vm, r == 0);
+}
+
+static int m_sp_error(bvm *vm)
+{
+    check_count(vm, 0, 0, "spotify.error()");
+    be_pushstring(vm, s_spotify_err);
+    be_return(vm);
+}
+
+static const bntvmodobj_t spotify_attrs[] = {
+    be_native_module_function("now_playing", m_sp_now_playing),
+    be_native_module_function("cmd", m_sp_cmd),
+    be_native_module_function("error", m_sp_error),
+};
+
+const bntvmodule_t be_native_module_spotify = {
+    "spotify", spotify_attrs, sizeof(spotify_attrs) / sizeof(spotify_attrs[0]), NULL
 };
 
 /* ---------------------------------------------------------------- json (guarded front for Berry's json module)

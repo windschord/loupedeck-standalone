@@ -1,0 +1,7 @@
+idf_component_register(SRCS "spotify.c" "spotify_core.c"
+                       INCLUDE_DIRS "include"
+                       REQUIRES cjson services
+                       PRIV_REQUIRES esp_timer freertos log)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ld_strict.cmake)
+ld_strict_warnings()
