@@ -1,0 +1,364 @@
+#include "spotify_view_core.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------------------------------------------------------------- key icons */
+
+bool spotify_op_needs_state(const char *op)
+{
+    return op && (!strcmp(op, "play_pause") || !strcmp(op, "shuffle") || !strcmp(op, "repeat") || !strcmp(op, "now_playing"));
+}
+
+bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out)
+{
+    if (!op || !out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    bool known = np_valid && np && np->active;
+    if (!strcmp(op, "play_pause")) {
+        out->symbol = known && np->is_playing ? SVC_SYM_PAUSE : SVC_SYM_PLAY;
+    } else if (!strcmp(op, "play")) {
+        out->symbol = SVC_SYM_PLAY;
+    } else if (!strcmp(op, "pause")) {
+        out->symbol = SVC_SYM_PAUSE;
+    } else if (!strcmp(op, "next")) {
+        out->symbol = SVC_SYM_NEXT;
+    } else if (!strcmp(op, "prev")) {
+        out->symbol = SVC_SYM_PREV;
+    } else if (!strcmp(op, "shuffle")) {
+        out->symbol = SVC_SYM_SHUFFLE;
+        out->state = !known ? SPOTIFY_ICON_PLAIN : (np->shuffle ? SPOTIFY_ICON_ON : SPOTIFY_ICON_DIM);
+    } else if (!strcmp(op, "repeat")) {
+        out->symbol = SVC_SYM_LOOP;
+        if (known) {
+            bool off = !strcmp(np->repeat, "off");
+            out->state = off ? SPOTIFY_ICON_DIM : SPOTIFY_ICON_ON;
+            if (!strcmp(np->repeat, "track")) {
+                strcpy(out->caption, "1");
+            }
+        }
+    } else if (!strcmp(op, "volume_up")) {
+        out->symbol = SVC_SYM_VOLUME_MAX;
+    } else if (!strcmp(op, "volume_down") || !strcmp(op, "volume_set")) {
+        out->symbol = SVC_SYM_VOLUME_MID;
+    } else if (!strcmp(op, "play_track")) {
+        out->symbol = SVC_SYM_AUDIO;
+    } else if (!strcmp(op, "play_playlist") || !strcmp(op, "track_list_page")) {
+        out->symbol = SVC_SYM_LIST;
+    } else if (!strcmp(op, "transfer_device")) {
+        out->symbol = SVC_SYM_WIFI;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which, char *out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = 0;
+    if (!np || !np_valid || !np->active || !which) {
+        return;
+    }
+    if (!strcmp(which, "title")) {
+        svc_utf8_copy(out, cap, np->title);
+    } else if (!strcmp(which, "artist")) {
+        svc_utf8_copy(out, cap, np->artist);
+    }
+}
+
+/* ---------------------------------------------------------------- track list page */
+
+spotify_key_role_t spotify_tl_key_role(int key, int n_on_page, int *track_idx)
+{
+    if (key == SPOTIFY_TL_BACK_KEY) {
+        return SPOTIFY_KEY_BACK;
+    }
+    if (key >= 0 && key < SPOTIFY_TL_PER_PAGE && key < n_on_page) {
+        if (track_idx) {
+            *track_idx = key;
+        }
+        return SPOTIFY_KEY_TRACK;
+    }
+    return SPOTIFY_KEY_BLANK;
+}
+
+int spotify_tl_pages(int total)
+{
+    if (total <= 0) {
+        return 1;
+    }
+    return (total + SPOTIFY_TL_PER_PAGE - 1) / SPOTIFY_TL_PER_PAGE;
+}
+
+int spotify_tl_wrap(int page, int delta, int pages)
+{
+    if (pages <= 1) {
+        return 0;
+    }
+    long p = ((long)page + delta) % pages;
+    if (p < 0) {
+        p += pages;
+    }
+    return (int)p;
+}
+
+int spotify_tl_offset(int page)
+{
+    return page < 0 ? 0 : page * SPOTIFY_TL_PER_PAGE;
+}
+
+void spotify_tl_page_text(int page, int pages, char *out, size_t cap)
+{
+    if (out && cap) {
+        snprintf(out, cap, "%d/%d", page + 1, pages < 1 ? 1 : pages);
+    }
+}
+
+spotify_ctx_kind_t spotify_context_kind(const char *uri, char *id, size_t cap)
+{
+    if (!uri || !id || cap == 0) {
+        return SPOTIFY_CTX_NONE;
+    }
+    id[0] = 0;
+    spotify_ctx_kind_t kind = SPOTIFY_CTX_NONE;
+    const char *p = NULL;
+    if (!strncmp(uri, "spotify:playlist:", 17)) {
+        kind = SPOTIFY_CTX_PLAYLIST;
+        p = uri + 17;
+    } else if (!strncmp(uri, "spotify:album:", 14)) {
+        kind = SPOTIFY_CTX_ALBUM;
+        p = uri + 14;
+    }
+    if (!p || strlen(p) != 22 || strlen(p) >= cap) {
+        return SPOTIFY_CTX_NONE;
+    }
+    strcpy(id, p);
+    return kind;
+}
+
+bool spotify_tracks_url(spotify_ctx_kind_t kind, const char *id, int offset, int limit, int variant, char *out, size_t cap)
+{
+    if (!id || !out || !cap || offset < 0 || limit < 1 || limit > 50) {
+        return false;
+    }
+    int n;
+    if (kind == SPOTIFY_CTX_PLAYLIST) {
+        const char *seg = variant ? "items" : "tracks";
+        const char *key = variant ? "item" : "track";
+        n = snprintf(out, cap, "https://api.spotify.com/v1/playlists/%s/%s?limit=%d&offset=%d&fields=total,items(%s(uri,name,artists(name),album(images(url,width))))",
+                     id, seg, limit, offset, key);
+    } else if (kind == SPOTIFY_CTX_ALBUM) {
+        n = snprintf(out, cap, "https://api.spotify.com/v1/albums/%s/tracks?limit=%d&offset=%d", id, limit, offset);
+    } else {
+        return false;
+    }
+    return n > 0 && (size_t)n < cap;
+}
+
+bool spotify_album_art_url(const char *id, char *out, size_t cap)
+{
+    if (!id || !out || !cap) {
+        return false;
+    }
+    int n = snprintf(out, cap, "https://api.spotify.com/v1/albums/%s?fields=images(url,width)", id);
+    return n > 0 && (size_t)n < cap;
+}
+
+static const char *str_of(const cJSON *o, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItem(o, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+static void join_artists(const cJSON *artists, char *out, size_t cap)
+{
+    out[0] = 0;
+    const cJSON *ar;
+    cJSON_ArrayForEach(ar, artists) {
+        const char *an = str_of(ar, "name");
+        if (!an || !an[0]) {
+            continue;
+        }
+        size_t l = strlen(out);
+        if (l && l + 3 < cap) {
+            memcpy(out + l, ", ", 3);
+            l += 2;
+        } else if (l) {
+            break;   /* no room for a separator and a further name */
+        }
+        size_t before = l;
+        svc_utf8_copy(out + l, cap - l, an);
+        if (strlen(out) == before && before) {
+            out[before - 2] = 0;   /* not even one character fitted: drop the separator again */
+            break;
+        }
+    }
+}
+
+int spotify_parse_tracklist(const char *json, bool album, spotify_track_t *out, int max, int *total)
+{
+    if (total) {
+        *total = -1;
+    }
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    const cJSON *tj = cJSON_GetObjectItem(root, "total");
+    if (total && cJSON_IsNumber(tj) && tj->valuedouble >= 0 && tj->valuedouble < 1e7) {
+        *total = (int)tj->valuedouble;
+    }
+    int n = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItem(root, "items")) {
+        if (n >= max) {
+            break;
+        }
+        const cJSON *tr = it;
+        if (!album) {
+            tr = cJSON_GetObjectItem(it, "track");
+            if (!cJSON_IsObject(tr)) {
+                tr = cJSON_GetObjectItem(it, "item");
+            }
+        }
+        const char *uri = cJSON_IsObject(tr) ? str_of(tr, "uri") : NULL;
+        if (!uri) {
+            continue;   /* removed track (null) */
+        }
+        spotify_track_t *t = &out[n];
+        memset(t, 0, sizeof(*t));
+        if (!spotify_normalize_uri(uri, SPOTIFY_T_PLAYABLE, t->uri, sizeof(t->uri), NULL, 0)) {
+            continue;   /* local file or something else the API cannot play by URI */
+        }
+        const char *nm = str_of(tr, "name");
+        svc_utf8_copy(t->title, sizeof(t->title), nm && nm[0] ? nm : "?");
+        join_artists(cJSON_GetObjectItem(tr, "artists"), t->artist, sizeof(t->artist));
+        if (!t->artist[0]) {
+            const char *sn = str_of(cJSON_GetObjectItem(tr, "show"), "name");
+            if (sn) {
+                svc_utf8_copy(t->artist, sizeof(t->artist), sn);
+            }
+        }
+        const cJSON *imgs = cJSON_GetObjectItem(cJSON_GetObjectItem(tr, "album"), "images");
+        if (!cJSON_IsArray(imgs)) {
+            imgs = cJSON_GetObjectItem(tr, "images");
+        }
+        spotify_pick_image(imgs, SPOTIFY_ART_MIN_PX, t->art, sizeof(t->art));
+        n++;
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
+bool spotify_parse_album_art(const char *json, char *url, size_t cap)
+{
+    if (!url || !cap) {
+        return false;
+    }
+    url[0] = 0;
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    bool ok = cJSON_IsObject(root) && spotify_pick_image(cJSON_GetObjectItem(root, "images"), SPOTIFY_ART_MIN_PX, url, cap);
+    cJSON_Delete(root);
+    return ok;
+}
+
+char *spotify_body_play_offset(const char *context_uri, const char *track_uri)
+{
+    if (!context_uri || !track_uri) {
+        return NULL;
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON *off = cJSON_CreateObject();
+    char *t = NULL;
+    if (o && off && cJSON_AddStringToObject(o, "context_uri", context_uri) && cJSON_AddStringToObject(off, "uri", track_uri)) {
+        cJSON_AddItemToObject(o, "offset", off);
+        off = NULL;
+        t = cJSON_PrintUnformatted(o);
+    }
+    cJSON_Delete(off);
+    cJSON_Delete(o);
+    return t;
+}
+
+/* ---------------------------------------------------------------- poll schedule */
+
+static int64_t interval_ms(int fails)
+{
+    int64_t iv = SPOTIFY_POLL_MS;
+    for (int i = 0; i < fails && iv < SPOTIFY_POLL_MAX_MS; i++) {
+        iv *= 2;
+    }
+    return iv > SPOTIFY_POLL_MAX_MS ? SPOTIFY_POLL_MAX_MS : iv;
+}
+
+/* Milliseconds until the next poll may start (<= 0: now), ignoring "needed". */
+static int64_t until_due(const spotify_poll_t *p, int64_t now)
+{
+    int64_t at;
+    if (p->force_ms) {
+        at = p->force_ms;
+    } else if (p->last_ms == 0) {
+        at = now;
+    } else {
+        at = p->last_ms + interval_ms(p->fails);
+    }
+    if (p->backoff_until_ms && at < p->backoff_until_ms) {
+        at = p->backoff_until_ms;
+    }
+    return at - now;
+}
+
+bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed)
+{
+    return p && needed && until_due(p, now_ms) <= 0;
+}
+
+void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_after_s)
+{
+    if (!p) {
+        return;
+    }
+    p->last_ms = now_ms > 0 ? now_ms : 1;
+    p->force_ms = 0;
+    if (ok) {
+        p->fails = 0;
+        p->backoff_until_ms = 0;
+        return;
+    }
+    if (p->fails < 30) {
+        p->fails++;
+    }
+    p->backoff_until_ms = 0;
+    if (retry_after_s > 0) {
+        if (retry_after_s > SPOTIFY_RETRY_AFTER_MAX_S) {
+            retry_after_s = SPOTIFY_RETRY_AFTER_MAX_S;
+        }
+        p->backoff_until_ms = now_ms + (int64_t)retry_after_s * 1000;
+    }
+}
+
+void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms)
+{
+    if (!p) {
+        return;
+    }
+    int64_t at = now_ms + (delay_ms > 0 ? delay_ms : 0);
+    if (!p->force_ms || at < p->force_ms) {
+        p->force_ms = at > 0 ? at : 1;
+    }
+}
+
+int spotify_poll_wait_ms(const spotify_poll_t *p, int64_t now_ms, bool needed)
+{
+    if (!p || !needed) {
+        return 1000;
+    }
+    int64_t w = until_due(p, now_ms);
+    return w <= 0 ? 0 : (w > 1000 ? 1000 : (int)w);
+}

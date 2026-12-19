@@ -1,2 +1,3 @@
 dependencies:
   espressif/cjson: "~1.7.19"   # IDF v6 removed the built-in json component; CI resolved 1.7.19~2 (see docs/TESTING.md, dependency pinning)
+  espressif/esp_jpeg: "~1.3.0"   # tjpgd wrapper (baseline JPEG -> RGB565) for cover art; esp_jpeg_decode() / esp_jpeg_get_image_info() need >= 1.3.0

@@ -29,6 +29,14 @@ static const svc_param_t P_CONTEXT[] = {
     { .name = "uri", .label = "プレイリスト / アルバムの URI / URL", .type = SVC_P_URI, .required = true, .max_len = 200,
       .hint = "spotify:playlist:... または https://open.spotify.com/playlist/...", .check = spotify_check_context },
 };
+static const svc_param_t P_NOWPLAYING[] = {
+    { .name = "caption", .label = "ジャケットに重ねる文字", .type = SVC_P_ENUM, .choices = "none|title|artist",
+      .choice_labels = "なし|曲名|アーティスト" },
+};
+static const svc_param_t P_TRACKLIST[] = {
+    { .name = "uri", .label = "表示するプレイリスト / アルバム (空欄なら再生中のもの)", .type = SVC_P_URI, .max_len = 200,
+      .hint = "spotify:playlist:... または https://open.spotify.com/album/...", .check = spotify_check_context },
+};
 static const svc_param_t P_DEVICE[] = {
     { .name = "device", .label = "デバイス名 または ID", .type = SVC_P_STRING, .required = true, .max_len = 64,
       .hint = "例: Living Room" },
@@ -48,6 +56,8 @@ const svc_op_t SPOTIFY_OPS[SPOTIFY_NOPS] = {
     { "play_track", "曲を再生", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_TRACK, 1 },
     { "play_playlist", "プレイリスト / アルバムを再生", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_CONTEXT, 1 },
     { "transfer_device", "再生デバイスを切替", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_DEVICE, 1 },
+    { "now_playing", "再生中のジャケット表示 (押すと再生 / 一時停止)", SVC_IN_KEY, P_NOWPLAYING, 1 },
+    { "track_list_page", "曲リストのページを開く", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_TRACKLIST, 1 },
 };
 
 static const svc_param_t PM_VOLUME[] = {
@@ -337,6 +347,47 @@ static void append_utf8(char *dst, size_t cap, const char *src)
 }
 
 
+bool spotify_pick_image(const cJSON *images, int min_px, char *url, size_t cap)
+{
+    if (!url || cap == 0) {
+        return false;
+    }
+    url[0] = 0;
+    const char *best = NULL;
+    int best_w = 0;
+    bool best_covers = false;
+    const cJSON *im;
+    cJSON_ArrayForEach(im, images) {
+        const char *u = str_of(im, "url");
+        if (!u || !svc_img_url_ok(u) || strlen(u) >= cap) {
+            continue;
+        }
+        const cJSON *wj = cJSON_GetObjectItem(im, "width");
+        int w = cJSON_IsNumber(wj) && wj->valuedouble > 0 && wj->valuedouble < 100000 ? (int)wj->valuedouble : 0;
+        bool covers = w >= min_px;
+        bool better;
+        if (!best) {
+            better = true;
+        } else if (covers != best_covers) {
+            better = covers;                                   /* any covering image beats one that is too small */
+        } else if (covers) {
+            better = w < best_w;                               /* both cover: the smaller (cheaper) one */
+        } else {
+            better = w > best_w;                               /* neither covers: the largest */
+        }
+        if (better) {
+            best = u;
+            best_w = w;
+            best_covers = covers;
+        }
+    }
+    if (!best) {
+        return false;
+    }
+    strcpy(url, best);
+    return true;
+}
+
 bool spotify_parse_player(const char *json, spotify_np_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -361,6 +412,13 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
     if (rep && (!strcmp(rep, "off") || !strcmp(rep, "context") || !strcmp(rep, "track"))) {
         strcpy(out->repeat, rep);
     }
+    const char *ctx = str_of(cJSON_GetObjectItem(root, "context"), "uri");
+    if (ctx) {
+        char norm[SPOTIFY_URI_MAX];
+        if (spotify_normalize_uri(ctx, SPOTIFY_T_CONTEXT, norm, sizeof(norm), NULL, 0)) {
+            strcpy(out->context_uri, norm);   /* e.g. spotify:user:NAME:collection (liked songs) is not a playable context: left empty */
+        }
+    }
     const cJSON *dev = cJSON_GetObjectItem(root, "device");
     if (cJSON_IsObject(dev)) {
         const char *dn = str_of(dev, "name");
@@ -382,6 +440,18 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
         if (nm) {
             svc_utf8_copy(out->title, sizeof(out->title), nm);
         }
+        const char *turi = str_of(item, "uri");
+        if (turi) {
+            spotify_normalize_uri(turi, SPOTIFY_T_PLAYABLE, out->track_uri, sizeof(out->track_uri), NULL, 0);
+        }
+        const cJSON *art = cJSON_GetObjectItem(cJSON_GetObjectItem(item, "album"), "images");   /* tracks */
+        if (!cJSON_IsArray(art)) {
+            art = cJSON_GetObjectItem(item, "images");                                         /* episodes */
+        }
+        if (!cJSON_IsArray(art)) {
+            art = cJSON_GetObjectItem(cJSON_GetObjectItem(item, "show"), "images");
+        }
+        spotify_pick_image(art, SPOTIFY_ART_MIN_PX, out->art, sizeof(out->art));
         const cJSON *artists = cJSON_GetObjectItem(item, "artists");
         const cJSON *ar;
         cJSON_ArrayForEach(ar, artists) {

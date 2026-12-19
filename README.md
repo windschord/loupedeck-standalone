@@ -66,7 +66,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
 | `components/services/` | 外部サービス連携の共通基盤: サービスレジストリ、`service` アクション、ノブの**ダイヤルモード**、共通の OAuth2 PKCE (トークンは NVS)、`/api/services`。詳細は [`docs/SERVICES.md`](docs/SERVICES.md) |
-| `components/spotify/` | Spotify サービス (再生操作、プレイリスト/デバイス/音量/シークのダイヤル)。詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md) |
+| `components/spotify/` | Spotify サービス (再生操作、プレイリスト/デバイス/音量/シークのダイヤル、再生中のジャケット・アイコン表示のキー・曲リストのページ)。詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md) |
 | `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
 | `components/script/` | スクリプト実行: 専用タスク、`ld`/`net`/`spotify` モジュール、`script` アクション、スクリプト保存 |
 | `components/render/` | 90x90 RGB565 キー画像・60x90 のダイヤル横画面の合成 (背景色 + アイコン + LVGL v9 によるラベル/値バー) |
@@ -301,7 +301,7 @@ components/script/test/run_host_test.sh   # Berry をホストでビルドして
 
 外部サービスは**サービスレジストリ**に登録して扱う (`{"type":"service","service":"spotify","op":"..."}` アクションと、ノブの**ダイヤルモード**)。Web UI は `GET /api/services` のスキーマから入力欄を作るので、サービスを足しても UI の変更は不要。認可 (OAuth2 PKCE、Client Secret 不要) は Web UI の「連携」タブで行い、トークンは NVS に保存され、`config.json` にも API にも出ない。
 
-Spotify は Web API で、再生・一時停止・次/前・音量・シャッフル・リピート・曲/プレイリストの再生・デバイス切替を PC なしで操作する。**Premium が必要**で、この機器自体は音を出さず、アカウントの Spotify デバイスを操作する。リダイレクト先 `http://127.0.0.1:8888/callback` は開けないので、**ブラウザのアドレスバーの URL を貼り付けて**連携する。Berry からは `spotify.now_playing()` で再生中の曲名などを取得できる。
+Spotify は Web API で、再生・一時停止・次/前・音量・シャッフル・リピート・曲/プレイリストの再生・デバイス切替を PC なしで操作する。**Premium が必要**で、この機器自体は音を出さず、アカウントの Spotify デバイスを操作する。リダイレクト先 `http://127.0.0.1:8888/callback` は開けないので、**ブラウザのアドレスバーの URL を貼り付けて**連携する。Berry からは `spotify.now_playing()` で再生中の曲名などを取得できる。さらに、キーに**再生中のジャケット** (`op: now_playing`)、再生/一時停止・シャッフル等の**アイコン** (ラベルを書かなければ自動)、**曲リストのページ** (`op: track_list_page`: 11 曲のジャケット + 曲名、ノブでページ送り、押した曲をそのリストの中で再生) を出せる。設定例と仕組みは [`docs/SPOTIFY.md`](docs/SPOTIFY.md)。
 
 ```json
 { "index": 5, "dial": { "type": "service_dial", "service": "spotify",
