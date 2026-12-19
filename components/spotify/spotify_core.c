@@ -1,95 +1,243 @@
 #include "spotify_core.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SET_ERR(...) do { if (err && err_len) { snprintf(err, err_len, __VA_ARGS__); } } while (0)
 
-static const char *const OP_NAMES[SPOTIFY_OP_COUNT] = {
-    "play_pause", "play", "pause", "next", "prev", "volume_up", "volume_down", "volume_set", "shuffle", "repeat",
+/* ---------------------------------------------------------------- tables */
+
+const svc_oauth_t SPOTIFY_OAUTH = {
+    .authorize_url = "https://accounts.spotify.com/authorize",
+    .token_url = "https://accounts.spotify.com/api/token",
+    .redirect_uri = SPOTIFY_REDIRECT_URI,
+    .scopes = SPOTIFY_SCOPES,
 };
 
-int spotify_op_parse(const char *s)
+static const svc_param_t P_STEP[] = {
+    { .name = "step", .label = "音量の刻み (%)", .type = SVC_P_INT, .min = 1, .max = 100, .def = SPOTIFY_VOLUME_STEP_DEFAULT },
+};
+static const svc_param_t P_VOLUME_SET[] = {
+    { .name = "value", .label = "音量 (%)", .type = SVC_P_INT, .required = true, .min = 0, .max = 100, .def = 50 },
+};
+static const svc_param_t P_TRACK[] = {
+    { .name = "uri", .label = "曲の URI / URL", .type = SVC_P_URI, .required = true, .max_len = 200,
+      .hint = "spotify:track:... または https://open.spotify.com/track/...", .check = spotify_check_playable },
+};
+static const svc_param_t P_CONTEXT[] = {
+    { .name = "uri", .label = "プレイリスト / アルバムの URI / URL", .type = SVC_P_URI, .required = true, .max_len = 200,
+      .hint = "spotify:playlist:... または https://open.spotify.com/playlist/...", .check = spotify_check_context },
+};
+static const svc_param_t P_DEVICE[] = {
+    { .name = "device", .label = "デバイス名 または ID", .type = SVC_P_STRING, .required = true, .max_len = 64,
+      .hint = "例: Living Room" },
+};
+
+const svc_op_t SPOTIFY_OPS[SPOTIFY_NOPS] = {
+    { "play_pause", "再生 / 一時停止", SVC_IN_ANY, NULL, 0 },
+    { "play", "再生", SVC_IN_ANY, NULL, 0 },
+    { "pause", "一時停止", SVC_IN_ANY, NULL, 0 },
+    { "next", "次の曲", SVC_IN_ANY, NULL, 0 },
+    { "prev", "前の曲", SVC_IN_ANY, NULL, 0 },
+    { "volume_up", "音量を上げる", SVC_IN_ANY, P_STEP, 1 },
+    { "volume_down", "音量を下げる", SVC_IN_ANY, P_STEP, 1 },
+    { "volume_set", "音量を指定", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_VOLUME_SET, 1 },
+    { "shuffle", "シャッフル切替", SVC_IN_KEY | SVC_IN_KNOB_PRESS, NULL, 0 },
+    { "repeat", "リピート切替", SVC_IN_KEY | SVC_IN_KNOB_PRESS, NULL, 0 },
+    { "play_track", "曲を再生", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_TRACK, 1 },
+    { "play_playlist", "プレイリスト / アルバムを再生", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_CONTEXT, 1 },
+    { "transfer_device", "再生デバイスを切替", SVC_IN_KEY | SVC_IN_KNOB_PRESS, P_DEVICE, 1 },
+};
+
+static const svc_param_t PM_VOLUME[] = {
+    { .name = "step", .label = "1 目盛りの音量 (%)", .type = SVC_P_INT, .min = 1, .max = 25, .def = 2 },
+};
+static const svc_param_t PM_SEEK[] = {
+    { .name = "seconds", .label = "1 目盛りの秒数", .type = SVC_P_INT, .min = 1, .max = 120, .def = 10 },
+};
+static const svc_param_t PM_PLAYLIST[] = {
+    { .name = "uris", .label = "固定のプレイリスト (1 行 1 件、空欄なら自分のプレイリスト)", .type = SVC_P_URILIST, .max_len = 200,
+      .max_items = 8, .hint = "spotify:playlist:...", .check = spotify_check_context },
+};
+
+const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES] = {
+    { "track", "曲送り", SVC_MODE_DELTA, 300, NULL, 0 },
+    { "playlist", "プレイリスト", SVC_MODE_SELECT, 1000, PM_PLAYLIST, 1 },
+    { "device", "デバイス", SVC_MODE_SELECT, 1000, NULL, 0 },
+    { "volume", "音量", SVC_MODE_DELTA, 250, PM_VOLUME, 1 },
+    { "seek", "シーク", SVC_MODE_DELTA, 300, PM_SEEK, 1 },
+};
+
+/* ---------------------------------------------------------------- URI / URL */
+
+static const struct { const char *name; unsigned bit; } TYPES[] = {
+    { "track", SPOTIFY_T_TRACK }, { "episode", SPOTIFY_T_EPISODE }, { "album", SPOTIFY_T_ALBUM },
+    { "playlist", SPOTIFY_T_PLAYLIST }, { "artist", SPOTIFY_T_ARTIST }, { "show", SPOTIFY_T_SHOW },
+};
+
+static unsigned type_bit(const char *s, size_t n)
 {
-    if (!s) {
-        return -1;
-    }
-    for (int i = 0; i < SPOTIFY_OP_COUNT; i++) {
-        if (strcmp(s, OP_NAMES[i]) == 0) {
-            return i;
+    for (size_t i = 0; i < sizeof(TYPES) / sizeof(TYPES[0]); i++) {
+        if (strlen(TYPES[i].name) == n && !strncmp(TYPES[i].name, s, n)) {
+            return TYPES[i].bit;
         }
     }
-    return -1;
+    return 0;
 }
 
-const char *spotify_op_name(spotify_op_t op)
+static bool id_ok(const char *s, size_t n)
 {
-    return (unsigned)op < SPOTIFY_OP_COUNT ? OP_NAMES[op] : "?";
-}
-
-static bool is_int_in(const cJSON *n, int lo, int hi, int *out)
-{
-    if (!cJSON_IsNumber(n) || n->valuedouble < lo || n->valuedouble > hi || n->valuedouble != (double)(int)n->valuedouble) {
+    if (n != 22) {   /* Spotify IDs are 22 base62 characters */
         return false;
     }
-    *out = (int)n->valuedouble;
-    return true;
-}
-
-static bool device_id_valid(const char *s)
-{
-    size_t n = strlen(s);
-    if (n == 0 || n >= SPOTIFY_DEVICE_ID_MAX) {
-        return false;
-    }
-    for (; *s; s++) {
-        char c = *s;
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-')) {
+    for (size_t i = 0; i < n; i++) {
+        if (!isalnum((unsigned char)s[i])) {
             return false;
         }
     }
     return true;
 }
 
-bool spotify_cmd_from_json(const cJSON *a, spotify_cmd_t *out, char *err, size_t err_len)
+static bool ci_prefix(const char *s, const char *prefix)
 {
-    spotify_cmd_t c;
-    memset(&c, 0, sizeof(c));
-    c.step = SPOTIFY_STEP_DEFAULT;
-    const cJSON *op = cJSON_GetObjectItem(a, "op");
-    const cJSON *step = cJSON_GetObjectItem(a, "step");
-    const cJSON *value = cJSON_GetObjectItem(a, "value");
-    const cJSON *dev = cJSON_GetObjectItem(a, "device_id");
-    int o = cJSON_IsString(op) ? spotify_op_parse(op->valuestring) : -1;
-    if (o < 0) {
-        SET_ERR("spotify: op must be one of play_pause|play|pause|next|prev|volume_up|volume_down|volume_set|shuffle|repeat");
-        return false;
-    }
-    c.op = (spotify_op_t)o;
-    if (step && !is_int_in(step, 1, 100, &c.step)) {
-        SET_ERR("spotify: step must be an integer 1..100");
-        return false;
-    }
-    if (value && !is_int_in(value, 0, 100, &c.value)) {
-        SET_ERR("spotify: value must be an integer 0..100");
-        return false;
-    }
-    if (c.op == SPOTIFY_OP_VOLUME_SET && !value) {
-        SET_ERR("spotify: volume_set needs \"value\" (0..100)");
-        return false;
-    }
-    if (dev) {
-        if (!cJSON_IsString(dev) || !device_id_valid(dev->valuestring)) {
-            SET_ERR("spotify: device_id must be a string of [A-Za-z0-9_-] (max %d)", SPOTIFY_DEVICE_ID_MAX - 1);
+    for (; *prefix; s++, prefix++) {
+        if (tolower((unsigned char)*s) != *prefix) {
             return false;
         }
-        strcpy(c.device_id, dev->valuestring);
-    }
-    if (out) {
-        *out = c;
     }
     return true;
 }
+
+unsigned spotify_normalize_uri(const char *in, unsigned allowed, char *out, size_t cap, char *err, size_t err_len)
+{
+    if (out && cap) {
+        out[0] = 0;
+    }
+    if (!in || !out || cap < SPOTIFY_URI_MAX) {
+        SET_ERR("URI を指定してください");
+        return 0;
+    }
+    while (*in == ' ' || *in == '\t' || *in == '\r' || *in == '\n') {
+        in++;
+    }
+    size_t len = strlen(in);
+    while (len && (in[len - 1] == ' ' || in[len - 1] == '\t' || in[len - 1] == '\r' || in[len - 1] == '\n')) {
+        len--;
+    }
+    if (len == 0 || len > 300) {
+        SET_ERR("URI を指定してください (300 文字以内)");
+        return 0;
+    }
+    char buf[304];
+    memcpy(buf, in, len);
+    buf[len] = 0;
+    unsigned bit = 0;
+    const char *id = NULL;
+    size_t idl = 0;
+    if (ci_prefix(buf, "spotify:")) {
+        /* spotify:TYPE:ID or the legacy spotify:user:NAME:playlist:ID */
+        char *seg[6];
+        int n = 0;
+        char *p = buf;
+        while (n < 6) {
+            seg[n++] = p;
+            char *c = strchr(p, ':');
+            if (!c) {
+                break;
+            }
+            *c = 0;
+            p = c + 1;
+        }
+        if (n == 3) {
+            bit = type_bit(seg[1], strlen(seg[1]));
+            id = seg[2];
+        } else if (n == 5 && !strcmp(seg[1], "user") && !strcmp(seg[3], "playlist")) {
+            bit = SPOTIFY_T_PLAYLIST;
+            id = seg[4];
+        }
+    } else {
+        char *p = buf;
+        if (ci_prefix(p, "https://")) {
+            p += 8;
+        } else if (ci_prefix(p, "http://")) {
+            p += 7;
+        }
+        if (!ci_prefix(p, "open.spotify.com/")) {
+            SET_ERR("Spotify の URI (spotify:track:...) か open.spotify.com の URL を指定してください");
+            return 0;
+        }
+        p += 17;
+        char *q = strpbrk(p, "?#");
+        if (q) {
+            *q = 0;
+        }
+        char *seg[8], *sp = NULL;
+        int n = 0;
+        for (char *t = strtok_r(p, "/", &sp); t && n < 8; t = strtok_r(NULL, "/", &sp)) {
+            seg[n++] = t;
+        }
+        int i = 0;
+        if (i < n && !strncmp(seg[i], "intl-", 5)) {
+            i++;
+        }
+        if (i < n && !strcmp(seg[i], "embed")) {
+            i++;
+        }
+        if (i + 1 < n && !strcmp(seg[i], "user")) {
+            i += 2;
+        }
+        if (i + 2 == n) {
+            bit = type_bit(seg[i], strlen(seg[i]));
+            id = seg[i + 1];
+        }
+    }
+    if (!bit || !id) {
+        SET_ERR("Spotify の URI / URL として解釈できません");
+        return 0;
+    }
+    idl = strlen(id);
+    if (!id_ok(id, idl)) {
+        SET_ERR("Spotify の ID が不正です (英数字 22 文字)");
+        return 0;
+    }
+    if (!(bit & allowed)) {
+        SET_ERR((allowed & SPOTIFY_T_TRACK) ? "曲 (track) の URI / URL を指定してください"
+                                            : "プレイリスト / アルバム / アーティスト / 番組の URI / URL を指定してください");
+        return 0;
+    }
+    const char *tn = "";
+    for (size_t i = 0; i < sizeof(TYPES) / sizeof(TYPES[0]); i++) {
+        if (TYPES[i].bit == bit) {
+            tn = TYPES[i].name;
+        }
+    }
+    snprintf(out, cap, "spotify:%s:%s", tn, id);
+    return bit;
+}
+
+bool spotify_check_playable(const char *v, char *err, size_t err_len)
+{
+    char o[SPOTIFY_URI_MAX];
+    return spotify_normalize_uri(v, SPOTIFY_T_PLAYABLE, o, sizeof(o), err, err_len) != 0;
+}
+
+bool spotify_check_context(const char *v, char *err, size_t err_len)
+{
+    char o[SPOTIFY_URI_MAX];
+    return spotify_normalize_uri(v, SPOTIFY_T_CONTEXT, o, sizeof(o), err, err_len) != 0;
+}
+
+bool spotify_playlist_id(const char *uri, char *id, size_t cap)
+{
+    if (!uri || !id || cap < 23 || strncmp(uri, "spotify:playlist:", 17) != 0 || !id_ok(uri + 17, strlen(uri + 17))) {
+        return false;
+    }
+    strcpy(id, uri + 17);
+    return true;
+}
+
+/* ---------------------------------------------------------------- value helpers */
 
 int spotify_clamp_volume(int v)
 {
@@ -116,341 +264,58 @@ const char *spotify_repeat_next(const char *cur)
     return "context";
 }
 
-/* ---------------------------------------------------------------- PKCE / OAuth */
-
-int spotify_b64url(const uint8_t *in, size_t n, char *out, size_t cap)
+int spotify_seek_target_ms(int progress_ms, int duration_ms, int delta_s)
 {
-    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    size_t need = (n / 3) * 4 + (n % 3 == 0 ? 0 : (n % 3) + 1);
-    if (!out || cap < need + 1) {
-        return -1;
+    long long v = (long long)(progress_ms < 0 ? 0 : progress_ms) + (long long)delta_s * 1000;
+    if (v < 0) {
+        v = 0;
     }
-    size_t o = 0;
-    size_t i = 0;
-    for (; i + 3 <= n; i += 3) {
-        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
-        out[o++] = T[(v >> 18) & 63];
-        out[o++] = T[(v >> 12) & 63];
-        out[o++] = T[(v >> 6) & 63];
-        out[o++] = T[v & 63];
+    if (duration_ms > 0 && v > duration_ms) {
+        v = duration_ms;
     }
-    if (n - i == 1) {
-        uint32_t v = (uint32_t)in[i] << 16;
-        out[o++] = T[(v >> 18) & 63];
-        out[o++] = T[(v >> 12) & 63];
-    } else if (n - i == 2) {
-        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
-        out[o++] = T[(v >> 18) & 63];
-        out[o++] = T[(v >> 12) & 63];
-        out[o++] = T[(v >> 6) & 63];
-    }
-    out[o] = 0;
-    return (int)o;
+    return v > 2000000000LL ? 2000000000 : (int)v;
 }
 
-bool spotify_verifier_valid(const char *v)
+/* ---------------------------------------------------------------- request bodies */
+
+static char *body_one(const char *key, const char *val, bool array, bool with_play)
 {
-    if (!v) {
-        return false;
+    cJSON *o = cJSON_CreateObject();
+    if (!o) {
+        return NULL;
     }
-    size_t n = strlen(v);
-    if (n < 43 || n > 128) {
-        return false;
-    }
-    for (; *v; v++) {
-        char c = *v;
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '.' ||
-              c == '_' || c == '~')) {
-            return false;
+    if (array) {
+        cJSON *a = cJSON_AddArrayToObject(o, key);
+        if (a) {
+            cJSON_AddItemToArray(a, cJSON_CreateString(val));
         }
+    } else {
+        cJSON_AddStringToObject(o, key, val);
     }
-    return true;
+    if (with_play) {
+        cJSON_AddBoolToObject(o, "play", true);
+    }
+    char *t = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    return t;
 }
 
-bool spotify_client_id_valid(const char *id)
+char *spotify_body_play_uri(const char *uri)
 {
-    if (!id) {
-        return false;
-    }
-    size_t n = strlen(id);
-    if (n < 8 || n > SPOTIFY_CLIENT_ID_MAX) {
-        return false;
-    }
-    for (; *id; id++) {
-        char c = *id;
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
-            return false;
-        }
-    }
-    return true;
+    return uri ? body_one("uris", uri, true, false) : NULL;
 }
 
-int spotify_urlencode(const char *in, char *out, size_t cap)
+char *spotify_body_play_context(const char *uri)
 {
-    static const char HEX[] = "0123456789ABCDEF";
-    size_t o = 0;
-    if (!in || !out || cap == 0) {
-        return -1;
-    }
-    for (; *in; in++) {
-        unsigned char c = (unsigned char)*in;
-        bool keep = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '.' ||
-                    c == '_' || c == '~';
-        if (o + (keep ? 1 : 3) + 1 > cap) {
-            return -1;
-        }
-        if (keep) {
-            out[o++] = (char)c;
-        } else {
-            out[o++] = '%';
-            out[o++] = HEX[c >> 4];
-            out[o++] = HEX[c & 15];
-        }
-    }
-    out[o] = 0;
-    return (int)o;
+    return uri ? body_one("context_uri", uri, false, false) : NULL;
 }
 
-/* Appends "&key=urlencode(value)" ('&' omitted for the first pair). false when out is full. */
-static bool append_kv(char *out, size_t cap, size_t *len, const char *key, const char *value)
+char *spotify_body_transfer(const char *device_id)
 {
-    size_t kl = strlen(key);
-    size_t need = *len + (*len ? 1 : 0) + kl + 1;
-    if (need + 1 > cap) {
-        return false;
-    }
-    if (*len) {
-        out[(*len)++] = '&';
-    }
-    memcpy(out + *len, key, kl);
-    *len += kl;
-    out[(*len)++] = '=';
-    int n = spotify_urlencode(value, out + *len, cap - *len);
-    if (n < 0) {
-        return false;
-    }
-    *len += (size_t)n;
-    return true;
-}
-
-int spotify_build_authorize_url(const char *client_id, const char *challenge, const char *state, char *out, size_t cap)
-{
-    static const char BASE[] = "https://accounts.spotify.com/authorize?";
-    size_t bl = sizeof(BASE) - 1;
-    if (!client_id || !challenge || !state || !out || cap <= bl) {
-        return -1;
-    }
-    memcpy(out, BASE, bl);
-    size_t len = 0;
-    char *q = out + bl;
-    size_t qcap = cap - bl;
-    if (!append_kv(q, qcap, &len, "client_id", client_id) || !append_kv(q, qcap, &len, "response_type", "code") ||
-        !append_kv(q, qcap, &len, "redirect_uri", SPOTIFY_REDIRECT_URI) ||
-        !append_kv(q, qcap, &len, "code_challenge_method", "S256") ||
-        !append_kv(q, qcap, &len, "code_challenge", challenge) || !append_kv(q, qcap, &len, "state", state) ||
-        !append_kv(q, qcap, &len, "scope", SPOTIFY_SCOPES)) {
-        return -1;
-    }
-    return (int)(bl + len);
-}
-
-int spotify_build_token_form_code(const char *client_id, const char *code, const char *verifier, char *out, size_t cap)
-{
-    size_t len = 0;
-    if (!client_id || !code || !verifier || !out || cap == 0) {
-        return -1;
-    }
-    if (!append_kv(out, cap, &len, "grant_type", "authorization_code") || !append_kv(out, cap, &len, "code", code) ||
-        !append_kv(out, cap, &len, "redirect_uri", SPOTIFY_REDIRECT_URI) ||
-        !append_kv(out, cap, &len, "client_id", client_id) || !append_kv(out, cap, &len, "code_verifier", verifier)) {
-        return -1;
-    }
-    return (int)len;
-}
-
-int spotify_build_token_form_refresh(const char *client_id, const char *refresh_token, char *out, size_t cap)
-{
-    size_t len = 0;
-    if (!client_id || !refresh_token || !out || cap == 0) {
-        return -1;
-    }
-    if (!append_kv(out, cap, &len, "grant_type", "refresh_token") ||
-        !append_kv(out, cap, &len, "refresh_token", refresh_token) || !append_kv(out, cap, &len, "client_id", client_id)) {
-        return -1;
-    }
-    return (int)len;
-}
-
-static int hexval(char c)
-{
-    return (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
-}
-
-/* Decode s[0..n) (query component: '+' = space) into out. false if it does not fit or has a bad escape. */
-static bool pct_decode(const char *s, size_t n, char *out, size_t cap)
-{
-    size_t o = 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        if (c == '%') {
-            if (i + 2 >= n) {
-                return false;
-            }
-            int a = hexval(s[i + 1]), b = hexval(s[i + 2]);
-            if (a < 0 || b < 0) {
-                return false;
-            }
-            c = (char)((a << 4) | b);
-            i += 2;
-        } else if (c == '+') {
-            c = ' ';
-        }
-        if (o + 1 >= cap) {
-            return false;
-        }
-        out[o++] = c;
-    }
-    if (cap == 0) {
-        return false;
-    }
-    out[o] = 0;
-    return true;
-}
-
-bool spotify_parse_redirect_input(const char *in, const char *expected_state, char *code, size_t code_cap,
-                                  char *err, size_t err_len)
-{
-    if (code && code_cap) {
-        code[0] = 0;
-    }
-    if (!in || !code || code_cap == 0) {
-        SET_ERR("入力がありません");
-        return false;
-    }
-    while (*in == ' ' || *in == '\t' || *in == '\r' || *in == '\n') {
-        in++;
-    }
-    size_t len = strlen(in);
-    while (len && (in[len - 1] == ' ' || in[len - 1] == '\t' || in[len - 1] == '\r' || in[len - 1] == '\n')) {
-        len--;
-    }
-    if (len == 0) {
-        SET_ERR("URL またはコードを貼り付けてください");
-        return false;
-    }
-    if (len > SPOTIFY_INPUT_MAX) {
-        SET_ERR("入力が長すぎます");
-        return false;
-    }
-    const char *q = NULL;      /* query string start */
-    size_t qlen = 0;
-    const char *qm = memchr(in, '?', len);
-    if (qm) {
-        q = qm + 1;
-        qlen = len - (size_t)(q - in);
-    } else if (memchr(in, '=', len)) {
-        q = in;                /* "code=..&state=.." pasted without the URL part */
-        qlen = len;
-    }
-    if (!q) {                  /* the bare authorization code */
-        for (size_t i = 0; i < len; i++) {
-            char c = in[i];
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' ||
-                  c == '.' || c == '~')) {
-                SET_ERR("貼り付けた内容がURLでもコードでもありません");
-                return false;
-            }
-        }
-        if (len + 1 > code_cap) {
-            SET_ERR("コードが長すぎます");
-            return false;
-        }
-        memcpy(code, in, len);
-        code[len] = 0;
-        return true;
-    }
-    const char *hash = memchr(q, '#', qlen);
-    if (hash) {
-        qlen = (size_t)(hash - q);
-    }
-    char state[96] = "", errp[64] = "";
-    bool have_code = false, have_state = false;
-    size_t i = 0;
-    while (i < qlen) {
-        size_t e = i;
-        while (e < qlen && q[e] != '&') {
-            e++;
-        }
-        const char *eq = memchr(q + i, '=', e - i);
-        if (eq) {
-            size_t kl = (size_t)(eq - (q + i));
-            const char *v = eq + 1;
-            size_t vl = e - i - kl - 1;
-            if (kl == 4 && !strncmp(q + i, "code", 4)) {
-                if (!pct_decode(v, vl, code, code_cap)) {
-                    SET_ERR("code が不正です");
-                    code[0] = 0;
-                    return false;
-                }
-                have_code = code[0] != 0;
-            } else if (kl == 5 && !strncmp(q + i, "state", 5)) {
-                if (!pct_decode(v, vl, state, sizeof(state))) {
-                    SET_ERR("state が不正です");
-                    code[0] = 0;
-                    return false;
-                }
-                have_state = true;
-            } else if (kl == 5 && !strncmp(q + i, "error", 5)) {
-                if (!pct_decode(v, vl, errp, sizeof(errp))) {
-                    strcpy(errp, "?");
-                }
-            }
-        }
-        i = e + 1;
-    }
-    if (errp[0]) {
-        SET_ERR("Spotify が認可を拒否しました (error=%s)。最初からやり直してください", errp);
-        code[0] = 0;
-        return false;
-    }
-    if (!have_code) {
-        SET_ERR("URL に code= がありません");
-        return false;
-    }
-    if (have_state && (!expected_state || strcmp(state, expected_state) != 0)) {
-        SET_ERR("state が一致しません。「認可を開始」からやり直してください");
-        code[0] = 0;
-        return false;
-    }
-    return true;
+    return device_id ? body_one("device_ids", device_id, true, true) : NULL;
 }
 
 /* ---------------------------------------------------------------- Web API JSON */
-
-/* strlcpy that never cuts a UTF-8 sequence in half. */
-static void copy_utf8(char *dst, size_t cap, const char *src)
-{
-    if (cap == 0) {
-        return;
-    }
-    size_t n = strlen(src);
-    if (n >= cap) {
-        n = cap - 1;
-        while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) {
-            n--;
-        }
-    }
-    memcpy(dst, src, n);
-    dst[n] = 0;
-}
-
-static void append_utf8(char *dst, size_t cap, const char *src)
-{
-    size_t l = strlen(dst);
-    if (l + 1 < cap) {
-        copy_utf8(dst + l, cap - l, src);
-    }
-}
 
 static const char *str_of(const cJSON *o, const char *key)
 {
@@ -458,10 +323,20 @@ static const char *str_of(const cJSON *o, const char *key)
     return cJSON_IsString(v) ? v->valuestring : NULL;
 }
 
+static void append_utf8(char *dst, size_t cap, const char *src)
+{
+    size_t l = strlen(dst);
+    if (l + 1 < cap) {
+        svc_utf8_copy(dst + l, cap - l, src);
+    }
+}
+
+
 bool spotify_parse_player(const char *json, spotify_np_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->volume = -1;
+    out->progress_ms = out->duration_ms = -1;
     strcpy(out->repeat, "off");
     cJSON *root = json ? cJSON_Parse(json) : NULL;
     if (!cJSON_IsObject(root)) {
@@ -469,6 +344,12 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
         return false;
     }
     out->active = true;
+    out->progress_ms = -1;
+    out->duration_ms = -1;
+    const cJSON *prog = cJSON_GetObjectItem(root, "progress_ms");
+    if (cJSON_IsNumber(prog) && prog->valuedouble >= 0 && prog->valuedouble < 2e9) {
+        out->progress_ms = (int)prog->valuedouble;
+    }
     out->is_playing = cJSON_IsTrue(cJSON_GetObjectItem(root, "is_playing"));
     out->shuffle = cJSON_IsTrue(cJSON_GetObjectItem(root, "shuffle_state"));
     const char *rep = str_of(root, "repeat_state");
@@ -479,7 +360,7 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
     if (cJSON_IsObject(dev)) {
         const char *dn = str_of(dev, "name");
         if (dn) {
-            copy_utf8(out->device, sizeof(out->device), dn);
+            svc_utf8_copy(out->device, sizeof(out->device), dn);
         }
         const cJSON *vp = cJSON_GetObjectItem(dev, "volume_percent");
         if (cJSON_IsNumber(vp)) {
@@ -488,9 +369,13 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
     }
     const cJSON *item = cJSON_GetObjectItem(root, "item");
     if (cJSON_IsObject(item)) {
+        const cJSON *dur = cJSON_GetObjectItem(item, "duration_ms");
+        if (cJSON_IsNumber(dur) && dur->valuedouble >= 0 && dur->valuedouble < 2e9) {
+            out->duration_ms = (int)dur->valuedouble;
+        }
         const char *nm = str_of(item, "name");
         if (nm) {
-            copy_utf8(out->title, sizeof(out->title), nm);
+            svc_utf8_copy(out->title, sizeof(out->title), nm);
         }
         const cJSON *artists = cJSON_GetObjectItem(item, "artists");
         const cJSON *ar;
@@ -510,7 +395,7 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
         if (!out->artist[0]) {   /* podcast episode: the show */
             const char *sn = str_of(cJSON_GetObjectItem(item, "show"), "name");
             if (sn) {
-                copy_utf8(out->artist, sizeof(out->artist), sn);
+                svc_utf8_copy(out->artist, sizeof(out->artist), sn);
             }
         }
     }
@@ -518,64 +403,126 @@ bool spotify_parse_player(const char *json, spotify_np_t *out)
     return true;
 }
 
-bool spotify_parse_token(const char *json, char *access, size_t access_cap, char *refresh, size_t refresh_cap,
-                         int *expires_in)
+
+int spotify_parse_playlists(const char *json, spotify_playlist_t *out, int max)
 {
-    if (access && access_cap) {
-        access[0] = 0;
-    }
-    if (refresh && refresh_cap) {
-        refresh[0] = 0;
-    }
-    if (expires_in) {
-        *expires_in = 3600;
-    }
     cJSON *root = json ? cJSON_Parse(json) : NULL;
     if (!cJSON_IsObject(root)) {
         cJSON_Delete(root);
-        return false;
+        return -1;
     }
-    const char *at = str_of(root, "access_token");
-    const char *rt = str_of(root, "refresh_token");
-    bool ok = at && at[0] && strlen(at) < access_cap;
-    if (ok) {
-        strcpy(access, at);
-        if (rt && rt[0] && strlen(rt) < refresh_cap) {
-            strcpy(refresh, rt);
+    int n = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItem(root, "items")) {
+        const char *nm = str_of(it, "name");
+        const char *uri = str_of(it, "uri");   /* items can be null for removed playlists */
+        char norm[SPOTIFY_URI_MAX];
+        if (n >= max || !nm || !nm[0] || !uri || !spotify_normalize_uri(uri, SPOTIFY_T_PLAYLIST, norm, sizeof(norm), NULL, 0)) {
+            continue;
         }
-        const cJSON *ex = cJSON_GetObjectItem(root, "expires_in");
-        if (cJSON_IsNumber(ex) && ex->valuedouble >= 1 && ex->valuedouble <= 86400) {
-            *expires_in = (int)ex->valuedouble;
-        }
+        svc_utf8_copy(out[n].name, sizeof(out[n].name), nm);
+        strcpy(out[n].uri, norm);
+        n++;
     }
     cJSON_Delete(root);
-    return ok;
+    return n;
 }
 
-void spotify_parse_api_error(const char *json, char *out, size_t cap)
+int spotify_parse_devices(const char *json, spotify_device_t *out, int max)
+{
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    int n = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItem(root, "devices")) {
+        const char *id = str_of(it, "id");
+        const char *nm = str_of(it, "name");
+        if (n >= max || !id || !id[0] || strlen(id) >= sizeof(out[n].id) || !nm || cJSON_IsTrue(cJSON_GetObjectItem(it, "is_restricted"))) {
+            continue;   /* no id (e.g. some web players) or restricted: cannot be controlled by the API */
+        }
+        svc_utf8_copy(out[n].name, sizeof(out[n].name), nm);
+        strcpy(out[n].id, id);
+        out[n].active = cJSON_IsTrue(cJSON_GetObjectItem(it, "is_active"));
+        const cJSON *vp = cJSON_GetObjectItem(it, "volume_percent");
+        out[n].volume = cJSON_IsNumber(vp) ? spotify_clamp_volume((int)vp->valuedouble) : -1;
+        n++;
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
+bool spotify_parse_name(const char *json, char *out, size_t cap)
 {
     if (!out || cap == 0) {
-        return;
+        return false;
     }
     out[0] = 0;
     cJSON *root = json ? cJSON_Parse(json) : NULL;
-    if (cJSON_IsObject(root)) {
-        const cJSON *e = cJSON_GetObjectItem(root, "error");
-        const char *s = NULL;
-        if (cJSON_IsObject(e)) {
-            s = str_of(e, "reason");
-            if (!s || !s[0]) {
-                s = str_of(e, "message");
-            }
-        } else if (cJSON_IsString(e)) {
-            s = str_of(root, "error_description");
-            if (!s || !s[0]) {
-                s = e->valuestring;
-            }
-        }
-        if (s) {
-            copy_utf8(out, cap, s);
-        }
+    const char *nm = cJSON_IsObject(root) ? str_of(root, "name") : NULL;
+    if (nm && nm[0]) {
+        svc_utf8_copy(out, cap, nm);
     }
     cJSON_Delete(root);
+    return out[0] != 0;
+}
+
+static bool ci_equal(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return false;
+        }
+    }
+    return !*a && !*b;
+}
+
+static bool ci_contains(const char *hay, const char *needle)
+{
+    size_t nl = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < nl && hay[i] && tolower((unsigned char)hay[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nl) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int spotify_find_device(const spotify_device_t *d, int n, const char *query)
+{
+    if (!d || !query || !query[0]) {
+        return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(d[i].id, query)) {
+            return i;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (ci_equal(d[i].name, query)) {
+            return i;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (ci_contains(d[i].name, query)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int spotify_active_device(const spotify_device_t *d, int n)
+{
+    for (int i = 0; d && i < n; i++) {
+        if (d[i].active) {
+            return i;
+        }
+    }
+    return -1;
 }

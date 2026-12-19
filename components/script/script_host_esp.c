@@ -15,6 +15,7 @@
 #include "loupedeck.h"
 #include "script.h"
 #include "script_priv.h"
+#include "services.h"
 #include "spotify.h"
 
 /* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
@@ -369,9 +370,9 @@ static int h_read_script(const char *name, char **buf, size_t *len)
     return NATIVE(script_store_read(fn, buf, len)) == ESP_OK ? 0 : -1;
 }
 
-/* Spotify: blocks the script task for one or a few HTTPS requests (spotify.c bounds the wait for its lock at 10 s and each
- * socket operation at 5 s). Runs in-line (no helper task) because the spotify component never waits for the script task:
- * the actions worker only holds its lock while talking to Spotify, so the two cannot deadlock. script_native_enter()
+/* Spotify: blocks the script task for one or a few HTTPS requests (the service layer bounds the wait for its io lock at 10 s
+ * and each socket operation at 5 s). Runs in-line (no helper task) because the services never wait for the script task: the
+ * lock holders (actions worker, dial task) only wait on the network, so they cannot deadlock. script_native_enter()
  * gives the supervisor the same extended grace period as net.http. */
 static void sp_fail(char *err, size_t err_len, esp_err_t e)
 {
@@ -404,36 +405,27 @@ static int h_spotify_now_playing(script_spotify_np_t *out, char *err, size_t err
     return ret;
 }
 
-static int h_spotify_cmd(const char *op, int value, bool has_value, char *err, size_t err_len)
+static int h_spotify_cmd(const char *op, const char *str, int value, bool has_value, char *err, size_t err_len)
 {
-    spotify_cmd_t c;
-    memset(&c, 0, sizeof(c));
-    c.step = SPOTIFY_STEP_DEFAULT;
-    int o = spotify_op_parse(op);
-    if (o < 0) {
-        strlcpy(err, "unknown spotify op", err_len);
+    /* the one optional argument becomes the operation's parameter (see the op table in spotify_core.c) */
+    cJSON *p = cJSON_CreateObject();
+    if (!p) {
+        strlcpy(err, "out of memory", err_len);
         return -1;
     }
-    c.op = (spotify_op_t)o;
-    if (c.op == SPOTIFY_OP_VOLUME_SET) {
-        if (!has_value || value < 0 || value > 100) {
-            strlcpy(err, "volume_set needs a value 0..100", err_len);
-            return -1;
-        }
-        c.value = value;
-    } else if ((c.op == SPOTIFY_OP_VOLUME_UP || c.op == SPOTIFY_OP_VOLUME_DOWN) && has_value) {
-        if (value < 1 || value > 100) {
-            strlcpy(err, "step must be 1..100", err_len);
-            return -1;
-        }
-        c.step = value;
+    if (has_value) {
+        cJSON_AddNumberToObject(p, (!strcmp(op, "volume_set")) ? "value" : "step", value);
+    } else if (str) {
+        const char *key = !strcmp(op, "transfer_device") ? "device" : "uri";
+        cJSON_AddStringToObject(p, key, str);
     }
     script_native_enter();
-    esp_err_t e = spotify_exec(&c);
-    if (e != ESP_OK) {
-        sp_fail(err, err_len, e);
-    }
+    esp_err_t e = services_call("spotify", op, p, err, err_len);
     script_native_leave();
+    cJSON_Delete(p);
+    if (e != ESP_OK && !err[0]) {
+        strlcpy(err, esp_err_to_name(e), err_len);
+    }
     return e == ESP_OK ? 0 : -1;
 }
 

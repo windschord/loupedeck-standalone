@@ -19,6 +19,7 @@
 #include "actions.h"
 #include "render.h"
 #include "script.h"
+#include "services.h"
 #include "spotify.h"
 #include "webui.h"
 
@@ -75,7 +76,8 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
          * hook is queued (the script task may switch the page right after and, on the other core, before this thread
          * continues). */
         cJSON *act = NULL;
-        if (e->pressed) {
+        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
+        if (e->pressed && !dial) {
             if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
                 act = config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST);
             } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
@@ -95,7 +97,10 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         /* cw/ccw run once per detent step by default (knob "repeat": "step"), or once per event ("once"); capped */
         cJSON *acts[CONFIG_KNOB_REPEAT_MAX];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
         /* repeat count and actions come from one config snapshot (a page switch / config replace can't mix them) */
-        int n = config_dup_knob_turn(-1, e->id, e->delta, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW, acts, CONFIG_KNOB_REPEAT_MAX);
+        int n = 0;
+        if (!services_dial_rotate(e->id, e->delta)) {   /* a service dial (knob "dial") takes the rotation itself */
+            n = config_dup_knob_turn(-1, e->id, e->delta, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW, acts, CONFIG_KNOB_REPEAT_MAX);
+        }
         script_on_knob(e->id, e->delta);
         for (int i = 0; i < n; i++) {
             run_action(acts[i]);
@@ -132,6 +137,9 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
         }
         s_notified_page = idx;
         strlcpy(s_notified_name, name, sizeof(s_notified_name));
+    }
+    if (id == CONFIG_EVT_RELOADED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
+        services_dial_config_changed();   /* rebind dials / redraw their side screens (the service task does the work) */
     }
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);
 }
@@ -269,9 +277,12 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "script_init: %s (continuing without scripting)", esp_err_to_name(err));
     }
-    /* The "spotify" action type must exist before config_init() validates the stored config. Optional like scripting. */
-    err = spotify_init();
+    /* The "service" / "service_dial" types (and the services' schemas) must exist before config_init() validates the stored
+     * config. Optional like scripting: without them such actions fail validation / do nothing, the rest keeps working. */
+    err = services_init();
     if (err != ESP_OK) {
+        ESP_LOGE(TAG, "services_init: %s (continuing without services)", esp_err_to_name(err));
+    } else if ((err = spotify_init()) != ESP_OK) {
         ESP_LOGE(TAG, "spotify_init: %s (continuing without Spotify)", esp_err_to_name(err));
     }
     config_set_action_validator(actions_validate);

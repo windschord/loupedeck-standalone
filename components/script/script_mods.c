@@ -473,7 +473,10 @@ const bntvmodule_t be_native_module_net = {
 /* ---------------------------------------------------------------- spotify
  * spotify.now_playing() -> {"title","artist","device","is_playing","shuffle","repeat" [,"volume"]} or nil (nothing active
  *                          or an error: see spotify.error())
- * spotify.cmd(op [, value]) -> bool    op = play_pause|play|pause|next|prev|volume_up|volume_down|volume_set|shuffle|repeat
+ * spotify.cmd(op [, arg]) -> bool      op = play_pause|play|pause|next|prev|volume_up|volume_down|volume_set|shuffle|repeat|
+ *                                            play_track|play_playlist|transfer_device
+ *                                       arg: int for volume_up/down (step) and volume_set (target); string for play_track /
+ *                                       play_playlist (URI or open.spotify.com URL) and transfer_device (device name or id)
  * spotify.error() -> text of the last failure ("" if the last call worked)
  * Both calls block the script task (HTTPS to api.spotify.com, ~0.3-1 s; bounded by the host); like net.http the time
  * does not count against the handler budget. */
@@ -542,17 +545,19 @@ static int m_sp_now_playing(bvm *vm)
 
 static int m_sp_cmd(bvm *vm)
 {
-    static const char USE[] = "spotify.cmd(op:string [, value:int])";
+    static const char USE[] = "spotify.cmd(op:string [, arg:int|string])";
     check_count(vm, 1, 2, USE);
     const char *op = to_str(vm, 1, USE);
-    bool has_value = present(vm, 2);
+    bool has_arg = present(vm, 2);
+    const char *str = (has_arg && be_isstring(vm, 2)) ? be_tostring(vm, 2) : NULL;
+    bool has_value = has_arg && !str;
     int value = has_value ? to_int(vm, 2, USE) : 0;
     if (!H->spotify_cmd) {
         be_raise(vm, "runtime_error", "spotify: not available");
     }
     s_spotify_err[0] = 0;
     uint32_t t0 = H->now_ms();
-    int r = H->spotify_cmd(op, value, has_value, s_spotify_err, sizeof(s_spotify_err));
+    int r = H->spotify_cmd(op, str, value, has_value, s_spotify_err, sizeof(s_spotify_err));
     script_vm_extend_deadline(H->now_ms() - t0);
     if (r != 0 && !s_spotify_err[0]) {
         strcpy(s_spotify_err, "request failed");

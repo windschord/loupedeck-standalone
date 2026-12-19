@@ -283,6 +283,17 @@ static void test_validate(void)
         { "validator on page 2", "{\"pages\":[{\"name\":\"A\"},{\"name\":\"B\",\"keys\":[{\"index\":0,\"action\":{\"type\":\"bad\"}}]}]}", false, "pages[1].keys" },
     };
     run_cases(av, sizeof(av) / sizeof(av[0]));
+    /* "dial": a service_dial object on a knob 1..6; the content goes through the same validator */
+    static const vcase_t dv[] = {
+        { "dial ok", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"dial\":{\"type\":\"service_dial\",\"service\":\"s\"}}]}]}", true, NULL },
+        { "dial + side screen fields", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":6,\"label\":\"V\",\"bar\":\"none\",\"dial\":{\"type\":\"service_dial\"}}]}]}", true, NULL },
+        { "dial wrong type", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"dial\":{\"type\":\"http\"}}]}]}", false, "service_dial" },
+        { "dial not object", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"dial\":5}]}]}", false, "service_dial" },
+        { "dial no type", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"dial\":{}}]}]}", false, "service_dial" },
+        { "dial knob 0", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":0,\"dial\":{\"type\":\"service_dial\"}}]}]}", false, "knob index 1..6" },
+        { "dial content goes through the validator", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"dial\":{\"type\":\"service_dial\",\"service\":\"bad\"}}]}]}", true, NULL },
+    };
+    run_cases(dv, sizeof(dv) / sizeof(dv[0]));
     config_set_action_validator(NULL);
 }
 
@@ -481,6 +492,16 @@ static void test_knob_overlay(void)
     config_knob_disp_init(&d);
     config_knob_apply_overlay(&o, &d);
     CHECK(strlen(d.label) == 47 && !strcmp(d.label, l47), "47-byte label");
+    /* config_knob_overlay_show replaces everything (label and value) in one step */
+    config_knob_overlay_set_value(&o, 5, 0, 10);
+    config_knob_overlay_show(&o, "Mode\nText", false, 0, 0, 0);
+    config_knob_disp_init(&d);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(d.present && !strcmp(d.label, "Mode\nText") && !d.has_value, "show: label only, value dropped");
+    config_knob_overlay_show(&o, NULL, true, 45, 0, 100);
+    config_knob_disp_init(&d);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(d.has_value && d.value == 45 && d.vmax == 100 && !d.label[0], "show: NULL label, value");
 }
 
 int main(void)

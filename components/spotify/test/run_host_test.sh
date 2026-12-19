@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host tests for components/spotify/spotify_core.c (PKCE, pasted-URL parsing, action validation, JSON parsing).
+# Host tests for components/spotify/spotify_core.c (op/mode tables, URI normalisation, request bodies, JSON parsing).
 # No ESP-IDF needed, only a cJSON: ESP-IDF's copy ($IDF_PATH), $CJSON_DIR (dir holding cJSON.c/.h), or the system libcjson-dev.
 # Usage: run_host_test.sh [outdir]; COVERAGE=1 adds --coverage; SANITIZE=1 adds ASan+UBSan.
 set -eu
@@ -19,6 +19,6 @@ else
     cjflags="-I/usr/include/cjson"; cjobj=""; cjlib="-lcjson"
 fi
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" $cjflags \
-   "$here/test_spotify_core.c" "$here/../spotify_core.c" $cjobj $cjlib -lm -o "$out/test_spotify_core"
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" $cjflags \
+   "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" $cjobj $cjlib -lm -o "$out/test_spotify_core"
 "$out/test_spotify_core"

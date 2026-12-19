@@ -1,0 +1,227 @@
+/*
+ * Pure logic of the service registry (no ESP-IDF headers; only cJSON), unit tested on the host (components/services/test):
+ *  - the service / operation / dial-mode / parameter schema types and the registry,
+ *  - validation of {"type":"service",...} actions and {"type":"service_dial",...} knob configs against that schema,
+ *  - the JSON description served by GET /api/services (the Web UI builds its forms from it),
+ *  - the dial mode state machine (press cycles modes, rotation is coalesced / debounced; time is injected),
+ *  - OAuth2 PKCE helpers (base64url, URL building, pasted redirect URL parsing, token JSON) and text helpers.
+ * A service (components/spotify, ...) only fills in const tables + hooks; see docs/SERVICES.md.
+ */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "cJSON.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------- schema */
+
+typedef enum {
+    SVC_P_INT = 0,     /* integer min..max */
+    SVC_P_STRING,      /* UTF-8 text, 1..max_len bytes */
+    SVC_P_ENUM,        /* one of `choices` ("a|b|c") */
+    SVC_P_URI,         /* string checked by `check` (e.g. a Spotify track URI or URL) */
+    SVC_P_URILIST,     /* array of 1..max_items strings, each checked by `check` */
+} svc_ptype_t;
+
+#define SVC_STR_DEFAULT_MAX 200
+#define SVC_LIST_DEFAULT_MAX 8
+#define SVC_ID_MAX 16          /* service / op / mode id: [a-z0-9_], at most this many characters */
+
+/** Optional semantic check of a string value (return false and write a reason to err). */
+typedef bool (*svc_str_check_fn)(const char *value, char *err, size_t err_len);
+
+typedef struct {
+    const char *name;            /* JSON key, [a-z0-9_] */
+    const char *label;           /* Japanese label for the Web UI */
+    svc_ptype_t type;
+    bool required;
+    int min, max, def;           /* INT: range and the value used when the parameter is absent */
+    const char *choices;         /* ENUM: "a|b|c" (JSON values) */
+    const char *choice_labels;   /* ENUM: "ラベルA|ラベルB|ラベルC" (same count; NULL = show the values) */
+    int max_len;                 /* STRING / URI / URILIST item: bytes (0 = SVC_STR_DEFAULT_MAX) */
+    int max_items;               /* URILIST (0 = SVC_LIST_DEFAULT_MAX) */
+    const char *hint;            /* placeholder text, may be NULL */
+    svc_str_check_fn check;      /* STRING / URI / URILIST item, may be NULL */
+} svc_param_t;
+
+/* Where an operation makes sense (bit mask, informs the Web UI; the firmware accepts any op from any input). */
+#define SVC_IN_KEY         1u    /* key tap / hardware button press */
+#define SVC_IN_KNOB_ROTATE 2u    /* knob cw / ccw */
+#define SVC_IN_KNOB_PRESS  4u
+#define SVC_IN_ANY (SVC_IN_KEY | SVC_IN_KNOB_ROTATE | SVC_IN_KNOB_PRESS)
+
+typedef struct {
+    const char *id;              /* [a-z0-9_]; ids starting with '_' are internal and never accepted from users */
+    const char *label;           /* Japanese */
+    uint8_t inputs;              /* SVC_IN_* */
+    const svc_param_t *params;
+    uint8_t nparams;
+} svc_op_t;
+
+typedef enum {
+    SVC_MODE_DELTA = 0,          /* rotation ticks are summed and handed over as one net value at most every flush_ms */
+    SVC_MODE_SELECT,             /* rotation browses a list locally; the candidate is applied flush_ms after the last tick */
+} svc_mode_kind_t;
+
+typedef struct {
+    const char *id;
+    const char *label;           /* Japanese; first line of the side screen */
+    svc_mode_kind_t kind;
+    uint16_t flush_ms;           /* DELTA: minimum interval between sends (0 = every event); SELECT: debounce before applying */
+    const svc_param_t *params;   /* options of this mode inside the knob config */
+    uint8_t nparams;
+} svc_mode_t;
+
+typedef enum { SVC_AUTH_NONE = 0, SVC_AUTH_OAUTH_PKCE, SVC_AUTH_TOKEN } svc_auth_kind_t;
+
+typedef struct {
+    const char *authorize_url;   /* https://accounts.example.com/authorize */
+    const char *token_url;
+    const char *redirect_uri;    /* registered at the provider; https or a loopback IP literal. The user pastes the final URL. */
+    const char *scopes;          /* space separated */
+} svc_oauth_t;
+
+/** What the side screen shows for a dial mode (filled by the service, formatted by the services task). */
+typedef struct {
+    char text[64];               /* UTF-8; shown under the mode label (cut to fit) */
+    bool has_value;              /* also draw number + bar */
+    double value, vmin, vmax;
+} svc_view_t;
+
+typedef struct svc_service svc_service_t;
+/* Hooks return 0 on success, else an esp_err_t value (ESP_ERR_NOT_FOUND etc. are only logged; the text goes through
+ * svc_set_error()). All hooks except view/count/current may block on the network. */
+struct svc_service {
+    const char *id;              /* [a-z0-9_]{1,16}; also the NVS namespace suffix ("svc_<id>") */
+    const char *name;            /* Japanese display name */
+    svc_auth_kind_t auth;
+    const svc_oauth_t *oauth;    /* SVC_AUTH_OAUTH_PKCE */
+    const char *setup_help;      /* Japanese: one paragraph shown in the 連携 tab (where to get the client id, ...) */
+    const svc_op_t *ops;
+    uint8_t nops;
+    const svc_mode_t *modes;
+    uint8_t nmodes;
+    /* run one operation; the services layer holds the service's io lock and has validated the parameters */
+    int (*exec)(const svc_service_t *s, const char *op, const cJSON *params);
+    /* dial hooks; knob = hardware id 1..6, cfg = this mode's entry of the knob config (options) */
+    int (*dial_enter)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
+    int (*dial_step)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int net);
+    int (*dial_count)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
+    int (*dial_current)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);   /* -1 = unknown */
+    int (*dial_apply)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx);
+    /* cand: highlighted list index or -1; pending: ticks not yet sent (including the ones in flight) */
+    void (*dial_view)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
+                      svc_view_t *out);
+};
+
+/* ---------------------------------------------------------------- registry */
+
+#define SVC_MAX_SERVICES 6
+/** Check a definition (ids, labels, unique ops/modes, parameter schemas). false: err says what is wrong. */
+bool svc_def_check(const svc_service_t *s, char *err, size_t err_len);
+/** Add a (checked) service; -1 when invalid, duplicate or the table is full. */
+int svc_registry_add(const svc_service_t *s, char *err, size_t err_len);
+const svc_service_t *svc_find(const char *id);
+int svc_count(void);
+const svc_service_t *svc_at(int i);
+int svc_index(const svc_service_t *s);        /* registration order, -1 if unknown */
+void svc_registry_reset(void);                /* tests only */
+const svc_op_t *svc_find_op(const svc_service_t *s, const char *id);
+const svc_mode_t *svc_find_mode(const svc_service_t *s, const char *id);
+
+/* ---------------------------------------------------------------- validation */
+
+/** Check obj against a parameter schema. Keys named in skip (NULL terminated, may be NULL) are ignored; any other
+ *  key not in the schema is rejected. who prefixes the error ("spotify/next"). */
+bool svc_params_validate(const svc_param_t *p, size_t np, const cJSON *obj, const char *const *skip, const char *who,
+                         char *err, size_t err_len);
+/** Parameter value helpers (the default when absent). */
+int svc_param_int(const cJSON *obj, const svc_param_t *p);
+const char *svc_param_str(const cJSON *obj, const char *name);          /* NULL when absent */
+const svc_param_t *svc_find_param(const svc_param_t *p, size_t np, const char *name);
+
+/** {"type":"service","service":"spotify","op":"next", ...params}. Unknown / internal ops are refused. */
+bool svc_validate_action(const cJSON *a, char *err, size_t err_len);
+#define SVC_DIAL_MAX_MODES 8
+/** {"type":"service_dial","service":"spotify","modes":[{"mode":"track"},{"mode":"volume","step":5}]} */
+bool svc_validate_dial(const cJSON *d, char *err, size_t err_len);
+
+/** JSON description of one service for the Web UI (ops, modes, parameter schemas; no secrets, no link status). */
+cJSON *svc_describe(const svc_service_t *s);
+
+/* ---------------------------------------------------------------- dial state machine (time injected) */
+
+typedef struct {
+    void *ctx;
+    void (*enter)(void *ctx, int mode);                 /* the mode became current (may refresh lists, may block) */
+    void (*step)(void *ctx, int mode, int net);         /* DELTA: net ticks (may block) */
+    int (*count)(void *ctx, int mode);                  /* SELECT: list size */
+    int (*current)(void *ctx, int mode);                /* SELECT: index of the active item or -1 */
+    void (*apply)(void *ctx, int mode, int idx);        /* SELECT: commit idx (may block) */
+    void (*changed)(void *ctx);                         /* the display state changed: redraw the side screen */
+} svc_dial_cb_t;
+
+typedef struct {
+    int n, cur;
+    svc_mode_kind_t kind[SVC_DIAL_MAX_MODES];
+    uint16_t flush_ms[SVC_DIAL_MAX_MODES];
+    int acc, inflight;           /* DELTA: ticks waiting / being sent */
+    bool has_flushed;
+    uint32_t last_flush;
+    int cand;                    /* SELECT: highlighted index or -1 */
+    bool cand_pending;
+    uint32_t apply_at;
+} svc_dial_t;
+
+/** n modes in order (1..SVC_DIAL_MAX_MODES). Does not call enter(): use svc_dial_start(). */
+void svc_dial_init(svc_dial_t *d, const svc_mode_t *const *modes, int n);
+void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb);
+void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint32_t now);
+/** Commit anything pending, then switch to the next mode (cycling) and enter it. */
+void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now);
+/** Flush / apply what is due. */
+void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now);
+/** Milliseconds until svc_dial_tick() has work to do, or -1 when idle. */
+int svc_dial_wait_ms(const svc_dial_t *d, uint32_t now);
+
+/* ---------------------------------------------------------------- text */
+
+/** strlcpy that never cuts a UTF-8 sequence in half. */
+void svc_utf8_copy(char *dst, size_t cap, const char *src);
+/** Copy at most max_chars UTF-8 characters (and < cap bytes), appending "…" when cut. Never splits a character. */
+void svc_utf8_clip(char *dst, size_t cap, const char *src, int max_chars);
+/** Side screen label: mode label + "\n" + clipped text (text may be empty). */
+void svc_dial_label(char *dst, size_t cap, const char *mode_label, const char *text);
+/** "1:05" / "12:34" / "1:02:03" */
+void svc_format_time(char *dst, size_t cap, int seconds);
+
+/* ---------------------------------------------------------------- OAuth2 PKCE (RFC 7636) */
+
+#define SVC_CLIENT_ID_MAX 64
+#define SVC_INPUT_MAX 1024          /* pasted redirect URL / code */
+
+int svc_b64url(const uint8_t *in, size_t n, char *out, size_t cap);
+bool svc_verifier_valid(const char *v);
+bool svc_client_id_valid(const char *id);
+int svc_urlencode(const char *in, char *out, size_t cap);
+int svc_build_authorize_url(const svc_oauth_t *o, const char *client_id, const char *challenge, const char *state,
+                            char *out, size_t cap);
+int svc_build_token_form_code(const svc_oauth_t *o, const char *client_id, const char *code, const char *verifier,
+                              char *out, size_t cap);
+int svc_build_token_form_refresh(const char *client_id, const char *refresh_token, char *out, size_t cap);
+/** The whole pasted URL, the "?code=..&state=.." part or the bare code. Verifies state when present. */
+bool svc_parse_redirect_input(const char *in, const char *expected_state, char *code, size_t code_cap, char *err,
+                              size_t err_len);
+/** refresh may come back empty (not rotated). false: no access_token. */
+bool svc_parse_token(const char *json, char *access, size_t access_cap, char *refresh, size_t refresh_cap,
+                     int *expires_in);
+/** Short reason from an error body ({"error":{"reason"|"message"}} or {"error_description"|"error"}). */
+void svc_parse_api_error(const char *json, char *out, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif

@@ -74,8 +74,9 @@ typedef struct {
     uint32_t (*now_ms)(void);
     /* Spotify (blocking on the script task like net.http). Both return 0 = ok, else -1 with err filled (UTF-8). */
     int (*spotify_now_playing)(script_spotify_np_t *np, char *err, size_t err_len);
-    /* value is only meaningful when has_value: volume_set = target, volume_up/down = step. */
-    int (*spotify_cmd)(const char *op, int value, bool has_value, char *err, size_t err_len);
+    /* arg: an int (has_value) or a string (str != NULL), both optional: volume_set = target, volume_up/down = step,
+     * play_track / play_playlist = URI or URL, transfer_device = device name or id. */
+    int (*spotify_cmd)(const char *op, const char *str, int value, bool has_value, char *err, size_t err_len);
     /* side screens next to the knobs (60x90, knob hardware id 1..6); page < 0: the active page. Runtime overlay only. */
     int (*knob_label)(int page, int knob, const script_knob_label_t *ov);
     int (*knob_value)(int page, int knob, double value, double vmin, double vmax);

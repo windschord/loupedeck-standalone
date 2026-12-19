@@ -1,13 +1,13 @@
 /*
- * Pure logic of the Spotify integration (no ESP-IDF headers; only cJSON): PKCE encoding, URL building, parsing of the
- * pasted redirect URL, form encoding, action parameter validation, volume maths and Web API JSON parsing.
- * Unit tested on the host (components/spotify/test).
+ * Pure logic of the Spotify service (no ESP-IDF headers; only cJSON + svc_core): operation / dial mode tables, URI and URL
+ * normalisation, volume maths, request bodies and Web API JSON parsing. Unit tested on the host (components/spotify/test).
  */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "cJSON.h"
+#include "svc_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,68 +15,53 @@ extern "C" {
 
 /* Registered in the Spotify developer dashboard. Spotify only allows https or a loopback IP literal over http. */
 #define SPOTIFY_REDIRECT_URI "http://127.0.0.1:8888/callback"
-#define SPOTIFY_SCOPES "user-read-playback-state user-modify-playback-state user-read-currently-playing"
-#define SPOTIFY_STEP_DEFAULT 5
-#define SPOTIFY_CLIENT_ID_MAX 64
-#define SPOTIFY_INPUT_MAX 1024      /* pasted redirect URL / code */
-#define SPOTIFY_DEVICE_ID_MAX 64
+#define SPOTIFY_SCOPES "user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative"
+#define SPOTIFY_VOLUME_STEP_DEFAULT 5
+#define SPOTIFY_URI_MAX 96
 
-typedef enum {
-    SPOTIFY_OP_PLAY_PAUSE = 0,
-    SPOTIFY_OP_PLAY,
-    SPOTIFY_OP_PAUSE,
-    SPOTIFY_OP_NEXT,
-    SPOTIFY_OP_PREV,
-    SPOTIFY_OP_VOLUME_UP,
-    SPOTIFY_OP_VOLUME_DOWN,
-    SPOTIFY_OP_VOLUME_SET,
-    SPOTIFY_OP_SHUFFLE,
-    SPOTIFY_OP_REPEAT,
-    SPOTIFY_OP_COUNT,
-} spotify_op_t;
+/* ---- tables handed to the service registry (spotify.c adds the hooks) ---- */
+extern const svc_oauth_t SPOTIFY_OAUTH;
+#define SPOTIFY_NOPS 13
+#define SPOTIFY_NMODES 5
+extern const svc_op_t SPOTIFY_OPS[SPOTIFY_NOPS];
+extern const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES];
 
-typedef struct {
-    spotify_op_t op;
-    int step;                              /* volume_up / volume_down: 1..100 */
-    int value;                             /* volume_set: 0..100 */
-    char device_id[SPOTIFY_DEVICE_ID_MAX]; /* "" = the active device */
-} spotify_cmd_t;
+/* ---- URI / URL ---- */
+#define SPOTIFY_T_TRACK    1u
+#define SPOTIFY_T_EPISODE  2u
+#define SPOTIFY_T_ALBUM    4u
+#define SPOTIFY_T_PLAYLIST 8u
+#define SPOTIFY_T_ARTIST   16u
+#define SPOTIFY_T_SHOW     32u
+#define SPOTIFY_T_PLAYABLE (SPOTIFY_T_TRACK | SPOTIFY_T_EPISODE)                          /* "uris": [...] */
+#define SPOTIFY_T_CONTEXT  (SPOTIFY_T_ALBUM | SPOTIFY_T_PLAYLIST | SPOTIFY_T_ARTIST | SPOTIFY_T_SHOW)   /* "context_uri" */
 
-/** "play_pause" etc. -> op, or -1. */
-int spotify_op_parse(const char *s);
-const char *spotify_op_name(spotify_op_t op);
+/**
+ * Accepts "spotify:track:ID", "spotify:user:NAME:playlist:ID", "https://open.spotify.com/track/ID?si=...",
+ * "https://open.spotify.com/intl-ja/album/ID", ".../embed/playlist/ID" (surrounding blanks ignored) and writes the canonical
+ * "spotify:<type>:<id>" to out. Returns the SPOTIFY_T_* bit of the type, or 0 when it is not an accepted URI
+ * (err: Japanese reason). allowed is a mask of SPOTIFY_T_*.
+ */
+unsigned spotify_normalize_uri(const char *in, unsigned allowed, char *out, size_t cap, char *err, size_t err_len);
+/** svc_str_check_fn for SVC_P_URI parameters. */
+bool spotify_check_playable(const char *v, char *err, size_t err_len);
+bool spotify_check_context(const char *v, char *err, size_t err_len);
+/** "spotify:playlist:ID" -> "ID" (false if not a playlist URI). */
+bool spotify_playlist_id(const char *uri, char *id, size_t cap);
 
-/** Validate {"type":"spotify","op":..., "step"?, "value"?, "device_id"?} and fill *out. false: err has the reason. */
-bool spotify_cmd_from_json(const cJSON *a, spotify_cmd_t *out, char *err, size_t err_len);
-
+/* ---- value helpers ---- */
 int spotify_clamp_volume(int v);
 /** cur + delta clamped to 0..100. */
 int spotify_volume_step(int cur, int delta);
 /** "off" -> "context" -> "track" -> "off" (unknown input starts at "off"). */
 const char *spotify_repeat_next(const char *cur);
+/** progress + delta_s seconds, clamped to 0..duration (duration <= 0: only >= 0). */
+int spotify_seek_target_ms(int progress_ms, int duration_ms, int delta_s);
 
-/* ---- PKCE / OAuth ---- */
-
-/** base64url without padding. Returns the length written (NUL terminated) or -1 if cap is too small. */
-int spotify_b64url(const uint8_t *in, size_t n, char *out, size_t cap);
-/** Verifier characters are all in [A-Za-z0-9-._~] and 43..128 long. */
-bool spotify_verifier_valid(const char *v);
-bool spotify_client_id_valid(const char *id);
-/** Percent-encode (RFC 3986 unreserved kept). Returns length or -1. */
-int spotify_urlencode(const char *in, char *out, size_t cap);
-/** Authorization URL for the browser. Returns length or -1. */
-int spotify_build_authorize_url(const char *client_id, const char *challenge, const char *state, char *out, size_t cap);
-/** application/x-www-form-urlencoded bodies for the token endpoint. Return length or -1. */
-int spotify_build_token_form_code(const char *client_id, const char *code, const char *verifier, char *out, size_t cap);
-int spotify_build_token_form_refresh(const char *client_id, const char *refresh_token, char *out, size_t cap);
-
-/**
- * Accepts what the user pasted after the redirect to http://127.0.0.1:8888/callback failed to load: the whole URL,
- * just the "?code=..&state=.." query, or the bare code. Extracts and percent-decodes the code. If a state is present
- * it must equal expected_state. An "error=" parameter (user pressed "cancel") is reported. false: err has the reason.
- */
-bool spotify_parse_redirect_input(const char *in, const char *expected_state, char *code, size_t code_cap,
-                                  char *err, size_t err_len);
+/* ---- request bodies (returned malloc'd JSON text, NULL on failure; caller free()s) ---- */
+char *spotify_body_play_uri(const char *uri);        /* {"uris":["spotify:track:.."]} */
+char *spotify_body_play_context(const char *uri);    /* {"context_uri":"spotify:playlist:.."} */
+char *spotify_body_transfer(const char *device_id);  /* {"device_ids":["id"],"play":true} */
 
 /* ---- Web API JSON ---- */
 
@@ -89,15 +74,36 @@ typedef struct {
     char title[96];       /* track / episode name (UTF-8, cut at a character boundary) */
     char artist[96];      /* artists joined by ", " (show name for episodes) */
     char device[48];
+    int progress_ms;      /* -1 unknown */
+    int duration_ms;      /* -1 unknown */
 } spotify_np_t;
 
 /** Parse GET /me/player. false: not valid JSON. A body without "item" still yields active=true (e.g. between tracks). */
 bool spotify_parse_player(const char *json, spotify_np_t *out);
-/** Parse the token endpoint answer. refresh may come back empty (not rotated). false: no access_token. */
-bool spotify_parse_token(const char *json, char *access, size_t access_cap, char *refresh, size_t refresh_cap,
-                         int *expires_in);
-/** Short reason from an error body: player API {"error":{"reason"|"message"}} or accounts {"error_description"|"error"}. */
-void spotify_parse_api_error(const char *json, char *out, size_t cap);
+
+#define SPOTIFY_PLAYLISTS_MAX 50
+#define SPOTIFY_DEVICES_MAX 10
+typedef struct {
+    char name[48];
+    char uri[SPOTIFY_URI_MAX];
+} spotify_playlist_t;
+typedef struct {
+    char id[64];
+    char name[48];
+    bool active;
+    int volume;           /* -1 unknown */
+} spotify_device_t;
+
+/** GET /me/playlists: up to max entries ({"items":[{"name","uri"}...]}); entries without a name or uri are skipped. -1: bad JSON. */
+int spotify_parse_playlists(const char *json, spotify_playlist_t *out, int max);
+/** GET /me/player/devices ({"devices":[...]}); restricted devices are skipped. -1: bad JSON. */
+int spotify_parse_devices(const char *json, spotify_device_t *out, int max);
+/** GET /playlists/{id}?fields=name -> name (false when absent). */
+bool spotify_parse_name(const char *json, char *out, size_t cap);
+/** Device named / identified by query: exact id, then case-insensitive exact name, then case-insensitive substring. -1: none. */
+int spotify_find_device(const spotify_device_t *d, int n, const char *query);
+/** Index of the active device or -1. */
+int spotify_active_device(const spotify_device_t *d, int n);
 
 #ifdef __cplusplus
 }

@@ -30,7 +30,7 @@
 #include "script_vm.h"
 
 #define STACK_RESERVE 8192          /* same as SCRIPT_STACK_RESERVE in script_task.c */
-#define HEAP_CAP      (256 * 1024)  /* smaller than the firmware default so growth tests finish fast */
+#define HEAP_CAP      (320 * 1024)  /* smaller than the firmware default so growth tests finish fast */
 
 static int g_fail;
 static char g_log[8192];
@@ -148,8 +148,9 @@ static uint32_t h_now(void)
 }
 
 static const script_host_t HOST = {
-    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now, h_knob_label, h_knob_value,
+    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
     NULL, NULL,   /* no Spotify host: the module must raise instead of crashing */
+    h_knob_label, h_knob_value,
 };
 
 static void reset(void)
@@ -640,7 +641,7 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "spotify.now_playing()", "runtime_error" },   /* HOST has no Spotify support */
     { "spotify.cmd()", "type_error" },
     { "spotify.cmd(1)", "type_error" },
-    { "spotify.cmd('next', 'x')", "type_error" },
+    { "spotify.cmd('next', [1])", "type_error" },
     { "spotify.cmd('next', 1, 2)", "type_error" },
     { "spotify.cmd('next')", "runtime_error" },
     { "spotify.error(1)", "type_error" },

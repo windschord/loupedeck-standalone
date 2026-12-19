@@ -278,6 +278,21 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 SET_ERR("%s[index %d]: bad repeat (step|once)", what, idx);
                 return ESP_ERR_INVALID_ARG;
             }
+            const cJSON *dial = cJSON_GetObjectItem(k, "dial");
+            if (dial) {
+                const cJSON *dt = cJSON_GetObjectItem(dial, "type");
+                if (idx < 1) {
+                    SET_ERR("%s[index %d]: dial needs a knob index 1..6", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (!cJSON_IsObject(dial) || !cJSON_IsString(dt) || strcmp(dt->valuestring, "service_dial") != 0) {
+                    SET_ERR("%s[index %d]: dial must be an object with type \"service_dial\"", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (validate_action_opt(dial, what, err, err_len) != ESP_OK) {
+                    return ESP_ERR_INVALID_ARG;
+                }
+            }
             static const char *const acts[] = { "cw", "ccw", "press" };
             for (size_t i = 0; i < 3; i++) {
                 if (validate_action_opt(cJSON_GetObjectItem(k, acts[i]), what, err, err_len) != ESP_OK) {
@@ -417,6 +432,16 @@ void config_knob_overlay_set_value(knob_overlay_t *o, double value, double vmin,
     o->value = value;
     o->vmin = vmin;
     o->vmax = vmax;
+}
+
+void config_knob_overlay_show(knob_overlay_t *o, const char *label, bool has_value, double value, double vmin, double vmax)
+{
+    memset(o, 0, sizeof(*o));
+    o->has_label = true;
+    copy_str(o->label, label ? label : "", sizeof(o->label));
+    if (has_value) {
+        config_knob_overlay_set_value(o, value, vmin, vmax);
+    }
 }
 
 void config_knob_disp_init(config_knob_disp_t *out)
