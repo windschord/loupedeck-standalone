@@ -459,11 +459,11 @@ esp_err_t spotify_now_playing(spotify_np_t *np, char *err, size_t err_len)
     if (e == ESP_OK) {
         e = fetch_state(np);
         if (e != ESP_OK && err && err_len) {
-            svc_last_error(&SPOTIFY, err, err_len);   /* this call's reason, read before another operation can replace it */
+            svc_op_error(&SPOTIFY, err, err_len);   /* this call's own reason, read with the io lock still held */
         }
         svc_io_unlock(&SPOTIFY);
     } else if (err && err_len) {
-        svc_last_error(&SPOTIFY, err, err_len);
+        strlcpy(err, "別のリクエストを処理中です (しばらくして再試行してください)", err_len);
     }
     if (e != ESP_OK) {
         memset(np, 0, sizeof(*np));

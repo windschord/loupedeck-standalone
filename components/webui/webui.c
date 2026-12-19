@@ -666,7 +666,8 @@ static esp_err_t h_script_log(httpd_req_t *req)
 
 #define REQUIRE_SERVICES(req) \
     do { if (!services_available()) return send_error((req), "503 Service Unavailable", "services unavailable"); } while (0)
-#define SERVICE_FINISH_WAIT_MS 14000   /* token exchange on the actions worker (TLS to the provider) */
+#define SERVICE_FINISH_WAIT_MS 14000   /* token exchange on the actions worker (TLS to the provider). A 504 means the attempt was abandoned
+                                           (the worker will not save it); if saving had begun, services_auth_finish returns its real result */
 
 /* GET /api/services -> [ {id, name, auth, setup_help, redirect_uri, ops:[...], modes:[...], status:{...}} ] (the Web UI builds its
  * action / dial forms and the 連携 tab from this; adding a service needs no UI change) */

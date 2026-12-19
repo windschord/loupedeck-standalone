@@ -721,8 +721,22 @@ static void test_deadline_and_tail(void)
     CHECK(svc_body_tail(0) == 0 && svc_body_tail(1) == 1 && svc_body_tail(-1) == -1 && svc_body_tail(-0x7002) == -1, "body tail");
 }
 
+static void test_finish_attempt(void)
+{
+    CHECK(svc_fin_may_commit(SVC_FIN_WAITING, 7, 7, 100, 200), "commit while waited for and in time");
+    CHECK(svc_fin_may_commit(SVC_FIN_WAITING, 7, 7, 100, 0), "no deadline");
+    CHECK(!svc_fin_may_commit(SVC_FIN_WAITING, 7, 7, 201, 200), "deadline passed");
+    CHECK(!svc_fin_may_commit(SVC_FIN_ABANDONED, 7, 7, 100, 200), "waiter gave up first");
+    CHECK(!svc_fin_may_commit(SVC_FIN_DONE, 7, 7, 100, 200), "already finished");
+    CHECK(!svc_fin_may_commit(SVC_FIN_WAITING, 8, 7, 100, 200), "stale attempt id");
+    CHECK(svc_fin_resolve(SVC_FIN_DONE, 7, 7) == SVC_FIN_RES_RESULT, "worker finished: its result counts even after the wait timed out");
+    CHECK(svc_fin_resolve(SVC_FIN_WAITING, 7, 7) == SVC_FIN_RES_ABANDON, "worker not committed: waiter abandons");
+    CHECK(svc_fin_resolve(SVC_FIN_DONE, 8, 7) == SVC_FIN_RES_SUPERSEDED, "newer attempt replaced it");
+}
+
 int main(void)
 {
+    test_finish_attempt();
     test_deadline_and_tail();
     test_registry();
     test_def_check();

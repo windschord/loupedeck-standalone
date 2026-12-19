@@ -1138,6 +1138,19 @@ int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_
     return left < per_op_ms ? (int)left : per_op_ms;
 }
 
+bool svc_fin_may_commit(svc_fin_state_t st, uint32_t cur_id, uint32_t id, int64_t now_us, int64_t deadline_us)
+{
+    return st == SVC_FIN_WAITING && cur_id == id && !(deadline_us && now_us > deadline_us);
+}
+
+svc_fin_res_t svc_fin_resolve(svc_fin_state_t st, uint32_t cur_id, uint32_t id)
+{
+    if (cur_id != id) {
+        return SVC_FIN_RES_SUPERSEDED;
+    }
+    return st == SVC_FIN_DONE ? SVC_FIN_RES_RESULT : SVC_FIN_RES_ABANDON;
+}
+
 int svc_body_tail(int extra_read_result)
 {
     return extra_read_result < 0 ? -1 : (extra_read_result > 0 ? 1 : 0);

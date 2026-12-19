@@ -204,6 +204,17 @@ int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_
 /** Result of the one extra read after the body buffer filled up: 0 = the body ended exactly there (accept), 1 = more data (too
  *  large), -1 = the read failed / timed out (the response is incomplete). */
 int svc_body_tail(int extra_read_result);
+/* ---- one "finish linking" attempt (shared between the waiting Web UI handler and the actions worker) ----
+ * The worker may commit (write the tokens) only while the waiter has not given up; the waiter may give up only while the worker
+ * has not committed. Both decide under the same mutex, so exactly one of them wins. */
+typedef enum { SVC_FIN_IDLE = 0, SVC_FIN_WAITING, SVC_FIN_DONE, SVC_FIN_ABANDONED } svc_fin_state_t;
+/** Worker side: true when attempt id may commit now (it is the current attempt, still waited for, deadline not passed;
+ *  deadline_us 0 = none). */
+bool svc_fin_may_commit(svc_fin_state_t st, uint32_t cur_id, uint32_t id, int64_t now_us, int64_t deadline_us);
+typedef enum { SVC_FIN_RES_RESULT = 0, SVC_FIN_RES_ABANDON, SVC_FIN_RES_SUPERSEDED } svc_fin_res_t;
+/** Waiter side, after its wait ended (mutex held): RESULT = the worker finished, take its result; ABANDON = it has not (the
+ *  waiter marks the attempt abandoned and reports the timeout); SUPERSEDED = a newer attempt replaced this one. */
+svc_fin_res_t svc_fin_resolve(svc_fin_state_t st, uint32_t cur_id, uint32_t id);
 /** Copy at most max_chars UTF-8 characters (and < cap bytes), appending "…" when cut. Never splits a character. */
 void svc_utf8_clip(char *dst, size_t cap, const char *src, int max_chars);
 /** Side screen label: mode label + "\n" + clipped text (text may be empty). */

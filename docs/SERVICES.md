@@ -111,7 +111,7 @@ static const svc_mode_t MODES[] = {
 | GET | `/api/services` | `[ {id, name, auth, setup_help, redirect_uri?, ops:[{id,label,inputs:["key","rotate","press"],params:[…]}], modes:[{id,label,kind:"delta"|"select",params:[…]}], status:{linked, client_id_set, client_id, auth_pending, last_error}} ]`。パラメータは `{name,label,type,required,min/max/default | choices | max_len,max_items,hint}`。**トークン類は含まない** |
 | POST | `/api/services/<id>/client` | `{"client_id":"…"}` |
 | POST | `/api/services/<id>/auth/start` | `{"url":"…"}` |
-| POST | `/api/services/<id>/auth/finish` | `{"input":"…"}` (最大 14 秒待つ。タイムアウトは 504) |
+| POST | `/api/services/<id>/auth/finish` | `{"input":"…"}` (最大 14 秒待つ。タイムアウトは 504。504 を返した時点でその認可は破棄され、遅れて終わったトークン交換の結果は保存されない。逆に保存が始まっていれば 504 ではなく実際の結果 (成功) を返す) |
 | POST | `/api/services/<id>/unlink` | 連携解除 |
 
 ## スレッドとロック
@@ -120,7 +120,9 @@ static const svc_mode_t MODES[] = {
 * **ネットワークはワーカー/専用タスクで**: `service` アクションはアクションワーカー (12KB スタック)、ダイヤルは専用のサービスタスク (`svc_dial`, 12KB)、Berry の Spotify 呼び出しは専用ヘルパータスク (`script_spotify`, 14KB) で実行し、script タスクは全体 15 秒の期限で待つ (超過時はエラーを返し、ヘルパーは自力で終わる)。**httpd タスクは HTTPS をしない** (トークン交換はワーカーに投げて待つ)。
 * サービスごとに **io ロック** (1 度に 1 リクエスト。待ち時間はアクション 20 秒、ダイヤルの step/apply 15 秒、ダイヤルの enter 3 秒、スクリプト 10 秒) と、短い **状態ロック** (Client ID・トークン・最後のエラー。ネットワーク I/O 中は持たない (NVS 書き込みの数 ms だけ持つ) ので Web UI の状態取得が詰まらない)。`exec` / `dial_enter` / `dial_step` / `dial_apply` は io ロックを持った状態で呼ばれる。`dial_view` / `dial_count` / `dial_current` は持たずに呼ばれるので、サービス側のキャッシュは別の小さいロックで守る。
 * ダイヤルの連続操作はアクションワーカーのキュー (16 件) を使わずに、サービスタスク内の状態機械でまとめる (音量なら 250ms に 1 回)。
-* エラーメッセージは日本語で `last_error` に保持し、連携タブとログに出す。
+* **HTTPS 要求の時間は厳密に有限**: `esp_http_client_open/fetch_headers/read` は内部で recv を繰り返し、1 回の呼び出しが期限を超えうるため、`svc_http` は使い捨てのヘルパータスク (`svc_http`, 12KB) で要求を実行し、呼び出し側 (io ロックを持つ) は期限で待つのをやめる (Berry の `net.http` と同じ方式。ヘルパーは小さな読み取り単位 (64 バイト) ごとに中止フラグと残り時間を見て自分で終わり、接続を閉じて領域を解放する。同時に存在するヘルパーは 2 つまで、超えると即エラー)。1 回の `svc_api_call` (トークン更新 + API 呼び出し + 401 後の再試行) は**全体で 15 秒** (`HTTP_TOTAL_MS`) の期限を共有するので、io ロックの保持は最大 15 秒 + スケジューリング誤差。`exec` がその呼び出しを k 回行えば最大 k × 15 秒。
+* エラーメッセージは日本語。`last_error` (連携タブとログ用の共有スロット) は状態表示専用で、呼び出し元への理由には使わない。呼び出しごとの理由は io ロックを取った時にリセットされる呼び出し用バッファ (`svc_op_error`) から、ロックを持ったまま読む。io ロックの取得に失敗した呼び出しは共有スロットに書かず、自分のバッファに固定文言を入れる (他の呼び出しの理由を上書き・取り違えしない)。
+* **連携の完了 (`auth/finish`)**: 試行ごとの ID と状態 (待機中 / 完了 / 破棄) を専用ミューテックスで守る。ワーカーは「期限内かつ待たれている」ことを確認して NVS に保存し、結果を記録するまでをそのミューテックスの中で行う (保存は数十 ms)。待つ側はタイムアウト時に同じミューテックスを取り、ワーカーが保存を始めていなければ試行を破棄 (以後ワーカーは保存を拒否)、始めていれば実際の結果を返す。「504 を返したのに連携が成立する」ことはない。
 
 ## 新しいサービスの追加手順
 

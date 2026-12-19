@@ -2,7 +2,9 @@
  * Service registry runtime: registration, NVS state, OAuth2 PKCE linking, HTTPS with token handling and the "service" /
  * "service_dial" action types. Pure logic lives in svc_core.c (host tested). Never log tokens, codes or verifiers.
  *
- * Locks per service:  io  serialises every network operation (token refresh + API calls); can be held for up to ~15 s.
+ * Locks per service:  io  serialises every network operation (token refresh + API calls); held for at most HTTP_TOTAL_MS (15 s)
+ *                         per svc_api_call (see "svc_http: a hard total deadline"); an operation making k such calls holds it <= k x 15 s.
+ *                     fin guards the state of the current "finish linking" attempt (waiter vs worker); order: fin, then st.
  *                     st  guards the small shared state (client_id, tokens, pending authorization, last error, generation);
  *                         held only briefly (no network I/O, but NVS writes of a few ms), so the httpd task can read the status any time.
  */
@@ -24,9 +26,9 @@
 static const char *TAG = "services";
 
 #define HTTP_TIMEOUT_MS   5000    /* per socket operation (connect, TLS, send, recv) */
-#define HTTP_TOTAL_MS     15000   /* whole request: a slow-drip answer cannot keep the io lock longer than this */
+#define HTTP_TOTAL_MS     15000   /* whole svc_api_call / svc_http: hard bound of the io lock hold (helper task + abandon, see svc_http) */
 #define BODY_MAX          (48 * 1024)
-#define IO_WAIT_ACTION_MS 20000   /* a queued action waits for the previous request (worst case 3 x 5 s + TLS) */
+#define IO_WAIT_ACTION_MS 20000   /* a queued action waits for the previous operation (one svc_api_call holds the io lock <= HTTP_TOTAL_MS) */
 #define PENDING_MAX_US    (30 * 60 * 1000000LL)
 #define ACCESS_MARGIN_US  (60 * 1000000LL)
 #define REFRESH_MAX       512
@@ -49,7 +51,14 @@ typedef struct {
     uint32_t attempt;                 /* bumped by every "authorize": a late code exchange of an older attempt is discarded */
     bool refresh_dirty;               /* the current refresh token (rotated) could not be written to NVS yet: retried later */
     bool unlink_pending;              /* the link was dropped in RAM but the NVS delete failed: reported as still linked */
-    char last_err[ERR_MAX];
+    char last_err[ERR_MAX];           /* shared "last error" for the status API ONLY: never returned to a caller as its reason */
+    char call_err[ERR_MAX];           /* reason of the operation that holds the io lock (reset when it is taken); st guards it */
+    SemaphoreHandle_t fin_mx;         /* guards the "finish linking" attempt below (static mutex) */
+    StaticSemaphore_t fin_buf;
+    svc_fin_state_t fin_state;        /* lock order: fin_mx, then st */
+    uint32_t fin_id;                  /* id of the current attempt (bumped by every services_auth_finish) */
+    esp_err_t fin_result;
+    char fin_err[ERR_MAX];            /* result of the attempt, valid when fin_state == SVC_FIN_DONE */
     char verifier[VERIFIER_MAX];
     char state[32];
     int64_t pending_us;               /* 0 = no authorization pending */
@@ -69,12 +78,16 @@ static rt_t *rt_of(const svc_service_t *s)
 
 /* ---------------------------------------------------------------- errors / locks */
 
+/* Two texts: last_err is what the status API shows (whoever failed last); call_err is the reason of the operation that currently
+ * holds the io lock. Callers get their reason from call_err (svc_op_error), which no other operation can write while they hold
+ * the lock, never from last_err. */
 void svc_set_error(const svc_service_t *s, const char *msg)
 {
     rt_t *r = rt_of(s);
     if (r) {
         ST_LOCK(r);
         strlcpy(r->last_err, msg, sizeof(r->last_err));
+        strlcpy(r->call_err, msg, sizeof(r->call_err));
         ST_UNLOCK(r);
     }
     ESP_LOGW(TAG, "%s: %s", s ? s->id : "?", msg);
@@ -86,6 +99,21 @@ void svc_clear_error(const svc_service_t *s)
     if (r) {
         ST_LOCK(r);
         r->last_err[0] = 0;
+        r->call_err[0] = 0;
+        ST_UNLOCK(r);
+    }
+}
+
+void svc_op_error(const svc_service_t *s, char *out, size_t len)
+{
+    rt_t *r = rt_of(s);
+    if (!out || !len) {
+        return;
+    }
+    out[0] = 0;
+    if (r) {
+        ST_LOCK(r);
+        strlcpy(out, r->call_err, len);
         ST_UNLOCK(r);
     }
 }
@@ -108,9 +136,11 @@ esp_err_t svc_io_lock(const svc_service_t *s, uint32_t wait_ms)
 {
     rt_t *r = rt_of(s);
     if (!r || xSemaphoreTake(r->io, pdMS_TO_TICKS(wait_ms)) != pdTRUE) {
-        svc_set_error(s, "別のリクエストを処理中です (しばらくして再試行してください)");
-        return ESP_ERR_TIMEOUT;
+        return ESP_ERR_TIMEOUT;   /* no error text is written: the shared slot belongs to the operation that holds the lock */
     }
+    ST_LOCK(r);
+    r->call_err[0] = 0;   /* a new operation: its reason starts empty */
+    ST_UNLOCK(r);
     return ESP_OK;
 }
 
@@ -199,75 +229,143 @@ void svc_resp_free(svc_resp_t *r)
     r->body = NULL;
 }
 
+/* ---- svc_http: a hard total deadline ---------------------------------------------------------------------------------
+ * esp_http_client_open()/fetch_headers()/read() loop over recv() internally, each recv() with the full socket timeout, so a
+ * server that drips a byte per timeout keeps ONE library call running far beyond any deadline, and a single call cannot be
+ * aborted from another task. Same technique as net.http (script_host_esp.c): the request runs on a short-lived helper task and
+ * the caller (which holds the service's io lock) waits for it with a hard deadline. At the deadline the job is marked
+ * abandoned and the caller returns ESP_ERR_TIMEOUT at once, releasing the io lock; the helper stops by itself (it checks the
+ * flag between phases and between small reads, and every socket timeout is capped by the time left) and frees everything it
+ * owns, including the connection. The job is reference counted and owns copies of all request data (the token is wiped on free).
+ * Bound: one svc_http() returns within HTTP_TOTAL_MS (+ scheduling jitter) whatever the server does. */
+
+#define HTTP_TASK_STACK   12288
+#define HTTP_MAX_INFLIGHT 2    /* helpers alive at once: one running + one still draining a timed-out request */
+#define HTTP_READ_UNIT    64   /* bytes per esp_http_client_read(): one call cannot drip for long, the abandon flag is seen soon */
+
+static int s_http_inflight;
+
+enum { HJOB_RUNNING = 0, HJOB_DONE = 1, HJOB_ABANDONED = 2 };
+
+typedef struct {
+    int refs, state;
+    SemaphoreHandle_t done;
+    esp_http_client_method_t method;
+    char *url, *auth, *ctype, *body;   /* owned copies (auth: "Bearer <token>") */
+    int64_t t0_us;
+    int total_ms;
+    esp_err_t e;
+    int status, retry_after;
+    char *rbody;
+    size_t rlen;
+} hjob_t;
+
+static void hjob_release(hjob_t *j)
+{
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (j->auth) {
+            memset(j->auth, 0, strlen(j->auth));
+        }
+        if (j->body) {
+            memset(j->body, 0, strlen(j->body));   /* may hold the authorization code / refresh token */
+        }
+        free(j->url);
+        free(j->auth);
+        free(j->ctype);
+        free(j->body);
+        free(j->rbody);
+        if (j->done) {
+            vSemaphoreDelete(j->done);
+        }
+        free(j);
+    }
+}
+
+/* Budget of the next socket operation: min(HTTP_TIMEOUT_MS, time left of the whole request); 0 = deadline passed / abandoned. */
+static int hjob_left_ms(hjob_t *j)
+{
+    if (__atomic_load_n(&j->state, __ATOMIC_ACQUIRE) == HJOB_ABANDONED) {
+        return 0;
+    }
+    return svc_time_left_ms(j->t0_us, esp_timer_get_time(), j->total_ms, HTTP_TIMEOUT_MS);
+}
+
 /* esp_http_client_get_header() only reads the REQUEST headers: the response's Retry-After has to be captured here. */
 static esp_err_t resp_event(esp_http_client_event_t *ev)
 {
     if (ev->event_id == HTTP_EVENT_ON_HEADER && ev->user_data && ev->header_key && ev->header_value &&
         strcasecmp(ev->header_key, "Retry-After") == 0) {
         long v = strtol(ev->header_value, NULL, 10);   /* seconds; an HTTP-date form yields 0 */
-        ((svc_resp_t *)ev->user_data)->retry_after = v < 0 ? 0 : (v > 86400 ? 86400 : (int)v);
+        ((hjob_t *)ev->user_data)->retry_after = v < 0 ? 0 : (v > 86400 ? 86400 : (int)v);
     }
     return ESP_OK;
 }
 
-esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body, svc_resp_t *r)
+static void http_run(hjob_t *j)
 {
-    static const esp_http_client_method_t METHODS[] = { HTTP_METHOD_GET, HTTP_METHOD_POST, HTTP_METHOD_PUT };
-    memset(r, 0, sizeof(*r));
-    int64_t t0 = esp_timer_get_time();
     esp_http_client_config_t cfg = {
-        .url = url,
-        .method = METHODS[m],
+        .url = j->url,
+        .method = j->method,
         .timeout_ms = HTTP_TIMEOUT_MS,
         .buffer_size = 2048,
         .buffer_size_tx = 1536,   /* URL + "Authorization: Bearer <~300 chars>" must fit */
         .crt_bundle_attach = esp_crt_bundle_attach,
         .event_handler = resp_event,
-        .user_data = r,
+        .user_data = j,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) {
-        return ESP_ERR_NO_MEM;
+        j->e = ESP_ERR_NO_MEM;
+        return;
     }
     esp_err_t e = ESP_OK;
-    if (bearer) {
-        char auth[ACCESS_MAX + 16];
-        snprintf(auth, sizeof(auth), "Bearer %s", bearer);
-        e = esp_http_client_set_header(c, "Authorization", auth);
-        memset(auth, 0, sizeof(auth));
+    if (j->auth) {
+        e = esp_http_client_set_header(c, "Authorization", j->auth);
     }
-    if (e == ESP_OK && ctype) {
-        e = esp_http_client_set_header(c, "Content-Type", ctype);
+    if (e == ESP_OK && j->ctype) {
+        e = esp_http_client_set_header(c, "Content-Type", j->ctype);
     }
-    int blen = body ? (int)strlen(body) : 0;
+    int blen = j->body ? (int)strlen(j->body) : 0;
+    int left = e == ESP_OK ? hjob_left_ms(j) : 0;
     if (e == ESP_OK) {
-        e = esp_http_client_open(c, blen);   /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
+        if (!left) {
+            e = ESP_ERR_TIMEOUT;
+        } else {
+            esp_http_client_set_timeout_ms(c, left);
+            e = esp_http_client_open(c, blen);   /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
+        }
     }
-    if (e == ESP_OK && blen && esp_http_client_write(c, body, blen) != blen) {
+    if (e == ESP_OK && blen && esp_http_client_write(c, j->body, blen) != blen) {
         e = ESP_FAIL;
     }
-    if (e == ESP_OK && esp_http_client_fetch_headers(c) < 0) {
-        e = ESP_FAIL;
-    }
-    if (e == ESP_OK && svc_time_left_ms(t0, esp_timer_get_time(), HTTP_TOTAL_MS, HTTP_TIMEOUT_MS) == 0) {
-        e = ESP_ERR_TIMEOUT;
-    }
     if (e == ESP_OK) {
-        r->status = esp_http_client_get_status_code(c);
-        r->body = malloc(BODY_MAX + 1);
-        if (!r->body) {
-            e = ESP_ERR_NO_MEM;
+        left = hjob_left_ms(j);
+        if (!left) {
+            e = ESP_ERR_TIMEOUT;
+        } else {
+            esp_http_client_set_timeout_ms(c, left);
+            if (esp_http_client_fetch_headers(c) < 0) {
+                e = ESP_FAIL;
+            }
         }
     }
     size_t n = 0;
+    if (e == ESP_OK) {
+        j->status = esp_http_client_get_status_code(c);
+        j->rbody = malloc(BODY_MAX + 1);
+        if (!j->rbody) {
+            e = ESP_ERR_NO_MEM;
+        }
+    }
     while (e == ESP_OK && n < BODY_MAX) {
-        int left = svc_time_left_ms(t0, esp_timer_get_time(), HTTP_TOTAL_MS, HTTP_TIMEOUT_MS);
-        if (left == 0) {
+        left = hjob_left_ms(j);
+        if (!left) {
             e = ESP_ERR_TIMEOUT;   /* overall deadline: the per-socket timeout alone lets a slow trickle go on forever */
             break;
         }
         esp_http_client_set_timeout_ms(c, left);
-        int got = esp_http_client_read(c, r->body + n, (int)(BODY_MAX - n));
+        size_t want = BODY_MAX - n;
+        int got = esp_http_client_read(c, j->rbody + n, (int)(want < HTTP_READ_UNIT ? want : HTTP_READ_UNIT));
         if (got < 0) {
             e = ESP_FAIL;
         } else if (got == 0) {
@@ -278,8 +376,8 @@ esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, con
     }
     if (e == ESP_OK && n == BODY_MAX) {
         char extra;
-        int left = svc_time_left_ms(t0, esp_timer_get_time(), HTTP_TOTAL_MS, HTTP_TIMEOUT_MS);
-        if (left == 0) {
+        left = hjob_left_ms(j);
+        if (!left) {
             e = ESP_ERR_TIMEOUT;
         } else {
             esp_http_client_set_timeout_ms(c, left);
@@ -290,13 +388,98 @@ esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, con
     }
     esp_http_client_close(c);
     esp_http_client_cleanup(c);
-    if (e != ESP_OK) {
-        svc_resp_free(r);
-        return e;
+    if (e == ESP_OK) {
+        j->rbody[n] = 0;
+        j->rlen = n;
+    } else {
+        free(j->rbody);
+        j->rbody = NULL;
     }
-    r->body[n] = 0;
-    r->len = n;
-    return ESP_OK;
+    j->e = e;
+}
+
+static void http_task(void *arg)
+{
+    hjob_t *j = arg;
+    http_run(j);
+    int expect = HJOB_RUNNING;
+    if (__atomic_compare_exchange_n(&j->state, &expect, HJOB_DONE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        xSemaphoreGive(j->done);
+    }   /* else: the caller gave up; nobody wants the result */
+    hjob_release(j);
+    __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);
+    vTaskDelete(NULL);
+}
+
+static char *dup_or_null(const char *s)
+{
+    return s ? strdup(s) : NULL;
+}
+
+/* One request that must be over at deadline_us (absolute esp_timer time), whatever the server does. */
+static esp_err_t http_do(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body,
+                         svc_resp_t *r, int64_t deadline_us)
+{
+    static const esp_http_client_method_t METHODS[] = { HTTP_METHOD_GET, HTTP_METHOD_POST, HTTP_METHOD_PUT };
+    memset(r, 0, sizeof(*r));
+    int64_t now = esp_timer_get_time();
+    int total_ms = deadline_us > now ? (int)((deadline_us - now) / 1000) : 0;
+    if (total_ms <= 0) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (__atomic_add_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL) > HTTP_MAX_INFLIGHT) {
+        __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);   /* earlier requests are still draining */
+        return ESP_ERR_INVALID_STATE;
+    }
+    hjob_t *j = calloc(1, sizeof(*j));
+    if (!j) {
+        __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);
+        return ESP_ERR_NO_MEM;
+    }
+    j->refs = 2;   /* caller + helper */
+    j->method = METHODS[m];
+    j->t0_us = now;
+    j->total_ms = total_ms;
+    j->url = strdup(url);
+    if (bearer) {
+        size_t n = strlen(bearer) + 8;
+        j->auth = malloc(n);
+        if (j->auth) {
+            snprintf(j->auth, n, "Bearer %s", bearer);
+        }
+    }
+    j->ctype = dup_or_null(ctype);
+    j->body = dup_or_null(body);
+    j->done = xSemaphoreCreateBinary();
+    if (!j->url || (bearer && !j->auth) || (ctype && !j->ctype) || (body && !j->body) || !j->done ||
+        xTaskCreate(http_task, "svc_http", HTTP_TASK_STACK, j, 4, NULL) != pdPASS) {
+        j->refs = 1;   /* the helper never started */
+        hjob_release(j);
+        __atomic_sub_fetch(&s_http_inflight, 1, __ATOMIC_ACQ_REL);
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(j->done, pdMS_TO_TICKS(total_ms));
+    esp_err_t e;
+    int expect = HJOB_RUNNING;
+    if (__atomic_compare_exchange_n(&j->state, &expect, HJOB_ABANDONED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        e = ESP_ERR_TIMEOUT;   /* the helper ends by itself and frees the job */
+    } else {
+        e = j->e;
+        if (e == ESP_OK) {
+            r->status = j->status;
+            r->retry_after = j->retry_after;
+            r->body = j->rbody;   /* ownership moves to the caller */
+            r->len = j->rlen;
+            j->rbody = NULL;
+        }
+    }
+    hjob_release(j);
+    return e;
+}
+
+esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body, svc_resp_t *r)
+{
+    return http_do(m, url, bearer, ctype, body, r, esp_timer_get_time() + (int64_t)HTTP_TOTAL_MS * 1000);
 }
 
 /* ---------------------------------------------------------------- tokens */
@@ -370,7 +553,7 @@ static void tokbuf_free(tokbuf_t *t)
 }
 
 /* Copy a valid access token into bearer, refreshing it first when needed (or when force). io lock held. */
-static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t cap, bool force)
+static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t cap, bool force, int64_t deadline_us)
 {
     char cid[SVC_CLIENT_ID_MAX + 1];
     ST_LOCK(r);
@@ -416,7 +599,7 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
         svc_set_error(s, "内部エラー: フォームが大きすぎます");
         goto out;
     }
-    e = svc_http(SVC_HTTP_POST, s->oauth->token_url, NULL, "application/x-www-form-urlencoded", t->form, &resp);
+    e = http_do(SVC_HTTP_POST, s->oauth->token_url, NULL, "application/x-www-form-urlencoded", t->form, &resp, deadline_us);
     if (e != ESP_OK) {
         svc_set_error(s, "認証サーバーに接続できません (ネットワーク / TLS を確認)");
         goto out;
@@ -450,17 +633,20 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
         return ESP_ERR_INVALID_STATE;
     }
     char bearer[ACCESS_MAX];
-    esp_err_t e = token_get(s, r, bearer, sizeof(bearer), false);
+    /* ONE deadline for the whole call (token refresh + request + the refresh / retry after a 401): the io lock is held for at
+     * most HTTP_TOTAL_MS per svc_api_call, not per request */
+    int64_t deadline_us = esp_timer_get_time() + (int64_t)HTTP_TOTAL_MS * 1000;
+    esp_err_t e = token_get(s, r, bearer, sizeof(bearer), false, deadline_us);
     for (int attempt = 0; e == ESP_OK; attempt++) {
-        e = svc_http(m, url, bearer, ctype, body, resp);
+        e = http_do(m, url, bearer, ctype, body, resp, deadline_us);
         if (e != ESP_OK) {
             svc_set_error(s, e == ESP_ERR_INVALID_SIZE ? "応答が大きすぎます"
-                                                       : "サーバーに接続できません (ネットワーク / TLS を確認)");
+                                                       : "サーバーに接続できません (ネットワーク / TLS を確認 / 時間切れ)");
             break;
         }
         if (resp->status == 401 && attempt == 0) {   /* access token expired early / revoked: refresh once */
             svc_resp_free(resp);
-            e = token_get(s, r, bearer, sizeof(bearer), true);
+            e = token_get(s, r, bearer, sizeof(bearer), true, deadline_us);
             continue;
         }
         break;
@@ -471,8 +657,27 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
 
 /* ---------------------------------------------------------------- linking */
 
-/* Runs on the actions worker (op "_link"), io lock held. */
-static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int64_t deadline_us)
+#define FIN_LOCK(r)   xSemaphoreTake((r)->fin_mx, portMAX_DELAY)
+#define FIN_UNLOCK(r) xSemaphoreGive((r)->fin_mx)
+
+/* Record the final result of attempt id (fin_mx held) unless the waiter already abandoned it / it was already recorded. */
+static void fin_record_locked(rt_t *r, uint32_t id, esp_err_t e)
+{
+    if (r->fin_id != id || r->fin_state != SVC_FIN_WAITING) {
+        return;
+    }
+    r->fin_result = e;
+    r->fin_err[0] = 0;
+    if (e != ESP_OK) {
+        ST_LOCK(r);
+        strlcpy(r->fin_err, r->call_err, sizeof(r->fin_err));   /* this worker's own reason (it holds the io lock) */
+        ST_UNLOCK(r);
+    }
+    r->fin_state = SVC_FIN_DONE;
+}
+
+/* Runs on the actions worker (op "_link"), io lock held. fin_id: the attempt this worker serves (see services_auth_finish). */
+static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int64_t deadline_us, uint32_t fin_id)
 {
     char cid[SVC_CLIENT_ID_MAX + 1], verifier[VERIFIER_MAX], state[32];
     ST_LOCK(r);
@@ -533,7 +738,11 @@ static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int
         e = ESP_FAIL;
         goto out;
     }
-    if (deadline_us && esp_timer_get_time() > deadline_us) {   /* late result of a request the UI reported as timed out: not saved */
+    /* Commit: under fin_mx the waiter can neither give up nor report a timeout, so "the UI said 504" and "the link was saved" cannot
+     * both happen. The NVS write is bounded (tens of ms). A waiter that timed out earlier has marked the attempt abandoned. */
+    FIN_LOCK(r);
+    if (!svc_fin_may_commit(r->fin_state, r->fin_id, fin_id, esp_timer_get_time(), deadline_us)) {   /* late result: not saved */
+        FIN_UNLOCK(r);
         svc_set_error(s, "通信が時間内に終わりませんでした。「認可を開始」からやり直してください");
         e = ESP_ERR_TIMEOUT;
         goto out;
@@ -544,25 +753,30 @@ static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int
     if (!same) {
         svc_set_error(s, "連携中に設定が変更されたか、新しい認可が開始されました。やり直してください");
         e = ESP_ERR_INVALID_STATE;
-        goto out;
+    } else {
+        e = store_tokens(r, t->access, t->refresh_new, expires, gen, true);   /* NVS first: a failed write leaves everything as it was */
+        if (e != ESP_OK) {
+            svc_set_error(s, e == ESP_ERR_INVALID_STATE ? "連携中に設定が変更されました。やり直してください" : "トークンを NVS に保存できませんでした");
+        } else {
+            ST_LOCK(r);
+            if (attempt == r->attempt) {   /* (a newer authorization started meanwhile keeps its own verifier / state) */
+                r->pending_us = 0;
+                memset(r->verifier, 0, sizeof(r->verifier));
+                memset(r->state, 0, sizeof(r->state));
+            }
+            ST_UNLOCK(r);
+            svc_clear_error(s);
+            ESP_LOGI(TAG, "%s: linked", s->id);
+        }
     }
-    e = store_tokens(r, t->access, t->refresh_new, expires, gen, true);   /* NVS first: a failed write leaves everything as it was */
-    if (e != ESP_OK) {
-        svc_set_error(s, e == ESP_ERR_INVALID_STATE ? "連携中に設定が変更されました。やり直してください" : "トークンを NVS に保存できませんでした");
-        goto out;
-    }
-    ST_LOCK(r);
-    if (attempt == r->attempt) {   /* (a newer authorization started meanwhile keeps its own verifier / state) */
-        r->pending_us = 0;
-        memset(r->verifier, 0, sizeof(r->verifier));
-        memset(r->state, 0, sizeof(r->state));
-    }
-    ST_UNLOCK(r);
-    svc_clear_error(s);
-    ESP_LOGI(TAG, "%s: linked", s->id);
+    fin_record_locked(r, fin_id, e);   /* the waiter sees exactly this result, even when its own wait has just timed out */
+    FIN_UNLOCK(r);
 out:
     memset(verifier, 0, sizeof(verifier));
     tokbuf_free(t);
+    FIN_LOCK(r);
+    fin_record_locked(r, fin_id, e);   /* no-op after a commit (already recorded) */
+    FIN_UNLOCK(r);
     return e;
 }
 
@@ -580,23 +794,56 @@ esp_err_t services_auth_finish(const svc_service_t *s, const char *input, uint32
         }
         return ESP_ERR_INVALID_ARG;
     }
-    svc_clear_error(s);
+    rt_t *r = rt_of(s);
+    ST_LOCK(r);
+    r->last_err[0] = 0;   /* (status display only) */
+    ST_UNLOCK(r);
     cJSON *a = cJSON_CreateObject();
     if (!a) {
         return ESP_ERR_NO_MEM;
     }
+    /* New attempt: a previous one that is still queued / running is superseded (the worker refuses to commit it). */
+    FIN_LOCK(r);
+    uint32_t id = ++r->fin_id;
+    r->fin_state = SVC_FIN_WAITING;
+    r->fin_result = ESP_FAIL;
+    r->fin_err[0] = 0;
+    FIN_UNLOCK(r);
     cJSON_AddStringToObject(a, "type", "service");
     cJSON_AddStringToObject(a, "service", s->id);
     cJSON_AddStringToObject(a, "op", "_link");
     cJSON_AddStringToObject(a, "input", input);
-    /* the worker keeps going after a timeout here: the deadline travels with the job so that a late result is not saved */
+    cJSON_AddNumberToObject(a, "fin_id", (double)id);
+    /* the worker may keep going after a timeout here: the deadline and the attempt id travel with the job, and the worker commits
+     * only while the attempt is still waited for (fin_mx), so a late result is never saved after a timeout was reported */
     cJSON_AddNumberToObject(a, "deadline_us", (double)(esp_timer_get_time() + (int64_t)wait_ms * 1000));
     esp_err_t e = actions_execute_bounded(a, wait_ms);   /* not validate()d: "_link" is internal */
     cJSON_Delete(a);
+    /* Decide under the same mutex as the worker's commit: either the worker finished (its result is the truth, success included)
+     * or this attempt is now abandoned and the worker will refuse to save. */
+    char werr[ERR_MAX];
+    FIN_LOCK(r);
+    svc_fin_res_t res = svc_fin_resolve(r->fin_state, r->fin_id, id);
+    if (res == SVC_FIN_RES_RESULT) {
+        e = r->fin_result;
+        strlcpy(werr, r->fin_err, sizeof(werr));
+    } else {
+        werr[0] = 0;
+        if (res == SVC_FIN_RES_SUPERSEDED) {
+            e = ESP_ERR_INVALID_STATE;
+            strlcpy(werr, "別の連携処理が開始されました。やり直してください", sizeof(werr));
+        } else {
+            r->fin_state = SVC_FIN_ABANDONED;
+            if (e == ESP_OK) {
+                e = ESP_ERR_TIMEOUT;   /* (not reachable: the worker records before it reports) */
+            }
+        }
+    }
+    FIN_UNLOCK(r);
     if (e != ESP_OK && err && err_len) {
-        svc_last_error(s, err, err_len);
+        strlcpy(err, werr, err_len);
         if (!err[0]) {
-            strlcpy(err, e == ESP_ERR_TIMEOUT ? "通信が時間内に終わりませんでした" : "連携に失敗しました", err_len);
+            strlcpy(err, e == ESP_ERR_TIMEOUT ? "通信が時間内に終わりませんでした。「認可を開始」からやり直してください" : "連携に失敗しました", err_len);
         }
     }
     return e;
@@ -776,11 +1023,11 @@ esp_err_t svc_run_op(const svc_service_t *s, const char *op, const cJSON *params
     if (e == ESP_OK) {
         e = (esp_err_t)s->exec(s, op, params);
         if (e != ESP_OK && err && err_len) {
-            svc_last_error(s, err, err_len);   /* still under the io lock: no other operation can have replaced the text */
+            svc_op_error(s, err, err_len);   /* this operation's own reason (reset when the lock was taken) */
         }
         svc_io_unlock(s);
     } else if (err && err_len) {
-        svc_last_error(s, err, err_len);
+        strlcpy(err, "別のリクエストを処理中です (しばらくして再試行してください)", err_len);
     }
     return e;
 }
@@ -839,8 +1086,8 @@ static esp_err_t act_execute(const cJSON *a)
         if (e != ESP_OK) {
             return e;
         }
-        const cJSON *dl = cJSON_GetObjectItem(a, "deadline_us");
-        e = do_link(s, r, in, cJSON_IsNumber(dl) ? (int64_t)dl->valuedouble : 0);
+        const cJSON *dl = cJSON_GetObjectItem(a, "deadline_us"), *fid = cJSON_GetObjectItem(a, "fin_id");
+        e = do_link(s, r, in, cJSON_IsNumber(dl) ? (int64_t)dl->valuedouble : 0, cJSON_IsNumber(fid) ? (uint32_t)fid->valuedouble : 0);
         svc_io_unlock(s);
         return e;
     }
@@ -888,6 +1135,7 @@ esp_err_t services_register(const svc_service_t *s)
     r->io = xSemaphoreCreateMutexStatic(&r->io_buf);   /* static: no allocation, so the registration (which the config validation
                                                           needs) cannot fail at runtime */
     r->st = xSemaphoreCreateMutexStatic(&r->st_buf);
+    r->fin_mx = xSemaphoreCreateMutexStatic(&r->fin_buf);
     snprintf(r->ns, sizeof(r->ns), "svc_%s", s->id);
     nvs_load(r, NVS_KEY_CLIENT, r->client_id, sizeof(r->client_id));
     nvs_load(r, NVS_KEY_REFRESH, r->refresh, sizeof(r->refresh));

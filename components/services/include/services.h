@@ -30,13 +30,18 @@ esp_err_t services_register(const svc_service_t *s);
 
 /* ---- helpers for service implementations ---- */
 
-/** Last user-visible error of a service (Japanese). svc_set_error also logs it. */
+/** User-visible error of a service (Japanese). svc_set_error also logs it and records the reason of the operation that holds the
+ *  io lock (call it only from there). */
 void svc_set_error(const svc_service_t *s, const char *msg);
 void svc_clear_error(const svc_service_t *s);
+/** Shared "last error" for the status display only: it may belong to ANOTHER operation, so never hand it to a caller as the
+ *  reason of its own call. */
 void svc_last_error(const svc_service_t *s, char *out, size_t len);
+/** Reason of the operation that holds the io lock (empty when it set none). Call it with the lock held, before releasing it. */
+void svc_op_error(const svc_service_t *s, char *out, size_t len);
 
-/** One request at a time per service: every network operation of a service holds this lock (up to ~15 s). On timeout the
- *  error text says so and ESP_ERR_TIMEOUT is returned. */
+/** One request at a time per service: every network operation of a service holds this lock (one svc_api_call: up to ~15 s).
+ *  On timeout ESP_ERR_TIMEOUT is returned and NO error text is stored (the caller words its own reason). */
 esp_err_t svc_io_lock(const svc_service_t *s, uint32_t wait_ms);
 void svc_io_unlock(const svc_service_t *s);
 
@@ -48,7 +53,8 @@ typedef struct {
     int retry_after;   /* seconds, 0 if absent */
 } svc_resp_t;
 void svc_resp_free(svc_resp_t *r);
-/** One HTTPS request (certificate bundle verified, 5 s per socket operation and 15 s for the whole request, body limited to 48 KiB). bearer, ctype, body
+/** One HTTPS request (certificate bundle verified, 5 s per socket operation and a hard 15 s for the whole request: it runs on a helper task and returns ESP_ERR_TIMEOUT at the deadline whatever
+ *  the server does; body limited to 48 KiB). bearer, ctype, body
  *  may be NULL. ESP_OK when a complete HTTP answer arrived (any status). */
 esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body, svc_resp_t *r);
 /** svc_http() with the service's access token (refreshed when needed, refresh-token rotation handled) and one retry after
