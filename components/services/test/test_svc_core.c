@@ -114,6 +114,11 @@ static void test_def_check(void)
     CHECK(!svc_def_check(&s, err, sizeof(err)), "empty id");
     s = FAKE; s.id = "abcdefghijklmnopq";   /* 17 chars */
     CHECK(!svc_def_check(&s, err, sizeof(err)), "id too long");
+    s = FAKE; s.id = "abcdefghijkl";   /* 12 chars: "svc_"+id would not fit an NVS namespace */
+    CHECK(!svc_def_check(&s, err, sizeof(err)) && strstr(err, "NVS"), "id of 12 chars refused: %s", err);
+    CHECK(svc_registry_add(&s, err, sizeof(err)) == -1, "register refuses 12 chars");
+    s = FAKE; s.id = "abcdefghijk";    /* 11 chars: ok */
+    CHECK(svc_def_check(&s, err, sizeof(err)), "id of 11 chars accepted: %s", err);
     s = FAKE; s.name = "";
     CHECK(!svc_def_check(&s, err, sizeof(err)) && !svc_def_check(NULL, err, sizeof(err)), "name / NULL");
     s = FAKE; s.oauth = NULL;
@@ -345,7 +350,7 @@ static void test_dial(void)
     g_d = &d;
     svc_dial_init(&d, modes, 3);
     CHECK(d.n == 3 && d.cur == 0 && d.cand == -1 && svc_dial_wait_ms(&d, 0) == -1, "init idle");
-    svc_dial_start(&d, &cb);
+    svc_dial_start(&d, &cb, 0);
     CHECK(r.n_enter == 1 && r.enters[0] == 0 && r.changed == 1, "start enters mode 0");
 
     /* DELTA: the first tick goes out at once, later ones are coalesced into one request per flush_ms */
@@ -402,6 +407,16 @@ static void test_dial(void)
     r.count = 0;
     svc_dial_rotate(&d, &cb, 1, 8400);
     CHECK(d.cand == -1 && !d.cand_pending, "empty list ignored");
+    /* empty list (enter failed / offline): rotation re-runs enter(), at most every 3 s */
+    int ne = r.n_enter;
+    svc_dial_rotate(&d, &cb, 1, 8401);
+    CHECK(r.n_enter == ne, "no re-enter before 3 s since the last enter");
+    svc_dial_rotate(&d, &cb, 1, 8300 + SVC_DIAL_REENTER_MS + 1);
+    CHECK(r.n_enter == ne + 1 && r.enters[ne] == 1, "re-enter of the empty list after 3 s");
+    svc_dial_rotate(&d, &cb, 1, 8300 + SVC_DIAL_REENTER_MS + 2);
+    CHECK(r.n_enter == ne + 1, "rate limited again");
+    svc_dial_rotate(&d, &cb, 1, 8300 + 2 * SVC_DIAL_REENTER_MS + 5);
+    CHECK(r.n_enter == ne + 2, "re-enter once more after another 3 s");
     r.count = 3; r.current = -1;
     svc_dial_rotate(&d, &cb, 1, 8500);
     CHECK(d.cand == 1, "unknown current starts at 0 (%d)", d.cand);
@@ -603,8 +618,8 @@ static void test_redirect_parse(void)
         { "http://127.0.0.1:8888/callback?code=A%2FB%2BC%3D&state=XYZ#frag", "XYZ", true, "A/B+C=", NULL },
         { "?code=abc&state=XYZ", "XYZ", true, "abc", NULL },
         { "code=abc&state=XYZ", "XYZ", true, "abc", NULL },
-        { "code=abc", "XYZ", true, "abc", NULL },                                   /* no state in the paste: accepted */
-        { "http://127.0.0.1:8888/callback?code=abc", "XYZ", true, "abc", NULL },
+        { "code=abc", "XYZ", false, "", "state=" },                                  /* query form without state: refused */
+        { "http://127.0.0.1:8888/callback?code=abc", "XYZ", false, "", "state=" },
         { "http://127.0.0.1:8888/callback?code=abc&state=XYZ&x=1&y", "XYZ", true, "abc", NULL },
         { "AQDrawcode_-.~", "XYZ", true, "AQDrawcode_-.~", NULL },                  /* bare code */
         { "http://127.0.0.1:8888/callback?code=abc&state=EVIL", "XYZ", false, "", "state" },
@@ -636,7 +651,8 @@ static void test_redirect_parse(void)
     char code[8], err[64];
     CHECK(!svc_parse_redirect_input("code=0123456789&state=A", "A", code, sizeof(code), err, sizeof(err)), "code too long for buffer");
     CHECK(!svc_parse_redirect_input("0123456789", "A", code, sizeof(code), err, sizeof(err)) && strstr(err, "長すぎ"), "bare code too long");
-    CHECK(svc_parse_redirect_input("code=0123456", "A", code, sizeof(code), err, sizeof(err)) && !strcmp(code, "0123456"), "fits exactly");
+    CHECK(svc_parse_redirect_input("code=0123456&state=A", "A", code, sizeof(code), err, sizeof(err)) && !strcmp(code, "0123456"), "fits exactly");
+    CHECK(!svc_parse_redirect_input("?code=abc", "A", code, sizeof(code), err, sizeof(err)) && strstr(err, "state") && !code[0], "URL without state refused");
     CHECK(!svc_parse_redirect_input(NULL, "A", code, sizeof(code), err, sizeof(err)), "NULL in");
     CHECK(!svc_parse_redirect_input("abc", "A", NULL, 0, err, sizeof(err)), "NULL code buffer");
     CHECK(!svc_parse_redirect_input("", "A", code, sizeof(code), NULL, 0), "NULL err");
@@ -649,7 +665,7 @@ static void test_redirect_parse(void)
     CHECK(svc_parse_redirect_input(big, "A", bigcode, sizeof(bigcode), err, sizeof(err)), "input of max length accepted");
     free(big);
     /* a code containing an escaped NUL must not be silently truncated into something shorter */
-    CHECK(svc_parse_redirect_input("code=ab%00cd", "A", code, sizeof(code), err, sizeof(err)) == true && strlen(code) == 2,
+    CHECK(svc_parse_redirect_input("code=ab%00cd&state=A", "A", code, sizeof(code), err, sizeof(err)) == true && strlen(code) == 2,
           "escaped NUL ends the C string (host never sees past it)");
     /* tiny err buffer */
     char e3[3];

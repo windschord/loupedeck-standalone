@@ -46,7 +46,7 @@ static const svc_mode_t MODES[] = {
 
 * **パラメータ型**: `SVC_P_INT` (min/max/def)、`SVC_P_STRING`、`SVC_P_ENUM` (`choices = "a|b|c"`、`choice_labels` で日本語表示)、`SVC_P_URI` (文字列 + `check` 関数で意味の検証、例: Spotify の URI/URL の正規化)、`SVC_P_URILIST` (文字列の配列、各要素を `check`)。`required` / `max_len` / `max_items` / `hint` (入力欄のプレースホルダ)。未知のキーは**拒否**する (綴り間違いを黙って無視しない)。
 * **op の `inputs`**: そのオペレーションが向く入力 (`SVC_IN_KEY` = キー/ボタン、`SVC_IN_KNOB_ROTATE` = ノブの右/左回し、`SVC_IN_KNOB_PRESS`)。ファームウェアはどの入力にも割り当てを許すが、Web UI は向かない入力では「(この入力には不向き)」と表示する。
-* op ID・モード ID・パラメータ名は `[a-z0-9_]`、ID は 16 文字まで。`_` で始まる op は内部用 (`_link`) で、ユーザーのアクションとしては受け付けない。
+* op ID・モード ID・パラメータ名は `[a-z0-9_]`、op / モードの ID は 16 文字まで、**サービス ID は 11 文字まで** (NVS の名前空間 `svc_<id>` が 15 文字に収まるように。超えると登録時に拒否)。`_` で始まる op は内部用 (`_link`) で、ユーザーのアクションとしては受け付けない。
 * 定義自体は登録時に `svc_def_check()` で検査される (ID の重複、範囲の矛盾、enum とラベルの個数、必要なフックの欠落など)。
 
 ## ダイヤルモード
@@ -72,7 +72,7 @@ static const svc_mode_t MODES[] = {
 | `SVC_MODE_SELECT` | 手元で候補を動かすだけ (一覧の端は輪になる)。**最後の目盛りから `flush_ms` (既定 1 秒) 止まったら** `dial_apply(index)` で確定。回している間は通信しない | プレイリスト、デバイス |
 
 * **押し込みで確定 + 次のモード**: 候補が未確定のうちに押すと、先にその候補を確定してから次のモードへ移る。溜まっている DELTA の目盛りも先に送る。
-* 一覧が空のとき (まだ読み込めていない等) は回しても何も起きない。
+* 一覧が空のとき (起動直後でネットワーク未接続など) は、回すと `dial_enter()` を再実行して一覧を取得し直す (前回の enter から 3 秒以上あけて)。それまでは何も起きない。
 * 状態機械は時刻を引数で受け取る純粋な関数で、ホストテストで検証している (`svc_dial_rotate/press/tick/wait_ms`)。
 
 ### 側画面 (ダイヤル横の 60x90)
@@ -91,7 +91,7 @@ static const svc_mode_t MODES[] = {
 
 1. **Client ID** の保存 (`POST /api/services/<id>/client`)。変更するとその Client ID に紐づく連携は解除される。
 2. **認可の開始** (`.../auth/start`): `code_verifier` (乱数 64 バイトの base64url) / `state` を RAM に作り、`code_challenge = BASE64URL(SHA256(verifier))` 付きの認可 URL を返す。30 分で失効。
-3. **貼り付けて完了** (`.../auth/finish`): ブラウザが開けないリダイレクト先 (Spotify は `http://127.0.0.1:8888/callback`) の**URL 全体 (または `?code=…`、コードだけ)** を貼る。`state` を照合し、トークン交換は**アクションワーカー**で行う (httpd タスクで HTTPS しない)。
+3. **貼り付けて完了** (`.../auth/finish`): ブラウザが開けないリダイレクト先 (Spotify は `http://127.0.0.1:8888/callback`) の**URL 全体 (または `?code=…`、コードだけ)** を貼る。`state` を照合し (URL / クエリの形で貼った場合は `state` 必須、コード単体のみ照合なしで可: PKCE が結び付ける)、トークン交換は**アクションワーカー**で行う (httpd タスクで HTTPS しない)。
 4. **更新**: access token は期限の 60 秒前に refresh token で更新。応答に新しい refresh token があれば NVS を更新 (**ローテーション対応**)。API が 401 を返したら 1 回だけ更新して再試行 (`svc_api_call`)。
 5. **解除** (`.../unlink`): refresh token を消す。
 
@@ -117,8 +117,8 @@ static const svc_mode_t MODES[] = {
 ## スレッドとロック
 
 * **USB の受信コールバック (イベントループ) はブロックしない**: ノブの回転/押し込みは `services_dial_rotate/press()` が原子カウンタに足してサービスタスクを起こすだけ (目盛りは失われない)。
-* **ネットワークはワーカー/専用タスクで**: `service` アクションはアクションワーカー (12KB スタック)、ダイヤルは専用のサービスタスク (`svc_dial`, 12KB)、Berry は script タスク上で同期実行。**httpd タスクは HTTPS をしない** (トークン交換はワーカーに投げて待つ)。
-* サービスごとに **io ロック** (1 度に 1 リクエスト。最大 15 秒待つ) と、短い **状態ロック** (Client ID・トークン・最後のエラー。ネットワーク中は持たないので Web UI の状態取得が詰まらない)。`exec` / `dial_enter` / `dial_step` / `dial_apply` は io ロックを持った状態で呼ばれる。`dial_view` / `dial_count` / `dial_current` は持たずに呼ばれるので、サービス側のキャッシュは別の小さいロックで守る。
+* **ネットワークはワーカー/専用タスクで**: `service` アクションはアクションワーカー (12KB スタック)、ダイヤルは専用のサービスタスク (`svc_dial`, 12KB)、Berry の Spotify 呼び出しは専用ヘルパータスク (`script_spotify`, 14KB) で実行し、script タスクは全体 15 秒の期限で待つ (超過時はエラーを返し、ヘルパーは自力で終わる)。**httpd タスクは HTTPS をしない** (トークン交換はワーカーに投げて待つ)。
+* サービスごとに **io ロック** (1 度に 1 リクエスト。待ち時間はアクション 20 秒、ダイヤルの step/apply 15 秒、ダイヤルの enter 3 秒、スクリプト 10 秒) と、短い **状態ロック** (Client ID・トークン・最後のエラー。ネットワーク I/O 中は持たない (NVS 書き込みの数 ms だけ持つ) ので Web UI の状態取得が詰まらない)。`exec` / `dial_enter` / `dial_step` / `dial_apply` は io ロックを持った状態で呼ばれる。`dial_view` / `dial_count` / `dial_current` は持たずに呼ばれるので、サービス側のキャッシュは別の小さいロックで守る。
 * ダイヤルの連続操作はアクションワーカーのキュー (16 件) を使わずに、サービスタスク内の状態機械でまとめる (音量なら 250ms に 1 回)。
 * エラーメッセージは日本語で `last_error` に保持し、連携タブとログに出す。
 

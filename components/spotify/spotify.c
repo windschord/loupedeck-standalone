@@ -11,6 +11,8 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "services.h"
 #include "spotify.h"
@@ -20,6 +22,7 @@
 #define VOL_CACHE_US (10 * 1000000LL)
 #define IO_WAIT_SCRIPT_MS 10000
 #define TRACK_SKIP_MAX 5          /* ticks of the "track" dial mode turned into next/previous per flush */
+#define TRACK_REFETCH_DELAY_MS 500
 #define FIXED_MAX 8
 #define NAME_CACHE_MAX 16
 
@@ -32,7 +35,7 @@ static SemaphoreHandle_t s_cache_lock;
 static spotify_np_t s_np;
 static bool s_np_valid;
 static int64_t s_np_us;
-static spotify_playlist_t s_pl[SPOTIFY_PLAYLISTS_MAX];
+static spotify_playlist_t *s_pl;             /* PSRAM, SPOTIFY_PLAYLISTS_MAX entries (allocated on the first fetch) */
 static int s_npl = -1;                       /* -1 = not loaded */
 static spotify_device_t s_dev[SPOTIFY_DEVICES_MAX];
 static int s_ndev = -1;
@@ -126,7 +129,7 @@ static esp_err_t fetch_state(spotify_np_t *out)
 {
     spotify_np_t np;
     svc_resp_t r;
-    esp_err_t e = call(SVC_HTTP_GET, PLAYER_URL, NULL, &r);
+    esp_err_t e = call(SVC_HTTP_GET, PLAYER_URL "?additional_types=episode", NULL, &r);
     if (e != ESP_OK) {
         return e;
     }
@@ -227,31 +230,48 @@ static esp_err_t fetch_devices(void)
     return ESP_OK;
 }
 
+/* Playlists are read in pages of SPOTIFY_PLAYLISTS_PAGE (a page of 50 can exceed the response buffer) and parsed one page at a
+ * time, up to SPOTIFY_PLAYLISTS_MAX in total. The list lives in PSRAM. */
 static esp_err_t fetch_playlists(void)
 {
-    svc_resp_t r;
-    esp_err_t e = call(SVC_HTTP_GET, API "/me/playlists?limit=50", NULL, &r);
-    if (e != ESP_OK) {
-        return e;
-    }
-    spotify_playlist_t *tmp = malloc(sizeof(*tmp) * SPOTIFY_PLAYLISTS_MAX);
+    spotify_playlist_t *tmp = heap_caps_malloc(sizeof(*tmp) * SPOTIFY_PLAYLISTS_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!tmp) {
-        svc_resp_free(&r);
         return ESP_ERR_NO_MEM;
     }
-    int n = spotify_parse_playlists(r.body, tmp, SPOTIFY_PLAYLISTS_MAX);
-    svc_resp_free(&r);
-    if (n < 0) {
-        free(tmp);
-        svc_set_error(&SPOTIFY, "Spotify の応答を解釈できません");
-        return ESP_ERR_INVALID_RESPONSE;
+    int n = 0;
+    for (int offset = 0; n < SPOTIFY_PLAYLISTS_MAX; offset += SPOTIFY_PLAYLISTS_PAGE) {
+        char url[96];
+        snprintf(url, sizeof(url), API "/me/playlists?limit=%d&offset=%d", SPOTIFY_PLAYLISTS_PAGE, offset);
+        svc_resp_t r;
+        esp_err_t e = call(SVC_HTTP_GET, url, NULL, &r);
+        if (e != ESP_OK) {
+            free(tmp);
+            return e;
+        }
+        int got = spotify_parse_playlists(r.body, tmp + n, SPOTIFY_PLAYLISTS_MAX - n);
+        bool more = got >= 0 && spotify_playlists_more(r.body);
+        svc_resp_free(&r);
+        if (got < 0) {
+            free(tmp);
+            svc_set_error(&SPOTIFY, "Spotify の応答を解釈できません");
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        n += got;
+        if (!more) {
+            break;
+        }
     }
     CACHE_LOCK();
-    memcpy(s_pl, tmp, sizeof(tmp[0]) * (size_t)n);
-    s_npl = n;
+    if (!s_pl) {
+        s_pl = heap_caps_malloc(sizeof(*s_pl) * SPOTIFY_PLAYLISTS_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (s_pl) {
+        memcpy(s_pl, tmp, sizeof(tmp[0]) * (size_t)n);
+        s_npl = n;
+    }
     CACHE_UNLOCK();
-    free(tmp);
-    return ESP_OK;
+    free(tmp);   /* heap_caps memory is released with free() as well */
+    return s_pl ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 /* Name of a fixed playlist (cached); playlists get their real name, other kinds a generic one. */
@@ -496,6 +516,7 @@ static int sp_dial_step(const svc_service_t *s, int knob, const svc_mode_t *m, c
             e = player(SVC_HTTP_POST, net > 0 ? "/next" : "/previous", NULL);
         }
         if (e == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(TRACK_REFETCH_DELAY_MS));   /* Spotify reports the old track for a moment after a skip */
             spotify_np_t np;
             fetch_state(&np);   /* new title; a failure here is not an error of the skip */
         }

@@ -171,7 +171,11 @@ static bool params_def_check(const svc_param_t *p, size_t np, const char *who, c
 bool svc_def_check(const svc_service_t *s, char *err, size_t err_len)
 {
     if (!s || !id_valid(s->id) || !s->name || !s->name[0]) {
-        SET_ERR("service needs a [a-z0-9_]{1,%d} id and a name", SVC_ID_MAX);
+        SET_ERR("service needs a [a-z0-9_]{1,%d} id and a name", SVC_SERVICE_ID_MAX);
+        return false;
+    }
+    if (strlen(s->id) > SVC_SERVICE_ID_MAX) {   /* NVS namespace "svc_<id>" is limited to 15 characters */
+        SET_ERR("service id '%s' is longer than %d characters (NVS namespace limit)", s->id, SVC_SERVICE_ID_MAX);
         return false;
     }
     if (s->auth == SVC_AUTH_OAUTH_PKCE &&
@@ -661,8 +665,9 @@ static void dial_apply_cand(svc_dial_t *d, const svc_dial_cb_t *cb)
     cb->changed(cb->ctx);
 }
 
-void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb)
+void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
 {
+    d->enter_at = now;
     cb->enter(cb->ctx, d->cur);
     cb->changed(cb->ctx);
 }
@@ -683,6 +688,12 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint32_t
         return;
     }
     int n = cb->count(cb->ctx, d->cur);
+    if (n <= 0 && due(now, d->enter_at + SVC_DIAL_REENTER_MS)) {   /* the list never loaded (offline at boot?): try again */
+        d->enter_at = now;
+        cb->enter(cb->ctx, d->cur);
+        n = cb->count(cb->ctx, d->cur);
+        cb->changed(cb->ctx);
+    }
     if (n <= 0) {
         return;
     }
@@ -708,6 +719,7 @@ void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
     d->cand = -1;
     d->cand_pending = false;
     d->cur = (d->cur + 1) % d->n;
+    d->enter_at = now;
     cb->enter(cb->ctx, d->cur);
     cb->changed(cb->ctx);
 }
@@ -1045,8 +1057,9 @@ bool svc_parse_redirect_input(const char *in, const char *expected_state, char *
         SET_ERR("URL に code= がありません");
         return false;
     }
-    if (have_state && (!expected_state || strcmp(state, expected_state) != 0)) {
-        SET_ERR("state が一致しません。「認可を開始」からやり直してください");
+    if (!have_state || !expected_state || strcmp(state, expected_state) != 0) {   /* URL / query form: state is mandatory */
+        SET_ERR(have_state ? "state が一致しません。「認可を開始」からやり直してください"
+                    : "URL に state= がありません。リダイレクト後の URL 全体を貼り付けてください");
         code[0] = 0;
         return false;
     }

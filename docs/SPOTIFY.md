@@ -37,14 +37,14 @@ Client Secret を機器に置かない PKCE を使う。Redirect URI は `https`
 
 1. Web UI の「連携」タブの Spotify カードで「認可を開始」。機器が `code_verifier` / `state` を乱数で作り (RAM のみ)、`code_challenge = BASE64URL(SHA256(verifier))` を付けた認可 URL を返す。
 2. ブラウザで URL を開き Spotify にログインして許可する。
-3. `127.0.0.1:8888` に飛ばされるが、PC では何も待ち受けていないので「接続できません」になる。**この時のアドレスバーの URL (`...?code=...&state=...`)** をコピーして Web UI に貼り付ける (`code` だけでも可)。
+3. `127.0.0.1:8888` に飛ばされるが、PC では何も待ち受けていないので「接続できません」になる。**この時のアドレスバーの URL (`...?code=...&state=...`)** をコピーして Web UI に貼り付ける (`code` だけでも可。URL / `code=...&state=...` の形で貼る場合は `state` が必須で、照合に失敗すると拒否する。コード単体は PKCE が結び付けるので許可)。
 4. 機器が `state` を照合し、`https://accounts.spotify.com/api/token` で `grant_type=authorization_code` のトークン交換を行い、refresh token を NVS に保存する。
 
 ### トークンの保存
 
 | 項目 | 保存先 | API への出力 |
 |---|---|---|
-| refresh token | **NVS** (名前空間 `spotify`, キー `refresh`)。`config.json` には入らない | しない |
+| refresh token | **NVS** (名前空間 `svc_spotify`、キー `refresh`)。`config.json` には入らない | しない |
 | Client ID | **NVS** (名前空間 `svc_spotify`、キー `client_id`)。秘密ではないが、`config.json` を書き出し/貼り替えしても連携が消えないよう NVS に置いた | `GET /api/services` で返す |
 | access token (1 時間) | RAM のみ。期限の 60 秒前に refresh token で更新 | しない |
 | `code_verifier` / `state` | RAM のみ (30 分で失効。再起動で消えるので認可をやり直す) | しない |
@@ -56,7 +56,7 @@ Client Secret を機器に置かない PKCE を使う。Redirect URI は `https`
 
 共通の方針は [SERVICES.md の「スレッドとロック」](SERVICES.md)。Spotify 固有の点:
 
-* HTTP 応答: 200/202/204 = 成功。**401** = access token を更新して **1 回だけ**再試行。**404** `NO_ACTIVE_DEVICE` = 分かりやすい日本語のメッセージ。**403** = Premium でない / デバイスが非対応。**429** = `Retry-After` を読んでメッセージに出し、**待たずに失敗**にする。それ以外は HTTP ステータスと Spotify のメッセージ。
+* HTTP 応答: 200/202/204 = 成功。**401** = access token を更新して **1 回だけ**再試行。**404** `NO_ACTIVE_DEVICE` = 分かりやすい日本語のメッセージ。**403** = Premium でない / デバイスが非対応。**429** = 応答ヘッダー `Retry-After` (秒) を読んでメッセージに出し、**待たずに失敗**にする (ヘッダーが無い・日付形式のときは 0 秒と表示)。それ以外は HTTP ステータスと Spotify のメッセージ。
 * 失敗の理由は `GET /api/services` の `status.last_error` (連携タブに表示) と ESP のログに残る。次に成功すると消える。ダイヤル操作の失敗は側画面に 3 秒「エラー」と出る。
 
 ## セットアップ
@@ -81,7 +81,7 @@ Client Secret を機器に置かない PKCE を使う。Redirect URI は `https`
 | モード (`mode`) | 回したとき | パラメータ |
 |---|---|---|
 | `track` 曲送り | 右 = 次の曲、左 = 前の曲。速く回すと正味の回数を 300ms ごとにまとめて送る (1 回に最大 5 曲) | |
-| `playlist` プレイリスト | 回している間は一覧の名前を見るだけ (端は輪になる)。**最後に回してから 1 秒**止まるとそのプレイリストを再生する。押し込むと確定してから次のモードへ | `uris`: 固定のプレイリスト/アルバム (最大 8 件)。空なら自分のプレイリスト (先頭 50 件) |
+| `playlist` プレイリスト | 回している間は一覧の名前を見るだけ (端は輪になる)。**最後に回してから 1 秒**止まるとそのプレイリストを再生する。押し込むと確定してから次のモードへ | `uris`: 固定のプレイリスト/アルバム (最大 8 件)。空なら自分のプレイリスト (先頭 100 件。20 件ずつ取得する)。一覧が空 (起動直後でネットワーク未接続など) のときは、回すと 3 秒以上あけて取得をやり直す |
 | `device` デバイス | 同様に Connect デバイス (最大 10 台) の名前を見て、1 秒止まるとそのデバイスへ再生を移す | |
 | `volume` 音量 | 1 目盛りで `step`% 上下。250ms ごとにまとめて 1 回送る | `step` 1..25 (既定 2) |
 | `seek` シーク | 1 目盛りで `seconds` 秒進む/戻る。300ms ごとにまとめる | `seconds` 1..120 (既定 10) |

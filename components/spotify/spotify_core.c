@@ -428,6 +428,15 @@ int spotify_parse_playlists(const char *json, spotify_playlist_t *out, int max)
     return n;
 }
 
+bool spotify_playlists_more(const char *json)
+{
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const char *nx = cJSON_IsObject(root) ? str_of(root, "next") : NULL;
+    bool more = nx && nx[0];
+    cJSON_Delete(root);
+    return more;
+}
+
 int spotify_parse_devices(const char *json, spotify_device_t *out, int max)
 {
     cJSON *root = json ? cJSON_Parse(json) : NULL;

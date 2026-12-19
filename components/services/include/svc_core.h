@@ -29,6 +29,7 @@ typedef enum {
 
 #define SVC_STR_DEFAULT_MAX 200
 #define SVC_LIST_DEFAULT_MAX 8
+#define SVC_SERVICE_ID_MAX 11  /* service id: NVS namespace "svc_<id>" must fit in 15 characters */
 #define SVC_ID_MAX 16          /* service / op / mode id: [a-z0-9_], at most this many characters */
 
 /** Optional semantic check of a string value (return false and write a reason to err). */
@@ -96,7 +97,7 @@ typedef struct svc_service svc_service_t;
 /* Hooks return 0 on success, else an esp_err_t value (ESP_ERR_NOT_FOUND etc. are only logged; the text goes through
  * svc_set_error()). All hooks except view/count/current may block on the network. */
 struct svc_service {
-    const char *id;              /* [a-z0-9_]{1,16}; also the NVS namespace suffix ("svc_<id>") */
+    const char *id;              /* [a-z0-9_]{1,11}; also the NVS namespace suffix ("svc_<id>", max 15 chars) */
     const char *name;            /* Japanese display name */
     svc_auth_kind_t auth;
     const svc_oauth_t *oauth;    /* SVC_AUTH_OAUTH_PKCE */
@@ -175,11 +176,15 @@ typedef struct {
     int cand;                    /* SELECT: highlighted index or -1 */
     bool cand_pending;
     uint32_t apply_at;
+    uint32_t enter_at;           /* time of the last enter() (rate limit of the SELECT list reload) */
 } svc_dial_t;
 
 /** n modes in order (1..SVC_DIAL_MAX_MODES). Does not call enter(): use svc_dial_start(). */
 void svc_dial_init(svc_dial_t *d, const svc_mode_t *const *modes, int n);
-void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb);
+void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now);
+/** A SELECT list that is empty (count() <= 0: the fetch in enter() failed, e.g. network not up yet) is reloaded by
+ *  re-running enter() on rotation, at most every SVC_DIAL_REENTER_MS. */
+#define SVC_DIAL_REENTER_MS 3000
 void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint32_t now);
 /** Commit anything pending, then switch to the next mode (cycling) and enter it. */
 void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now);
@@ -213,7 +218,7 @@ int svc_build_authorize_url(const svc_oauth_t *o, const char *client_id, const c
 int svc_build_token_form_code(const svc_oauth_t *o, const char *client_id, const char *code, const char *verifier,
                               char *out, size_t cap);
 int svc_build_token_form_refresh(const char *client_id, const char *refresh_token, char *out, size_t cap);
-/** The whole pasted URL, the "?code=..&state=.." part or the bare code. Verifies state when present. */
+/** The whole pasted URL, the "?code=..&state=.." part or the bare code. The state is required (and must match) when the input is a URL / query; a bare code is accepted (PKCE binds it). */
 bool svc_parse_redirect_input(const char *in, const char *expected_state, char *code, size_t code_cap, char *err,
                               size_t err_len);
 /** refresh may come back empty (not rotated). false: no access_token. */

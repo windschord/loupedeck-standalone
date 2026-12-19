@@ -81,7 +81,8 @@ typedef struct {
 /** Parse GET /me/player. false: not valid JSON. A body without "item" still yields active=true (e.g. between tracks). */
 bool spotify_parse_player(const char *json, spotify_np_t *out);
 
-#define SPOTIFY_PLAYLISTS_MAX 50
+#define SPOTIFY_PLAYLISTS_MAX 100   /* at most this many playlists are loaded (pages of SPOTIFY_PLAYLISTS_PAGE) */
+#define SPOTIFY_PLAYLISTS_PAGE 20
 #define SPOTIFY_DEVICES_MAX 10
 typedef struct {
     char name[48];
@@ -96,6 +97,8 @@ typedef struct {
 
 /** GET /me/playlists: up to max entries ({"items":[{"name","uri"}...]}); entries without a name or uri are skipped. -1: bad JSON. */
 int spotify_parse_playlists(const char *json, spotify_playlist_t *out, int max);
+/** True when a GET /me/playlists page has a further page ("next" is a non-empty string). */
+bool spotify_playlists_more(const char *json);
 /** GET /me/player/devices ({"devices":[...]}); restricted devices are skipped. -1: bad JSON. */
 int spotify_parse_devices(const char *json, spotify_device_t *out, int max);
 /** GET /playlists/{id}?fields=name -> name (false when absent). */

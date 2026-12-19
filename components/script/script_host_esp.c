@@ -370,38 +370,127 @@ static int h_read_script(const char *name, char **buf, size_t *len)
     return NATIVE(script_store_read(fn, buf, len)) == ESP_OK ? 0 : -1;
 }
 
-/* Spotify: blocks the script task for one or a few HTTPS requests (the service layer bounds the wait for its io lock at 10 s
- * and each socket operation at 5 s). Runs in-line (no helper task) because the services never wait for the script task: the
- * lock holders (actions worker, dial task) only wait on the network, so they cannot deadlock. script_native_enter()
- * gives the supervisor the same extended grace period as net.http. */
-static void sp_fail(char *err, size_t err_len, esp_err_t e)
+/* ---- Spotify ----------------------------------------------------------------------------------------------
+ * A Spotify call does TLS (handshake needs several KB of stack, the script task has a small margin) and may wait for the
+ * service's io lock (up to 10 s) plus several socket operations (5 s each), which can exceed the supervisor's native grace
+ * period. So it runs on a helper task (same pattern as net.http: reference counted job that owns all its data) and the
+ * script task waits with a hard overall deadline; on timeout the job is abandoned (the helper finishes by itself and
+ * frees everything) and the call returns an error. The services never wait for the script task, so no deadlock. */
+#define SP_TASK_STACK   14336
+#define SP_DEADLINE_MS  15000
+#define SP_MAX_INFLIGHT 2
+
+static int s_sp_inflight;
+
+typedef struct {
+    int refs, state;
+    SemaphoreHandle_t done;
+    bool now_playing;
+    char op[24];
+    cJSON *params;          /* owned */
+    spotify_np_t np;
+    esp_err_t e;
+    char err[160];
+} sp_job_t;
+
+static void sp_job_release(sp_job_t *j)
 {
-    spotify_last_error(err, err_len);
-    if (!err[0]) {
-        strlcpy(err, esp_err_to_name(e), err_len);
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        cJSON_Delete(j->params);
+        if (j->done) {
+            vSemaphoreDelete(j->done);
+        }
+        free(j);
     }
+}
+
+static void sp_task(void *arg)
+{
+    sp_job_t *j = arg;
+    if (j->now_playing) {
+        j->e = spotify_now_playing(&j->np);
+        if (j->e != ESP_OK) {
+            spotify_last_error(j->err, sizeof(j->err));
+        }
+    } else {
+        j->e = services_call("spotify", j->op, j->params, j->err, sizeof(j->err));
+    }
+    int expect = JOB_RUNNING;
+    if (__atomic_compare_exchange_n(&j->state, &expect, JOB_DONE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        xSemaphoreGive(j->done);
+    }   /* else: the script task gave up */
+    sp_job_release(j);
+    __atomic_sub_fetch(&s_sp_inflight, 1, __ATOMIC_ACQ_REL);
+    vTaskDelete(NULL);
+}
+
+/* Runs the job (takes ownership of params) and waits at most SP_DEADLINE_MS. Returns the job (caller must sp_job_release)
+ * with state DONE, or NULL after writing the reason to err. */
+static sp_job_t *sp_run(bool now_playing, const char *op, cJSON *params, char *err, size_t err_len)
+{
+    script_native_enter();
+    sp_job_t *j = NULL;
+    if (__atomic_add_fetch(&s_sp_inflight, 1, __ATOMIC_ACQ_REL) > SP_MAX_INFLIGHT) {
+        __atomic_sub_fetch(&s_sp_inflight, 1, __ATOMIC_ACQ_REL);
+        strlcpy(err, "Spotify を処理中です (しばらくして再試行してください)", err_len);
+        cJSON_Delete(params);
+        goto out;
+    }
+    j = calloc(1, sizeof(*j));
+    if (!j) {
+        __atomic_sub_fetch(&s_sp_inflight, 1, __ATOMIC_ACQ_REL);
+        strlcpy(err, "out of memory", err_len);
+        cJSON_Delete(params);
+        goto out;
+    }
+    j->refs = 2;   /* script task + helper */
+    j->now_playing = now_playing;
+    j->params = params;
+    if (op) {
+        strlcpy(j->op, op, sizeof(j->op));
+    }
+    j->done = xSemaphoreCreateBinary();
+    if (!j->done || xTaskCreate(sp_task, "script_spotify", SP_TASK_STACK, j, 4, NULL) != pdPASS) {
+        strlcpy(err, "out of memory", err_len);
+        __atomic_sub_fetch(&s_sp_inflight, 1, __ATOMIC_ACQ_REL);
+        j->refs = 1;
+        sp_job_release(j);
+        j = NULL;
+        goto out;
+    }
+    xSemaphoreTake(j->done, pdMS_TO_TICKS(SP_DEADLINE_MS));
+    int expect = JOB_RUNNING;
+    if (__atomic_compare_exchange_n(&j->state, &expect, JOB_ABANDONED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        strlcpy(err, "Spotify から時間内に応答がありませんでした (タイムアウト)", err_len);
+        sp_job_release(j);
+        j = NULL;
+    }
+out:
+    script_native_leave();
+    return j;
 }
 
 static int h_spotify_now_playing(script_spotify_np_t *out, char *err, size_t err_len)
 {
-    script_native_enter();
-    spotify_np_t np;
-    esp_err_t e = spotify_now_playing(&np);
+    sp_job_t *j = sp_run(true, NULL, NULL, err, err_len);
+    if (!j) {
+        return -1;
+    }
     int ret = -1;
-    if (e == ESP_OK) {
-        out->active = np.active;
-        out->playing = np.is_playing;
-        out->shuffle = np.shuffle;
-        out->volume = np.volume;
-        strlcpy(out->repeat, np.repeat, sizeof(out->repeat));
-        strlcpy(out->title, np.title, sizeof(out->title));
-        strlcpy(out->artist, np.artist, sizeof(out->artist));
-        strlcpy(out->device, np.device, sizeof(out->device));
+    if (j->e == ESP_OK) {
+        out->active = j->np.active;
+        out->playing = j->np.is_playing;
+        out->shuffle = j->np.shuffle;
+        out->volume = j->np.volume;
+        strlcpy(out->repeat, j->np.repeat, sizeof(out->repeat));
+        strlcpy(out->title, j->np.title, sizeof(out->title));
+        strlcpy(out->artist, j->np.artist, sizeof(out->artist));
+        strlcpy(out->device, j->np.device, sizeof(out->device));
         ret = 0;
     } else {
-        sp_fail(err, err_len, e);
+        strlcpy(err, j->err[0] ? j->err : esp_err_to_name(j->e), err_len);
     }
-    script_native_leave();
+    sp_job_release(j);
     return ret;
 }
 
@@ -419,14 +508,16 @@ static int h_spotify_cmd(const char *op, const char *str, int value, bool has_va
         const char *key = !strcmp(op, "transfer_device") ? "device" : "uri";
         cJSON_AddStringToObject(p, key, str);
     }
-    script_native_enter();
-    esp_err_t e = services_call("spotify", op, p, err, err_len);
-    script_native_leave();
-    cJSON_Delete(p);
-    if (e != ESP_OK && !err[0]) {
-        strlcpy(err, esp_err_to_name(e), err_len);
+    sp_job_t *j = sp_run(false, op, p, err, err_len);   /* takes p */
+    if (!j) {
+        return -1;
     }
-    return e == ESP_OK ? 0 : -1;
+    int ret = j->e == ESP_OK ? 0 : -1;
+    if (ret != 0) {
+        strlcpy(err, j->err[0] ? j->err : esp_err_to_name(j->e), err_len);
+    }
+    sp_job_release(j);
+    return ret;
 }
 
 static void h_set_tick(int ms) { script_set_tick_ms(ms); }

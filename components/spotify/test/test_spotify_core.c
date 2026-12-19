@@ -258,6 +258,9 @@ static void test_lists(void)
           !strcmp(pl[2].name, "Third"), "playlists: %d", n);
     CHECK(spotify_parse_playlists("{\"items\":[]}", pl, 3) == 0 && spotify_parse_playlists("{}", pl, 3) == 0, "empty playlists");
     CHECK(spotify_parse_playlists("x", pl, 3) == -1 && spotify_parse_playlists(NULL, pl, 3) == -1 && spotify_parse_playlists("[]", pl, 3) == -1, "bad playlists json");
+    CHECK(spotify_playlists_more("{\"items\":[],\"next\":\"https://api.spotify.com/v1/me/playlists?offset=20&limit=20\"}"), "more: next url");
+    CHECK(!spotify_playlists_more("{\"items\":[],\"next\":null}") && !spotify_playlists_more("{\"items\":[]}") &&
+          !spotify_playlists_more("{\"next\":\"\"}") && !spotify_playlists_more("x") && !spotify_playlists_more(NULL), "no more");
     char longname[200];
     memset(longname, 'a', 120);
     longname[120] = 0;

@@ -2,13 +2,14 @@
  * Service registry runtime: registration, NVS state, OAuth2 PKCE linking, HTTPS with token handling and the "service" /
  * "service_dial" action types. Pure logic lives in svc_core.c (host tested). Never log tokens, codes or verifiers.
  *
- * Locks per service:  io  serialises every network operation (token refresh + API calls); can be held for several seconds.
+ * Locks per service:  io  serialises every network operation (token refresh + API calls); can be held for up to ~15 s.
  *                     st  guards the small shared state (client_id, tokens, pending authorization, last error, generation);
- *                         held for microseconds, never across network I/O, so the httpd task can read the status any time.
+ *                         held only briefly (no network I/O, but NVS writes of a few ms), so the httpd task can read the status any time.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_crt_bundle.h"
@@ -37,7 +38,7 @@ static const char *TAG = "services";
 typedef struct {
     const svc_service_t *svc;
     SemaphoreHandle_t io, st;
-    char ns[16];                      /* NVS namespace "svc_<id>" */
+    char ns[16];                      /* NVS namespace "svc_<id>" (<= 15 chars: ids are <= 11 chars) */
     char client_id[SVC_CLIENT_ID_MAX + 1];
     char refresh[REFRESH_MAX];
     char access[ACCESS_MAX];
@@ -171,6 +172,17 @@ void svc_resp_free(svc_resp_t *r)
     r->body = NULL;
 }
 
+/* esp_http_client_get_header() only reads the REQUEST headers: the response's Retry-After has to be captured here. */
+static esp_err_t resp_event(esp_http_client_event_t *ev)
+{
+    if (ev->event_id == HTTP_EVENT_ON_HEADER && ev->user_data && ev->header_key && ev->header_value &&
+        strcasecmp(ev->header_key, "Retry-After") == 0) {
+        long v = strtol(ev->header_value, NULL, 10);   /* seconds; an HTTP-date form yields 0 */
+        ((svc_resp_t *)ev->user_data)->retry_after = v < 0 ? 0 : (v > 86400 ? 86400 : (int)v);
+    }
+    return ESP_OK;
+}
+
 esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body, svc_resp_t *r)
 {
     static const esp_http_client_method_t METHODS[] = { HTTP_METHOD_GET, HTTP_METHOD_POST, HTTP_METHOD_PUT };
@@ -182,6 +194,8 @@ esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, con
         .buffer_size = 2048,
         .buffer_size_tx = 1536,   /* URL + "Authorization: Bearer <~300 chars>" must fit */
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .event_handler = resp_event,
+        .user_data = r,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) {
@@ -209,10 +223,6 @@ esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, con
     }
     if (e == ESP_OK) {
         r->status = esp_http_client_get_status_code(c);
-        char *ra = NULL;
-        if (esp_http_client_get_header(c, "Retry-After", &ra) == ESP_OK && ra) {
-            r->retry_after = atoi(ra);
-        }
         r->body = malloc(BODY_MAX + 1);
         if (!r->body) {
             e = ESP_ERR_NO_MEM;

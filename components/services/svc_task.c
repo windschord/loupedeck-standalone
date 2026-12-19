@@ -204,7 +204,7 @@ static bool bind(dial_t *d, int page, int knob)
     d->bound = true;
     svc_dial_init(&d->st, d->modes, n);
     svc_dial_cb_t cb = cb_for(d);
-    svc_dial_start(&d->st, &cb);
+    svc_dial_start(&d->st, &cb, now_ms());
     return true;
 }
 
