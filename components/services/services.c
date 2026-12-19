@@ -909,7 +909,12 @@ esp_err_t services_init(void)
         e = actions_register(&ACTION_TYPE_SERVICE_DIAL);
     }
     if (e == ESP_OK) {
-        e = svc_task_start();
+        /* The dial task is optional: without it dials do nothing (svc_dial_* check the task handle), but the action types
+         * and the services' schemas must stay registered so a stored config that uses them still validates. */
+        esp_err_t te = svc_task_start();
+        if (te != ESP_OK) {
+            ESP_LOGE(TAG, "dial task: %s (continuing without dial modes)", esp_err_to_name(te));
+        }
     }
     return e;
 }
