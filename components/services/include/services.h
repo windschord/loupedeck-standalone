@@ -107,9 +107,11 @@ typedef struct {
     char last_error[256];
 } svc_status_t;
 void services_status(const svc_service_t *s, svc_status_t *out);
-/** A different client id drops the link (the refresh token belongs to one app); both are stored in one NVS commit, so a failed
- *  save keeps the old client id and link in RAM (the stored refresh record is erased first, to never resurrect an old one; if
- *  putting it back fails too, it is rewritten by the next token use, so a reboot before that loses the link). "" clears it. */
+/** A different client id drops the link (the refresh token belongs to one app). Not one atomic NVS commit: the old refresh
+ *  record is erased first (to never resurrect an old one), then the client id is stored, each in its own commit. If the
+ *  client id save fails, the old client id and link stay in RAM and the erased refresh record is written back; if that
+ *  restore fails too, the refresh record is marked dirty and the next token use retries saving it (which may also fail), so a
+ *  reboot before it succeeds loses the link. "" clears the client id. */
 esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *err, size_t err_len);
 esp_err_t services_auth_start(const svc_service_t *s, char *url, size_t url_len, char *err, size_t err_len);
 /** Exchange the pasted redirect URL / code for tokens on the actions worker; waits at most wait_ms. */
