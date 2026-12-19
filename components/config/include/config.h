@@ -137,6 +137,10 @@ cJSON *config_json_parse_limited(const char *text, char *err, size_t err_len);
 bool config_json_depth_ok(const char *s, size_t len, int max_depth);
 /** Parse + validate + atomically save + swap in + post CONFIG_EVT_RELOADED. */
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len);
+/** Replace the config with the firmware default (the one a blank flash gets; CONFIG_LDP_TEST_DEFAULTS selects the test one).
+ *  Persisted like config_set_from_text(): a failed save returns the error (err = reason) and keeps the current config.
+ *  Icons, scripts, the font and the credentials are NOT touched. */
+esp_err_t config_reset_to_default(char *err, size_t err_len);
 /** Serialise the current config. Caller frees with free(). */
 char *config_to_text(void);
 

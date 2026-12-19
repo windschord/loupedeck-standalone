@@ -1056,6 +1056,69 @@ esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *e
     return ESP_OK;
 }
 
+esp_err_t services_export_secrets(const svc_service_t *s, svc_secrets_t *out)
+{
+    rt_t *r = rt_of(s);
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!r || s->auth != SVC_AUTH_OAUTH_PKCE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ST_LOCK(r);
+    strlcpy(out->client_id, r->client_id, sizeof(out->client_id));
+    /* an unlink whose NVS delete failed is "linked" for the status, but its token is dropped from RAM: nothing to export then */
+    strlcpy(out->refresh_token, r->refresh, sizeof(out->refresh_token));
+    ST_UNLOCK(r);
+    return ESP_OK;
+}
+
+esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *in, char *err, size_t err_len)
+{
+    if (err && err_len) {
+        err[0] = 0;
+    }
+    rt_t *r = rt_of(s);
+    if (!r || !in || s->auth != SVC_AUTH_OAUTH_PKCE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!svc_secrets_check(in, err, err_len)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Same order as services_set_client_id(): erase the token record FIRST, then write the client id, all under one st hold (no
+     * rotation can write a record in between), then the new token under the new client id. A failure before the client id write
+     * keeps the old state (the old token record is put back best effort). */
+    ST_LOCK(r);
+    esp_err_t e = nvs_put(r, NVS_KEY_REFRESH, NULL);
+    if (e == ESP_OK) {
+        e = nvs_put(r, NVS_KEY_CLIENT, in->client_id);
+        if (e != ESP_OK && r->refresh[0]) {
+            (void)refresh_put(r, r->refresh);
+        }
+    }
+    if (e != ESP_OK) {
+        ST_UNLOCK(r);
+        if (err && err_len) {
+            strlcpy(err, "NVS への保存に失敗しました (連携は変更されていません)", err_len);
+        }
+        return e;
+    }
+    forget_link_locked(r);   /* gen++: whatever the service cached for the old link (access token, lists) is stale */
+    r->unlink_pending = false;
+    strlcpy(r->client_id, in->client_id, sizeof(r->client_id));
+    if (in->refresh_token[0]) {
+        e = refresh_put(r, in->refresh_token);   /* uses the client id just set */
+        if (e == ESP_OK) {
+            strlcpy(r->refresh, in->refresh_token, sizeof(r->refresh));
+        } else if (err && err_len) {
+            strlcpy(err, "NVS への保存に失敗しました (Client ID だけ復元され、未連携です。連携タブで再認可してください)", err_len);
+        }
+    }
+    ST_UNLOCK(r);
+    return e;
+}
+
 void services_status(const svc_service_t *s, svc_status_t *out)
 {
     memset(out, 0, sizeof(*out));

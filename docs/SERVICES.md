@@ -129,6 +129,8 @@ static const svc_mode_t MODES[] = {
 | POST | `/api/services/<id>/auth/finish` | `{"input":"…"}` (最大 14 秒待つ。タイムアウトは 504。504 を返した時点でその認可 (同じ世代・試行番号のもの。より新しい認可や保存済みの連携は消さない) は破棄され、遅れて終わったトークン交換の結果は保存されない。ワーカーはキューから取り出した時点で期限を確認し、io ロック待ちとトークン交換 (`http_do`) には同じ絶対期限の残り時間だけを使う (新しい 15 秒を与えない)。逆に保存が始まっていれば 504 ではなく実際の結果 (成功) を返す) |
 | POST | `/api/services/<id>/unlink` | 連携解除 |
 
+認証情報 (OAuth サービスの Client ID と refresh token) のバックアップ用の C API が `services.h` にある (HTTP 経路は `POST /api/backup/secrets[/import]`、[`docs/BACKUP.md`](BACKUP.md)): `services_export_secrets()` は状態ロックだけを取って現在の値を読む (ネットワークなし)。`services_import_secrets()` は `services_set_client_id()` と同じ順序 (refresh レコードを先に消す → Client ID → 新しいトークンを新 Client ID に結び付けて保存) を 1 回の状態ロックの中で行い、`forget_link_locked()` で世代を進める。つまり古い連携のアクセストークン・保留中の認可・遅れて返るトークン更新の結果は破棄され、復元したトークンは次の呼び出しから使われる。入力は `svc_secrets_check()` (`svc_core.c`、ホストテスト) で検査する。
+
 ## スレッドとロック
 
 * **USB の受信コールバック (イベントループ) はブロックしない**: ノブの回転/押し込みは `services_dial_rotate/press()` が原子カウンタに足してサービスタスクを起こすだけ (目盛りは失われない)。

@@ -23,6 +23,7 @@
 #include "webui.h"
 #include "webui_util.h"
 #include "auth_service.h"
+#include "backup.h"
 #include "lwip/sockets.h"
 
 static const char *TAG = "webui";
@@ -1347,6 +1348,211 @@ static esp_err_t h_services_post(httpd_req_t *req)
     return send_error(req, "404 Not Found", "not found");
 }
 
+/* ---- settings backup / restore support (docs/BACKUP.md) ----
+ * The Web UI assembles the backup file itself from the existing APIs (config, scripts, icons). What lives only on the device are the
+ * integration credentials, and the browser cannot encrypt them (plain HTTP: no crypto.subtle), so these endpoints do it:
+ *   POST /api/config/validate        <config JSON>  -> 200 {"ok":true} | 400 {"error"}      (dry run of PUT /api/config)
+ *   POST /api/config/reset           {"confirm":"RESET"} -> config = firmware default (icons, scripts, credentials untouched)
+ *   POST /api/backup/secrets         {"encrypt":bool,"passphrase":"..."} -> plain or encrypted envelope (backup.h)
+ *   POST /api/backup/secrets/import  {"secrets":<envelope>,"passphrase":"...","dry_run":bool} -> per-service results
+ * All need a login / token and the CSRF header. Passphrases and credentials are never logged; request bodies are wiped after use. */
+
+#define BACKUP_BODY_MAX 8192
+
+/* Read + parse a small JSON object body. The raw text is wiped (it may hold a passphrase / credentials). NULL after an error answer. */
+static cJSON *read_json_secret_body(httpd_req_t *req, size_t max)
+{
+    webui_read_result_t rr;
+    size_t n = 0;
+    char *body = read_body(req, max, &n, &rr);
+    if (!body) {
+        body_failed(req, rr, "empty, oversized or unreadable body");
+        return NULL;
+    }
+    char perr[64] = "";
+    cJSON *j = config_json_parse_limited(body, perr, sizeof(perr));
+    memset(body, 0, n);
+    free(body);
+    if (!j || !cJSON_IsObject(j)) {
+        cJSON_Delete(j);
+        send_error(req, "400 Bad Request", perr[0] ? perr : "JSON object expected");
+        return NULL;
+    }
+    return j;
+}
+
+static esp_err_t send_cjson_wiped(httpd_req_t *req, cJSON *j)
+{
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
+    if (t) {
+        bk_wipe(t, strlen(t));
+    }
+    free(t);
+    cJSON_Delete(j);
+    return r;
+}
+
+static esp_err_t h_config_validate(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    webui_read_result_t rr;
+    char *body = read_body(req, JSON_MAX_BODY, NULL, &rr);
+    if (!body) {
+        return body_failed(req, rr, "empty, oversized or unreadable body");
+    }
+    char err[128] = "";
+    cJSON *j = config_json_parse_limited(body, err, sizeof(err));
+    free(body);
+    if (!j || config_validate(j, err, sizeof(err)) != ESP_OK) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", err[0] ? err : "invalid config");
+    }
+    cJSON_Delete(j);
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_config_reset(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    cJSON *j = read_json_secret_body(req, 64);
+    if (!j) {
+        return ESP_OK;
+    }
+    const cJSON *c = cJSON_GetObjectItem(j, "confirm");
+    bool ok = cJSON_IsString(c) && strcmp(c->valuestring, "RESET") == 0;
+    cJSON_Delete(j);
+    if (!ok) {
+        return send_error(req, "400 Bad Request", "body must be {\"confirm\":\"RESET\"}");
+    }
+    char err[128] = "";
+    esp_err_t r = config_reset_to_default(err, sizeof(err));
+    if (r != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", err[0] ? err : "reset failed");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_backup_secrets(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    no_store(req);
+    REQUIRE_SERVICES(req);
+    cJSON *j = read_json_secret_body(req, 1024);
+    if (!j) {
+        return ESP_OK;
+    }
+    const cJSON *enc = cJSON_GetObjectItem(j, "encrypt");
+    const cJSON *pw = cJSON_GetObjectItem(j, "passphrase");
+    if (!cJSON_IsBool(enc) || (pw && !cJSON_IsString(pw))) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", "{\"encrypt\":true|false,\"passphrase\":\"...\"} expected");
+    }
+    bool encrypt = cJSON_IsTrue(enc);
+    char err[160] = "";
+    if (encrypt && bk_passphrase_check(pw ? pw->valuestring : NULL, err, sizeof(err)) != BK_OK) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", err);
+    }
+    bk_secret_t *v = calloc(BK_MAX_SERVICES, sizeof(*v));
+    if (!v) {
+        cJSON_Delete(j);
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    size_t n = 0;
+    for (int i = 0; i < svc_count() && n < BK_MAX_SERVICES; i++) {
+        const svc_service_t *s = svc_at(i);
+        if (services_export_secrets(s, &v[n].sec) == ESP_OK && (v[n].sec.client_id[0] || v[n].sec.refresh_token[0])) {
+            strlcpy(v[n].service, s->id, sizeof(v[n].service));
+            n++;
+        } else {
+            bk_wipe(&v[n], sizeof(v[n]));
+        }
+    }
+    int rc = BK_OK;
+    cJSON *env = bk_secrets_export(v, n, encrypt ? pw->valuestring : NULL, 0, &rc);   /* encrypting runs PBKDF2: several seconds */
+    bk_wipe(v, BK_MAX_SERVICES * sizeof(*v));
+    free(v);
+    cJSON_Delete(j);   /* holds the passphrase (JSON strings are not wiped: it is only in RAM, and gone with the heap block) */
+    if (!env) {
+        return send_error(req, rc == BK_E_NOMEM ? "503 Service Unavailable" : "500 Internal Server Error",
+                          rc == BK_E_CRYPTO ? "crypto failed (random generator / AES)" : "export failed");
+    }
+    return send_cjson_wiped(req, env);
+}
+
+static esp_err_t h_backup_secrets_import(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    no_store(req);
+    REQUIRE_SERVICES(req);
+    cJSON *j = read_json_secret_body(req, BACKUP_BODY_MAX);
+    if (!j) {
+        return ESP_OK;
+    }
+    const cJSON *env = cJSON_GetObjectItem(j, "secrets");
+    const cJSON *pw = cJSON_GetObjectItem(j, "passphrase");
+    const cJSON *dry = cJSON_GetObjectItem(j, "dry_run");
+    if (!cJSON_IsObject(env) || (pw && !cJSON_IsString(pw)) || (dry && !cJSON_IsBool(dry))) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", "{\"secrets\":{...},\"passphrase\":\"...\",\"dry_run\":false} expected");
+    }
+    bool dry_run = cJSON_IsTrue(dry);
+    bk_secret_t *v = calloc(BK_MAX_SERVICES, sizeof(*v));
+    if (!v) {
+        cJSON_Delete(j);
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    size_t n = 0;
+    char err[160] = "";
+    int rc = bk_secrets_import(env, pw ? pw->valuestring : NULL, v, BK_MAX_SERVICES, &n, err, sizeof(err));   /* PBKDF2 when encrypted */
+    cJSON_Delete(j);
+    if (rc != BK_OK) {
+        bk_wipe(v, BK_MAX_SERVICES * sizeof(*v));
+        free(v);
+        return send_error(req, rc == BK_E_NOMEM ? "503 Service Unavailable" : rc == BK_E_CRYPTO ? "500 Internal Server Error" : "400 Bad Request",
+                          err[0] ? err : "invalid secrets");
+    }
+    cJSON *res = cJSON_CreateObject();
+    cJSON *arr = res ? cJSON_AddArrayToObject(res, "results") : NULL;
+    bool all_ok = true;
+    for (size_t i = 0; arr && i < n; i++) {
+        const svc_service_t *s = svc_find(v[i].service);
+        const char *status = "ok";
+        char msg[160] = "";
+        if (!s || s->auth != SVC_AUTH_OAUTH_PKCE) {
+            status = "skipped";
+            strlcpy(msg, "この本体にこのサービスはありません", sizeof(msg));
+        } else if (!dry_run) {
+            esp_err_t r = services_import_secrets(s, &v[i].sec, msg, sizeof(msg));
+            if (r != ESP_OK) {
+                status = "error";
+                all_ok = false;
+                if (!msg[0]) {
+                    strlcpy(msg, "復元に失敗しました", sizeof(msg));
+                }
+            }
+        }
+        cJSON *o = cJSON_CreateObject();
+        if (o) {
+            cJSON_AddStringToObject(o, "service", v[i].service);
+            cJSON_AddStringToObject(o, "name", s ? s->name : v[i].service);
+            cJSON_AddStringToObject(o, "status", status);
+            cJSON_AddStringToObject(o, "message", msg);
+            cJSON_AddItemToArray(arr, o);
+        }
+    }
+    bk_wipe(v, BK_MAX_SERVICES * sizeof(*v));
+    free(v);
+    if (!res || !arr) {
+        cJSON_Delete(res);
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    cJSON_AddBoolToObject(res, "ok", all_ok);
+    cJSON_AddBoolToObject(res, "dry_run", dry_run);
+    return send_cjson(req, res);
+}
+
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -1375,6 +1581,10 @@ esp_err_t webui_start(void)
         { .uri = "/api/auth/tokens/*",  .method = HTTP_DELETE, .handler = h_auth_tokens_delete },
         { .uri = "/api/config",         .method = HTTP_GET,    .handler = h_get_config },
         { .uri = "/api/config",         .method = HTTP_PUT,    .handler = h_put_config },
+        { .uri = "/api/config/validate", .method = HTTP_POST,  .handler = h_config_validate },
+        { .uri = "/api/config/reset",   .method = HTTP_POST,   .handler = h_config_reset },
+        { .uri = "/api/backup/secrets", .method = HTTP_POST,   .handler = h_backup_secrets },
+        { .uri = "/api/backup/secrets/import", .method = HTTP_POST, .handler = h_backup_secrets_import },
         { .uri = "/api/state",          .method = HTTP_GET,    .handler = h_state },
         { .uri = "/api/icons",          .method = HTTP_GET,    .handler = h_list_icons },
         { .uri = "/api/icons/*",        .method = HTTP_GET,    .handler = h_get_icon },

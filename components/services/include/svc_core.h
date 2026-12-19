@@ -298,6 +298,15 @@ void svc_format_time(char *dst, size_t cap, int seconds);
 int svc_b64url(const uint8_t *in, size_t n, char *out, size_t cap);
 bool svc_verifier_valid(const char *v);
 bool svc_client_id_valid(const char *id);
+/* ---- credentials of one service as handled by the backup feature (services_export_secrets / services_import_secrets) ---- */
+#define SVC_REFRESH_MAX 511          /* refresh token: 1..511 printable ASCII characters (the NVS record keeps 512 bytes incl. NUL) */
+typedef struct {
+    char client_id[SVC_CLIENT_ID_MAX + 1];    /* "" = not configured */
+    char refresh_token[SVC_REFRESH_MAX + 1];  /* "" = not linked; needs a client id */
+} svc_secrets_t;
+/** Check credentials that come from outside (a backup file): client id "" or svc_client_id_valid(); the token "" or 1..SVC_REFRESH_MAX
+ *  printable ASCII characters without blanks, and only together with a client id (a token belongs to the app that issued it). */
+bool svc_secrets_check(const svc_secrets_t *v, char *err, size_t err_len);
 int svc_urlencode(const char *in, char *out, size_t cap);
 int svc_build_authorize_url(const svc_oauth_t *o, const char *client_id, const char *challenge, const char *state,
                             char *out, size_t cap);

@@ -1237,6 +1237,35 @@ bool svc_refresh_pack(const char *client_id, const char *token, char *out, size_
     return n > 0 && (size_t)n < cap;
 }
 
+bool svc_secrets_check(const svc_secrets_t *v, char *err, size_t err_len)
+{
+#define SECRETS_ERR(msg) do { if (err && err_len) { snprintf(err, err_len, "%s", msg); } return false; } while (0)
+    if (!v || memchr(v->client_id, 0, sizeof(v->client_id)) == NULL || memchr(v->refresh_token, 0, sizeof(v->refresh_token)) == NULL) {
+        SECRETS_ERR("認証情報の形式が不正です");
+    }
+    if (v->client_id[0] && !svc_client_id_valid(v->client_id)) {
+        SECRETS_ERR("Client ID は英数字 8〜64 文字です");
+    }
+    size_t n = strlen(v->refresh_token);
+    if (n == 0) {
+        return true;
+    }
+    if (!v->client_id[0]) {
+        SECRETS_ERR("Client ID が無いのに refresh token があります");
+    }
+    if (n > SVC_REFRESH_MAX) {
+        SECRETS_ERR("refresh token が長すぎます");
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)v->refresh_token[i];
+        if (c < 0x21 || c > 0x7e) {
+            SECRETS_ERR("refresh token に使えない文字があります");
+        }
+    }
+    return true;
+#undef SECRETS_ERR
+}
+
 bool svc_refresh_unpack(const char *rec, const char *client_id, char *out, size_t cap)
 {
     if (out && cap) {
