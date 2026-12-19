@@ -19,6 +19,8 @@ esp_err_t spotify_init(void);
 /** Start the worker (now-playing poll, track list paging). Call after config_init() succeeded: the worker reads the config
  *  right away. Without it the service still works for plain operations; the track list refuses to open. */
 esp_err_t spotify_start(void);
+/** The device got its IP: poll now (the worker does not touch the network before). Safe from any task, also before spotify_start(). */
+void spotify_network_ready(void);
 
 /** GET /me/player (blocking, up to ~10 s; script task / actions worker only). ESP_OK with np->active == false when nothing is
  *  active. Used by the Berry spotify.now_playing(). err (optional) gets the reason of this call on failure. */
