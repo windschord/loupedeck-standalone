@@ -78,7 +78,13 @@ typedef struct {
     int64_t force_ms;                   /* 0 = none; else poll at the first opportunity at/after this time */
     int64_t backoff_until_ms;           /* 429: nothing before this time */
     int fails;                          /* consecutive failures */
+    uint32_t kick_seq;                  /* counts spotify_poll_kick() calls */
+    uint32_t seen_seq;                  /* kick_seq when the running poll began */
+    bool begun;                         /* spotify_poll_begin() without spotify_poll_done() yet */
 } spotify_poll_t;
+/** A poll starts now: a kick that arrives while it runs is not satisfied by it (the poll may have asked before the command took
+ *  effect) and survives spotify_poll_done(). */
+void spotify_poll_begin(spotify_poll_t *p);
 /** Should a poll run now? needed: some displayed element depends on the state. */
 bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed);
 /** Record a finished poll. retry_after_s > 0 (HTTP 429) delays the next poll at least that long (capped). */

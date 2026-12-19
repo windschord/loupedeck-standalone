@@ -29,7 +29,7 @@ Web UI ─ GET /api/services, POST /api/services/<id>/… ─ 認証モジュー
 | `components/spotify/` | Spotify サービス (`spotify_core.c` が純粋部分、`spotify.c` がフック) |
 | `components/webui/webui.c`, `www/index.html` | `/api/services*` とスキーマ駆動のフォーム |
 
-初期化順序 (`main.c`): `actions_init()` → `script_init()` → `services_init()` → `spotify_init()` (= `services_register`) → `config_init()`。設定の検証が `service` / `service_dial` 型とスキーマを知っている必要があるため、`config_init()` より前に登録する。`services_init()` に失敗してもほかの機能は動き、Web UI の `/api/services` は 503、ダイヤルは通常の cw/ccw/press アクションに戻る。
+初期化順序 (`main.c`): `actions_init()` → `script_init()` → `services_init()` → `spotify_init()` (= `services_register`) → `config_init()` → `services_start()` / `spotify_start()`。設定の検証が `service` / `service_dial` 型とスキーマを知っている必要があるため、登録は `config_init()` より前に行う。一方、起動時に設定を読むタスク (ダイヤルのタスク、画像の取得ワーカー、Spotify のワーカー) は設定のミューテックスが作られる `config_init()` の成功後に `services_start()` / `spotify_start()` で起動する (前に起動するとミューテックス未作成で落ちる)。`services_init()` に失敗してもほかの機能は動き、Web UI の `/api/services` は 503、ダイヤルは通常の cw/ccw/press アクションに戻る。
 
 ## スキーマ (`svc_core.h`)
 
@@ -57,7 +57,7 @@ static const svc_mode_t MODES[] = {
 サービスは、キーに配置されたそのサービスの op の**見た目**を決められる (任意のフック)。
 
 * `key_face(svc, op, action, plain, img, out)`: UI タスクがキーを描くとき、アクションが `{"type":"service",...}` ならサービスに尋ねる。`out` (`svc_face_t`) に **シンボル** (LVGL 内蔵、`SVC_SYM_*`)、**画像** (90x90 RGB565、`img` に書く)、**キャプション**、前景 / 背景色、再描画用の署名 `sig` を返す。`plain` = そのキーに `label` も `icon` も無い。**キーに明示したラベル / アイコンは常に自動アイコンに勝つ** (サービスは `plain` でなければ画像・アイコンを返さないのが決まり。ジャケットのように「ラベルは上に重ねる」場合は、キャプションの代わりにキーのラベルが描かれる)。**ネットワークでブロックしてはいけない** (状態はキャッシュから読み、画像は `svc_image_get()` がキャッシュの有無だけ返してバックグラウンドで取得する)。
-* `vpage` (`svc_vpage_t`): サービスが**生成するキーのページ** (Spotify の曲リスト)。`active()` の間は設定のキーの代わりに `key(idx, img, out)` が各キーを返し、タッチは `touch(idx)`、ノブの回転は `rotate(delta)` が先に受け取る (`true` で消費。設定済みのアクションは動かない)。設定のページ切り替え・設定の保存 (`CONFIG_EVT_PAGE_CHANGED` / `RELOADED`) で `close()` が呼ばれる。いずれも USB コールバック (イベントループ) 上で呼ばれるのでブロックしない (重い処理はサービス自身のワーカーに渡す)。
+* `vpage` (`svc_vpage_t`): サービスが**生成するキーのページ** (Spotify の曲リスト)。`active()` の間は設定のキーの代わりに `key(idx, img, out)` が各キーを返し、タッチは `touch(idx)`、ノブの回転は `rotate(delta)` が先に受け取る (`true` で消費。設定済みのアクションは動かない)。設定のページ切り替え・設定の保存 (`CONFIG_EVT_PAGE_CHANGED` / `RELOADED`) で `close()` が呼ばれる。いずれもブロックしてはいけない (重い処理はサービス自身のワーカーに渡す)。**呼ばれるスレッドは同じではない**: `key()` は UI タスクの描画ループ (`redraw_all`)、`touch()` / `rotate()` / `close()` はイベントループ (USB・設定イベントのハンドラ)、`active()` はその両方から呼ばれる。したがってフックが共有する状態 (表示中のページ、押下の要求など) には自前の同期 (ミューテックス) が必要で、Spotify の曲リストは `s_cache_lock` で守っている。
 * 画像ヘルパ `svc_image_get(owner, url, out)`: キャッシュにあれば 90x90 の画像をコピーして `true`、なければ `false` を返してバックグラウンド取得を 1 回だけ予約する (同じ URL を重複して並べない、失敗した URL は 1 分休む)。取得は専用タスク (`svc_img`) が `owner` の io ロックを取って `svc_http_get_limited()` (最大 64 KB、トークン無し、15 秒) で行い、届いたら `config_request_redraw()` で再描画を要求する。デコードは managed component `espressif/esp_jpeg` (tjpgd、ベースライン JPEG)。
 * `services_dial_redraw()`: サービスの状態が変わったとき、表示中のページのダイヤルの側画面を描き直させる (ポーリングで曲が変わった時など)。
 

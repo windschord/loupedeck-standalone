@@ -29,7 +29,7 @@ Web UI (連携タブ) ─ /api/services/spotify/… ─ 共通の認証モジュ
 | `components/services/` | 認証 (PKCE)、NVS、HTTP、レジストリ、ダイヤルの状態機械 ([SERVICES.md](SERVICES.md)) |
 | `components/script/script_mods.c`, `script_host_esp.c` | Berry の `spotify` モジュール |
 
-`spotify_init()` は `app_main` で `services_init()` の後、`config_init()` の前に呼ぶ。
+`spotify_init()` (登録のみ) は `app_main` で `services_init()` の後、`config_init()` の前に呼ぶ。ワーカー (now-playing の取得、曲リストのページ送り) は `config_init()` の成功後に `spotify_start()` で起動する。
 
 ### 認可 (Authorization Code + PKCE)
 

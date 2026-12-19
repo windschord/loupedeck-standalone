@@ -584,7 +584,7 @@ static void draw_face(lv_obj_t *root, const surface_t *sf)
     const int w = sf->w - 4;
     const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
     const int lh = lv_font_get_line_height(f);
-    bool one = text_width(clean, f) <= w;
+    bool one = !strchr(clean, '\n') && text_width(clean, f) <= w;   /* a line break needs two lines whatever the width */
     lv_obj_t *lb = new_label(root, sf, w, CONFIG_LABEL_SMALL, clean, true);
     lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
     lv_obj_set_height(lb, one ? lh : 2 * lh);

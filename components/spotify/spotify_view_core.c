@@ -277,9 +277,10 @@ char *spotify_body_play_offset(const char *context_uri, const char *track_uri)
     cJSON *off = cJSON_CreateObject();
     char *t = NULL;
     if (o && off && cJSON_AddStringToObject(o, "context_uri", context_uri) && cJSON_AddStringToObject(off, "uri", track_uri)) {
-        cJSON_AddItemToObject(o, "offset", off);
-        off = NULL;
-        t = cJSON_PrintUnformatted(o);
+        if (cJSON_AddItemToObject(o, "offset", off)) {   /* only then is `off` owned by o */
+            off = NULL;
+            t = cJSON_PrintUnformatted(o);
+        }
     }
     cJSON_Delete(off);
     cJSON_Delete(o);
@@ -325,7 +326,10 @@ void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_aft
         return;
     }
     p->last_ms = now_ms > 0 ? now_ms : 1;
-    p->force_ms = 0;
+    if (!p->begun || p->kick_seq == p->seen_seq) {
+        p->force_ms = 0;   /* (a kick that came in while this poll ran stays pending) */
+    }
+    p->begun = false;
     if (ok) {
         p->fails = 0;
         p->backoff_until_ms = 0;
@@ -343,11 +347,20 @@ void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_aft
     }
 }
 
+void spotify_poll_begin(spotify_poll_t *p)
+{
+    if (p) {
+        p->begun = true;
+        p->seen_seq = p->kick_seq;
+    }
+}
+
 void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms)
 {
     if (!p) {
         return;
     }
+    p->kick_seq++;
     int64_t at = now_ms + (delay_ms > 0 ? delay_ms : 0);
     if (!p->force_ms || at < p->force_ms) {
         p->force_ms = at > 0 ? at : 1;

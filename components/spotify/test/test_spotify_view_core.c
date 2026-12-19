@@ -226,6 +226,17 @@ static void test_poll(void)
     spotify_poll_kick(NULL, 0, 0);
     spotify_poll_done(&p, 2200, true, -1);
     CHECK(!spotify_poll_due(&p, 2300, true) && spotify_poll_due(&p, 2200 + SPOTIFY_POLL_MS, true), "force cleared by a finished poll");
+    /* a kick that arrives while a poll runs survives its completion; one made before it began is consumed */
+    memset(&p, 0, sizeof(p));
+    spotify_poll_kick(&p, 100, 0);
+    spotify_poll_begin(&p);
+    spotify_poll_done(&p, 150, true, -1);
+    CHECK(!spotify_poll_due(&p, 200, true), "kick before begin consumed");
+    spotify_poll_begin(&p);
+    spotify_poll_kick(&p, 300, SPOTIFY_POLL_KICK_MS);
+    spotify_poll_done(&p, 310, true, -1);
+    CHECK(spotify_poll_due(&p, 300 + SPOTIFY_POLL_KICK_MS, true), "kick during the poll kept");
+    spotify_poll_begin(NULL);
     /* failures back off exponentially up to the ceiling and a success resets */
     memset(&p, 0, sizeof(p));
     int64_t now = 10000, expect = SPOTIFY_POLL_MS;
