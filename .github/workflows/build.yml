@@ -88,6 +88,7 @@ jobs:
           gcc -Wall -Wextra -Werror -Icomponents/render/include \
             components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
           /tmp/test_ttf_check
+          components/render/test/run_host_test.sh /tmp/render_text
       - name: Auth storage guard (format must not touch the credentials in NVS)
         run: scripts/check_auth_storage.sh
       - name: Auth guard on every web handler (new routes must not ship unauthenticated)

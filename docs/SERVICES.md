@@ -23,6 +23,8 @@ Web UI ─ GET /api/services, POST /api/services/<id>/… ─ 認証モジュー
 | `components/services/include/svc_core.h`, `svc_core.c` | ESP-IDF に依存しない純粋なロジック: スキーマ型、レジストリ、パラメータ/アクション/ダイヤルの検証、`GET /api/services` 用の JSON 生成、ダイヤルの状態機械 (時刻を引数で渡す)、OAuth2 PKCE のヘルパ、UTF-8 の切り詰め。ホストテスト対象 |
 | `components/services/include/services.h`, `services.c` | 登録、NVS、PSA (乱数/SHA-256)、`esp_http_client` (証明書バンドルで検証)、トークン更新と 401 の再試行 (`svc_api_call`)、`service` / `service_dial` アクション型 |
 | `components/services/svc_task.c` | サービスタスク (ダイヤルの実行と側画面の描画) |
+
+側画面 (60x90) の表示: 1 行目はモードの **シンボル** (`svc_mode_t.icon` = LVGL 内蔵シンボルの UTF-8、`SVC_SYM_*`。日本語の `label` は Web UI 用で側画面には出さない)、2 行目以降が値 (数値ありは数値とバー)。描画 (`components/render/render.c` の `draw_side_text`) は、本文を 1 行に収まる最大サイズ (20 → 14px) で出し、収まらなければ 14px で単語単位に折り返して末尾を `...` で省略する (単語の途中では折らない)。フォントに無い文字 (TTF 未アップロード時の日本語の曲名など) は `rt_sanitize` が取り除き、取り除いた結果が空の行は `~` になる (豆腐 □ を出さない)。ユーザー TTF があれば内蔵フォントへのフォールバックを含めて描画可能な文字だけが残る。キーのラベルも、1 語が幅を超える場合はフォントを小さくする (中 → 小)。
 | `components/spotify/` | Spotify サービス (`spotify_core.c` が純粋部分、`spotify.c` がフック) |
 | `components/webui/webui.c`, `www/index.html` | `/api/services*` とスキーマ駆動のフォーム |
 

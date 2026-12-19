@@ -301,6 +301,10 @@ static void test_lists(void)
 int main(void)
 {
     setup();
+    for (int i = 0; i < SPOTIFY_NMODES; i++) {   /* side screen head line: a symbol (U+E000..F8FF, 3 UTF-8 bytes), never Japanese */
+        const unsigned char *ic = (const unsigned char *)SPOTIFY_MODES[i].icon;
+        CHECK(ic && strlen((const char *)ic) == 3 && ic[0] == 0xEF, "mode %s has a symbol icon", SPOTIFY_MODES[i].id);
+    }
     test_tables();
     test_uri();
     test_values_and_bodies();

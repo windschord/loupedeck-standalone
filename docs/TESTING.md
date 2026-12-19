@@ -40,6 +40,7 @@ managed component は全て `idf_component.yml` で CI が解決した版に `~x
 components/loupedeck/test/run_host_test.sh      # プロトコルテスト
 components/script/test/run_host_test.sh         # Berry スモークテスト
 gcc -Icomponents/render/include components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/t && /tmp/t   # TTF 検証
+components/render/test/run_host_test.sh          # ラベルの純粋ヘルパ (render_text.c: 描画できない文字の除去、単語幅判定)
 scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト + 認証 (components/auth/test)
 scripts/host_coverage.sh [出力先]               # loupedeck+script+config(config_validate.c)+auth + gcovr (pip install gcovr)
 ```

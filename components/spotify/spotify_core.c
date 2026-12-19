@@ -62,11 +62,11 @@ static const svc_param_t PM_PLAYLIST[] = {
 };
 
 const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES] = {
-    { "track", "曲送り", SVC_MODE_DELTA, 300, NULL, 0 },
-    { "playlist", "プレイリスト", SVC_MODE_SELECT, 1000, PM_PLAYLIST, 1 },
-    { "device", "デバイス", SVC_MODE_SELECT, 1000, NULL, 0 },
-    { "volume", "音量", SVC_MODE_DELTA, 250, PM_VOLUME, 1 },
-    { "seek", "シーク", SVC_MODE_DELTA, 300, PM_SEEK, 1 },
+    { "track", "曲送り", SVC_MODE_DELTA, 300, NULL, 0, SVC_SYM_AUDIO },
+    { "playlist", "プレイリスト", SVC_MODE_SELECT, 1000, PM_PLAYLIST, 1, SVC_SYM_LIST },
+    { "device", "デバイス", SVC_MODE_SELECT, 1000, NULL, 0, SVC_SYM_WIFI },
+    { "volume", "音量", SVC_MODE_DELTA, 250, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX },
+    { "seek", "シーク", SVC_MODE_DELTA, 300, PM_SEEK, 1, SVC_SYM_NEXT },
 };
 
 /* ---------------------------------------------------------------- URI / URL */
