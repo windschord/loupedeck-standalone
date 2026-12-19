@@ -18,6 +18,7 @@
 #include "esp_littlefs.h"
 #include "render.h"
 #include "script.h"
+#include "services.h"
 #include "webui.h"
 #include "webui_util.h"
 
@@ -661,11 +662,138 @@ static esp_err_t h_script_log(httpd_req_t *req)
     return send_cjson(req, script_log_json(since));
 }
 
+/* ---- services: /api/services (secrets never leave the device: only booleans, the client_id and the last error) ---- */
+
+#define REQUIRE_SERVICES(req) \
+    do { if (!services_available()) return send_error((req), "503 Service Unavailable", "services unavailable"); } while (0)
+#define SERVICE_FINISH_WAIT_MS 14000   /* token exchange on the actions worker (TLS to the provider). A 504 means the attempt was abandoned
+                                           (the worker will not save it); if saving had begun, services_auth_finish returns its real result */
+
+/* GET /api/services -> [ {id, name, auth, setup_help, redirect_uri, ops:[...], modes:[...], status:{...}} ] (the Web UI builds its
+ * action / dial forms and the 連携 tab from this; adding a service needs no UI change) */
+static esp_err_t h_services_list(httpd_req_t *req)
+{
+    REQUIRE_SERVICES(req);
+    return send_cjson(req, services_list_json());
+}
+
+/* Parse a small JSON body {"<key>": "<string>"}; returns a copy of the string (free()) or NULL after sending the error. */
+static char *body_string(httpd_req_t *req, const char *key, size_t max_body)
+{
+    webui_read_result_t rr;
+    char *body = read_body(req, max_body, NULL, &rr);
+    if (!body) {
+        body_failed(req, rr, "empty, oversized or unreadable body");
+        return NULL;
+    }
+    char perr[64] = "";
+    cJSON *j = config_json_parse_limited(body, perr, sizeof(perr));
+    free(body);
+    if (!j) {
+        send_error(req, "400 Bad Request", perr);
+        return NULL;
+    }
+    const cJSON *v = cJSON_GetObjectItem(j, key);
+    char *s = cJSON_IsString(v) ? strdup(v->valuestring) : NULL;
+    cJSON_Delete(j);
+    if (!s) {
+        send_error(req, "400 Bad Request", "string field missing");
+        return NULL;
+    }
+    return s;
+}
+
+/* POST /api/services/<id>/client       {"client_id":"..."} ("" clears it; a different id drops the link)
+ * POST /api/services/<id>/auth/start   -> {"url": "https://.../authorize?..."}
+ * POST /api/services/<id>/auth/finish  {"input": "<pasted redirect URL or code>"}
+ * POST /api/services/<id>/unlink */
+static esp_err_t h_services_post(httpd_req_t *req)
+{
+    CSRF_GUARD(req);
+    REQUIRE_SERVICES(req);
+    char path[96];
+    strlcpy(path, req->uri, sizeof(path));
+    char *q = strchr(path, '?');
+    if (q) {
+        *q = 0;
+    }
+    static const char PFX[] = "/api/services/";
+    if (strncmp(path, PFX, sizeof(PFX) - 1) != 0) {
+        return send_error(req, "404 Not Found", "not found");
+    }
+    char *id = path + sizeof(PFX) - 1;
+    char *what = strchr(id, '/');
+    if (!what) {
+        return send_error(req, "404 Not Found", "not found");
+    }
+    *what++ = 0;
+    const svc_service_t *s = svc_find(id);
+    if (!s) {
+        return send_error(req, "404 Not Found", "unknown service");
+    }
+    char err[256] = "";
+    if (!strcmp(what, "client")) {
+        char *cid = body_string(req, "client_id", 256);
+        if (!cid) {
+            return ESP_OK;
+        }
+        esp_err_t r = services_set_client_id(s, cid, err, sizeof(err));
+        free(cid);
+        if (r == ESP_ERR_INVALID_ARG || r == ESP_ERR_INVALID_STATE) {
+            return send_error(req, "400 Bad Request", err[0] ? err : "this service has no client id");
+        }
+        if (r != ESP_OK) {
+            return send_error(req, "500 Internal Server Error", err[0] ? err : "save failed");
+        }
+        return send_json(req, "200 OK", "{\"ok\":true}");
+    }
+    if (!strcmp(what, "auth/start")) {
+        char url[768];
+        esp_err_t r = services_auth_start(s, url, sizeof(url), err, sizeof(err));
+        if (r == ESP_ERR_INVALID_STATE) {
+            return send_error(req, "409 Conflict", err[0] ? err : "not available for this service");
+        }
+        if (r != ESP_OK) {
+            return send_error(req, "500 Internal Server Error", err[0] ? err : "failed");
+        }
+        cJSON *j = cJSON_CreateObject();
+        cJSON_AddStringToObject(j, "url", url);
+        return send_cjson(req, j);
+    }
+    if (!strcmp(what, "auth/finish")) {
+        char *in = body_string(req, "input", 2048);
+        if (!in) {
+            return ESP_OK;
+        }
+        esp_err_t r = services_auth_finish(s, in, SERVICE_FINISH_WAIT_MS, err, sizeof(err));
+        memset(in, 0, strlen(in));   /* holds the one-time authorization code */
+        free(in);
+        if (r == ESP_OK) {
+            return send_json(req, "200 OK", "{\"ok\":true}");
+        }
+        if (r == ESP_ERR_TIMEOUT) {
+            return send_error(req, "504 Gateway Timeout", err[0] ? err : "timeout");
+        }
+        if (r == ESP_ERR_NO_MEM) {
+            return send_error(req, "503 Service Unavailable", "action queue is full, retry later");
+        }
+        return send_error(req, r == ESP_ERR_INVALID_ARG || r == ESP_ERR_INVALID_STATE ? "400 Bad Request" : "502 Bad Gateway",
+                          err[0] ? err : esp_err_to_name(r));
+    }
+    if (!strcmp(what, "unlink")) {
+        if (services_unlink(s) != ESP_OK) {
+            return send_error(req, "500 Internal Server Error", "NVS delete failed: the link is disabled but still stored, retry unlink");
+        }
+        return send_json(req, "200 OK", "{\"ok\":true}");
+    }
+    return send_error(req, "404 Not Found", "not found");
+}
+
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 16384; /* JSON depth is capped at CONFIG_JSON_MAX_DEPTH before parsing; the font probe runs LVGL/stb_truetype here */
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
@@ -698,6 +826,8 @@ esp_err_t webui_start(void)
         { .uri = "/api/scripts/*",      .method = HTTP_GET,    .handler = h_get_script },
         { .uri = "/api/scripts/*",      .method = HTTP_PUT,    .handler = h_put_script },
         { .uri = "/api/scripts/*",      .method = HTTP_DELETE, .handler = h_delete_script },
+        { .uri = "/api/services",       .method = HTTP_GET,    .handler = h_services_list },
+        { .uri = "/api/services/*",     .method = HTTP_POST,   .handler = h_services_post },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         err = httpd_register_uri_handler(srv, &uris[i]);

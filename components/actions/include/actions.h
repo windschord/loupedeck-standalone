@@ -26,7 +26,8 @@ typedef struct {
 } action_type_t;
 
 /** Create the worker task/queue and register built-in types: http, mqtt, wol, page.
- *  The "script" type is registered by the script component (script_init()); until then it is a stub. */
+ *  The "script" type is registered by the script component (script_init()); until then it is a stub.
+ *  The "service" and "service_dial" types are registered by the services component (services_init()). */
 esp_err_t actions_init(void);
 esp_err_t actions_register(const action_type_t *t);
 esp_err_t actions_validate(const cJSON *action, char *err, size_t err_len);

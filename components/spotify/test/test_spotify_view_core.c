@@ -1,0 +1,282 @@
+/*
+ * Host tests for components/spotify/spotify_view_core.c: key icons, now-playing captions, track list layout / paging / JSON,
+ * request URLs and bodies, poll schedule. -Wall -Wextra -Werror (+ ASan/UBSan in CI).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "spotify_view_core.h"
+
+static int g_fail, g_checks;
+#define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+#define TRK "4uLU6hMCjMI75M1A2tKUQC"
+#define PLS "37i9dQZF1DXcBWIGoYBM5M"
+
+static spotify_np_t mk(bool playing, bool shuffle, const char *repeat)
+{
+    spotify_np_t np;
+    memset(&np, 0, sizeof(np));
+    np.active = true;
+    np.is_playing = playing;
+    np.shuffle = shuffle;
+    snprintf(np.repeat, sizeof(np.repeat), "%s", repeat);
+    np.volume = -1;
+    return np;
+}
+
+static void test_icons(void)
+{
+    spotify_icon_t ic;
+    spotify_np_t pl = mk(true, false, "off"), pa = mk(false, true, "context"), one = mk(true, true, "track"), none;
+    memset(&none, 0, sizeof(none));
+    CHECK(spotify_op_icon("play_pause", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PAUSE) && ic.state == SPOTIFY_ICON_PLAIN, "play_pause while playing = pause");
+    CHECK(spotify_op_icon("play_pause", true, &pa, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "play_pause while paused = play");
+    CHECK(spotify_op_icon("play_pause", false, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "unknown state = play");
+    CHECK(spotify_op_icon("play_pause", true, &none, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "inactive player = play");
+    CHECK(spotify_op_icon("play_pause", true, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "no state pointer");
+    CHECK(spotify_op_icon("play", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "play");
+    CHECK(spotify_op_icon("pause", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PAUSE), "pause");
+    CHECK(spotify_op_icon("next", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_NEXT), "next");
+    CHECK(spotify_op_icon("prev", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_PREV), "prev");
+    CHECK(spotify_op_icon("shuffle", true, &pa, &ic) && !strcmp(ic.symbol, SVC_SYM_SHUFFLE) && ic.state == SPOTIFY_ICON_ON, "shuffle on");
+    CHECK(spotify_op_icon("shuffle", true, &pl, &ic) && ic.state == SPOTIFY_ICON_DIM, "shuffle off");
+    CHECK(spotify_op_icon("shuffle", false, &pl, &ic) && ic.state == SPOTIFY_ICON_PLAIN, "shuffle unknown");
+    CHECK(spotify_op_icon("repeat", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_LOOP) && ic.state == SPOTIFY_ICON_DIM && !ic.caption[0], "repeat off");
+    CHECK(spotify_op_icon("repeat", true, &pa, &ic) && ic.state == SPOTIFY_ICON_ON && !ic.caption[0], "repeat context");
+    CHECK(spotify_op_icon("repeat", true, &one, &ic) && ic.state == SPOTIFY_ICON_ON && !strcmp(ic.caption, "1"), "repeat track = 1");
+    CHECK(spotify_op_icon("repeat", false, &one, &ic) && ic.state == SPOTIFY_ICON_PLAIN, "repeat unknown");
+    CHECK(spotify_op_icon("volume_up", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MAX), "volume up");
+    CHECK(spotify_op_icon("volume_down", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MID), "volume down");
+    CHECK(spotify_op_icon("volume_set", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MID), "volume set");
+    CHECK(spotify_op_icon("play_track", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_AUDIO), "play track");
+    CHECK(spotify_op_icon("play_playlist", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_LIST), "play playlist");
+    CHECK(spotify_op_icon("track_list_page", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_LIST), "track list page");
+    CHECK(spotify_op_icon("transfer_device", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_WIFI), "device");
+    CHECK(!spotify_op_icon("now_playing", true, &pl, &ic), "now_playing has its own face");
+    CHECK(!spotify_op_icon("bogus", true, &pl, &ic) && !spotify_op_icon(NULL, true, &pl, &ic) && !spotify_op_icon("next", true, &pl, NULL), "bad arguments");
+    /* every op of the table either has an icon or is now_playing */
+    for (int i = 0; i < SPOTIFY_NOPS; i++) {
+        bool has = spotify_op_icon(SPOTIFY_OPS[i].id, true, &pl, &ic);
+        CHECK(has || !strcmp(SPOTIFY_OPS[i].id, "now_playing"), "op %s has an icon", SPOTIFY_OPS[i].id);
+    }
+    CHECK(spotify_op_needs_state("play_pause") && spotify_op_needs_state("shuffle") && spotify_op_needs_state("repeat") &&
+          spotify_op_needs_state("now_playing"), "state ops");
+    CHECK(!spotify_op_needs_state("next") && !spotify_op_needs_state("volume_up") && !spotify_op_needs_state(NULL), "stateless ops");
+}
+
+static void test_caption(void)
+{
+    spotify_np_t np = mk(true, false, "off");
+    snprintf(np.title, sizeof(np.title), "Song");
+    snprintf(np.artist, sizeof(np.artist), "Band");
+    char c[16];
+    spotify_np_caption(&np, true, "title", c, sizeof(c));
+    CHECK(!strcmp(c, "Song"), "title");
+    spotify_np_caption(&np, true, "artist", c, sizeof(c));
+    CHECK(!strcmp(c, "Band"), "artist");
+    spotify_np_caption(&np, true, "none", c, sizeof(c));
+    CHECK(!c[0], "none");
+    spotify_np_caption(&np, true, NULL, c, sizeof(c));
+    CHECK(!c[0], "absent = none");
+    spotify_np_caption(&np, false, "title", c, sizeof(c));
+    CHECK(!c[0], "state unknown");
+    np.active = false;
+    spotify_np_caption(&np, true, "title", c, sizeof(c));
+    CHECK(!c[0], "inactive");
+    np.active = true;
+    snprintf(np.title, sizeof(np.title), "%s", "日本語のとても長い曲名");
+    spotify_np_caption(&np, true, "title", c, 8);
+    CHECK(strlen(c) <= 7 && strlen(c) % 3 == 0, "cut on a character boundary (%zu)", strlen(c));
+    spotify_np_caption(&np, true, "title", NULL, 0);
+}
+
+static void test_layout(void)
+{
+    int idx = -1;
+    CHECK(spotify_tl_key_role(0, 11, &idx) == SPOTIFY_KEY_TRACK && idx == 0, "key 0 = track 0");
+    CHECK(spotify_tl_key_role(10, 11, &idx) == SPOTIFY_KEY_TRACK && idx == 10, "key 10 = track 10");
+    CHECK(spotify_tl_key_role(10, 10, &idx) == SPOTIFY_KEY_BLANK, "short last page leaves blanks");
+    CHECK(spotify_tl_key_role(11, 11, &idx) == SPOTIFY_KEY_BACK && spotify_tl_key_role(11, 0, NULL) == SPOTIFY_KEY_BACK, "key 11 = back");
+    CHECK(spotify_tl_key_role(12, 11, &idx) == SPOTIFY_KEY_BLANK && spotify_tl_key_role(-1, 11, &idx) == SPOTIFY_KEY_BLANK, "outside");
+    CHECK(spotify_tl_key_role(3, 11, NULL) == SPOTIFY_KEY_TRACK, "null index pointer");
+    CHECK(spotify_tl_pages(0) == 1 && spotify_tl_pages(-4) == 1 && spotify_tl_pages(1) == 1 && spotify_tl_pages(11) == 1 &&
+          spotify_tl_pages(12) == 2 && spotify_tl_pages(22) == 2 && spotify_tl_pages(23) == 3 && spotify_tl_pages(100) == 10, "pages");
+    CHECK(spotify_tl_wrap(0, 1, 5) == 1 && spotify_tl_wrap(4, 1, 5) == 0 && spotify_tl_wrap(0, -1, 5) == 4 && spotify_tl_wrap(2, -7, 5) == 0 &&
+          spotify_tl_wrap(0, 12, 5) == 2 && spotify_tl_wrap(3, 5, 1) == 0 && spotify_tl_wrap(3, 5, 0) == 0, "wrap");
+    CHECK(spotify_tl_wrap(0, -2147483647 - 1, 7) >= 0 && spotify_tl_wrap(0, -2147483647 - 1, 7) < 7, "extreme delta");
+    CHECK(spotify_tl_offset(0) == 0 && spotify_tl_offset(3) == 33 && spotify_tl_offset(-1) == 0, "offset");
+    char t[16];
+    spotify_tl_page_text(1, 5, t, sizeof(t));
+    CHECK(!strcmp(t, "2/5"), "page text %s", t);
+    spotify_tl_page_text(0, 0, t, sizeof(t));
+    CHECK(!strcmp(t, "1/1"), "page text of an empty list");
+    spotify_tl_page_text(0, 1, NULL, 0);
+}
+
+static void test_urls(void)
+{
+    char id[32], url[300];
+    CHECK(spotify_context_kind("spotify:playlist:" PLS, id, sizeof(id)) == SPOTIFY_CTX_PLAYLIST && !strcmp(id, PLS), "playlist");
+    CHECK(spotify_context_kind("spotify:album:" TRK, id, sizeof(id)) == SPOTIFY_CTX_ALBUM && !strcmp(id, TRK), "album");
+    CHECK(spotify_context_kind("spotify:artist:" TRK, id, sizeof(id)) == SPOTIFY_CTX_NONE && !id[0], "artist: no list");
+    CHECK(spotify_context_kind("spotify:playlist:short", id, sizeof(id)) == SPOTIFY_CTX_NONE, "bad id");
+    CHECK(spotify_context_kind("spotify:playlist:" PLS, id, 5) == SPOTIFY_CTX_NONE, "id does not fit");
+    CHECK(spotify_context_kind(NULL, id, sizeof(id)) == SPOTIFY_CTX_NONE && spotify_context_kind("x", NULL, 0) == SPOTIFY_CTX_NONE, "bad args");
+    CHECK(spotify_context_kind("", id, sizeof(id)) == SPOTIFY_CTX_NONE, "empty");
+
+    CHECK(spotify_tracks_url(SPOTIFY_CTX_PLAYLIST, PLS, 22, 11, 0, url, sizeof(url)) &&
+          !strcmp(url, "https://api.spotify.com/v1/playlists/" PLS "/tracks?limit=11&offset=22&fields=total,items(track(uri,name,artists(name),album(images(url,width))))"),
+          "playlist url: %s", url);
+    CHECK(spotify_tracks_url(SPOTIFY_CTX_PLAYLIST, PLS, 0, 11, 1, url, sizeof(url)) &&
+          strstr(url, "/playlists/" PLS "/items?limit=11&offset=0&fields=total,items(item(uri"), "items variant: %s", url);
+    CHECK(spotify_tracks_url(SPOTIFY_CTX_ALBUM, TRK, 11, 11, 1, url, sizeof(url)) &&
+          !strcmp(url, "https://api.spotify.com/v1/albums/" TRK "/tracks?limit=11&offset=11"), "album url: %s", url);
+    CHECK(!spotify_tracks_url(SPOTIFY_CTX_NONE, PLS, 0, 11, 0, url, sizeof(url)), "no kind");
+    CHECK(!spotify_tracks_url(SPOTIFY_CTX_ALBUM, TRK, -1, 11, 0, url, sizeof(url)), "negative offset");
+    CHECK(!spotify_tracks_url(SPOTIFY_CTX_ALBUM, TRK, 0, 0, 0, url, sizeof(url)) && !spotify_tracks_url(SPOTIFY_CTX_ALBUM, TRK, 0, 51, 0, url, sizeof(url)), "limit range");
+    CHECK(!spotify_tracks_url(SPOTIFY_CTX_ALBUM, TRK, 0, 11, 0, url, 20), "does not fit");
+    CHECK(!spotify_tracks_url(SPOTIFY_CTX_ALBUM, NULL, 0, 11, 0, url, sizeof(url)) && !spotify_tracks_url(SPOTIFY_CTX_ALBUM, TRK, 0, 11, 0, NULL, 0), "null");
+    CHECK(spotify_album_art_url(TRK, url, sizeof(url)) && !strcmp(url, "https://api.spotify.com/v1/albums/" TRK "?fields=images(url,width)"), "album art url");
+    CHECK(!spotify_album_art_url(TRK, url, 10) && !spotify_album_art_url(NULL, url, sizeof(url)) && !spotify_album_art_url(TRK, NULL, 0), "album art url limits");
+
+    char *b = spotify_body_play_offset("spotify:playlist:" PLS, "spotify:track:" TRK);
+    CHECK(b && !strcmp(b, "{\"context_uri\":\"spotify:playlist:" PLS "\",\"offset\":{\"uri\":\"spotify:track:" TRK "\"}}"), "play offset body: %s", b ? b : "(null)");
+    free(b);
+    CHECK(!spotify_body_play_offset(NULL, "x") && !spotify_body_play_offset("x", NULL), "body needs both");
+}
+
+#define ITEM(name, art) "{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"" name "\",\"artists\":[{\"name\":\"A\"},{\"name\":\"B\"}]," \
+                        "\"album\":{\"images\":[{\"url\":\"https://i.scdn.co/image/" art "\",\"width\":300}]}}}"
+
+static void test_tracks(void)
+{
+    spotify_track_t t[SPOTIFY_TL_PER_PAGE];
+    int total = 0;
+    const char *js = "{\"total\":57,\"items\":[" ITEM("One", "a1") "," ITEM("Two", "a2") ",{\"track\":null},"
+                     "{\"track\":{\"uri\":\"spotify:local:x:y:z:1\",\"name\":\"Local\"}},"
+                     "{\"item\":{\"uri\":\"spotify:episode:" TRK "\",\"name\":\"Ep\",\"show\":{\"name\":\"Show\"},\"images\":[{\"url\":\"https://i.scdn.co/image/e\",\"width\":300}]}},"
+                     "{\"track\":{\"uri\":\"spotify:track:" TRK "\"}}, 5, null]}";
+    int n = spotify_parse_tracklist(js, false, t, SPOTIFY_TL_PER_PAGE, &total);
+    CHECK(n == 4 && total == 57, "playlist page: n=%d total=%d", n, total);
+    CHECK(!strcmp(t[0].title, "One") && !strcmp(t[0].artist, "A, B") && !strcmp(t[0].art, "https://i.scdn.co/image/a1") &&
+          !strcmp(t[0].uri, "spotify:track:" TRK), "first track");
+    CHECK(!strcmp(t[2].title, "Ep") && !strcmp(t[2].artist, "Show") && !strcmp(t[2].art, "https://i.scdn.co/image/e") &&
+          !strcmp(t[2].uri, "spotify:episode:" TRK), "'item' key + episode: %s / %s", t[2].title, t[2].artist);
+    CHECK(!strcmp(t[3].title, "?") && !t[3].artist[0] && !t[3].art[0], "track without a name");
+    n = spotify_parse_tracklist(js, false, t, 2, &total);
+    CHECK(n == 2, "max respected (%d)", n);
+
+    const char *alb = "{\"total\":3,\"items\":[{\"uri\":\"spotify:track:" TRK "\",\"name\":\"Alb\",\"artists\":[{\"name\":\"X\"}]},{\"name\":\"nouri\"},3]}";
+    n = spotify_parse_tracklist(alb, true, t, SPOTIFY_TL_PER_PAGE, &total);
+    CHECK(n == 1 && total == 3 && !strcmp(t[0].title, "Alb") && !t[0].art[0], "album page");
+    n = spotify_parse_tracklist("{\"items\":[]}", true, t, SPOTIFY_TL_PER_PAGE, &total);
+    CHECK(n == 0 && total == -1, "no total");
+    n = spotify_parse_tracklist("{\"total\":-4,\"items\":[]}", false, t, SPOTIFY_TL_PER_PAGE, &total);
+    CHECK(n == 0 && total == -1, "negative total ignored");
+    CHECK(spotify_parse_tracklist("nope", false, t, 11, &total) == -1 && total == -1, "bad json");
+    CHECK(spotify_parse_tracklist(NULL, false, t, 11, NULL) == -1 && spotify_parse_tracklist("[1]", false, t, 11, NULL) == -1, "non object");
+
+    /* many artists: the joined text is cut on a character boundary and never ends with a separator */
+    char big[1200] = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[";
+    for (int i = 0; i < 12; i++) {
+        strcat(big, i ? ",{\"name\":\"アーティスト名前\"}" : "{\"name\":\"アーティスト名前\"}");
+    }
+    strcat(big, "]}}]}");
+    n = spotify_parse_tracklist(big, false, t, 11, NULL);
+    size_t al = strlen(t[0].artist);
+    CHECK(n == 1 && al < sizeof(t[0].artist) && (al < 2 || strcmp(t[0].artist + al - 2, ", ") != 0), "long artist list (%zu)", al);
+    CHECK(al % 3 == 0 || strstr(t[0].artist, ", "), "multi-byte cut stays valid");
+    /* the separator is dropped when not even one character of the next name fits (cap 48: 15 chars of 3 bytes + ... ) */
+    char b2[600] = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"0123456789012345678901234567890123456789012345\"},{\"name\":\"ZZZ\"},{\"name\":\"QQQ\"}]}}]}";
+    n = spotify_parse_tracklist(b2, false, t, 11, NULL);
+    CHECK(n == 1 && !strcmp(t[0].artist, "0123456789012345678901234567890123456789012345"), "separator dropped when the name does not fit: '%s'", t[0].artist);
+    char b3[600] = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"01234567890123456789012345678901234567890123\"},{\"name\":\"ZZZ\"}]}}]}";
+    n = spotify_parse_tracklist(b3, false, t, 11, NULL);
+    CHECK(n == 1 && (strlen(t[0].artist) == 44 || !strcmp(t[0].artist + 44, ", ") == 0), "no dangling separator: '%s'", t[0].artist);
+    CHECK(strlen(t[0].artist) < 2 || strcmp(t[0].artist + strlen(t[0].artist) - 2, ", ") != 0, "never ends with a separator: '%s'", t[0].artist);
+
+    char art[SVC_IMG_URL_MAX];
+    CHECK(spotify_parse_album_art("{\"images\":[{\"url\":\"https://i.scdn.co/image/m\",\"width\":300},{\"url\":\"https://i.scdn.co/image/l\",\"width\":640}]}", art, sizeof(art)) &&
+          !strcmp(art, "https://i.scdn.co/image/m"), "album art");
+    CHECK(!spotify_parse_album_art("{\"images\":[]}", art, sizeof(art)) && !art[0], "no images");
+    CHECK(!spotify_parse_album_art("bad", art, sizeof(art)) && !spotify_parse_album_art(NULL, art, sizeof(art)) && !spotify_parse_album_art("{}", NULL, 0), "bad album art json");
+}
+
+static void test_poll(void)
+{
+    spotify_poll_t p;
+    memset(&p, 0, sizeof(p));
+    CHECK(!spotify_poll_due(&p, 1000, false), "not needed: never");
+    CHECK(spotify_poll_due(&p, 1000, true), "never polled: now");
+    CHECK(!spotify_poll_due(NULL, 1000, true), "null");
+    spotify_poll_done(&p, 1000, true, -1);
+    CHECK(!spotify_poll_due(&p, 1000 + SPOTIFY_POLL_MS - 1, true) && spotify_poll_due(&p, 1000 + SPOTIFY_POLL_MS, true), "5 s interval");
+    CHECK(spotify_poll_wait_ms(&p, 1000, true) == 1000 && spotify_poll_wait_ms(&p, 1000 + SPOTIFY_POLL_MS - 300, true) == 300 &&
+          spotify_poll_wait_ms(&p, 1000 + SPOTIFY_POLL_MS, true) == 0, "wait");
+    CHECK(spotify_poll_wait_ms(&p, 1000, false) == 1000 && spotify_poll_wait_ms(NULL, 0, true) == 1000, "idle wake-up every second");
+    /* a command: the next poll comes after the kick delay, then the normal cadence resumes */
+    spotify_poll_kick(&p, 2000, SPOTIFY_POLL_KICK_MS);
+    CHECK(!spotify_poll_due(&p, 2000 + SPOTIFY_POLL_KICK_MS - 1, true) && spotify_poll_due(&p, 2000 + SPOTIFY_POLL_KICK_MS, true), "kick");
+    spotify_poll_kick(&p, 2100, 10);   /* sooner kick wins */
+    CHECK(spotify_poll_due(&p, 2110, true), "earlier kick wins");
+    spotify_poll_kick(&p, 2100, 5000);   /* a later one does not postpone it */
+    CHECK(spotify_poll_due(&p, 2110, true), "later kick does not postpone");
+    spotify_poll_kick(&p, 5, -3);        /* negative delay = now */
+    spotify_poll_kick(NULL, 0, 0);
+    spotify_poll_done(&p, 2200, true, -1);
+    CHECK(!spotify_poll_due(&p, 2300, true) && spotify_poll_due(&p, 2200 + SPOTIFY_POLL_MS, true), "force cleared by a finished poll");
+    /* a kick that arrives while a poll runs survives its completion; one made before it began is consumed */
+    memset(&p, 0, sizeof(p));
+    spotify_poll_kick(&p, 100, 0);
+    spotify_poll_begin(&p);
+    spotify_poll_done(&p, 150, true, -1);
+    CHECK(!spotify_poll_due(&p, 200, true), "kick before begin consumed");
+    spotify_poll_begin(&p);
+    spotify_poll_kick(&p, 300, SPOTIFY_POLL_KICK_MS);
+    spotify_poll_done(&p, 310, true, -1);
+    CHECK(spotify_poll_due(&p, 300 + SPOTIFY_POLL_KICK_MS, true), "kick during the poll kept");
+    spotify_poll_begin(NULL);
+    /* failures back off exponentially up to the ceiling and a success resets */
+    memset(&p, 0, sizeof(p));
+    int64_t now = 10000, expect = SPOTIFY_POLL_MS;
+    for (int i = 1; i <= 8; i++) {
+        spotify_poll_done(&p, now, false, -1);
+        expect = expect * 2 > SPOTIFY_POLL_MAX_MS ? SPOTIFY_POLL_MAX_MS : expect * 2;
+        CHECK(p.fails == i, "fail count %d", p.fails);
+        CHECK(!spotify_poll_due(&p, now + expect - 1, true) && spotify_poll_due(&p, now + expect, true), "interval after %d failures = %lld", i, (long long)expect);
+        now += expect;
+    }
+    spotify_poll_done(&p, now, true, -1);
+    CHECK(p.fails == 0 && spotify_poll_due(&p, now + SPOTIFY_POLL_MS, true), "success resets");
+    for (int i = 0; i < 100; i++) {
+        spotify_poll_done(&p, now, false, 0);
+    }
+    CHECK(p.fails == 30, "fail counter is capped");
+    /* 429: Retry-After wins over the normal interval, is capped, and a kick cannot break it */
+    memset(&p, 0, sizeof(p));
+    spotify_poll_done(&p, 50000, false, 20);
+    CHECK(p.backoff_until_ms == 70000 && !spotify_poll_due(&p, 69999, true) && spotify_poll_due(&p, 70000, true), "retry-after 20 s");
+    spotify_poll_kick(&p, 50100, 700);
+    CHECK(!spotify_poll_due(&p, 51000, true) && spotify_poll_due(&p, 70000, true), "kick during back-off");
+    CHECK(spotify_poll_wait_ms(&p, 51000, true) == 1000 && spotify_poll_wait_ms(&p, 69500, true) == 500, "wait during back-off");
+    spotify_poll_done(&p, 80000, false, 100000);
+    CHECK(p.backoff_until_ms == 80000 + (int64_t)SPOTIFY_RETRY_AFTER_MAX_S * 1000, "retry-after capped");
+    spotify_poll_done(&p, 90000, true, 5);   /* a success ends any back-off */
+    CHECK(p.backoff_until_ms == 0, "success clears back-off");
+    spotify_poll_done(&p, 0, false, 0);
+    CHECK(p.last_ms == 1, "time 0 never means never");
+    spotify_poll_done(NULL, 0, true, 0);
+}
+
+int main(void)
+{
+    test_icons();
+    test_caption();
+    test_layout();
+    test_urls();
+    test_tracks();
+    test_poll();
+    printf("spotify_view_core: %d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

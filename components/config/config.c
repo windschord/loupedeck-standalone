@@ -20,6 +20,7 @@ ESP_EVENT_DEFINE_BASE(CONFIG_EVENT);
 static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static int s_active_page;
+static uint32_t s_cfg_gen;                   /* bumped (under s_lock) together with every config swap; read with config_generation() */
 static config_storage_info_t s_info;
 
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
@@ -118,11 +119,20 @@ static void swap_in(cJSON *root)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     cJSON *old = s_root;
     s_root = root;
+    __atomic_add_fetch(&s_cfg_gen, 1, __ATOMIC_ACQ_REL);   /* same critical section as the swap: a reader that sees the old value saw (or will re-check against) the old config */
     const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
     s_active_page = cJSON_IsNumber(ap) ? (int)ap->valuedouble : 0;
     xSemaphoreGive(s_lock);
     cJSON_Delete(old);
-    esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100));
+    if (esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100)) != ESP_OK) {
+        /* not fatal: consumers that cache config-derived state compare config_generation() (the dial task does at every wake) */
+        ESP_LOGW(TAG, "config reload event not posted (event queue full)");
+    }
+}
+
+uint32_t config_generation(void)
+{
+    return __atomic_load_n(&s_cfg_gen, __ATOMIC_ACQUIRE);
 }
 
 static const char *const PART_LABEL = "littlefs";
@@ -482,6 +492,25 @@ cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which)
     return a;
 }
 
+bool config_knob_has_dial(int page, int knob_id, int *page_out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool has = cJSON_IsObject(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "dial"));
+    if (page_out) {
+        *page_out = page < 0 ? s_active_page : page;
+    }
+    xSemaphoreGive(s_lock);
+    return has;
+}
+
+cJSON *config_dup_knob_dial(int page, int knob_id)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cJSON *d = dup_item(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "dial"));
+    xSemaphoreGive(s_lock);
+    return d;
+}
+
 bool config_knob_repeat_once(int page, int knob_id)
 {
     bool once = false;
@@ -636,6 +665,31 @@ esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double 
     return o ? ESP_OK : ESP_ERR_INVALID_ARG;
 }
 
+esp_err_t config_overlay_knob_show(int page, int knob_id, const char *label, bool has_value, double value, double vmin, double vmax)
+{
+    if ((label && strlen(label) > 47) || (has_value && !config_knob_value_valid(value, vmin, vmax))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        config_knob_overlay_show(o, label, has_value, value, vmin, vmax);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_reset(int page, int knob_id)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        memset(o, 0, sizeof(*o));
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (button_index < 0 || button_index >= 8) {
@@ -661,6 +715,11 @@ esp_err_t config_overlay_brightness(int level)
     return ESP_OK;
 }
 
+esp_err_t config_overlay_notify_cleared(void)
+{
+    return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CLEARED, NULL, 0, 0);
+}
+
 esp_err_t config_overlay_clear(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -673,7 +732,7 @@ esp_err_t config_overlay_clear(void)
     memset(s_btn_has, 0, sizeof(s_btn_has));
     s_bright_ov = -1;
     xSemaphoreGive(s_lock);
-    return config_request_redraw();
+    return config_overlay_notify_cleared();
 }
 
 esp_err_t config_request_redraw(void)

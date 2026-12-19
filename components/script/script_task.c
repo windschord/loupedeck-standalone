@@ -126,6 +126,7 @@ static esp_timer_handle_t s_sup;
 static volatile uint32_t s_has;               /* H_* bits: which on_* handlers the loaded script defines */
 static volatile int s_tick_ms = CONFIG_LDP_SCRIPT_TICK_MS;
 static volatile bool s_dirty;
+static volatile bool s_clear_pending;         /* overlays were cleared but CONFIG_EVT_OVERLAY_CLEARED was not delivered: re-post only the event */
 static volatile uint32_t s_run_start_ms;      /* 0 = idle */
 static volatile int s_native_depth;
 static bool s_loading_main;
@@ -392,6 +393,12 @@ static void vm_lost(const char *what)
  * once the request is out; otherwise it stays set and the task loop retries shortly. */
 static void flush_dirty(void)
 {
+    if (s_clear_pending) {   /* never re-clears: that would wipe overlays the script has set since */
+        if (config_overlay_notify_cleared() == ESP_OK) {
+            s_clear_pending = false;
+            s_dirty = false;   /* the CLEARED event redraws everything too */
+        }
+    }
     if (s_dirty) {
         s_dirty = false;
         if (config_request_redraw() != ESP_OK) {
@@ -463,7 +470,7 @@ static void do_reload(bool autoload_allowed)
     s_reload_err[0] = 0;
     s_native_depth = 0;
     if (config_overlay_clear() != ESP_OK) {
-        s_dirty = true;   /* overlays are gone but the redraw request was not delivered: retry */
+        s_clear_pending = true;   /* overlays are gone but the event was not delivered: flush_dirty() re-posts just the event */
     }
     script_set_tick_ms(CONFIG_LDP_SCRIPT_TICK_MS);
     if (!script_vm_open()) {
@@ -697,7 +704,7 @@ static void script_task(void *arg)
             int32_t rem = (int32_t)(next_tick - now_ms());
             wait = rem <= 0 ? 0 : pdMS_TO_TICKS((uint32_t)rem) + 1;
         }
-        if (s_dirty && wait > pdMS_TO_TICKS(200)) {
+        if ((s_dirty || s_clear_pending) && wait > pdMS_TO_TICKS(200)) {
             wait = pdMS_TO_TICKS(200);   /* a redraw request that did not go out: try again soon */
         }
         ev_t ev;

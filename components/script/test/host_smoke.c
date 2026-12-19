@@ -78,8 +78,39 @@ static uint32_t h_now(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
+static int g_sp_active = 1;
+static int h_sp_np(script_spotify_np_t *np, char *err, size_t n)
+{
+    rec("sp_np");
+    if (g_sp_active < 0) {
+        snprintf(err, n, "boom");
+        return -1;
+    }
+    np->active = g_sp_active != 0;
+    np->playing = true;
+    np->volume = 33;
+    strcpy(np->repeat, "off");
+    strcpy(np->title, "Song \xe6\x97\xa5");
+    strcpy(np->artist, "A, B");
+    strcpy(np->device, "Kitchen");
+    return 0;
+}
+static int h_sp_cmd(const char *op, const char *str, int v, bool has, char *err, size_t n)
+{
+    rec("sp_cmd(%s,%s,%d,%d)", op, str ? str : "-", v, has);
+    if (!strcmp(op, "bad")) {
+        snprintf(err, n, "unknown spotify op");
+        return -1;
+    }
+    if (!strcmp(op, "silent")) {
+        return -1;   /* host returned a failure without a message */
+    }
+    return 0;
+}
+
 static const script_host_t HOST = {
-    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now, h_knob_label, h_knob_value,
+    h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+    h_sp_np, h_sp_cmd, h_knob_label, h_knob_value,
 };
 
 static void expect(const char *what, int cond)
@@ -140,6 +171,38 @@ int main(void)
     expect("mqtt/button/page/brightness/wol", strstr(g_calls, "mqtt(home/light,ON,1,1)") && strstr(g_calls, "btn(4,ff0000)")
            && strstr(g_calls, "vib(1)") && strstr(g_calls, "page(Home)") && strstr(g_calls, "page(2)")
            && strstr(g_calls, "bright(5)") && strstr(g_calls, "wol(aa:bb:cc:dd:ee:ff,-)"));
+
+    /* spotify module: now-playing on a key + commands */
+    const char *sp =
+        "def show()\n"
+        "  var np = spotify.now_playing()\n"
+        "  if np == nil ld.label(5, 'idle') return false end\n"
+        "  ld.label(5, np['title'] + ' / ' + np['artist'] + ' ' + str(np['volume']) + (np['is_playing'] ? ' >' : ' ||') + np['device'] + np['repeat'] + str(np['shuffle']))\n"
+        "  return true\n"
+        "end\n"
+        "def cmds()\n"
+        "  var r = [spotify.cmd('play_pause'), spotify.cmd('volume_up', 10), spotify.cmd('volume_set', 0), spotify.cmd('play_track', 'spotify:track:abc'), spotify.cmd('bad')]\n"
+        "  ld.log(str(r) + spotify.error())\n"
+        "  spotify.cmd('silent')\n"
+        "  ld.log('[' + spotify.error() + ']')\n"
+        "  spotify.cmd('next')\n"
+        "  ld.log('<' + spotify.error() + '>')\n"
+        "end\n";
+    expect("load spotify script", script_vm_run("sp.be", sp, strlen(sp), err, sizeof(err)) == 0);
+    reset();
+    expect("spotify.now_playing builds the map", script_vm_call("show", NULL, 0, err, sizeof(err)) == 0 &&
+           strstr(g_calls, "label(-1,5,Song \xe6\x97\xa5 / A, B 33 >Kitchenoff"));
+    reset();
+    g_sp_active = 0;
+    expect("nothing active -> nil", script_vm_call("show", NULL, 0, err, sizeof(err)) == 0 && strstr(g_calls, "label(-1,5,idle)"));
+    reset();
+    g_sp_active = -1;
+    expect("failure -> nil + error()", script_vm_call("show", NULL, 0, err, sizeof(err)) == 0 && strstr(g_calls, "label(-1,5,idle)"));
+    g_sp_active = 1;
+    reset();
+    expect("spotify.cmd", script_vm_call("cmds", NULL, 0, err, sizeof(err)) == 0 &&
+           strstr(g_calls, "sp_cmd(play_pause,-,0,0);sp_cmd(volume_up,-,10,1);sp_cmd(volume_set,-,0,1);sp_cmd(play_track,spotify:track:abc,0,0);sp_cmd(bad,-,0,0);") &&
+           strstr(g_log, "[true, true, true, true, false]unknown spotify op") && strstr(g_log, "[request failed]") && strstr(g_log, "<>"));
 
     reset();
     script_arg_t c[4] = { { SA_INT, { .i = 1 } }, { SA_STR, { .s = "x" } }, { SA_REAL, { .r = 1.5 } }, { SA_NIL, { 0 } } };

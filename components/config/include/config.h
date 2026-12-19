@@ -14,7 +14,9 @@
  *                 side screen (60x90 next to the knob, all optional): "label": "text", "icon": "name.rgb565", "bg": "#RRGGBB",
  *                 "label_color": "#RRGGBB", "label_size": "small|medium|large", "label_pos": "top|center|bottom",
  *                 "bar": "none|horizontal|vertical",
- *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event) } ],
+ *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event),
+ *                 "dial": {"type":"service_dial","service":"spotify","modes":[{"mode":"volume"},..]} (index 1..6; service dial: press
+ *                 cycles modes, rotation acts in the current mode, replaces cw/ccw/press; see docs/SERVICES.md) } ],
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
  *   } ]
  * }
@@ -51,6 +53,7 @@ typedef enum {
     CONFIG_EVT_RELOADED = 0,    /* whole config replaced (also posted once after init) */
     CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index (data == NULL: just redraw, e.g. icons changed) */
     CONFIG_EVT_OVERLAY_CHANGED, /* a runtime overlay (script) changed: redraw changed keys */
+    CONFIG_EVT_OVERLAY_CLEARED, /* every overlay was dropped (script reload): redraw, and let the dial runtime restore its side screens */
 } config_event_id_t;
 
 typedef enum { CONFIG_LABEL_SMALL = 0, CONFIG_LABEL_MEDIUM, CONFIG_LABEL_LARGE } config_label_size_t;
@@ -165,6 +168,12 @@ esp_err_t config_overlay_knob_label(int page, int knob_id, const config_knob_lab
 esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double vmin, double vmax);
 /** Drop every overlay. The redraw request can fail (see config_request_redraw()): the overlays are gone anyway. */
 esp_err_t config_overlay_clear(void);
+/** Post only CONFIG_EVT_OVERLAY_CLEARED (never clears anything): for retrying after config_overlay_clear() cleared the overlays
+ *  but could not post the event (queue full). */
+esp_err_t config_overlay_notify_cleared(void);
+/** Counter incremented with every config replacement (before the new config is visible to readers). Lets a consumer detect that
+ *  state derived from the config is stale even when the reload event was lost. */
+uint32_t config_generation(void);
 /** Ask the UI task to redraw keys whose signature changed (no force). Non-blocking: ESP_ERR_TIMEOUT when the event
  *  queue is full -- the caller must keep its "needs redraw" state and ask again. */
 esp_err_t config_request_redraw(void);
@@ -197,6 +206,14 @@ int config_knob_repeat_count(int delta, bool once);
 int config_dup_knob_turn(int page, int knob_id, int delta, config_knob_act_t which, cJSON **acts, int max);
 /** The knob's configured "repeat" is "once" (page < 0: active page). */
 bool config_knob_repeat_once(int page, int knob_id);
+/** The knob has a "dial" on `page` (< 0: the active page); *page_out receives that page's index. */
+bool config_knob_has_dial(int page, int knob_id, int *page_out);
+/** Deep copy of the knob's "dial" object (caller cJSON_Delete()s); NULL if none. */
+cJSON *config_dup_knob_dial(int page, int knob_id);
+/** Side screen overlay of a dial in ONE step (replaces label + value overlays; page < 0: active). label <= 47 bytes. */
+esp_err_t config_overlay_knob_show(int page, int knob_id, const char *label, bool has_value, double value, double vmin, double vmax);
+/** Drop the overlay of one side screen. */
+esp_err_t config_overlay_knob_reset(int page, int knob_id);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
 bool config_icon_name_valid(const char *name);
 

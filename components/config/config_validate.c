@@ -119,13 +119,18 @@ int config_knob_repeat_count(int delta, bool once)
     return (n < 0 || n > CONFIG_KNOB_REPEAT_MAX) ? CONFIG_KNOB_REPEAT_MAX : n;
 }
 
-static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
+static esp_err_t validate_action_opt_ex(const cJSON *a, const char *what, bool dial, char *err, size_t err_len)
 {
     if (!a) {
         return ESP_OK;
     }
     if (!cJSON_IsObject(a)) {
         SET_ERR("%s: action must be an object", what);
+        return ESP_ERR_INVALID_ARG;
+    }
+    const cJSON *t = cJSON_GetObjectItem(a, "type");
+    if (!dial && cJSON_IsString(t) && !strcmp(t->valuestring, "service_dial")) {   /* a dial config is no executable action */
+        SET_ERR("%s: service_dial is only allowed as knobs[].dial", what);
         return ESP_ERR_INVALID_ARG;
     }
     if (s_validator) {
@@ -136,6 +141,11 @@ static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err
         }
     }
     return ESP_OK;
+}
+
+static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
+{
+    return validate_action_opt_ex(a, what, false, err, err_len);
 }
 
 static bool int_in(const cJSON *n, int lo, int hi, int *out)
@@ -278,6 +288,21 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 SET_ERR("%s[index %d]: bad repeat (step|once)", what, idx);
                 return ESP_ERR_INVALID_ARG;
             }
+            const cJSON *dial = cJSON_GetObjectItem(k, "dial");
+            if (dial) {
+                const cJSON *dt = cJSON_GetObjectItem(dial, "type");
+                if (idx < 1) {
+                    SET_ERR("%s[index %d]: dial needs a knob index 1..6", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (!cJSON_IsObject(dial) || !cJSON_IsString(dt) || strcmp(dt->valuestring, "service_dial") != 0) {
+                    SET_ERR("%s[index %d]: dial must be an object with type \"service_dial\"", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (validate_action_opt_ex(dial, what, true, err, err_len) != ESP_OK) {
+                    return ESP_ERR_INVALID_ARG;
+                }
+            }
             static const char *const acts[] = { "cw", "ccw", "press" };
             for (size_t i = 0; i < 3; i++) {
                 if (validate_action_opt(cJSON_GetObjectItem(k, acts[i]), what, err, err_len) != ESP_OK) {
@@ -417,6 +442,16 @@ void config_knob_overlay_set_value(knob_overlay_t *o, double value, double vmin,
     o->value = value;
     o->vmin = vmin;
     o->vmax = vmax;
+}
+
+void config_knob_overlay_show(knob_overlay_t *o, const char *label, bool has_value, double value, double vmin, double vmax)
+{
+    memset(o, 0, sizeof(*o));
+    o->has_label = true;
+    copy_str(o->label, label ? label : "", sizeof(o->label));
+    if (has_value) {
+        config_knob_overlay_set_value(o, value, vmin, vmax);
+    }
 }
 
 void config_knob_disp_init(config_knob_disp_t *out)

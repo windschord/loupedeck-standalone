@@ -10,6 +10,7 @@
 #include "lvgl.h"
 #include "render.h"
 #include "render_ttf.h"
+#include "render_text.h"
 #include "ld_proto.h"
 
 static const char *TAG = "render";
@@ -275,6 +276,10 @@ typedef struct {
     bool has_value;             /* side screens: number + bar */
     double value, vmin, vmax;
     uint8_t bar;                /* config_bar_t */
+    bool side;                  /* side screen: the label is "head\ntext" lines, drawn by draw_side_text() */
+    const uint16_t *image;      /* key face: RGB565 LE w*h picture drawn instead of the icon file (cover art) */
+    const char *symbol;         /* key face: LVGL symbol, large and centred */
+    const char *caption;        /* key face: short text on a dark strip along the bottom */
 } surface_t;
 
 static lv_color_t color565(uint16_t c)
@@ -316,11 +321,113 @@ static int text_width(const char *s, const lv_font_t *font)
     return (int)sz.x;
 }
 
+static bool glyph_cb(void *ctx, uint32_t cp)
+{
+    lv_font_glyph_dsc_t g;
+    return lv_font_get_glyph_dsc((const lv_font_t *)ctx, &g, cp, 0);   /* follows the fallback chain (TTF -> built-in) */
+}
+
+static int width_cb(void *ctx, const char *s)
+{
+    return text_width(s, (const lv_font_t *)ctx);
+}
+
+/* Largest size <= start whose longest word fits `w` px (so a word is never broken mid-way); SMALL when none does. */
+static int fit_words(const char *s, int start, int w)
+{
+    int sz = start;
+    while (sz > CONFIG_LABEL_SMALL && !rt_words_fit(s, w, width_cb, (void *)font_for(sz))) {
+        sz--;
+    }
+    return sz;
+}
+
+/* Largest size <= start at which the whole string is one line of at most `w` px; SMALL when none does. */
+static int fit_line(const char *s, int start, int w)
+{
+    int sz = start;
+    while (sz > CONFIG_LABEL_SMALL && text_width(s, font_for(sz)) > w) {
+        sz--;
+    }
+    return sz;
+}
+
+/* One-line label: ellipsis instead of wrapping or clipping the end. */
+static lv_obj_t *new_line(lv_obj_t *root, const surface_t *sf, int w, int size, const char *text, bool readable)
+{
+    lv_obj_t *lb = new_label(root, sf, w, size, text, readable);
+    lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lb, lv_font_get_line_height(font_for(size)));
+    return lb;
+}
+
+/*
+ * Side screen text (no value): lines are separated by '\n'. A single line is a plain label (word wrap, shrunk until its
+ * longest word fits). Several lines: line 1 is the head (a symbol line from a service dial is drawn large: mode icon), the
+ * rest is the text, in the space below. The text uses the biggest size at which it fits on one line; otherwise small
+ * with word wrap over up to the remaining lines, with an ellipsis at the end; a long word that cannot wrap is cut with an
+ * ellipsis on one line. Nothing is ever broken in the middle of a word or clipped at the edge.
+ */
+static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text, bool readable)
+{
+    const int w = sf->w - 4;
+    const char *nl = strchr(text, '\n');
+    int dsz = sf->size <= CONFIG_LABEL_LARGE ? sf->size : CONFIG_LABEL_MEDIUM;
+    if (!nl) {
+        int sz = fit_words(text, dsz, w);
+        lv_obj_t *lb = new_label(root, sf, w, sz, text, readable);
+        lv_align_t al = sf->pos == CONFIG_LABEL_TOP ? LV_ALIGN_TOP_MID
+                      : sf->pos == CONFIG_LABEL_BOTTOM ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_CENTER;
+        lv_obj_align(lb, al, 0, sf->pos == CONFIG_LABEL_TOP ? 2 : sf->pos == CONFIG_LABEL_BOTTOM ? -2 : 0);
+        return;
+    }
+    char head[48];
+    size_t hl = (size_t)(nl - text);
+    if (hl >= sizeof(head)) {
+        hl = sizeof(head) - 1;
+    }
+    memcpy(head, text, hl);
+    head[hl] = 0;
+    int hsz = rt_is_symbol_line(head) ? CONFIG_LABEL_LARGE : fit_line(head, dsz, w);
+    lv_obj_t *hb = new_line(root, sf, w, hsz, head, readable);
+    lv_obj_align(hb, LV_ALIGN_TOP_MID, 0, 4);
+    char rest[64];
+    snprintf(rest, sizeof(rest), "%s", nl + 1);
+    for (char *c = rest; *c; c++) {
+        if (*c == '\n') {
+            *c = ' ';
+        }
+    }
+    if (!rest[0]) {
+        return;
+    }
+    const int top = 4 + lv_font_get_line_height(font_for(hsz)) + 4;
+    const int avail = sf->h - 4 - top;
+    int sz = fit_line(rest, CONFIG_LABEL_MEDIUM, w);
+    if (text_width(rest, font_for(sz)) <= w) {
+        lv_obj_t *lb = new_line(root, sf, w, sz, rest, readable);
+        lv_obj_align(lb, LV_ALIGN_TOP_MID, 0, top + (avail - lv_font_get_line_height(font_for(sz))) / 2);
+        return;
+    }
+    const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
+    int lh = lv_font_get_line_height(f);
+    if (rt_words_fit(rest, w, width_cb, (void *)f) && avail >= lh) {
+        int lines = avail / lh;
+        lv_obj_t *lb = new_label(root, sf, w, CONFIG_LABEL_SMALL, rest, readable);
+        lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(lb, lines * lh);
+        lv_obj_align(lb, LV_ALIGN_TOP_MID, 0, top);
+    } else {
+        lv_obj_t *lb = new_line(root, sf, w, CONFIG_LABEL_SMALL, rest, readable);
+        lv_obj_align(lb, LV_ALIGN_TOP_MID, 0, top + (avail - lh) / 2);
+    }
+}
+
 /*
  * Value layout of a side screen (60x90). horizontal: label on top, number in the middle, bar along the bottom.
  * vertical: bar down the right edge, label/number in the remaining 44px on the left.
  */
-static void draw_value(lv_obj_t *scr, const surface_t *sf, bool has_icon)
+static void draw_value(lv_obj_t *scr, const surface_t *sf, const char *label, bool has_icon)
 {
     const lv_color_t track = lv_color_make(0x30, 0x30, 0x30);
     const lv_color_t fill = lv_color_make(sf->r, sf->g, sf->b);
@@ -361,10 +468,16 @@ static void draw_value(lv_obj_t *scr, const surface_t *sf, bool has_icon)
     }
     if (sf->label[0]) {
         /* One line, at most medium: a taller or wrapped label would overlap the number/bar below it. */
+        char head[48];   /* first line only (a service dial may send "icon\ntext"; value screens have no room for more) */
+        size_t hl = rt_first_line_len(label);
+        if (hl >= sizeof(head)) {
+            hl = sizeof(head) - 1;
+        }
+        memcpy(head, label, hl);
+        head[hl] = 0;
         int sz = sf->size <= CONFIG_LABEL_MEDIUM ? sf->size : CONFIG_LABEL_MEDIUM;
-        lv_obj_t *lb = new_label(scr, sf, text_w, sz, sf->label, has_icon);
-        lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
-        lv_obj_set_height(lb, lv_font_get_line_height(font_for(sz)));
+        sz = fit_line(head, sz, text_w);
+        lv_obj_t *lb = new_line(scr, sf, text_w, sz, head, has_icon);
         lv_obj_align(lb, LV_ALIGN_TOP_LEFT, 2, 2);
     }
 }
@@ -438,6 +551,47 @@ static const uint8_t *icon_cached(const char *name, size_t bytes)
     return data;
 }
 
+/* Large built-in font for symbols (the symbols exist in every built-in Montserrat size, a user TTF may lack them). */
+static const lv_font_t *symbol_font(void)
+{
+#if defined(LV_FONT_MONTSERRAT_48) && LV_FONT_MONTSERRAT_48
+    return &lv_font_montserrat_48;
+#else
+    return &lv_font_montserrat_28;
+#endif
+}
+
+/* Key face: a symbol centred (shifted up when there is a caption) and a caption on a dark strip at the bottom: one line when it
+ * fits, else two lines with an ellipsis. Text the font cannot draw is dropped like on the side screens (no tofu boxes). */
+static void draw_face(lv_obj_t *root, const surface_t *sf)
+{
+    bool cap = sf->caption && sf->caption[0];
+    char clean[96] = "";
+    if (cap) {
+        rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)font_for(CONFIG_LABEL_SMALL), NULL);
+        cap = clean[0] != 0;
+    }
+    if (sf->symbol) {
+        lv_obj_t *sy = lv_label_create(root);
+        lv_obj_set_style_text_font(sy, symbol_font(), 0);
+        lv_obj_set_style_text_color(sy, lv_color_make(sf->r, sf->g, sf->b), 0);
+        lv_label_set_text(sy, sf->symbol);
+        lv_obj_align(sy, LV_ALIGN_CENTER, 0, cap ? -10 : 0);
+    }
+    if (!cap) {
+        return;
+    }
+    const int w = sf->w - 4;
+    const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
+    const int lh = lv_font_get_line_height(f);
+    bool one = !strchr(clean, '\n') && text_width(clean, f) <= w;   /* a line break needs two lines whatever the width */
+    lv_obj_t *lb = new_label(root, sf, w, CONFIG_LABEL_SMALL, clean, true);
+    lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lb, one ? lh : 2 * lh);
+    lv_obj_set_style_bg_opa(lb, LV_OPA_70, 0);
+    lv_obj_align(lb, LV_ALIGN_BOTTOM_MID, 0, -1);
+}
+
 static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
 {
     if (ensure_lock() != ESP_OK) {
@@ -459,6 +613,9 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
     const uint8_t *icon = NULL;
     if (sf->present && sf->icon[0] && config_icon_name_valid(sf->icon)) {
         icon = icon_cached(sf->icon, icon_bytes);
+    }
+    if (sf->image) {
+        icon = (const uint8_t *)sf->image;   /* generated picture (cover art): the caller keeps it alive during this call */
     }
     lv_image_dsc_t dsc = {
         .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = sf->w, .h = sf->h, .stride = sf->w * 2 },
@@ -487,10 +644,23 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         lv_image_set_src(img, &dsc);
         lv_obj_set_pos(img, 0, 0);
     }
+    if (sf->present && (sf->symbol || (sf->caption && sf->caption[0]))) {
+        draw_face(root, sf);
+    }
+    /* Side screens: replace what the font cannot draw (no tofu boxes; e.g. a Japanese track title without a user TTF). */
+    char clean[96];
+    const char *text = sf->label;
+    if (sf->side && sf->present) {
+        rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(CONFIG_LABEL_MEDIUM), NULL);
+        text = clean;
+    }
     if (sf->present && sf->has_value) {
-        draw_value(root, sf, icon != NULL);
-    } else if (sf->present && sf->label[0]) {
+        draw_value(root, sf, text, icon != NULL);
+    } else if (sf->present && sf->side && text[0]) {
+        draw_side_text(root, sf, text, icon != NULL);
+    } else if (sf->present && !sf->side && sf->label[0]) {
         int sz = sf->size <= CONFIG_LABEL_LARGE ? sf->size : CONFIG_LABEL_MEDIUM;
+        sz = fit_words(sf->label, sz, sf->w - 4);   /* a word wider than the key would be cut mid-word: use a smaller font */
         lv_obj_t *lb = new_label(root, sf, sf->w - 4, sz, sf->label, icon != NULL);
         lv_align_t al = sf->pos == CONFIG_LABEL_TOP ? LV_ALIGN_TOP_MID
                       : sf->pos == CONFIG_LABEL_BOTTOM ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_CENTER;
@@ -520,6 +690,39 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
     return render_surface(&sf, out);
 }
 
+esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out)
+{
+    if (!k || !f || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    surface_t sf = {
+        .w = KEY_W, .h = KEY_H, .present = true, .bg565 = f->has_bg ? f->bg565 : (k->present ? k->bg565 : 0), .icon = k->icon, .label = "",
+        .r = f->has_fg ? f->fg[0] : k->label_r, .g = f->has_fg ? f->fg[1] : k->label_g, .b = f->has_fg ? f->fg[2] : k->label_b,
+        .size = k->label_size, .pos = k->label_pos,
+        .image = f->image, .symbol = f->symbol,
+        .caption = k->label[0] ? k->label : f->caption,   /* a label the user configured wins over the service's caption */
+    };
+    return render_surface(&sf, out);
+}
+
+uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f)
+{
+    uint32_t h = render_key_sig(k);
+    h = fnv(h, "F", 1);
+    h = fnv(h, &f->sig, sizeof(f->sig));
+    uint8_t t[7] = { f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL };
+    h = fnv(h, t, sizeof(t));
+    h = fnv(h, &f->bg565, sizeof(f->bg565));
+    if (f->symbol) {
+        h = fnv(h, f->symbol, strlen(f->symbol));
+    }
+    h = fnv(h, "|", 1);
+    if (f->caption) {
+        h = fnv(h, f->caption, strlen(f->caption));
+    }
+    return h;
+}
+
 esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
 {
     if (!d || !out) {
@@ -528,7 +731,7 @@ esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
     surface_t sf = {
         .w = LD_SIDE_W, .h = LD_SIDE_H, .present = d->present, .bg565 = d->bg565, .icon = d->icon, .label = d->label,
         .r = d->label_r, .g = d->label_g, .b = d->label_b, .size = d->label_size, .pos = d->label_pos,
-        .has_value = d->has_value, .value = d->value, .vmin = d->vmin, .vmax = d->vmax, .bar = d->bar,
+        .has_value = d->has_value, .value = d->value, .vmin = d->vmin, .vmax = d->vmax, .bar = d->bar, .side = true,
     };
     return render_surface(&sf, out);
 }
