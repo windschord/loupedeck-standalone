@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'utf8');
 const m = html.match(/\/\* ==BACKUP-PURE-BEGIN== \*\/([\s\S]*?)\/\* ==BACKUP-PURE-END== \*\//);
 assert(m, 'pure block not found');
-const F = new Function(m[1] + '\nreturn {bkB64enc,bkB64dec,bkFileName,bkCheckPassphrase,bkBuild,bkParse,BK_FORMAT,BK_VERSION};')();
+const F = new Function(m[1] + '\nreturn {bkB64enc,bkB64dec,bkFileName,bkCheckPassphrase,bkBuild,bkParse,bkPlan,BK_FORMAT,BK_VERSION};')();
 let n = 0; const t = (name, fn) => { fn(); n++; };
 
 const key = new Uint8Array(16200).map((_, i) => i * 7), side = new Uint8Array(10800).map((_, i) => i * 3);
@@ -106,5 +106,16 @@ t('many errors are capped, ok results carry no errors', () => {
 });
 t('unknown top-level keys are ignored (forward compatible)', () => {
   const b = good(); b.future = { a: 1 }; b.app = 'x'; assert(rtp(b).ok);
+});
+t('import plan: writes = bundle items, deletes = device items not in the bundle', () => {
+  const b = good();   // scripts main.be, a-b_1.be; icons k.rgb565, s.rgb565
+  let p = F.bkPlan(b, ['main.be', 'old.be', 'zz.be'], ['k.rgb565', 'gone.rgb565', 'aa.rgb565']);
+  assert.deepStrictEqual(p.writeScripts, ['main.be', 'a-b_1.be']); assert.deepStrictEqual(p.writeIcons, ['k.rgb565', 's.rgb565']);
+  assert.deepStrictEqual(p.delScripts, ['old.be', 'zz.be']); assert.deepStrictEqual(p.delIcons, ['aa.rgb565', 'gone.rgb565']);
+  p = F.bkPlan(b, ['main.be', 'a-b_1.be'], ['k.rgb565', 's.rgb565']); assert.deepStrictEqual([p.delScripts, p.delIcons], [[], []]);
+  p = F.bkPlan(b, null, null); assert.deepStrictEqual([p.delScripts, p.delIcons], [[], []], 'unknown device list: delete nothing');
+  const e = good(); delete e.scripts; delete e.icons;   // bundle without scripts/icons wipes the device's
+  p = F.bkPlan(e, ['x.be'], ['y.rgb565']); assert.deepStrictEqual(p, { writeIcons: [], writeScripts: [], delScripts: ['x.be'], delIcons: ['y.rgb565'] });
+  p = F.bkPlan(b, [], []); assert.deepStrictEqual([p.delScripts, p.delIcons], [[], []]);
 });
 console.log('test_backup_ui: ' + n + ' groups OK');
