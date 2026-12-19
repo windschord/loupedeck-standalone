@@ -783,8 +783,42 @@ static void test_finish_attempt(void)
     CHECK(svc_fin_resolve(SVC_FIN_DONE, 8, 7) == SVC_FIN_RES_SUPERSEDED, "newer attempt replaced it");
 }
 
+static void test_secrets_check(void)
+{
+    svc_secrets_t v;
+    char err[96] = "";
+    memset(&v, 0, sizeof(v));
+    CHECK(svc_secrets_check(&v, err, sizeof(err)), "empty credentials are fine (nothing configured)");
+    strcpy(v.client_id, "abcdefgh12");
+    CHECK(svc_secrets_check(&v, err, sizeof(err)), "client id only");
+    strcpy(v.refresh_token, "AQ+rt/==-_.~");
+    CHECK(svc_secrets_check(&v, err, sizeof(err)), "client id + token");
+    CHECK(svc_secrets_check(&v, NULL, 0), "no error buffer");
+    strcpy(v.client_id, "short");
+    CHECK(!svc_secrets_check(&v, err, sizeof(err)) && err[0], "bad client id: %s", err);
+    v.client_id[0] = 0;
+    CHECK(!svc_secrets_check(&v, err, sizeof(err)) && err[0], "token without client id: %s", err);
+    strcpy(v.client_id, "abcdefgh12");
+    strcpy(v.refresh_token, "has blank");
+    CHECK(!svc_secrets_check(&v, err, sizeof(err)), "blank in token");
+    strcpy(v.refresh_token, "ctl\x01x");
+    CHECK(!svc_secrets_check(&v, err, sizeof(err)), "control char in token");
+    strcpy(v.refresh_token, "\xE3\x81\x82");
+    CHECK(!svc_secrets_check(&v, err, sizeof(err)), "non ASCII in token");
+    memset(v.refresh_token, 'a', SVC_REFRESH_MAX);
+    v.refresh_token[SVC_REFRESH_MAX] = 0;
+    CHECK(svc_secrets_check(&v, err, sizeof(err)), "longest token");
+    memset(v.refresh_token, 'a', sizeof(v.refresh_token));
+    CHECK(!svc_secrets_check(&v, err, sizeof(err)), "unterminated token");
+    memset(&v, 0, sizeof(v));
+    memset(v.client_id, 'a', sizeof(v.client_id));
+    CHECK(!svc_secrets_check(&v, err, sizeof(err)), "unterminated client id");
+    CHECK(!svc_secrets_check(NULL, err, sizeof(err)), "NULL");
+}
+
 int main(void)
 {
+    test_secrets_check();
     test_finish_attempt();
     test_deadline_and_tail();
     test_retry_after_and_refresh_record();

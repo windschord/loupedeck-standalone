@@ -81,6 +81,16 @@ esp_err_t services_auth_start(const svc_service_t *s, char *url, size_t url_len,
 /** Exchange the pasted redirect URL / code for tokens on the actions worker; waits at most wait_ms. */
 esp_err_t services_auth_finish(const svc_service_t *s, const char *input, uint32_t wait_ms, char *err, size_t err_len);
 esp_err_t services_unlink(const svc_service_t *s);
+/* ---- backup of the credentials (components/backup, POST /api/backup/secrets...). Only OAuth2 services have any. ---- */
+/** Copy the client id and the refresh token of s (what is in use now). ESP_ERR_INVALID_STATE for a service without credentials.
+ *  Takes only the short state lock (no network). The caller must wipe *out and never log or cache it. */
+esp_err_t services_export_secrets(const svc_service_t *s, svc_secrets_t *out);
+/** Replace the credentials of s by *in (validated with svc_secrets_check; "" client id + "" token clears them): like a client id
+ *  change it drops the current link first (cached access token, pending authorization, late token results of the old link), then
+ *  stores the client id and the token (tokens written under that client id, see refresh_put). With a token the service is linked
+ *  and uses it at the next call. ESP_ERR_INVALID_ARG (err = reason), ESP_ERR_INVALID_STATE (no credentials), or an NVS error:
+ *  then the old state is kept when nothing was changed yet, otherwise the service is left unlinked (err says so). */
+esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *in, char *err, size_t err_len);
 /** Changes whenever the link is dropped or the client id changes: values cached from the old link must not be reused. */
 uint32_t services_link_gen(const svc_service_t *s);
 /** [ {describe..., "status": {...}} ... ] for GET /api/services. No secrets. */

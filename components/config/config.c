@@ -317,6 +317,22 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
     return ESP_OK;
 }
 
+esp_err_t config_reset_to_default(char *err, size_t err_len)
+{
+    cJSON *root = make_default();
+    char *t = root ? cJSON_PrintUnformatted(root) : NULL;
+    cJSON_Delete(root);
+    if (!t) {
+        SET_ERR("out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    /* Same path as PUT /api/config (validate, atomic save, swap in, CONFIG_EVT_RELOADED): a failed save is reported and
+     * leaves the current config untouched, unlike install_default() which also runs without flash. */
+    esp_err_t r = config_set_from_text(t, err, err_len);
+    free(t);
+    return r;
+}
+
 char *config_to_text(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
