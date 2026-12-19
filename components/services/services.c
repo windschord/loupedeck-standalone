@@ -67,6 +67,10 @@ typedef struct {
 
 static rt_t s_rt[SVC_MAX_SERVICES];
 static bool s_inited;
+static volatile bool s_net_ready;   /* the device has an IP (services_set_network_ready) */
+
+void services_set_network_ready(bool ready) { s_net_ready = ready; }
+bool services_network_ready(void) { return s_net_ready; }
 
 static rt_t *rt_of(const svc_service_t *s)
 {
@@ -593,6 +597,9 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
     uint32_t gen = r->gen;
     ST_UNLOCK(r);
     char msg[ERR_MAX];
+    if (!s_net_ready) {
+        return ESP_ERR_INVALID_STATE;   /* no IP yet: quiet (no error text); callers are gated on services_network_ready() */
+    }
     if (unlinking) {
         svc_set_error(s, "連携の解除を保存できませんでした。「連携」タブで解除をやり直してください");
         return ESP_ERR_INVALID_STATE;

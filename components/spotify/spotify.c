@@ -538,6 +538,14 @@ static void poll_kick(void)
     wake_worker();
 }
 
+void spotify_network_ready(void)
+{
+    if (!s_worker) {
+        return;   /* not started (yet): the worker's first poll runs after the IP anyway */
+    }
+    poll_kick();   /* the first poll waited for the IP: do it now */
+}
+
 /* After a successful command: show the expected state at once (the poll confirms it), then poll again soon. */
 static void optimistic(const char *op)
 {
@@ -1008,6 +1016,12 @@ static void poll_once(void)
 {
     svc_status_t st;
     services_status(&SPOTIFY, &st);
+    if (!services_network_ready()) {
+        CACHE_LOCK();
+        spotify_poll_done(&s_poll, mono_ms(), true, 0);   /* no IP yet: not a failure; spotify_network_ready() kicks the poll */
+        CACHE_UNLOCK();
+        return;
+    }
     if (!st.linked || !st.client_id_set) {
         CACHE_LOCK();
         spotify_poll_done(&s_poll, mono_ms(), true, 0);   /* nothing to ask: look again at the normal interval */

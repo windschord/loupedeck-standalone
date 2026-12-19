@@ -96,6 +96,11 @@ void services_vpage_close(void);
 /** Redraw the side screens of the dials of the active page (the state a dial shows changed behind its back). Never blocks. */
 void services_dial_redraw(void);
 
+/** The device has an IP (main: IP_EVENT_ETH_GOT_IP / lost IP / link down). Until it is set nothing talks to the network: dial hooks,
+ *  cover art and token refresh are skipped quietly (no error, no log). Starts false. Callable from any task. */
+void services_set_network_ready(bool ready);
+bool services_network_ready(void);
+
 /* ---- linking (Web UI, /api/services/<id>/auth/...) ---- */
 
 typedef struct {
