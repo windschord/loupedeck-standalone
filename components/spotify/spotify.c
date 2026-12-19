@@ -574,6 +574,8 @@ typedef struct {
     int play_req;                               /* key of the pressed track, -1 none */
     char play_uri[SPOTIFY_URI_MAX];             /* the track that key showed when it was pressed (the page may be replaced before the worker runs) */
     uint32_t gen;                               /* services_link_gen() the list belongs to: another link / client id closes it */
+    uint32_t seq;                               /* bumped each time a page is committed (tl_load_page) */
+    uint32_t drawn_seq[SPOTIFY_TL_PER_PAGE];    /* per track key: the seq of the page its last tl_vp_key() render came from (0 = never) */
     int fail_idx;                               /* key to show with a warning symbol until fail_until_ms (-1 none) */
     int64_t fail_until_ms;
 } tl_t;
@@ -672,6 +674,7 @@ static esp_err_t tl_load_page(int page)
     }
     strlcpy(s_tl.album_art, art, sizeof(s_tl.album_art));
     s_tl.loading = false;
+    s_tl.seq++;   /* touches stay ignored until tl_vp_key() has rendered this page on the key */
     CACHE_UNLOCK();
     ui_changed();
     return ESP_OK;
@@ -821,6 +824,7 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
     memset(&t, 0, sizeof(t));
     if (role == SPOTIFY_KEY_TRACK) {
         t = s_tl.t[ti];
+        s_tl.drawn_seq[ti] = s_tl.seq;   /* this render shows the committed page (a failed draw is redone, which sets it again) */
         failed = s_tl.fail_idx == ti && mono_ms() < s_tl.fail_until_ms;
     }
     CACHE_UNLOCK();
@@ -884,9 +888,9 @@ static bool tl_vp_touch(int idx)
     int ti = -1;
     spotify_key_role_t role = spotify_tl_key_role(idx, s_tl.n, &ti);
     bool accept = false;
-    if (role == SPOTIFY_KEY_TRACK && linked && s_tl.active && !s_tl.loading) {
-        /* bound to what is on screen: while a page is being fetched the keys still show the old page, and the press must not
-         * be applied to whatever the new page puts on that key */
+    if (role == SPOTIFY_KEY_TRACK && linked && s_tl.active && !s_tl.loading && s_tl.drawn_seq[ti] == s_tl.seq) {
+        /* bound to what is on screen: while a page is being fetched, or committed but not yet rendered on this key, the key
+         * still shows the old page, and the press must not be applied to whatever the new page puts on it */
         s_tl.play_req = ti;
         strlcpy(s_tl.play_uri, s_tl.t[ti].uri, sizeof(s_tl.play_uri));
         accept = true;
