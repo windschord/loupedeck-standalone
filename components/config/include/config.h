@@ -10,7 +10,11 @@
  *     "name": "Home",
  *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
  *                 "label_pos": "top|center|bottom", "action": {..} } ],
- *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..} } ],
+ *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..},
+ *                 side screen (60x90 next to the knob, all optional): "label": "text", "icon": "name.rgb565", "bg": "#RRGGBB",
+ *                 "label_color": "#RRGGBB", "label_size": "small|medium|large", "label_pos": "top|center|bottom",
+ *                 "bar": "none|horizontal|vertical",
+ *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event) } ],
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
  *   } ]
  * }
@@ -38,6 +42,7 @@ extern "C" {
 #define CONFIG_MAX_PAGES     16
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
 #define CONFIG_ICON_BYTES    (90 * 90 * 2)
+#define CONFIG_SIDE_ICON_BYTES (60 * 90 * 2)  /* icon for a side screen: raw RGB565 LE 60x90 (same icon dir / name rule) */
 #define CONFIG_JSON_MAX_DEPTH 16  /* nesting limit enforced before every cJSON_Parse of a request/file (stack safety) */
 #define CONFIG_BAD_PATH      CONFIG_FILE_PATH ".bad"  /* last invalid config.json, kept when defaults replace it */
 
@@ -60,6 +65,22 @@ typedef struct {
     uint8_t label_size;         /* config_label_size_t, default medium */
     uint8_t label_pos;          /* config_label_pos_t, default center */
 } config_key_t;
+
+typedef enum { CONFIG_BAR_NONE = 0, CONFIG_BAR_HORIZONTAL, CONFIG_BAR_VERTICAL } config_bar_t;
+
+/** What one side screen (60x90 next to a knob) shows: configuration merged with the runtime overlay (script). */
+typedef struct {
+    bool present;               /* anything configured/overlaid; false = blank black slot */
+    uint16_t bg565;
+    char icon[48];
+    char label[48];             /* UTF-8, <= 47 bytes */
+    uint8_t label_r, label_g, label_b;  /* default white */
+    uint8_t label_size;         /* config_label_size_t, default small (60px wide) */
+    uint8_t label_pos;          /* config_label_pos_t, default center (top while a value is shown) */
+    uint8_t bar;                /* config_bar_t, default horizontal (only drawn while has_value) */
+    bool has_value;             /* a value was set at runtime (overlay) */
+    double value, vmin, vmax;
+} config_knob_disp_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;
 
@@ -130,11 +151,25 @@ esp_err_t config_overlay_key_label(int page, int key_index, const char *label);
 esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b);
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b);
 esp_err_t config_overlay_brightness(int level);   /* 0..10 */
+/** Side-screen overlay of knob `knob_id` (1..6), per page like key overlays (page < 0 = active page). NULL members and
+ *  unset flags leave that property alone; icon "" removes an overlaid icon. Fails (ESP_ERR_INVALID_ARG) for a bad
+ *  knob/page, label > 47 bytes or an invalid icon name. */
+typedef struct {
+    const char *label;          /* NULL: unchanged */
+    const char *icon;           /* NULL: unchanged, "": none */
+    bool has_fg, has_bg;
+    uint8_t fg[3], bg[3];
+} config_knob_label_ov_t;
+esp_err_t config_overlay_knob_label(int page, int knob_id, const config_knob_label_ov_t *ov);
+/** Value shown on the side screen (number + bar within [vmin, vmax]). Fails for NaN value or !(vmax > vmin). */
+esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double vmin, double vmax);
 /** Drop every overlay. The redraw request can fail (see config_request_redraw()): the overlays are gone anyway. */
 esp_err_t config_overlay_clear(void);
 /** Ask the UI task to redraw keys whose signature changed (no force). Non-blocking: ESP_ERR_TIMEOUT when the event
  *  queue is full -- the caller must keep its "needs redraw" state and ask again. */
 esp_err_t config_request_redraw(void);
+/** Side screen of knob `knob_id` (1..6) on `page` (< 0: active): configured fields + overlay. Returns .present. */
+bool config_get_knob_display(int page, int knob_id, config_knob_disp_t *out);
 /** Copy the name of page idx; false if out of range. */
 bool config_page_name(int idx, char *out, size_t len);
 /** Active page index and its name from ONE consistent snapshot of the config (the lock is held for both), so a config
@@ -149,6 +184,19 @@ static inline uint16_t config_rgb565(uint8_t r, uint8_t g, uint8_t b)
 }
 bool config_label_size_parse(const char *s, uint8_t *out);
 bool config_label_pos_parse(const char *s, uint8_t *out);
+bool config_bar_parse(const char *s, uint8_t *out);
+
+/** Knob "repeat": "step" (default; cw/ccw run once per detent step of one event) or "once" (once per event). */
+#define CONFIG_KNOB_REPEAT_MAX 10
+bool config_repeat_parse(const char *s, bool *once);
+/** How many times to run cw/ccw for one knob event of `delta` steps: 0 for 0, 1 if `once`, else |delta| capped at CONFIG_KNOB_REPEAT_MAX. */
+int config_knob_repeat_count(int delta, bool once);
+/** Repeat count and the action copies for one knob event, all from ONE config snapshot (one lock): fills acts[0..n-1]
+ *  with deep copies of the knob's cw/ccw/press action (entries may be NULL if unconfigured; caller cJSON_Delete()s) and
+ *  returns n = config_knob_repeat_count(delta, repeat=="once") capped at `max` (page < 0: active page). */
+int config_dup_knob_turn(int page, int knob_id, int delta, config_knob_act_t which, cJSON **acts, int max);
+/** The knob's configured "repeat" is "once" (page < 0: active page). */
+bool config_knob_repeat_once(int page, int knob_id);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
 bool config_icon_name_valid(const char *name);
 

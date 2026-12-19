@@ -41,14 +41,14 @@ components/loupedeck/test/run_host_test.sh      # プロトコルテスト
 components/script/test/run_host_test.sh         # Berry スモークテスト
 gcc -Icomponents/render/include components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/t && /tmp/t   # TTF 検証
 scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト
-scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (pip install gcovr)
+scripts/host_coverage.sh [出力先]               # loupedeck+script+config(config_validate.c) + gcovr (pip install gcovr)
 ```
 
 ## 2. 既存テストの内容
 
 | テスト | 対象 | 内容 |
 |---|---|---|
-| `components/loupedeck/test/test_proto.c` | `ld_proto.c` | 表駆動の境界・異常系 (約 900 チェック、`NDEBUG` でも有効な CHECK マクロ): WS プレフィックス (payload 0/1/125/126/127/128/255/256/4000/64KiB+/32bit)、`ld_pkt_header` の長さ飽和、`ld_pkt_parse` (len<3、内側 len が 0〜2 / 短い / 長い)、button/knob (符号付き delta)/touch (start・move・end の 4 コマンド、0/65535 の端)、tick (ignore)、受信: ゼロ長フレーム、NULL コールバック、先頭ゴミ、ペイロード内/フレーム間の 0x82、最大長 255 の受信 (連続 2 フレーム)、1..N バイトの全チャンク分割と混在ストリームの全バイト位置での 2 分割 |
+| `components/loupedeck/test/test_proto.c` | `ld_proto.c` | 表駆動の境界・異常系 (約 1000 チェック、`NDEBUG` でも有効な CHECK マクロ): ダイヤル横画面の座標 (`ld_side_slot` 全 ID と範囲外)・バー長 (`ld_bar_fill` の丸め/クランプ/NaN/逆順範囲)・値の整形 (`ld_format_value`)、 WS プレフィックス (payload 0/1/125/126/127/128/255/256/4000/64KiB+/32bit)、`ld_pkt_header` の長さ飽和、`ld_pkt_parse` (len<3、内側 len が 0〜2 / 短い / 長い)、button/knob (符号付き delta)/touch (start・move・end の 4 コマンド、0/65535 の端)、tick (ignore)、受信: ゼロ長フレーム、NULL コールバック、先頭ゴミ、ペイロード内/フレーム間の 0x82、最大長 255 の受信 (連続 2 フレーム)、1..N バイトの全チャンク分割と混在ストリームの全バイト位置での 2 分割 |
 | `components/script/test/host_smoke.c` (21 チェック) | `script_vm.c`, `script_mods.c` | Berry VM をホストでビルドし ld/net モジュールをスタブ化。ロード、tick、`on_knob`/`on_button` 呼び出し、http+json+label/bg/redraw、mqtt/button/page/brightness/wol、混在引数、未定義関数、構文/実行時エラー、不正な色、無限ループの時間予算による中断と VM 再利用、file/os の遮断、README の例 |
 | `components/script/test/host_hardening.c` | `script_vm.c`, `script_mods.c`, `script_alloc.c`, `script_logbuf.c`, `script_safe.c` | 悪性/壊れたスクリプトを実 Berry VM + 実アロケータ (上限・スタックガード) で実行。**firmware と同じ 32KB の pthread スタック** (ガードページ付き、使用量の最大値を測定) と、ASan+UBSan (リーク検出込み) の両方。内容: `ld.include` の自己/相互再帰、`tostring` の自己/相互再帰、深くネストしたデータの `str`/`json.dump`/`==`、深い `json.load` 入力 (45 段/10 万段/32 段境界)、上限までのメモリ増加 (list/文字列倍々/map) と回復、ld/net 全関数の引数不足・型違い (古いスタック値がホストに届かないこと)、**`try/except` で握り潰す無限ループ (spin2) の強制停止** (通常/`ld.include` 内/`tostring` 内/読み込み中、停止後のヒープ解放)、`deinit` のある VM の破棄、コンパイラの深いネスト、5000 バイトの引数。加えてアロケータ (上限・失敗した realloc)、ログリング (再起動後の `since` > head)、セーフモード状態遷移の単体テスト |
 | `components/render/test/test_ttf_check.c` | `render_ttf.c` (`render_ttf_check`) | 最小の有効な TrueType (cmap format 4、loca 短形式) と、拒否ケースごとの細工ブロブ: sfnt ディレクトリ/テーブル範囲、CFF/OTTO、maxp numGlyphs、head indexToLocFormat、loca の長さ/単調性/glyf 超過、hhea/hmtx、cmap の encoding record・サブテーブル範囲・format 0/4/6/12 の内部カウントと glyphIdArray 到達範囲・グリフ ID 範囲。ASan+UBSan 付きでも実行して確認 (CI は `-Wall -Wextra -Werror`)。アップロード経路は `render_font_probe` がこれを呼ぶ (旧 `webui_ttf_check` は重複のため削除) |
@@ -73,7 +73,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 
 - この数値は「ホストでビルドできる 6 ファイル」のみの値。ファームウェア全体 (約 4,500 行) から見ると計測対象は一部で、下表のモジュールは 0% (計測外) である。
 - 未カバーの主な箇所: `ld_proto.c` は到達不能な防御分岐 1 行 (`ld_rx_feed` の `c == 0`) のみ。`script_vm.c` の include/ロード失敗や例外経路、`script_mods.c` の引数検証エラー分岐。`script_mods.c` の分岐率が低いのは引数検証の異常系が未テストなため。
-- Berry 本体 (vendored) は計測対象外。
+- Berry 本体 (vendored) は計測対象外。`config_validate.c` (横画面オーバーレイの引数検証・設定とオーバーレイの合成・`config_internal.h`) は 2026-12-18 からゲートの対象 (`script_store.c` は `script_name_valid` のためだけに取り込んでいるので集計から除外)。この時点の合計は 95.8% (1223/1276 行)。
 
 ## 4. 自動テストが無いモジュール
 
@@ -103,7 +103,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 
 | テスト | 対象 | 内容 |
 |---|---|---|
-| `components/config/test/test_config.c` (約 360 チェック) | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置パーサ、`config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited` |
+| `components/config/test/test_config.c` (約 420 チェック) | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置/バーのパーサ、ダイヤル横画面 (ノブ項目の label/icon/bg/label_color/label_size/label_pos/bar、47/48 バイト、ノブ 0 は不可) を含む `config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited` |
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
 | `components/spotify/test/test_spotify_core.c` (約 300 チェック) | `spotify_core.c` | RFC 7636 付録 B のテストベクタ、base64url (RFC 4648 ベクタ・容量境界)、verifier/Client ID の規則、URL エンコードと認可 URL/トークンフォームの生成 (容量境界を全走査)、貼り付けた URL/クエリ/コードの解析 (state 不一致、`error=`、不正な `%`、長さ境界)、`spotify` アクション引数の検証表、音量の丸め (オーバーフロー込み)、`GET /me/player` / トークン / エラー応答の JSON 解析 (null、エピソード、UTF-8 境界での切り詰め)。`host_coverage.sh` の対象にも含まれる |
 

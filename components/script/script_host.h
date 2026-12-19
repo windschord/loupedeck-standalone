@@ -44,6 +44,14 @@ typedef struct {
     char device[48];
 } script_spotify_np_t;
 #define SCRIPT_SPOTIFY_ERR_LEN 256
+/* ld.knob_label(): NULL text/icon and unset flags leave that property alone (Berry nil text = NULL); text "" clears the
+ * label, icon "" removes the overlaid icon. */
+typedef struct {
+    const char *text;
+    const char *icon;
+    bool has_fg, has_bg;
+    uint8_t fg[3], bg[3];
+} script_knob_label_t;
 
 typedef struct {
     /* page < 0: the active page */
@@ -68,6 +76,9 @@ typedef struct {
     int (*spotify_now_playing)(script_spotify_np_t *np, char *err, size_t err_len);
     /* value is only meaningful when has_value: volume_set = target, volume_up/down = step. */
     int (*spotify_cmd)(const char *op, int value, bool has_value, char *err, size_t err_len);
+    /* side screens next to the knobs (60x90, knob hardware id 1..6); page < 0: the active page. Runtime overlay only. */
+    int (*knob_label)(int page, int knob, const script_knob_label_t *ov);
+    int (*knob_value)(int page, int knob, double value, double vmin, double vmax);
 } script_host_t;
 
 #ifdef __cplusplus

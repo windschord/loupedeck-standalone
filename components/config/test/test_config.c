@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "config.h"
+#include "../config_internal.h"
 #include "../../script/script_store.c" /* script_name_valid() (the rest of the file only needs libc + cJSON) */
 
 static int g_fail, g_checks;
@@ -97,6 +98,19 @@ static void test_label_enums(void)
         uint8_t v = 77;
         bool ok = config_label_pos_parse(pos_t[i].s, &v);
         CHECK(ok == pos_t[i].ok && (!ok || v == pos_t[i].v) && (ok || v == 77), "label_pos '%s'", pos_t[i].s ? pos_t[i].s : "(null)");
+    }
+}
+
+static void test_bar_parse(void)
+{
+    static const struct { const char *s; bool ok; uint8_t v; } t[] = {
+        { "none", true, CONFIG_BAR_NONE }, { "horizontal", true, CONFIG_BAR_HORIZONTAL }, { "vertical", true, CONFIG_BAR_VERTICAL },
+        { "", false, 0 }, { "Horizontal", false, 0 }, { "h", false, 0 }, { NULL, false, 0 },
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        uint8_t v = 77;
+        bool ok = config_bar_parse(t[i].s, &v);
+        CHECK(ok == t[i].ok && (!ok || v == t[i].v) && (ok || v == 77), "bar '%s'", t[i].s ? t[i].s : "(null)");
     }
 }
 
@@ -195,6 +209,28 @@ static void test_validate(void)
         { "knob idx 6", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":6}]}]}", true, NULL },
         { "knob idx 7", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":7}]}]}", false, "bad or duplicate index" },
         { "knob dup", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1},{\"index\":1}]}]}", false, "bad or duplicate index" },
+        { "side: all fields", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"label\":\"Vol\",\"icon\":\"vol.rgb565\",\"bg\":\"#102030\",\"label_color\":\"#FFFFFF\",\"label_size\":\"small\",\"label_pos\":\"top\",\"bar\":\"vertical\"}]}]}", true, NULL },
+        { "side: right column knob 6", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":6,\"label\":\"R\",\"bg\":\"#000000\"}]}]}", true, NULL },
+        { "side: with actions", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":4,\"label\":\"X\",\"cw\":{},\"ccw\":{}}]}]}", true, NULL },
+        { "side: bar none", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bar\":\"none\"}]}]}", true, NULL },
+        { "side: empty icon", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"\"}]}]}", true, NULL },
+        { "side: label 47 bytes", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}]}", true, NULL },
+        { "side: label 48 bytes", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}]}", false, "bad bg/icon/label" },
+        { "side: label not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label\":5}]}]}", false, "bad bg/icon/label" },
+        { "side: bad bg", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bg\":\"red\"}]}]}", false, "bad bg/icon/label" },
+        { "side: bg not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bg\":16}]}]}", false, "bad bg/icon/label" },
+        { "side: bad icon name", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"../x.rgb565\"}]}]}", false, "bad bg/icon/label" },
+        { "side: icon without ext", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"icon\":\"vol\"}]}]}", false, "bad bg/icon/label" },
+        { "repeat step", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":\"step\"}]}]}", true, NULL },
+        { "repeat once", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":\"once\",\"cw\":{}}]}]}", true, NULL },
+        { "repeat bad", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":\"twice\"}]}]}", false, "bad repeat" },
+        { "repeat not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"repeat\":1}]}]}", false, "bad repeat" },
+        { "side: bad label_color", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_color\":\"#12\"}]}]}", false, "bad label_color" },
+        { "side: bad label_size", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_size\":\"huge\"}]}]}", false, "bad label_color" },
+        { "side: bad label_pos", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"label_pos\":\"left\"}]}]}", false, "bad label_color" },
+        { "side: bad bar", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bar\":\"diagonal\"}]}]}", false, "bar (none|horizontal|vertical)" },
+        { "side: bar not string", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"bar\":1}]}]}", false, "bar (none|horizontal|vertical)" },
+        { "side: knob 0 has no side screen", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":0,\"label\":\"CT\"}]}]}", false, "knob index 1..6" },
         { "knob cw ccw press", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"cw\":{},\"ccw\":{},\"press\":{}}]}]}", true, NULL },
         { "knob press not object", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"press\":5}]}]}", false, "action must be an object" },
         { "buttons not array", "{\"pages\":[{\"name\":\"A\",\"buttons\":{}}]}", false, "buttons must be an array" },
@@ -309,14 +345,154 @@ static void test_depth(void)
     CHECK(config_json_parse_limited("{oops", NULL, 0) == NULL, "NULL err buffer");
 }
 
+/* ------------------------------------------------------------------ side-screen overlay arguments + merge */
+static void test_knob_overlay(void)
+{
+    const double inf = 1.0 / 0.0, nan_ = 0.0 / 0.0;
+    /* knob repeat: step = |delta| capped, once = 1 */
+    CHECK(config_knob_repeat_count(0, false) == 0 && config_knob_repeat_count(0, true) == 0, "no step -> no run");
+    CHECK(config_knob_repeat_count(1, false) == 1 && config_knob_repeat_count(-1, false) == 1, "one step");
+    CHECK(config_knob_repeat_count(3, false) == 3 && config_knob_repeat_count(-3, false) == 3, "step: |delta| runs");
+    CHECK(config_knob_repeat_count(50, false) == CONFIG_KNOB_REPEAT_MAX && config_knob_repeat_count(-128, false) == CONFIG_KNOB_REPEAT_MAX, "step: capped");
+    CHECK(config_knob_repeat_count(7, true) == 1 && config_knob_repeat_count(-7, true) == 1, "once: one run");
+    {
+        bool o = true;
+        CHECK(config_repeat_parse("step", &o) && !o && config_repeat_parse("once", &o) && o, "repeat parse");
+        CHECK(!config_repeat_parse("Step", &o) && !config_repeat_parse("", &o) && !config_repeat_parse(NULL, &o), "repeat parse rejects");
+    }
+    /* config_knob_value_valid: NaN value, empty/inverted range, infinities, overflowing span */
+    CHECK(config_knob_value_valid(5, 0, 10), "plain");
+    CHECK(config_knob_value_valid(-5, -10, -1), "negative range");
+    CHECK(config_knob_value_valid(50, 0, 10), "value outside the range is fine (the bar clamps)");
+    CHECK(config_knob_value_valid(inf, 0, 10), "infinite value is allowed (shown as --)");
+    CHECK(!config_knob_value_valid(nan_, 0, 10), "NaN value");
+    CHECK(!config_knob_value_valid(1, nan_, 10) && !config_knob_value_valid(1, 0, nan_), "NaN bound");
+    CHECK(!config_knob_value_valid(1, 5, 5), "lo == hi");
+    CHECK(!config_knob_value_valid(1, 10, 0), "inverted");
+    CHECK(config_knob_value_valid(0, -5e299, 5e299), "span 1e300 exactly fits");
+    CHECK(!config_knob_value_valid(0, -1e300, 1e300), "span 2e300 overflows the bar maths");
+    CHECK(!config_knob_value_valid(0, -inf, 10) && !config_knob_value_valid(0, 0, inf), "infinite bound -> span inf");
+    CHECK(!config_knob_value_valid(0, -1.7e308, 1.7e308), "span overflows to inf");
+
+    /* config_knob_label_valid: 47/48 bytes, icon names, NULL */
+    char l47[48], l48[49];
+    memset(l47, 'a', 47); l47[47] = 0;
+    memset(l48, 'a', 48); l48[48] = 0;
+    config_knob_label_ov_t ov;
+    memset(&ov, 0, sizeof(ov));
+    CHECK(!config_knob_label_valid(NULL), "NULL ov");
+    CHECK(config_knob_label_valid(&ov), "all unset");
+    ov.label = l47;
+    CHECK(config_knob_label_valid(&ov), "47 bytes");
+    ov.label = l48;
+    CHECK(!config_knob_label_valid(&ov), "48 bytes");
+    ov.label = "";
+    CHECK(config_knob_label_valid(&ov), "empty label clears");
+    ov.label = NULL;
+    ov.icon = "";
+    CHECK(config_knob_label_valid(&ov), "icon '' removes");
+    ov.icon = "a.rgb565";
+    CHECK(config_knob_label_valid(&ov), "valid icon");
+    ov.icon = "../x.rgb565";
+    CHECK(!config_knob_label_valid(&ov), "path in icon name");
+    ov.icon = "noext";
+    CHECK(!config_knob_label_valid(&ov), "icon without extension");
+    ov.icon = "a b.rgb565";
+    CHECK(!config_knob_label_valid(&ov), "space in icon name");
+
+    /* ids and pages */
+    CHECK(!config_knob_id_valid(0) && config_knob_id_valid(1) && config_knob_id_valid(6) && !config_knob_id_valid(7) &&
+          !config_knob_id_valid(-1), "knob ids 1..6");
+    CHECK(!config_overlay_page_valid(-1) && config_overlay_page_valid(0) && config_overlay_page_valid(CONFIG_MAX_PAGES - 1) &&
+          !config_overlay_page_valid(CONFIG_MAX_PAGES), "page range");
+
+    /* defaults */
+    config_knob_disp_t d;
+    config_knob_disp_init(&d);
+    CHECK(!d.present && d.label_r == 255 && d.label_g == 255 && d.label_b == 255 && d.label_size == CONFIG_LABEL_SMALL &&
+          d.label_pos == CONFIG_LABEL_CENTER && d.bar == CONFIG_BAR_HORIZONTAL && !d.has_value && !d.label[0], "defaults");
+
+    /* configured part */
+    config_knob_from_json(NULL, &d);
+    CHECK(!d.present, "no entry");
+    cJSON *k = cJSON_Parse("{\"index\":3}");
+    config_knob_from_json(k, &d);
+    CHECK(!d.present, "entry without display fields stays blank");
+    cJSON_Delete(k);
+    k = cJSON_Parse("{\"index\":3,\"label\":\"Vol\",\"icon\":\"v.rgb565\",\"bg\":\"#102030\",\"label_color\":\"#ff8000\","
+                    "\"label_size\":\"large\",\"label_pos\":\"top\",\"bar\":\"vertical\"}");
+    config_knob_from_json(k, &d);
+    CHECK(d.present && !strcmp(d.label, "Vol") && !strcmp(d.icon, "v.rgb565") && d.bg565 == config_rgb565(0x10, 0x20, 0x30) &&
+          d.label_r == 0xff && d.label_g == 0x80 && d.label_b == 0 && d.label_size == CONFIG_LABEL_LARGE &&
+          d.label_pos == CONFIG_LABEL_TOP && d.bar == CONFIG_BAR_VERTICAL, "all fields parsed");
+    cJSON_Delete(k);
+    config_knob_disp_init(&d);
+    k = cJSON_Parse("{\"bar\":\"none\",\"label\":5,\"bg\":\"red\",\"label_size\":\"huge\"}");   /* wrong types / bad values: defaults stay */
+    config_knob_from_json(k, &d);
+    CHECK(d.present && d.bar == CONFIG_BAR_NONE && !d.label[0] && d.bg565 == 0 && d.label_size == CONFIG_LABEL_SMALL,
+          "bad values keep defaults");
+    cJSON_Delete(k);
+
+    /* overlay storage + merge on top of the configuration */
+    knob_overlay_t o;
+    memset(&o, 0, sizeof(o));
+    config_knob_disp_init(&d);
+    config_knob_apply_overlay(NULL, &d);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(!d.present, "empty overlay changes nothing");
+
+    k = cJSON_Parse("{\"label\":\"Vol\",\"icon\":\"v.rgb565\",\"bg\":\"#102030\"}");
+    config_knob_from_json(k, &d);
+    cJSON_Delete(k);
+    memset(&ov, 0, sizeof(ov));
+    ov.has_bg = true;
+    ov.bg[0] = 0xf8; ov.bg[1] = 0; ov.bg[2] = 0;
+    config_knob_overlay_set_label(&o, &ov);     /* colour only: label and icon stay */
+    config_knob_apply_overlay(&o, &d);
+    CHECK(d.present && !strcmp(d.label, "Vol") && !strcmp(d.icon, "v.rgb565") && d.bg565 == 0xf800 && !d.has_value,
+          "bg-only overlay keeps configured label/icon");
+    memset(&ov, 0, sizeof(ov));
+    ov.label = "";
+    ov.icon = "";
+    config_knob_overlay_set_label(&o, &ov);     /* "" clears the label / icon */
+    config_knob_apply_overlay(&o, &d);
+    CHECK(!d.label[0] && !d.icon[0] && d.bg565 == 0xf800, "empty label and icon clear");
+    memset(&ov, 0, sizeof(ov));
+    ov.label = "Bass";
+    ov.icon = "b.rgb565";
+    ov.has_fg = true;
+    ov.fg[0] = 1; ov.fg[1] = 2; ov.fg[2] = 3;
+    config_knob_overlay_set_label(&o, &ov);
+    config_knob_overlay_set_value(&o, 30, 0, 100);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(!strcmp(d.label, "Bass") && !strcmp(d.icon, "b.rgb565") && d.label_r == 1 && d.label_g == 2 && d.label_b == 3 &&
+          d.has_value && d.value == 30 && d.vmin == 0 && d.vmax == 100, "label/icon/fg/value overlay wins over config");
+    /* value only: a blank configured screen becomes present */
+    memset(&o, 0, sizeof(o));
+    config_knob_disp_init(&d);
+    config_knob_overlay_set_value(&o, -3, -10, 10);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(d.present && d.has_value && d.value == -3 && d.vmin == -10 && d.vmax == 10 && !d.label[0], "value-only overlay");
+    /* 47-byte label survives the copy, terminated */
+    memset(&o, 0, sizeof(o));
+    memset(&ov, 0, sizeof(ov));
+    ov.label = l47;
+    config_knob_overlay_set_label(&o, &ov);
+    config_knob_disp_init(&d);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(strlen(d.label) == 47 && !strcmp(d.label, l47), "47-byte label");
+}
+
 int main(void)
 {
     test_color();
     test_icon_names();
     test_script_names();
     test_label_enums();
+    test_bar_parse();
     test_validate();
     test_depth();
+    test_knob_overlay();
     printf("test_config: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

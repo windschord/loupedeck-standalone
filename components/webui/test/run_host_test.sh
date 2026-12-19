@@ -11,3 +11,5 @@ flags=""
 # shellcheck disable=SC2086
 cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/.." "$here/test_webui_util.c" "$here/../webui_util.c" -o "$out/test_webui_util"
 "$out/test_webui_util"
+# Action-form pure functions (embedded in www/index.html); skipped when node is not installed.
+if command -v node >/dev/null 2>&1; then node "$here/test_action_form.js"; else echo "node not found: skipping test_action_form.js"; fi

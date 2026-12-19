@@ -1,3 +1,5 @@
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "ld_proto.h"
 
@@ -134,4 +136,91 @@ bool ld_decode_touch(const ld_pkt_t *p, uint16_t *x, uint16_t *y, uint8_t *touch
     *y = (uint16_t)((p->data[3] << 8) | p->data[4]);
     *touch_id = p->data[5];
     return true;
+}
+
+/* ---------------------------------------------------------------- side screens */
+
+bool ld_side_slot(uint8_t knob_id, uint16_t *x, uint16_t *y)
+{
+    if (knob_id < LD_KNOB_ID_FIRST || knob_id > LD_KNOB_ID_LAST) {
+        return false;
+    }
+    uint8_t i = (uint8_t)(knob_id - LD_KNOB_ID_FIRST);   /* 0..2 left column, 3..5 right column */
+    *x = i < 3 ? 0 : LD_SIDE_RIGHT_X;
+    *y = (uint16_t)((i % 3) * LD_SIDE_H);
+    return true;
+}
+
+int ld_bar_fill(double value, double vmin, double vmax, int len)
+{
+    if (len <= 0 || !(value == value) || !(vmax > vmin)) {
+        return 0;
+    }
+    if (value <= vmin) {
+        return 0;
+    }
+    if (value >= vmax) {
+        return len;
+    }
+    int n = (int)((value - vmin) / (vmax - vmin) * len + 0.5);
+    return n < 0 ? 0 : (n > len ? len : n);
+}
+
+size_t ld_format_value(char *out, size_t out_len, double value)
+{
+    if (!out || out_len == 0) {
+        return 0;
+    }
+    int n;
+    /* Round to one decimal first and classify the rounded value: "-0.04" is "0" (no negative zero) and a value that
+     * rounds up to 1e9 is "--" like every other magnitude >= 1e9. */
+    double r = (value == value && value < 1e9 && value > -1e9) ? round(value * 10.0) / 10.0 : value;
+    if (!(r == r) || r >= 1e9 || r <= -1e9) {   /* NaN, +-inf, huge */
+        n = snprintf(out, out_len, "--");
+    } else if (r == 0) {
+        n = snprintf(out, out_len, "0");
+    } else if ((double)(long)r == r) {
+        n = snprintf(out, out_len, "%ld", (long)r);
+    } else {
+        n = snprintf(out, out_len, "%.1f", r);
+    }
+    if (n < 0) {
+        out[0] = 0;
+        return 0;
+    }
+    return (size_t)n < out_len ? (size_t)n : out_len - 1;
+}
+
+size_t ld_format_value_short(char *out, size_t out_len, double value)
+{
+    if (!out || out_len == 0) {
+        return 0;
+    }
+    double a = value < 0 ? -value : value;
+    if (a == a && a < 999.95) {   /* plain form */
+        return ld_format_value(out, out_len, value);
+    }
+    if (!(a == a) || a >= 999950000000.0) {   /* NaN, +-inf, >= 999.95G */
+        return ld_format_value(out, out_len, 1e9);   /* "--" */
+    }
+    static const char unit[] = { 'k', 'M', 'G' };
+    double scale = 1e3;
+    int u = 0;
+    double r = round(a / scale * 10.0) / 10.0;
+    while (r >= 1000.0 && u < 2) {   /* 999.96k rounds to "1000.0k": promote to "1M" */
+        scale *= 1e3;
+        u++;
+        r = round(a / scale * 10.0) / 10.0;
+    }
+    int n;
+    if ((double)(long)r == r) {
+        n = snprintf(out, out_len, "%s%ld%c", value < 0 ? "-" : "", (long)r, unit[u]);
+    } else {
+        n = snprintf(out, out_len, "%s%.1f%c", value < 0 ? "-" : "", r, unit[u]);
+    }
+    if (n < 0) {
+        out[0] = 0;
+        return 0;
+    }
+    return (size_t)n < out_len ? (size_t)n : out_len - 1;
 }
