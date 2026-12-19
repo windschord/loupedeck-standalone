@@ -24,7 +24,7 @@
  #msg.err{color:#f88}
  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
  h3{margin:12px 0 4px}
- .locked header,.locked main,.locked #mainScr,.locked #mainAcc,.locked #mainSp{display:none!important}
+ .locked header,.locked main,.locked #mainScr,.locked #mainAcc,.locked #mainSp,.locked #mainBk{display:none!important}
  #authScreen{display:none;max-width:420px;margin:48px auto;padding:20px;background:#22252a;border:1px solid #333;border-radius:8px}
  .locked #authScreen{display:block}
  #authScreen input{width:100%;box-sizing:border-box}
@@ -40,6 +40,10 @@
  .knob.sel{border-color:#ff0}
  .knob canvas{position:absolute;inset:0;width:100%;height:100%}
  .knob span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
+ .bk{border:1px solid #333;border-radius:4px;padding:8px 10px;margin:8px 0;background:#202328}
+ .bk label.inl{display:inline-block;margin:4px 12px 4px 0}
+ .bk .warn{color:#fb4;font-size:12px;margin:4px 0}
+ #bkLog{list-style:none;padding:0;margin:6px 0;font-size:13px} #bkLog li.err{color:#f88} #bkLog li.ok{color:#8f8} #bkLog li.skip{color:#999}
  .af{border:1px solid #333;border-radius:4px;padding:6px;margin:4px 0;background:#202328}
  .af .fe{color:#f88;font-size:12px;min-height:0}
  .af .hint{color:#888;font-size:12px}
@@ -51,7 +55,7 @@
 <header>
  <b>Loupedeck P4</b>
  <span id="state">...</span>
- <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button><button id="tabAcc">アカウント</button><button id="tabSp">連携</button>
+ <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button><button id="tabAcc">アカウント</button><button id="tabSp">連携</button><button id="tabBk">バックアップ</button>
  <button id="save">保存 (PUT /api/config)</button>
  <span id="msg"></span>
  <button id="logout">ログアウト</button>
@@ -192,6 +196,47 @@
  <h3 style="margin-top:0">外部サービスとの連携</h3>
  <p style="color:#888;margin-top:0">この機器から操作するサービスの認証をここで行います。トークンはこの機器の NVS にだけ保存され、config.json や API には出力されません。キー・ダイヤルへの割り当ては「キー設定」タブの action 種類「サービス」とダイヤル設定から (docs/SERVICES.md)。</p>
  <div id="svcList">...</div>
+</section>
+<section id="mainBk" style="display:none;padding:12px;max-width:760px">
+ <h3 style="margin-top:0">設定のバックアップと復元</h3>
+ <p class="hint" style="margin-top:0">キー設定 (config.json)・すべてのスクリプト・すべてのアイコンを 1 つの JSON ファイルにまとめます。ラベル用フォント、ログインパスワード、セッション、API トークンは含まれません。保存されているデータが対象で、キー設定タブの未保存の編集は含まれません。詳細は docs/BACKUP.md。</p>
+ <div class="bk">
+  <b>バックアップ</b>
+  <div><label class="inl"><input type="checkbox" id="bkSecInc"> 連携情報 (Client ID・refresh token) も含める</label></div>
+  <div id="bkSecOpt" style="display:none;margin-left:18px">
+   <label class="inl"><input type="checkbox" id="bkSecEnc" checked> パスフレーズで暗号化する (推奨)</label>
+   <div id="bkPwBox">
+    <label>パスフレーズ (8〜128 文字) <input id="bkPw" type="password" autocomplete="new-password" size="28"></label>
+    <label>パスフレーズ (確認) <input id="bkPw2" type="password" autocomplete="new-password" size="28"></label>
+    <div class="hint">暗号化は本体で行います (AES-256-GCM)。パスフレーズは本体にも保存されません。忘れると連携情報だけが復元できなくなります (設定・スクリプト・アイコンは復元できます)。</div>
+   </div>
+   <div id="bkPlainWarn" class="warn" style="display:none">警告: 暗号化しないと、refresh token が平文のままファイルに入ります。このファイルを持っている人は、連携を解除するまであなたのアカウントでサービスを操作できます。ファイルの保管と共有に注意してください。</div>
+  </div>
+  <div class="hint" id="bkSecNone">連携情報を含めない場合、復元後に「連携」タブで再認可してください。</div>
+  <p><button id="bkBackup">バックアップ</button></p>
+ </div>
+ <div class="bk">
+  <b>読み込み (復元)</b>
+  <p class="hint" style="margin:4px 0">バックアップファイルを選ぶと、まず内容を検査します (何も書き込みません)。問題がなければ「復元を実行」で、キー設定を置き換え、同名のスクリプトとアイコンを上書きし、ファイルに無いものは残します。</p>
+  <p><button id="bkImport">読み込み</button><input type="file" id="bkFile" accept=".json,application/json" style="display:none"> <span id="bkFileName" class="hint"></span></p>
+  <div id="bkImpBox" style="display:none">
+   <div id="bkImpSum"></div>
+   <div id="bkImpErr" class="err"></div>
+   <div id="bkImpOpt">
+    <div id="bkImpSecRow"><label class="inl"><input type="checkbox" id="bkImpSec" checked> 連携情報も復元する</label>
+     <span id="bkImpPwRow"><label class="inl">パスフレーズ <input id="bkImpPw" type="password" autocomplete="off" size="24"></label></span></div>
+    <div id="bkImpReloadRow"><label class="inl"><input type="checkbox" id="bkImpReload" checked> 復元後にスクリプトを再読込する</label></div>
+    <p><button id="bkApply">復元を実行</button> <button id="bkCancel">やめる</button></p>
+   </div>
+  </div>
+ </div>
+ <div class="bk">
+  <b>既定に戻す</b>
+  <p class="hint" style="margin:4px 0">キー設定だけをファームウェアの初期設定に戻します。スクリプト・アイコン・フォント・連携情報・パスワードはそのままです。先にバックアップを取っておくと安心です。</p>
+  <p><button id="bkReset">既定に戻す</button></p>
+ </div>
+ <div id="bkMsg" class="hint"></div>
+ <ul id="bkLog"></ul>
 </section>
 <script>
 const $=id=>document.getElementById(id);
@@ -723,9 +768,9 @@ function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
 function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
-$('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainAcc').style.display=t==='acc'?'':'none';$('mainSp').style.display=t==='sp'?'':'none';if(t==='acc')loadAccount();if(t==='sp')spLoad();
+$('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainAcc').style.display=t==='acc'?'':'none';$('mainSp').style.display=t==='sp'?'':'none';$('mainBk').style.display=t==='bk'?'':'none';if(t==='acc')loadAccount();if(t==='sp')spLoad();
  if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
-$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabAcc').onclick=()=>showTab('acc');$('tabSp').onclick=()=>showTab('sp');
+$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabAcc').onclick=()=>showTab('acc');$('tabSp').onclick=()=>showTab('sp');$('tabBk').onclick=()=>showTab('bk');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
 async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
  if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
@@ -784,11 +829,68 @@ async function pollLog(){if(locked)return;try{const r=await api('/api/scripts/lo
 async function pollState(){if(locked)return;try{const s=await api('/api/state');const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;const st=s.storage||{};if(!st.mounted)msg('フラッシュ未マウント: 設定は保存されません ('+(st.note||'')+')',1);else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json が不正だったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':''),1);}}catch(e){$('state').textContent='offline';}}
 /* ---- authentication: setup / login / logout / password / tokens (docs/AUTH.md) ---- */
 let locked=true, authMode='', appStarted=false;
+/* ==BACKUP-PURE-BEGIN== */
+/* Backup file (docs/BACKUP.md): {format,version,created,config,scripts:[{name,text}],icons:[{name,size,data(base64)}],secrets?}.
+   secrets is the answer of POST /api/backup/secrets (plain or encrypted); the browser never sees it decrypted. */
+const BK_FORMAT='loupedeck-standalone-backup',BK_VERSION=1,BK_ICON_SIZES=[16200,10800],BK_SCRIPT_MAX=32768,BK_MAX_ITEMS=300;
+function bkUtf8Len(t){return new TextEncoder().encode(t).length;}
+function bkB64enc(u8){let s='';for(let i=0;i<u8.length;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return btoa(s);}
+function bkB64dec(t){if(typeof t!=='string'||t.length%4||!/^[A-Za-z0-9+\/]*={0,2}$/.test(t))return null;let s;try{s=atob(t);}catch(e){return null;}
+ const u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u;}
+function bkFileName(d){const p=(n,w)=>String(n).padStart(w||2,'0');
+ return 'loupedeck-backup-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+'.json';}
+/* '' = ok, else the reason (same rule as the firmware: 8..128 bytes, no control characters; the 2nd field must match) */
+function bkCheckPassphrase(p,p2){const n=bkUtf8Len(p);
+ if(n<8||n>128)return 'パスフレーズは 8〜128 バイト (半角なら 8〜128 文字) にしてください';
+ if(/[\x00-\x1f\x7f]/.test(p))return 'パスフレーズに制御文字は使えません';
+ if(p!==p2)return '確認用のパスフレーズが一致しません';return '';}
+/* parts: {config, scripts:[{name,text}], icons:[{name,bytes:Uint8Array}], secrets: envelope|null, now: Date} */
+function bkBuild(parts){const b={format:BK_FORMAT,version:BK_VERSION,created:parts.now.toISOString(),config:parts.config,
+ scripts:parts.scripts.map(x=>({name:x.name,text:x.text})),icons:parts.icons.map(x=>({name:x.name,size:x.bytes.length,data:bkB64enc(x.bytes)}))};
+ if(parts.secrets)b.secrets=parts.secrets;return b;}
+/* Validate a whole backup file text BEFORE anything is written. -> {ok,errs[],bundle,iconBytes:[{name,bytes}],summary} (the firmware still validates the config itself) */
+function bkParse(text){const errs=[],fail=()=>({ok:false,errs});const add=m=>{if(errs.length<12)errs.push(m);};
+ let b;try{b=JSON.parse(text);}catch(e){add('JSON として読めません: '+e.message);return fail();}
+ if(!b||typeof b!=='object'||Array.isArray(b)||b.format!==BK_FORMAT){add('このバックアップ形式ではありません (format が '+BK_FORMAT+' ではありません)');return fail();}
+ if(!Number.isInteger(b.version)||b.version<1){add('version が不正です');return fail();}
+ if(b.version>BK_VERSION){add('新しい形式 (version '+b.version+') のバックアップです。この本体の Web UI は version '+BK_VERSION+' までに対応しています。ファームウェアを更新してください');return fail();}
+ if(!b.config||typeof b.config!=='object'||Array.isArray(b.config)||!Array.isArray(b.config.pages))add('config が不正です (pages 配列がありません)');
+ const scripts=b.scripts===undefined?[]:b.scripts,icons=b.icons===undefined?[]:b.icons;const seen=new Set();
+ if(!Array.isArray(scripts))add('scripts が配列ではありません');
+ else{if(scripts.length>BK_MAX_ITEMS)add('スクリプトが多すぎます ('+scripts.length+')');
+  scripts.slice(0,BK_MAX_ITEMS).forEach((s,i)=>{const n=s&&s.name;
+   if(!s||typeof n!=='string'||!/^[A-Za-z0-9_-]{1,32}\.be$/.test(n))add('scripts['+i+']: 名前が不正です (英数字 _ - の 1〜32 文字 + .be)');
+   else if(typeof s.text!=='string')add('スクリプト '+n+': text が文字列ではありません');
+   else if(bkUtf8Len(s.text)>BK_SCRIPT_MAX)add('スクリプト '+n+': 32KB を超えています');
+   else if(seen.has(n))add('スクリプト '+n+' が重複しています');else seen.add(n);});}
+ const iconBytes=[];const seenI=new Set();
+ if(!Array.isArray(icons))add('icons が配列ではありません');
+ else{if(icons.length>BK_MAX_ITEMS)add('アイコンが多すぎます ('+icons.length+')');
+  icons.slice(0,BK_MAX_ITEMS).forEach((c,i)=>{const n=c&&c.name;
+   if(!c||typeof n!=='string'||!/^[A-Za-z0-9_-]{1,32}\.rgb565$/.test(n)){add('icons['+i+']: 名前が不正です (英数字 _ - の 1〜32 文字 + .rgb565)');return;}
+   const u=bkB64dec(c.data);
+   if(!u)add('アイコン '+n+': data が base64 ではありません');
+   else if(!BK_ICON_SIZES.includes(u.length))add('アイコン '+n+': サイズ '+u.length+' バイトは不正です (16200 か 10800)');
+   else if(c.size!==undefined&&c.size!==u.length)add('アイコン '+n+': size が data と一致しません');
+   else if(seenI.has(n))add('アイコン '+n+' が重複しています');
+   else{seenI.add(n);iconBytes.push({name:n,bytes:u});}});}
+ let sec='none',services=[];const s=b.secrets;
+ if(s!==undefined&&s!==null){
+  if(typeof s!=='object'||Array.isArray(s)||typeof s.encrypted!=='boolean')add('secrets (連携情報) の形式が不正です');
+  else if(s.encrypted){sec='encrypted';
+   if(!['alg','salt','iv','ct','tag'].every(k=>typeof s[k]==='string')||typeof s.iter!=='number')add('secrets (暗号化された連携情報) が壊れています');}
+  else{sec='plain';const sv=s.services;
+   if(!sv||typeof sv!=='object'||Array.isArray(sv))add('secrets.services が不正です');
+   else for(const id of Object.keys(sv)){const e=sv[id];
+    if(!/^[a-z0-9_]{1,11}$/.test(id)||!e||typeof e!=='object'||typeof e.client_id!=='string'||(e.refresh_token!==undefined&&typeof e.refresh_token!=='string'))add('secrets.services.'+id+' が不正です');else services.push(id);}}}
+ if(errs.length)return fail();
+ return {ok:true,errs,bundle:b,iconBytes,summary:{created:typeof b.created==='string'?b.created:'',pages:b.config.pages.length,scripts:scripts.length,icons:iconBytes.length,secrets:sec,services}};}
+/* ==BACKUP-PURE-END== */
 const PW_RULE='12文字以上、半角英数字と記号のみ（スペース不可）';
 function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角英数字と記号のみ使えます（スペース不可）';
  if(p.length<12)return 'パスワードは12文字以上にしてください（現在 '+p.length+' 文字）';if(p.length>128)return 'パスワードは128文字以内にしてください';return '';}
 function clearSensitive(){   /* shown-once token, editor text and the loaded config must not outlive the session */
- $('newTokVal').textContent='';$('newTok').style.display='none';$('scrText').value='';scrClean='';scrLoaded=null;
+ $('newTokVal').textContent='';$('newTok').style.display='none';$('scrText').value='';scrClean='';scrLoaded=null;bkClear();
  cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0};}
 function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('locked');
  clearSensitive();
@@ -839,6 +941,89 @@ $('pwChange').onclick=async()=>{const m=$('pwMsg');m.className='err';m.textConte
  try{await api('/api/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({current:cur,new:nw})});
   $('pwCur').value=$('pwNew').value=$('pwNew2').value='';$('newTok').style.display='none';checkAuth();}
  catch(e){m.className='err';m.textContent=e.message;}};
+
+/* ---- バックアップ / 復元 / 既定に戻す (docs/BACKUP.md) ---- */
+let bkState=null;   /* result of bkParse for the chosen file */
+function bkLogClear(){$('bkLog').innerHTML='';$('bkMsg').textContent='';$('bkMsg').className='hint';}
+function bkLog(t,cls){const li=document.createElement('li');li.textContent=t;if(cls)li.className=cls;$('bkLog').appendChild(li);}
+function bkNote(t,err){$('bkMsg').textContent=t;$('bkMsg').className=err?'err':'hint';}
+function bkClear(){bkState=null;['bkPw','bkPw2','bkImpPw'].forEach(i=>$(i).value='');$('bkImpBox').style.display='none';$('bkFile').value='';$('bkFileName').textContent='';bkLogClear();}
+function bkSecUi(){const inc=$('bkSecInc').checked,enc=$('bkSecEnc').checked;$('bkSecOpt').style.display=inc?'':'none';$('bkSecNone').style.display=inc?'none':'';
+ $('bkPwBox').style.display=inc&&enc?'':'none';$('bkPlainWarn').style.display=inc&&!enc?'':'none';}
+$('bkSecInc').onchange=$('bkSecEnc').onchange=bkSecUi;
+/* api() tries JSON.parse on every body, which would mangle a script that happens to be valid JSON: these two return the raw body */
+async function bkGet(path,bin){const r=await fetch(path,{headers:{'X-LD-Request':'1'}});
+ if(!r.ok){let m=r.status;try{m=(await r.json()).error||m;}catch(e){}if(r.status===401)checkAuth();const e=new Error(m);e.status=r.status;throw e;}
+ return bin?new Uint8Array(await r.arrayBuffer()):r.text();}
+const bkJson=(path,method,o)=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});
+async function bkBackup(){bkLogClear();const inc=$('bkSecInc').checked,enc=$('bkSecEnc').checked;
+ if(inc&&enc){const e=bkCheckPassphrase($('bkPw').value,$('bkPw2').value);if(e){bkNote(e,1);return;}}
+ if(inc&&!enc&&!confirm('連携情報 (refresh token) を暗号化せずにファイルへ保存します。ファイルを持っている人は、連携を解除するまであなたのアカウントでサービスを操作できます。続けますか?'))return;
+ $('bkBackup').disabled=true;
+ try{bkNote('バックアップを作成中…');
+  const config=await api('/api/config');let scripts=[];
+  try{const l=await api('/api/scripts');for(const x of l)scripts.push({name:x.name,text:await bkGet('/api/scripts/'+encodeURIComponent(x.name))});bkLog('スクリプト '+scripts.length+' 件','ok');}
+  catch(e){if(e.status===503)bkLog('スクリプト機能が使えないため、スクリプトは含めません','skip');else throw e;}
+  const icons=[];for(const x of await api('/api/icons'))icons.push({name:x.name,bytes:await bkGet('/api/icons/'+encodeURIComponent(x.name),true)});bkLog('アイコン '+icons.length+' 件','ok');
+  let secrets=null;
+  if(inc){bkNote(enc?'連携情報を暗号化中… (数秒かかります)':'連携情報を取得中…');
+   secrets=await bkJson('/api/backup/secrets','POST',enc?{encrypt:true,passphrase:$('bkPw').value}:{encrypt:false});
+   bkLog('連携情報 ('+(enc?'暗号化':'平文')+')','ok');}
+  const now=new Date(),text=JSON.stringify(bkBuild({config,scripts,icons,secrets,now}));
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.download=bkFileName(now);document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+  $('bkPw').value=$('bkPw2').value='';bkNote('バックアップを保存しました ('+a.download+', '+Math.round(text.length/1024)+'KB)');}
+ catch(e){bkNote('バックアップに失敗しました: '+e.message,1);}
+ finally{$('bkBackup').disabled=false;}}
+$('bkBackup').onclick=bkBackup;
+$('bkImport').onclick=()=>$('bkFile').click();
+$('bkCancel').onclick=bkClear;
+$('bkFile').onchange=async()=>{const f=$('bkFile').files[0];bkState=null;bkLogClear();$('bkImpBox').style.display='none';if(!f)return;
+ $('bkFileName').textContent=f.name;
+ if(f.size>16*1024*1024){bkNote('ファイルが大きすぎます (16MB まで)',1);return;}
+ let text;try{text=await f.text();}catch(e){bkNote('ファイルを読めません: '+e.message,1);return;}
+ const r=bkParse(text);$('bkImpBox').style.display='';$('bkImpSum').innerHTML='';$('bkImpErr').textContent='';
+ if(!r.ok){$('bkImpErr').textContent='このファイルは復元できません (本体は何も変更していません):\n'+r.errs.join('\n');$('bkImpErr').style.whiteSpace='pre-wrap';$('bkImpOpt').style.display='none';return;}
+ bkState=r;const sm=r.summary;$('bkImpOpt').style.display='';
+ const ul=document.createElement('ul');[ 'ページ '+sm.pages+' 件のキー設定 (config.json)','スクリプト '+sm.scripts+' 件','アイコン '+sm.icons+' 件',
+  '連携情報: '+(sm.secrets==='none'?'含まれていません':sm.secrets==='plain'?'含まれています (平文: '+(sm.services.join(', ')||'なし')+')':'含まれています (暗号化)')]
+  .forEach(t=>{const li=document.createElement('li');li.textContent=t;ul.appendChild(li);});
+ const c=document.createElement('div');c.textContent='作成日時: '+(sm.created?fmtIso(sm.created):'不明');
+ $('bkImpSum').append(c,ul);
+ $('bkImpSecRow').style.display=sm.secrets==='none'?'none':'';$('bkImpPwRow').style.display=sm.secrets==='encrypted'?'':'none';$('bkImpPw').value='';
+ $('bkImpReloadRow').style.display=sm.scripts?'':'none';};
+function fmtIso(t){const d=new Date(t);return isNaN(d)?t:d.toLocaleString('ja-JP');}
+async function bkRefreshUi(){cfg=await api('/api/config');Object.keys(iconCache).forEach(k=>delete iconCache[k]);Object.keys(sideCache).forEach(k=>delete sideCache[k]);
+ pg=0;sel=-1;ksel=0;await svcLoad();await loadIcons();fillPages();fillForm();fillKnob();drawGrid();drawKnobs();}
+/* 1) validate everything without writing (config via the firmware, credentials via a dry run), 2) apply item by item and report each */
+async function bkApply(){if(!bkState)return;const r=bkState,sm=r.summary,b=r.bundle;bkLogClear();
+ const wantSec=sm.secrets!=='none'&&$('bkImpSec').checked,pw=$('bkImpPw').value;
+ if(wantSec&&sm.secrets==='encrypted'&&!pw){bkNote('暗号化された連携情報を復元するにはパスフレーズを入力してください (復元しない場合は「連携情報も復元する」を外してください)',1);return;}
+ if(!confirm('現在のキー設定を置き換え、同名のスクリプトとアイコンを上書きします。続けますか?'))return;
+ $('bkApply').disabled=true;
+ try{bkNote('内容を検査中…');
+  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: キー設定: '+e.message,1);return;}
+  if(wantSec){try{await bkJson('/api/backup/secrets/import','POST',{secrets:b.secrets,passphrase:sm.secrets==='encrypted'?pw:undefined,dry_run:true});}
+   catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: 連携情報: '+e.message,1);return;}}
+  bkNote('復元中…');let bad=0;const step=async(label,fn)=>{try{const m=await fn();bkLog('✓ '+label+(typeof m==='string'&&m?' ('+m+')':''),'ok');}catch(e){bad++;bkLog('✗ '+label+': '+e.message,'err');}};
+  /* order: icons and scripts first, the config (which refers to them) last */
+  for(const ic of r.iconBytes)await step('アイコン '+ic.name,()=>api('/api/icons/'+encodeURIComponent(ic.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:ic.bytes}));
+  for(const s of b.scripts||[])await step('スクリプト '+s.name,()=>api('/api/scripts/'+encodeURIComponent(s.name),{method:'PUT',headers:{'Content-Type':'text/plain'},body:s.text}));
+  if(wantSec)await step('連携情報',async()=>{const res=await bkJson('/api/backup/secrets/import','POST',{secrets:b.secrets,passphrase:sm.secrets==='encrypted'?pw:undefined});
+   const bads=res.results.filter(x=>x.status==='error');if(bads.length)throw new Error(bads.map(x=>x.name+': '+x.message).join(' / '));
+   return res.results.map(x=>x.name+(x.status==='skipped'?' (この本体に無いため除外)':' を復元')).join(', ')||'対象なし';});
+  await step('キー設定',()=>bkJson('/api/config','PUT',b.config));
+  if(sm.scripts&&$('bkImpReload').checked)await step('スクリプトの再読込',async()=>{const x=await api('/api/scripts/reload',{method:'POST'});if(x&&x.ok===false)throw new Error(x.error||'スクリプトエラー');});
+  try{await bkRefreshUi();}catch(e){bkLog('画面の更新に失敗しました: '+e.message,'err');}
+  bkNote(bad?'復元が完了しましたが、'+bad+' 件で失敗しました (上の一覧を確認してください)':'復元が完了しました',bad>0);
+  $('bkImpPw').value='';}
+ finally{$('bkApply').disabled=false;}}
+$('bkApply').onclick=bkApply;
+$('bkReset').onclick=async()=>{if(!confirm('キー設定をファームウェアの初期設定に戻します。現在のキー設定は失われます (スクリプト・アイコン・フォント・連携情報・パスワードはそのままです)。続けますか?'))return;
+ bkLogClear();$('bkReset').disabled=true;
+ try{await bkJson('/api/config/reset','POST',{confirm:'RESET'});await bkRefreshUi();bkNote('キー設定を既定に戻しました');}
+ catch(e){bkNote('既定に戻せませんでした: '+e.message,1);}
+ finally{$('bkReset').disabled=false;}};
 async function startApp(){if(appStarted){showTab('cfg');pollState();return;}appStarted=true;
  try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
  await svcLoad();await loadIcons();fillPages();fillForm();fillKnob();drawGrid();drawKnobs();pollState();setInterval(pollState,3000);}
