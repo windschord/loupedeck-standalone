@@ -267,6 +267,10 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    /* Start the lwIP tcpip thread before anything can open a socket: once Spotify is linked, services_init()/the dial task
+     * may refresh a token or fetch a list right away, and an lwIP call before esp_netif_init() asserts ("Invalid mbox").
+     * netif_eth_start() calls it again later, which is a no-op once it is initialized. */
+    ESP_ERROR_CHECK(esp_netif_init());
 
     ESP_ERROR_CHECK(render_init());
     ESP_ERROR_CHECK(actions_init());
