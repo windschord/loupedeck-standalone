@@ -668,7 +668,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         }
     } else if (is_mode(m, "seek")) {
         if (pending) {
-            snprintf(out->text, sizeof(out->text), "%+d秒", pending * cfg_int(m, cfg, "seconds"));
+            snprintf(out->text, sizeof(out->text), "%+ds", pending * cfg_int(m, cfg, "seconds"));
         } else if (s_np_valid && s_np.active && s_np.progress_ms >= 0) {
             char a[16], b[16];
             svc_format_time(a, sizeof(a), s_np.progress_ms / 1000);
@@ -695,7 +695,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         } else if (s_applied[0]) {
             snprintf(out->text, sizeof(out->text), "%s", s_applied);
         } else {
-            strlcpy(out->text, "回して選択", sizeof(out->text));
+            strlcpy(out->text, "Turn knob", sizeof(out->text));
         }
     } else if (is_mode(m, "device")) {
         if (cand >= 0 && cand < s_ndev) {
@@ -704,7 +704,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             snprintf(out->text, sizeof(out->text), "%s", s_np.device);
         } else {
             int a = spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
-            snprintf(out->text, sizeof(out->text), "%s", a >= 0 ? s_dev[a].name : "回して選択");
+            snprintf(out->text, sizeof(out->text), "%s", a >= 0 ? s_dev[a].name : "Turn knob");
         }
     }
     CACHE_UNLOCK();

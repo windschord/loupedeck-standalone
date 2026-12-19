@@ -17,9 +17,10 @@ COVERAGE=1 ASAN=0 "$root/components/script/test/run_host_test.sh" "$work/script"
 COVERAGE=1 "$root/components/config/test/run_host_test.sh" "$work/config"
 COVERAGE=1 "$root/components/services/test/run_host_test.sh" "$work/services"
 COVERAGE=1 "$root/components/spotify/test/run_host_test.sh" "$work/spotify"
+COVERAGE=1 "$root/components/render/test/run_host_test.sh" "$work/render"
 # Berry upstream sources are copied under $work/script/src and are not instrumented; report only our code.
 set -- --filter "$root/components/loupedeck/" --filter "$root/components/script/" --filter "$root/components/config/" \
-    --filter "$root/components/services/" --filter "$root/components/spotify/" \
+    --filter "$root/components/services/" --filter "$root/components/spotify/" --filter "$root/components/render/render_text.c" \
     --exclude "$root/components/.*/test/" --exclude "$root/components/script/script_store.c"
 gcovr -r "$root" --object-directory "$work" "$@" \
     --txt "$cov/summary.txt" --txt-metric branch --html-details "$cov/index.html" --json-summary "$cov/summary.json" \

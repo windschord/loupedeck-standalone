@@ -8,3 +8,4 @@ out=${1:-$(mktemp -d)}
 "$root/components/webui/test/run_host_test.sh" "$out/webui"
 "$root/components/services/test/run_host_test.sh" "$out/services"
 "$root/components/spotify/test/run_host_test.sh" "$out/spotify"
+"$root/components/render/test/run_host_test.sh" "$out/render"

@@ -75,7 +75,17 @@ typedef struct {
     uint16_t flush_ms;           /* DELTA: minimum interval between sends (0 = every event); SELECT: debounce before applying */
     const svc_param_t *params;   /* options of this mode inside the knob config */
     uint8_t nparams;
+    const char *icon;            /* side screen head line: one SVC_SYM_* (LVGL built-in symbol, UTF-8), NULL = use label */
 } svc_mode_t;
+
+/* LVGL v9 built-in symbols (FontAwesome private-use code points, present in the built-in Montserrat 14/20/28 fonts) as UTF-8,
+ * so this component needs no LVGL. Japanese words would render as tofu without a user font; symbols never do. */
+#define SVC_SYM_AUDIO       "\xEF\x80\x81"   /* U+F001 */
+#define SVC_SYM_LIST        "\xEF\x80\x8B"   /* U+F00B */
+#define SVC_SYM_VOLUME_MAX  "\xEF\x80\xA8"   /* U+F028 */
+#define SVC_SYM_NEXT        "\xEF\x81\x91"   /* U+F051 */
+#define SVC_SYM_WARNING     "\xEF\x81\xB1"   /* U+F071 */
+#define SVC_SYM_WIFI        "\xEF\x87\xAB"   /* U+F1EB */
 
 typedef enum { SVC_AUTH_NONE = 0, SVC_AUTH_OAUTH_PKCE, SVC_AUTH_TOKEN } svc_auth_kind_t;
 

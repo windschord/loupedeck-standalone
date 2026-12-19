@@ -31,7 +31,7 @@ typedef struct {
     const cJSON *mcfg[SVC_DIAL_MAX_MODES];
     svc_dial_t st;
     int page, knob;
-    bool failed;                   /* last hook failed: show "エラー" until err_until */
+    bool failed;                   /* last hook failed: show "ERR" until err_until */
     uint32_t err_until;
 } dial_t;
 
@@ -52,15 +52,18 @@ static void show(dial_t *d)
     svc_view_t v;
     memset(&v, 0, sizeof(v));
     const svc_mode_t *m = d->modes[d->st.cur];
-    if (d->failed && (int32_t)(now_ms() - d->err_until) < 0) {
-        strlcpy(v.text, "エラー", sizeof(v.text));
+    bool err = d->failed && (int32_t)(now_ms() - d->err_until) < 0;
+    if (err) {
+        strlcpy(v.text, "ERR", sizeof(v.text));
     } else {
         d->failed = false;
         d->svc->dial_view(d->svc, d->knob, m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
                           d->st.acc + d->st.inflight, &v);
     }
+    /* Head line = the mode's symbol (never tofu); the Japanese label is only for the Web UI. Error: warning symbol. */
+    const char *head = err ? SVC_SYM_WARNING : (m->icon && m->icon[0] ? m->icon : m->label);
     char label[64];
-    svc_dial_label(label, sizeof(label), m->label, v.text);
+    svc_dial_label(label, sizeof(label), head, v.text);
     esp_err_t e = config_overlay_knob_show(d->page, d->knob, label, v.has_value, v.value, v.vmin, v.vmax);
     if (e == ESP_ERR_INVALID_ARG && v.has_value) {   /* a bad value range must not blank the screen */
         e = config_overlay_knob_show(d->page, d->knob, label, false, 0, 0, 0);

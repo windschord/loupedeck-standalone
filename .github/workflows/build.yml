@@ -84,6 +84,7 @@ jobs:
           gcc -Wall -Wextra -Werror -Icomponents/render/include \
             components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
           /tmp/test_ttf_check
+          components/render/test/run_host_test.sh /tmp/render_text
       - name: Config / web UI / Spotify core hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev

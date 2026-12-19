@@ -1,4 +1,4 @@
-idf_component_register(SRCS "render.c" "render_ttf.c"
+idf_component_register(SRCS "render.c" "render_ttf.c" "render_text.c"
                        INCLUDE_DIRS "include"
                        REQUIRES config
                        PRIV_REQUIRES lvgl esp_timer log loupedeck)
