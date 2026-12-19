@@ -37,6 +37,27 @@ esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
 /** Signature of everything that influences render_side() (same rules as render_key_sig()). */
 uint32_t render_side_sig(const config_knob_disp_t *d);
 
+/**
+ * What a service wants a key to show (cover art, symbol, caption; see svc_face_t in services). Same off-screen LVGL path: background
+ * (face bg, else the key's), the picture (90x90 RGB565 LE, covers the key), a large built-in-font symbol centred, a caption on a
+ * dark strip along the bottom (one line, or two with an ellipsis). A caption configured as the key's label wins over `caption`.
+ * Text the font cannot draw is dropped (no tofu), like on the side screens.
+ */
+typedef struct {
+    const uint16_t *image;      /* RENDER_KEY_PIXELS or NULL */
+    const char *symbol;         /* UTF-8 LV_SYMBOL_*, or NULL */
+    bool has_fg;                /* colour of symbol and caption (else the key's label colour) */
+    uint8_t fg[3];
+    bool has_bg;
+    uint16_t bg565;
+    const char *caption;        /* or NULL */
+    uint32_t sig;               /* the service's signature of everything above (changes with the content) */
+} render_face_t;
+
+esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out);
+/** Signature of render_key_face() (the key's own signature plus the face). */
+uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f);
+
 /** Create the internal mutex early (optional: it is otherwise created on the first render_key()). */
 esp_err_t render_init(void);
 

@@ -7,3 +7,5 @@
 esp_err_t svc_run_op(const svc_service_t *s, const char *op, const cJSON *params, uint32_t wait_ms, char *err, size_t err_len);
 /** Start the dial task (called by services_init()). */
 esp_err_t svc_task_start(void);
+/** Create the image cache lock (called by services_init(); idempotent). */
+void svc_img_init(void);

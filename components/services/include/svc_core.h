@@ -83,7 +83,15 @@ typedef struct {
  * so this component needs no LVGL. Japanese words would render as tofu without a user font; symbols never do. */
 #define SVC_SYM_AUDIO       "\xEF\x80\x81"   /* U+F001 */
 #define SVC_SYM_LIST        "\xEF\x80\x8B"   /* U+F00B */
+#define SVC_SYM_REFRESH     "\xEF\x80\xA1"   /* U+F021 */
+#define SVC_SYM_VOLUME_MID  "\xEF\x80\xA7"   /* U+F027 */
 #define SVC_SYM_VOLUME_MAX  "\xEF\x80\xA8"   /* U+F028 */
+#define SVC_SYM_PREV        "\xEF\x81\x88"   /* U+F048 */
+#define SVC_SYM_PLAY        "\xEF\x81\x8B"   /* U+F04B */
+#define SVC_SYM_PAUSE       "\xEF\x81\x8C"   /* U+F04C */
+#define SVC_SYM_LEFT        "\xEF\x81\x93"   /* U+F053 */
+#define SVC_SYM_SHUFFLE     "\xEF\x81\xB4"   /* U+F074 */
+#define SVC_SYM_LOOP        "\xEF\x81\xB9"   /* U+F079 */
 #define SVC_SYM_NEXT        "\xEF\x81\x91"   /* U+F051 */
 #define SVC_SYM_WARNING     "\xEF\x81\xB1"   /* U+F071 */
 #define SVC_SYM_WIFI        "\xEF\x87\xAB"   /* U+F1EB */
@@ -103,6 +111,36 @@ typedef struct {
     bool has_value;              /* also draw number + bar */
     double value, vmin, vmax;
 } svc_view_t;
+
+/** Pixel size of a key image handed to / produced by key_face hooks (Loupedeck Live keys are 90x90). */
+#define SVC_FACE_W 90
+#define SVC_FACE_H 90
+#define SVC_FACE_PIXELS (SVC_FACE_W * SVC_FACE_H)
+
+/** What a service wants a key to show instead of the configured label (symbol / album art / caption). All optional. */
+typedef struct {
+    const char *symbol;          /* LVGL built-in symbol (UTF-8, static storage), drawn large and centred; NULL = none */
+    bool has_fg;                 /* fg overrides the key's label colour (symbol and caption) */
+    uint8_t fg[3];
+    bool has_bg;                 /* bg565 overrides the key's background */
+    uint16_t bg565;
+    bool has_image;              /* the 90x90 RGB565 LE image buffer passed to the hook was filled */
+    char caption[48];            /* one line at the bottom (ellipsis when too long); "" = none */
+    uint32_t sig;                /* changes whenever anything above changes (redraw signature) */
+} svc_face_t;
+
+/** A service-generated page of keys (e.g. Spotify track list): while active, it replaces the keys of the active config page. */
+typedef struct {
+    bool (*active)(void);
+    /** Face of key `idx` (img: SVC_FACE_PIXELS buffer). false = blank key. Never blocks on the network. */
+    bool (*key)(int idx, uint16_t *img, svc_face_t *out);
+    /** Key `idx` was touched: handled = true consumes it (no configured action runs). Never blocks. */
+    bool (*touch)(int idx);
+    /** Knob rotation while active: true = consumed. Never blocks. */
+    bool (*rotate)(int delta);
+    /** Leave the page (config page switched / reloaded). Never blocks. */
+    void (*close)(void);
+} svc_vpage_t;
 
 typedef struct svc_service svc_service_t;
 /* Hooks return 0 on success, else an esp_err_t value (ESP_ERR_NOT_FOUND etc. are only logged; the text goes through
@@ -128,6 +166,10 @@ struct svc_service {
     /* cand: highlighted list index or -1; pending: ticks not yet sent (including the ones in flight) */
     void (*dial_view)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
                       svc_view_t *out);
+    /* Optional: what a key bound to `op` shows. plain = the key has no label / icon of its own (an explicit label always wins over
+     * automatic icons). img: SVC_FACE_PIXELS buffer for out->has_image. Called on the UI task: must not block on the network. */
+    bool (*key_face)(const svc_service_t *s, const char *op, const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
+    const svc_vpage_t *vpage;    /* optional: a generated page of keys */
 };
 
 /* ---------------------------------------------------------------- registry */

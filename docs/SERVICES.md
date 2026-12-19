@@ -23,6 +23,7 @@ Web UI ─ GET /api/services, POST /api/services/<id>/… ─ 認証モジュー
 | `components/services/include/svc_core.h`, `svc_core.c` | ESP-IDF に依存しない純粋なロジック: スキーマ型、レジストリ、パラメータ/アクション/ダイヤルの検証、`GET /api/services` 用の JSON 生成、ダイヤルの状態機械 (時刻を引数で渡す)、OAuth2 PKCE のヘルパ、UTF-8 の切り詰め。ホストテスト対象 |
 | `components/services/include/services.h`, `services.c` | 登録、NVS、PSA (乱数/SHA-256)、`esp_http_client` (証明書バンドルで検証)、トークン更新と 401 の再試行 (`svc_api_call`)、`service` / `service_dial` アクション型 |
 | `components/services/svc_task.c` | サービスタスク (ダイヤルの実行と側画面の描画) |
+| `components/services/svc_img.c`, `svc_img_core.c` | 画像ヘルパ (ジャケット): URL → HTTPS 取得 → JPEG デコード → キーに合わせて縮小 → PSRAM キャッシュ。純粋部分 (URL 検査、縮小率の選択、中央切り出し + 箱型縮小、キャッシュのキーと LRU) は `svc_img_core.c` でホストテスト |
 
 側画面 (60x90) の表示: 1 行目はモードの **シンボル** (`svc_mode_t.icon` = LVGL 内蔵シンボルの UTF-8、`SVC_SYM_*`。日本語の `label` は Web UI 用で側画面には出さない)、2 行目以降が値 (数値ありは数値とバー)。描画 (`components/render/render.c` の `draw_side_text`) は、本文を 1 行に収まる最大サイズ (20 → 14px) で出し、収まらなければ 14px で単語単位に折り返して末尾を `...` で省略する (単語の途中では折らない)。フォントに無い文字 (TTF 未アップロード時の日本語の曲名など) は `rt_sanitize` が取り除き、取り除いた結果が空の行は `~` になる (豆腐 □ を出さない)。ユーザー TTF があれば内蔵フォントへのフォールバックを含めて描画可能な文字だけが残る。キーのラベルも、1 語が幅を超える場合はフォントを小さくする (中 → 小)。
 | `components/spotify/` | Spotify サービス (`spotify_core.c` が純粋部分、`spotify.c` がフック) |
@@ -50,6 +51,17 @@ static const svc_mode_t MODES[] = {
 * **op の `inputs`**: そのオペレーションが向く入力 (`SVC_IN_KEY` = キー/ボタン、`SVC_IN_KNOB_ROTATE` = ノブの右/左回し、`SVC_IN_KNOB_PRESS`)。ファームウェアはどの入力にも割り当てを許すが、Web UI は向かない入力では「(この入力には不向き)」と表示する。
 * op ID・モード ID・パラメータ名は `[a-z0-9_]`、op / モードの ID は 16 文字まで、**サービス ID は 11 文字まで** (NVS の名前空間 `svc_<id>` が 15 文字に収まるように。超えると登録時に拒否)。`_` で始まる op は内部用 (`_link`) で、ユーザーのアクションとしては受け付けない。
 * 定義自体は登録時に `svc_def_check()` で検査される (ID の重複、範囲の矛盾、enum とラベルの個数、必要なフックの欠落など)。
+
+## キーの表示 (`key_face`) と生成ページ (`vpage`)
+
+サービスは、キーに配置されたそのサービスの op の**見た目**を決められる (任意のフック)。
+
+* `key_face(svc, op, action, plain, img, out)`: UI タスクがキーを描くとき、アクションが `{"type":"service",...}` ならサービスに尋ねる。`out` (`svc_face_t`) に **シンボル** (LVGL 内蔵、`SVC_SYM_*`)、**画像** (90x90 RGB565、`img` に書く)、**キャプション**、前景 / 背景色、再描画用の署名 `sig` を返す。`plain` = そのキーに `label` も `icon` も無い。**キーに明示したラベル / アイコンは常に自動アイコンに勝つ** (サービスは `plain` でなければ画像・アイコンを返さないのが決まり。ジャケットのように「ラベルは上に重ねる」場合は、キャプションの代わりにキーのラベルが描かれる)。**ネットワークでブロックしてはいけない** (状態はキャッシュから読み、画像は `svc_image_get()` がキャッシュの有無だけ返してバックグラウンドで取得する)。
+* `vpage` (`svc_vpage_t`): サービスが**生成するキーのページ** (Spotify の曲リスト)。`active()` の間は設定のキーの代わりに `key(idx, img, out)` が各キーを返し、タッチは `touch(idx)`、ノブの回転は `rotate(delta)` が先に受け取る (`true` で消費。設定済みのアクションは動かない)。設定のページ切り替え・設定の保存 (`CONFIG_EVT_PAGE_CHANGED` / `RELOADED`) で `close()` が呼ばれる。いずれも USB コールバック (イベントループ) 上で呼ばれるのでブロックしない (重い処理はサービス自身のワーカーに渡す)。
+* 画像ヘルパ `svc_image_get(owner, url, out)`: キャッシュにあれば 90x90 の画像をコピーして `true`、なければ `false` を返してバックグラウンド取得を 1 回だけ予約する (同じ URL を重複して並べない、失敗した URL は 1 分休む)。取得は専用タスク (`svc_img`) が `owner` の io ロックを取って `svc_http_get_limited()` (最大 64 KB、トークン無し、15 秒) で行い、届いたら `config_request_redraw()` で再描画を要求する。デコードは managed component `espressif/esp_jpeg` (tjpgd、ベースライン JPEG)。
+* `services_dial_redraw()`: サービスの状態が変わったとき、表示中のページのダイヤルの側画面を描き直させる (ポーリングで曲が変わった時など)。
+
+メイン (`main.c`) の描画ループは、キーごとに `vpage` → `key_face` の順に尋ね、返れば `render_key_face()` (背景 + 画像 + 大きいシンボル + 下部のキャプション帯)、無ければ従来の `render_key()` で描く。署名 (`render_key_face_sig`) が同じキーは再描画も USB 転送もしない。
 
 ## ダイヤルモード
 

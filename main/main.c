@@ -151,11 +151,12 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
     case LD_EVT_KNOB: {
         const ld_knob_evt_t *e = data;
+        bool paged = services_vpage_rotate(e->delta);   /* a generated page (Spotify track list) takes the rotation to turn its pages */
         /* cw/ccw run once per detent step by default (knob "repeat": "step"), or once per event ("once"); capped */
         cJSON *acts[CONFIG_KNOB_REPEAT_MAX];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
         /* repeat count and actions come from one config snapshot (a page switch / config replace can't mix them) */
         int n = 0;
-        if (!services_dial_rotate(e->id, e->delta)) {   /* a service dial (knob "dial") takes the rotation itself */
+        if (!paged && !services_dial_rotate(e->id, e->delta)) {   /* a service dial (knob "dial") takes the rotation itself */
             n = config_dup_knob_turn(-1, e->id, e->delta, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW, acts, CONFIG_KNOB_REPEAT_MAX);
         }
         script_on_knob(e->id, e->delta);
@@ -166,7 +167,9 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
     case LD_EVT_TOUCH: {
         const ld_touch_evt_t *e = data;
-        cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0) ? config_dup_key_action(-1, e->key) : NULL;
+        /* a generated page of keys (Spotify track list) consumes the touch: the configured key underneath must not fire */
+        bool consumed = e->phase == LD_TOUCH_START && e->key >= 0 && services_vpage_touch(e->key);
+        cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0 && !consumed) ? config_dup_key_action(-1, e->key) : NULL;
         if (e->phase == LD_TOUCH_START && e->key >= 0) {
             haptic_press();   /* key taps only; touches outside the key grid are not presses */
         }
@@ -198,6 +201,9 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
         s_notified_page = idx;
         strlcpy(s_notified_name, name, sizeof(s_notified_name));
     }
+    if (id == CONFIG_EVT_RELOADED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
+        services_vpage_close();   /* a generated page (track list) belongs to the page it was opened on */
+    }
     if (id == CONFIG_EVT_RELOADED || id == CONFIG_EVT_OVERLAY_CLEARED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
         services_dial_config_changed();   /* rebind dials / redraw their side screens (the service task does the work) */
     }
@@ -215,7 +221,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 static uint16_t *pc_scratch;   /* ui task only */
 
-static void redraw_all(uint16_t *buf, bool force)
+static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
 {
     ld_info_t info;
     if (ld_get_info(&info) != ESP_OK) {
@@ -244,15 +250,44 @@ static void redraw_all(uint16_t *buf, bool force)
         nkeys = MAX_KEYS;
     }
     int drawn = 0;
+    const bool vpage = services_vpage_active();   /* a service page (Spotify track list) replaces the keys of the config page */
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
-        config_get_key(-1, i, &k);
-        pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
-        uint32_t sig = render_key_sig(&k);
+        svc_face_t f = { 0 };
+        bool has_face = false;
+        if (vpage) {
+            memset(&k, 0, sizeof(k));
+            k.label_r = k.label_g = k.label_b = 0xFF;
+            k.label_size = CONFIG_LABEL_SMALL;
+            k.label_pos = CONFIG_LABEL_CENTER;
+            has_face = services_vpage_key(i, img, &f);
+            k.present = has_face;   /* no face = a blank (black) key */
+        } else {
+            config_get_key(-1, i, &k);
+            pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
+            if (k.present) {
+                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon) */
+                cJSON *act = config_dup_key_action(-1, i);
+                has_face = act && services_key_face(act, !k.label[0] && !k.icon[0], img, &f);
+                cJSON_Delete(act);
+            }
+        }
+        render_face_t rf = { 0 };
+        if (has_face) {
+            rf.image = f.has_image ? img : NULL;
+            rf.symbol = f.symbol;
+            rf.has_fg = f.has_fg;
+            memcpy(rf.fg, f.fg, sizeof(rf.fg));
+            rf.has_bg = f.has_bg;
+            rf.bg565 = f.bg565;
+            rf.caption = f.caption[0] ? f.caption : NULL;
+            rf.sig = f.sig;
+        }
+        uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
         if (!force && s_sig_valid[i] && s_sig[i] == sig) {
             continue; /* unchanged: skip LVGL render and USB transfer */
         }
-        if (render_key(&k, buf) != ESP_OK) {
+        if ((has_face ? render_key_face(&k, &rf, buf) : render_key(&k, buf)) != ESP_OK) {
             ESP_LOGW(TAG, "render key %d failed", i);
             continue;
         }
@@ -326,7 +361,7 @@ static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg56
     }
 }
 
-static void draw_auth_overlay(uint16_t *buf)
+static void draw_auth_overlay(uint16_t *buf, uint16_t *img)
 {
     ld_info_t info;
     if (ld_get_info(&info) != ESP_OK) {
@@ -338,7 +373,7 @@ static void draw_auth_overlay(uint16_t *buf)
     if (!show) {
         if (s_auth_overlay) {   /* overlay just ended: restore the configured keys */
             s_auth_overlay = false;
-            redraw_all(buf, true);
+            redraw_all(buf, img, true);
         }
         return;
     }
@@ -388,8 +423,9 @@ static void ui_task(void *arg)
 {
     (void)arg;
     uint16_t *buf = heap_caps_malloc(RENDER_KEY_PIXELS * sizeof(uint16_t), MALLOC_CAP_8BIT);
-    if (!buf) {
-        ESP_LOGE(TAG, "no memory for key buffer");
+    uint16_t *img = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* cover art of one key at a time */
+    if (!buf || !img) {
+        ESP_LOGE(TAG, "no memory for key buffers");
         vTaskDelete(NULL);
     }
     /* PC agent overlay image, copied per render. Optional: without it only the PC overlay IMAGES are off (pclink_apply_* get NULL
@@ -407,10 +443,10 @@ static void ui_task(void *arg)
             actions_mqtt_set_uri(uri);
         }
         if (bits & UI_REDRAW) {
-            redraw_all(buf, bits & UI_FORCE);
+            redraw_all(buf, img, bits & UI_FORCE);
         }
         if (bits & (UI_REDRAW | UI_AUTH)) {
-            draw_auth_overlay(buf);
+            draw_auth_overlay(buf, img);
         }
     }
 }

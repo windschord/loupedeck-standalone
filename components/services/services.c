@@ -249,6 +249,7 @@ typedef struct {
     char *url, *auth, *ctype, *body;   /* owned copies (auth: "Bearer <token>") */
     int64_t t0_us;
     int total_ms;
+    size_t cap;                        /* largest body accepted (BODY_MAX, or the caller's limit for binary downloads) */
     esp_err_t e;
     int status, retry_after;
     char *rbody;
@@ -346,19 +347,19 @@ static void http_run(hjob_t *j)
     size_t n = 0;
     if (e == ESP_OK) {
         j->status = esp_http_client_get_status_code(c);
-        j->rbody = malloc(BODY_MAX + 1);
+        j->rbody = malloc(j->cap + 1);
         if (!j->rbody) {
             e = ESP_ERR_NO_MEM;
         }
     }
-    while (e == ESP_OK && n < BODY_MAX) {
+    while (e == ESP_OK && n < j->cap) {
         left = hjob_left_ms(j);
         if (!left) {
             e = ESP_ERR_TIMEOUT;   /* overall deadline: the per-socket timeout alone lets a slow trickle go on forever */
             break;
         }
         esp_http_client_set_timeout_ms(c, left);
-        size_t want = BODY_MAX - n;
+        size_t want = j->cap - n;
         int got = esp_http_client_read(c, j->rbody + n, (int)(want < HTTP_READ_UNIT ? want : HTTP_READ_UNIT));
         if (got < 0) {
             e = ESP_FAIL;
@@ -371,7 +372,7 @@ static void http_run(hjob_t *j)
             n += (size_t)got;
         }
     }
-    if (e == ESP_OK && n == BODY_MAX) {
+    if (e == ESP_OK && n == j->cap) {
         char extra;
         left = hjob_left_ms(j);
         if (!left) {
@@ -414,8 +415,8 @@ static char *dup_or_null(const char *s)
 }
 
 /* One request that must be over at deadline_us (absolute esp_timer time), whatever the server does. */
-static esp_err_t http_do(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body,
-                         svc_resp_t *r, int64_t deadline_us)
+static esp_err_t http_do_cap(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body,
+                             svc_resp_t *r, int64_t deadline_us, size_t cap)
 {
     static const esp_http_client_method_t METHODS[] = { HTTP_METHOD_GET, HTTP_METHOD_POST, HTTP_METHOD_PUT };
     memset(r, 0, sizeof(*r));
@@ -438,6 +439,7 @@ static esp_err_t http_do(svc_http_method_t m, const char *url, const char *beare
     j->method = METHODS[m];
     j->t0_us = now;
     j->total_ms = total_ms;
+    j->cap = cap;
     j->url = strdup(url);
     if (bearer) {
         size_t n = strlen(bearer) + 8;
@@ -473,6 +475,22 @@ static esp_err_t http_do(svc_http_method_t m, const char *url, const char *beare
     }
     hjob_release(j);
     return e;
+}
+
+static esp_err_t http_do(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body,
+                         svc_resp_t *r, int64_t deadline_us)
+{
+    return http_do_cap(m, url, bearer, ctype, body, r, deadline_us, BODY_MAX);
+}
+
+esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadline_us, svc_resp_t *r)
+{
+    if (!url || !r || max_bytes == 0 || max_bytes > SVC_HTTP_LIMITED_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    int64_t cap_deadline = esp_timer_get_time() + (int64_t)HTTP_TOTAL_MS * 1000;
+    return http_do_cap(SVC_HTTP_GET, url, NULL, NULL, NULL, r, deadline_us > 0 && deadline_us < cap_deadline ? deadline_us : cap_deadline,
+                       max_bytes);
 }
 
 esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, const char *ctype, const char *body, svc_resp_t *r)
@@ -1313,12 +1331,74 @@ esp_err_t services_register(const svc_service_t *s)
     return ESP_OK;
 }
 
+/* ---------------------------------------------------------------- key faces / generated pages */
+
+bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    const cJSON *type = cJSON_GetObjectItem(action, "type");
+    if (!cJSON_IsString(type) || strcmp(type->valuestring, "service") != 0) {
+        return false;
+    }
+    const cJSON *sv = cJSON_GetObjectItem(action, "service");
+    const cJSON *op = cJSON_GetObjectItem(action, "op");
+    const svc_service_t *s = cJSON_IsString(sv) ? svc_find(sv->valuestring) : NULL;
+    if (!s || !s->key_face || !cJSON_IsString(op)) {
+        return false;
+    }
+    return s->key_face(s, op->valuestring, action, plain, img, out);
+}
+
+static const svc_vpage_t *vpage_active(void)
+{
+    for (int i = 0; i < svc_count(); i++) {
+        const svc_service_t *s = svc_at(i);
+        if (s && s->vpage && s->vpage->active && s->vpage->active()) {
+            return s->vpage;
+        }
+    }
+    return NULL;
+}
+
+bool services_vpage_active(void)
+{
+    return vpage_active() != NULL;
+}
+
+bool services_vpage_key(int idx, uint16_t *img, svc_face_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    const svc_vpage_t *v = vpage_active();
+    return v && v->key && v->key(idx, img, out);
+}
+
+bool services_vpage_touch(int idx)
+{
+    const svc_vpage_t *v = vpage_active();
+    return v && v->touch && v->touch(idx);
+}
+
+bool services_vpage_rotate(int delta)
+{
+    const svc_vpage_t *v = vpage_active();
+    return v && v->rotate && v->rotate(delta);
+}
+
+void services_vpage_close(void)
+{
+    const svc_vpage_t *v = vpage_active();
+    if (v && v->close) {
+        v->close();
+    }
+}
+
 esp_err_t services_init(void)
 {
     if (s_inited) {
         return ESP_ERR_INVALID_STATE;
     }
     s_inited = true;
+    svc_img_init();
     esp_err_t e = actions_register(&ACTION_TYPE_SERVICE);
     if (e == ESP_OK) {
         e = actions_register(&ACTION_TYPE_SERVICE_DIAL);
