@@ -620,7 +620,7 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         icon_src = icon_cached(sf->icon, icon_bytes);
     }
     if (sf->image) {
-        icon = (const uint8_t *)sf->image;   /* generated picture (cover art): the caller keeps it alive during this call */
+        icon_src = (const uint8_t *)sf->image;   /* generated picture (cover art): the caller keeps it alive during this call */
     }
     lv_image_dsc_t dsc = {
         .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = sf->w, .h = sf->h, .stride = sf->w * 2 },
