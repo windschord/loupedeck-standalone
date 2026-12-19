@@ -70,6 +70,12 @@ int main(void)
     char tight[4];   /* a 3-byte character does not fit next to the NUL: nothing partial is written */
     CHECK(rt_sanitize(tight, sizeof(tight), "a\xE2\x80\xA6", NULL, NULL, NULL) == 1 && !strcmp(tight, "a"), "no partial char");
 
+    char sp3[3];   /* "a" fits, the space + "b" does not: no trailing blank */
+    CHECK(rt_sanitize(sp3, sizeof(sp3), "a b", NULL, NULL, NULL) == 1 && !strcmp(sp3, "a"), "no trailing space at the capacity limit: '%s'", sp3);
+    char sp4[4];
+    CHECK(rt_sanitize(sp4, sizeof(sp4), "a b", NULL, NULL, NULL) == 3 && !strcmp(sp4, "a b"), "space + char fit exactly");
+    char sp4e[4];   /* ellipsis replacement: the space goes together with the "..." */
+    CHECK(rt_sanitize(sp4e, sizeof(sp4e), "a \xE2\x80\xA6", ascii_sym, NULL, NULL) == 1 && !strcmp(sp4e, "a"), "no trailing space before '...': '%s'", sp4e);
     CHECK(rt_words_fit("Play Pause", 80, w8, NULL), "10 chars fit 80? words 5 chars = 40");
     CHECK(rt_words_fit("Play/Pause", 80, w8, NULL), "exactly 80");
     CHECK(!rt_words_fit("Play/Pause", 79, w8, NULL), "word wider");
@@ -82,6 +88,11 @@ int main(void)
     CHECK(!rt_words_fit(longw, 100, w8, NULL), "absurd word does not fit");
     CHECK(rt_words_fit(longw, 100000, w8, NULL), "absurd word fits a huge width");
 
+    char w64[65];   /* one word of 63 + 1 bytes is ONE word: 64 * 8 = 512 > 504 */
+    memset(w64, 'x', 64);
+    w64[64] = 0;
+    CHECK(!rt_words_fit(w64, 504, w8, NULL), "a word split across the measuring buffer is measured as a whole");
+    CHECK(rt_words_fit(w64, 512, w8, NULL), "...and fits its exact width");
     CHECK(rt_is_symbol_line("\xEF\x80\xA8"), "symbol");
     CHECK(rt_is_symbol_line("\xEF\x80\xA8\n58"), "only the first line counts");
     CHECK(rt_is_symbol_line(" \xEF\x80\xA8 "), "spaces around");

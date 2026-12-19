@@ -41,12 +41,12 @@ static const svc_op_t OPS[] = {
     ...
 };
 static const svc_mode_t MODES[] = {
-    { "volume", "音量", SVC_MODE_DELTA, 250 /* flush_ms */, PM_VOLUME, 1 },
-    { "device", "デバイス", SVC_MODE_SELECT, 1000 /* デバウンス */, NULL, 0 },
+    { "volume", "音量", SVC_MODE_DELTA, 250 /* flush_ms */, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX },
+    { "device", "デバイス", SVC_MODE_SELECT, 1000 /* デバウンス */, NULL, 0, SVC_SYM_LIST },   /* 末尾 = icon (SVC_SYM_* または NULL) */
 };
 ```
 
-* **パラメータ型**: `SVC_P_INT` (min/max/def)、`SVC_P_STRING`、`SVC_P_ENUM` (`choices = "a|b|c"`、`choice_labels` で日本語表示)、`SVC_P_URI` (文字列 + `check` 関数で意味の検証、例: Spotify の URI/URL の正規化)、`SVC_P_URILIST` (文字列の配列、各要素を `check`)。`required` / `max_len` / `max_items` / `hint` (入力欄のプレースホルダ)。未知のキーは**拒否**する (綴り間違いを黙って無視しない)。
+* **パラメータ型**: `SVC_P_INT` (min/max/def)、`SVC_P_STRING`、`SVC_P_ENUM` (`choices = "a|b|c"`、`choice_labels` で日本語表示)、`SVC_P_URI` (文字列 + `check` 関数で意味の検証、例: Spotify の URI/URL の正規化)、`SVC_P_URILIST` (文字列の配列、各要素を `check`)。`required` / `max_len` / `max_items` / `hint` (入力欄のプレースホルダ)。未知のキーは**拒否**する (綴り間違いを黙って無視しない)。`SVC_P_ENUM` の選択値は 63 バイトまで (describe がそのまま Web UI に渡し、Web UI が同じ値を送り返すため。超える定義は登録時に拒否)。`SVC_P_STRING` の値は前後の空白も含めて保持される (Web UI も trim しない)。
 * **op の `inputs`**: そのオペレーションが向く入力 (`SVC_IN_KEY` = キー/ボタン、`SVC_IN_KNOB_ROTATE` = ノブの右/左回し、`SVC_IN_KNOB_PRESS`)。ファームウェアはどの入力にも割り当てを許すが、Web UI は向かない入力では「(この入力には不向き)」と表示する。
 * op ID・モード ID・パラメータ名は `[a-z0-9_]`、op / モードの ID は 16 文字まで、**サービス ID は 11 文字まで** (NVS の名前空間 `svc_<id>` が 15 文字に収まるように。超えると登録時に拒否)。`_` で始まる op は内部用 (`_link`) で、ユーザーのアクションとしては受け付けない。
 * 定義自体は登録時に `svc_def_check()` で検査される (ID の重複、範囲の矛盾、enum とラベルの個数、必要なフックの欠落など)。
@@ -63,6 +63,7 @@ static const svc_mode_t MODES[] = {
 ```
 
 * `modes` は 1〜8 個、**並び順がモードの切り替え順** (同じモードは 2 回書けない)。各要素の `mode` 以外のキーはそのモードのパラメータ (スキーマで検証)。
+* `service_dial` は `knobs[].dial` にだけ書ける。キーの `action` やノブの `cw` / `ccw` / `press`、ボタンの `action` に書くと設定の検証で拒否される (実行できないアクションを受理しない)。
 * `dial` があるノブでは、**押し込み = 次のモード、回す = 現在のモードの操作**。そのノブの `cw` / `ccw` / `press` のアクションは使われない (Berry の `on_knob` / `on_knob_press` は従来どおり呼ばれる)。
 * モードの状態 (今どのモードか、選択中の候補) は**実行時のみ**で、ページ × ノブごとに持つ。再起動でリセット (先頭のモード)。設定を保存し直しても、そのノブの `dial` が変わっていなければ現在のモードは保たれる。
 
@@ -91,7 +92,7 @@ static const svc_mode_t MODES[] = {
 
 `auth` が `SVC_AUTH_OAUTH_PKCE` のサービスは `svc_oauth_t` (`authorize_url`、`token_url`、`redirect_uri`、`scopes`) を渡すだけで、次を共通モジュールが行う。
 
-1. **Client ID** の保存 (`POST /api/services/<id>/client`)。変更するとその Client ID に紐づく連携は解除される。
+1. **Client ID** の保存 (`POST /api/services/<id>/client`)。変更するとその Client ID に紐づく連携は解除される。保存は「refresh token の NVS レコードを先に消す → Client ID を書く」の順で (どちらも状態ロックを持ったまま)、どこで失敗・停電しても、古い Client ID 向けのレコードが残ったまま Client ID だけ変わることはない (後で元の ID に戻しても古い連携は復活しない。途中で止まった場合は連携が外れるだけ)。再認可の成功 (`store_tokens` の初回リンク) も連携の世代を進める。
 2. **認可の開始** (`.../auth/start`): `code_verifier` (乱数 64 バイトの base64url) / `state` を RAM に作り、`code_challenge = BASE64URL(SHA256(verifier))` 付きの認可 URL を返す。30 分で失効。
 3. **貼り付けて完了** (`.../auth/finish`): ブラウザが開けないリダイレクト先 (Spotify は `http://127.0.0.1:8888/callback`) の**URL 全体 (または `?code=…`、コードだけ)** を貼る。`state` を照合し (URL / クエリの形で貼った場合は `state` 必須、コード単体のみ照合なしで可: PKCE が結び付ける)、トークン交換は**アクションワーカー**で行う (httpd タスクで HTTPS しない)。
 4. **更新**: access token は期限の 60 秒前に refresh token で更新。応答に新しい refresh token があれば NVS を更新 (**ローテーション対応**)。API が 401 を返したら 1 回だけ更新して再試行 (`svc_api_call`)。
@@ -113,7 +114,7 @@ static const svc_mode_t MODES[] = {
 | GET | `/api/services` | `[ {id, name, auth, setup_help, redirect_uri?, ops:[{id,label,inputs:["key","rotate","press"],params:[…]}], modes:[{id,label,kind:"delta"|"select",params:[…]}], status:{linked, client_id_set, client_id, auth_pending, last_error}} ]`。パラメータは `{name,label,type,required,min/max/default | choices | max_len,max_items,hint}`。**トークン類は含まない** |
 | POST | `/api/services/<id>/client` | `{"client_id":"…"}` |
 | POST | `/api/services/<id>/auth/start` | `{"url":"…"}` |
-| POST | `/api/services/<id>/auth/finish` | `{"input":"…"}` (最大 14 秒待つ。タイムアウトは 504。504 を返した時点でその認可は破棄され、遅れて終わったトークン交換の結果は保存されない。逆に保存が始まっていれば 504 ではなく実際の結果 (成功) を返す) |
+| POST | `/api/services/<id>/auth/finish` | `{"input":"…"}` (最大 14 秒待つ。タイムアウトは 504。504 を返した時点でその認可 (同じ世代・試行番号のもの。より新しい認可や保存済みの連携は消さない) は破棄され、遅れて終わったトークン交換の結果は保存されない。ワーカーはキューから取り出した時点で期限を確認し、io ロック待ちとトークン交換 (`http_do`) には同じ絶対期限の残り時間だけを使う (新しい 15 秒を与えない)。逆に保存が始まっていれば 504 ではなく実際の結果 (成功) を返す) |
 | POST | `/api/services/<id>/unlink` | 連携解除 |
 
 ## スレッドとロック
@@ -122,6 +123,12 @@ static const svc_mode_t MODES[] = {
 * **ネットワークはワーカー/専用タスクで**: `service` アクションはアクションワーカー (12KB スタック)、ダイヤルは専用のサービスタスク (`svc_dial`, 12KB)、Berry の Spotify 呼び出しは専用ヘルパータスク (`script_spotify`, 14KB) で実行し、script タスクは全体 15 秒の期限で待つ (超過時はエラーを返し、ヘルパーは自力で終わる)。**httpd タスクは HTTPS をしない** (トークン交換はワーカーに投げて待つ)。
 * サービスごとに **io ロック** (1 度に 1 リクエスト。待ち時間はアクション 20 秒、ダイヤルの step/apply 15 秒、ダイヤルの enter 3 秒、スクリプト 10 秒) と、短い **状態ロック** (Client ID・トークン・最後のエラー。ネットワーク I/O 中は持たない (NVS 書き込みの数 ms だけ持つ) ので Web UI の状態取得が詰まらない)。`exec` / `dial_enter` / `dial_step` / `dial_apply` は io ロックを持った状態で呼ばれる。`dial_view` / `dial_count` / `dial_current` は持たずに呼ばれるので、サービス側のキャッシュは別の小さいロックで守る。
 * ダイヤルの連続操作はアクションワーカーのキュー (16 件) を使わずに、サービスタスク内の状態機械でまとめる (音量なら 250ms に 1 回)。
+* **入力の順序**: イベントループ側は入力 (ページ・ノブ・回転 / 押し込み) を 64 件の小さなキューに順に積み、サービスタスクが到着順に処理する。回転の合算は「同じページ・同じノブで、間に押し込みを挟まない直前の回転」とだけ行う。したがって「押してモードを切り替えてから回す」が逆順にならず、通信待ちの間に何度押してもそれぞれ 1 回ずつ処理され (上限による取りこぼしなし)、入力は発生したページのダイヤルに届く。
+* **時刻は 64 ビット** (単調時計のミリ秒)。32 ビットだと 49 日で巻き戻り、長時間触っていないダイヤルの `due()` 判定が壊れるため、タスクから状態機械 (`svc_dial_*`) まで `uint64_t` で渡す。
+* **設定の入れ替え**: 設定が置き換わるたびに、全ページのバインドを検証し、削除・変更されたダイヤルのバインド (と保留中の候補) は破棄する。変更のないダイヤルは現在のモードを保つ。
+* **一覧の候補の同一性**: SELECT モードの共有一覧 (プレイリスト / デバイス) は、候補として表示した時点の URI / デバイス ID を覚え、確定時にその ID で現在の一覧から探し直す (一覧が入れ替わっても別の項目を操作しない)。見つからなければ「候補が一覧から消えました」で何もしない。
+* **Berry の再読み込み**: `config_overlay_clear()` は `CONFIG_EVT_OVERLAY_CLEARED` を送り、サービスタスクがダイヤルの側画面を描き直す (通常の `CONFIG_EVT_OVERLAY_CHANGED` ではダイヤル自身の描画通知でも再描画が走るため区別している)。
+* **スクリプトの期限**: `spotify.cmd()` / `spotify.now_playing()` は絶対期限 (15 秒) を持ち、`services_call_until()` が io ロック待ちと各リクエストにその期限を適用する。期限後に新しいリクエストは始めない。すでに送った要求の結果は「不明」として扱い、期限後に完了した結果は成功として返さない。
 * **HTTPS 要求の時間は厳密に有限**: `esp_http_client_open/fetch_headers/read` は内部で recv を繰り返し、1 回の呼び出しが期限を超えうるため、`svc_http` は使い捨てのヘルパータスク (`svc_http`, 12KB) で要求を実行し、呼び出し側 (io ロックを持つ) は期限で待つのをやめる (Berry の `net.http` と同じ方式。ヘルパーは小さな読み取り単位 (64 バイト) ごとに中止フラグと残り時間を見て自分で終わり、接続を閉じて領域を解放する。同時に存在するヘルパーは 2 つまで、超えると即エラー)。1 回の `svc_api_call` (トークン更新 + API 呼び出し + 401 後の再試行) は**全体で 15 秒** (`HTTP_TOTAL_MS`) の期限を共有するので、io ロックの保持は最大 15 秒 + スケジューリング誤差。`exec` がその呼び出しを k 回行えば最大 k × 15 秒。
 * エラーメッセージは日本語。`last_error` (連携タブとログ用の共有スロット) は状態表示専用で、呼び出し元への理由には使わない。呼び出しごとの理由は io ロックを取った時にリセットされる呼び出し用バッファ (`svc_op_error`) から、ロックを持ったまま読む。io ロックの取得に失敗した呼び出しは共有スロットに書かず、自分のバッファに固定文言を入れる (他の呼び出しの理由を上書き・取り違えしない)。
 * **連携の完了 (`auth/finish`)**: 試行ごとの ID と状態 (待機中 / 完了 / 破棄) を専用ミューテックスで守る。ワーカーは「期限内かつ待たれている」ことを確認して NVS に保存し、結果を記録するまでをそのミューテックスの中で行う (保存は数十 ms)。待つ側はタイムアウト時に同じミューテックスを取り、ワーカーが保存を始めていなければ試行を破棄 (以後ワーカーは保存を拒否)、始めていれば実際の結果を返す。「504 を返したのに連携が成立する」ことはない。

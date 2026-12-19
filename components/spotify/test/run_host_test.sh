@@ -11,14 +11,16 @@ flags=""
 [ "${SANITIZE:-0}" = 1 ] && flags="$flags -fsanitize=address,undefined -fno-sanitize-recover=all -g"
 cj=${CJSON_DIR:-}
 [ -z "$cj" ] && [ -f "${IDF_PATH:-/opt/esp-idf}/components/json/cJSON/cJSON.c" ] && cj=${IDF_PATH:-/opt/esp-idf}/components/json/cJSON
-if [ -n "$cj" ]; then
-    cjflags="-I$cj"   # vendored cJSON is third-party code: compiled without -Werror below
-    cc -std=gnu99 $flags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON.o"
-    cjobj="$out/cJSON.o"; cjlib=""
-else
-    cjflags="-I/usr/include/cjson"; cjobj=""; cjlib="-lcjson"
-fi
+# Every path is quoted as ONE argument (the checkout / output / cJSON directories may contain blanks); $flags holds only our own
+# blank-free option words.
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" $cjflags \
-   "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" $cjobj $cjlib -lm -o "$out/test_spotify_core"
+if [ -n "$cj" ]; then
+    # vendored cJSON is third-party code: compiled without -Werror
+    cc -std=gnu99 $flags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON.o"
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" -I"$cj" \
+       "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" "$out/cJSON.o" -lm -o "$out/test_spotify_core"
+else
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../services/include" -I/usr/include/cjson \
+       "$here/test_spotify_core.c" "$here/../spotify_core.c" "$here/../../services/svc_core.c" -lcjson -lm -o "$out/test_spotify_core"
+fi
 "$out/test_spotify_core"

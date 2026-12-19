@@ -57,6 +57,7 @@ typedef enum {
     CONFIG_EVT_RELOADED = 0,    /* whole config replaced (also posted once after init) */
     CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index (data == NULL: just redraw, e.g. icons changed) */
     CONFIG_EVT_OVERLAY_CHANGED, /* a runtime overlay (script) changed: redraw changed keys */
+    CONFIG_EVT_OVERLAY_CLEARED, /* every overlay was dropped (script reload): redraw, and let the dial runtime restore its side screens */
 } config_event_id_t;
 
 typedef enum { CONFIG_LABEL_SMALL = 0, CONFIG_LABEL_MEDIUM, CONFIG_LABEL_LARGE } config_label_size_t;

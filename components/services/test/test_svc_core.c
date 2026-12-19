@@ -169,6 +169,17 @@ static void test_def_check(void)
     static const svc_op_t openum2[] = { { "x", "X", 1, penum2, 1 } };
     s = FAKE; s.ops = openum2; s.nops = 1;
     CHECK(!svc_def_check(&s, err, sizeof(err)), "empty enum");
+    {   /* a choice value longer than describe can expose verbatim is refused at registration (the Web UI sends it back) */
+        char longch[SVC_ENUM_VALUE_MAX + 8];
+        memset(longch, 'v', SVC_ENUM_VALUE_MAX + 1);
+        longch[SVC_ENUM_VALUE_MAX + 1] = 0;
+        svc_param_t pl = { .name = "a", .label = "A", .type = SVC_P_ENUM, .choices = longch };
+        svc_op_t ol = { "x", "X", 1, &pl, 1 };
+        s = FAKE; s.ops = &ol; s.nops = 1;
+        CHECK(!svc_def_check(&s, err, sizeof(err)) && strstr(err, "enum value longer"), "enum value too long: %s", err);
+        longch[SVC_ENUM_VALUE_MAX] = 0;
+        CHECK(svc_def_check(&s, err, sizeof(err)), "enum value of the maximum length is fine");
+    }
     static const svc_param_t pname[] = { { .name = "Bad", .label = "A", .type = SVC_P_INT, .max = 1 } };
     static const svc_op_t opname[] = { { "x", "X", 1, pname, 1 } };
     s = FAKE; s.ops = opname; s.nops = 1;
@@ -451,17 +462,23 @@ static void test_dial(void)
     CHECK(one.n == 1, "n clamped up");
     svc_dial_init(&one, NULL, 99);
     CHECK(one.n == SVC_DIAL_MAX_MODES, "n clamped down");
-    /* time wrap-around */
+    /* 64-bit time: no wrap at 2^32 ms (49 days), and a rotation after a very long idle time acts at once */
     svc_dial_t w;
     rec_t rw = { .count = 3 };
     const svc_dial_cb_t cbw = { &rw, c_enter, c_step, c_count, c_current, c_apply, c_changed };
     g_d = &w;
     svc_dial_init(&w, modes, 3);
-    svc_dial_rotate(&w, &cbw, 1, 0xFFFFFF00u);
-    svc_dial_rotate(&w, &cbw, 1, 0xFFFFFF10u);
-    CHECK(rw.n_step == 1 && svc_dial_wait_ms(&w, 0xFFFFFF10u) == 184, "wrap wait %d", svc_dial_wait_ms(&w, 0xFFFFFF10u));
-    svc_dial_tick(&w, &cbw, 0x00000010u);   /* 0x110 ms after the leading edge: due */
-    CHECK(rw.n_step == 2, "flush across the 32-bit wrap");
+    svc_dial_rotate(&w, &cbw, 1, 0xFFFFFF00ull);
+    svc_dial_rotate(&w, &cbw, 1, 0xFFFFFF10ull);
+    CHECK(rw.n_step == 1 && svc_dial_wait_ms(&w, 0xFFFFFF10ull) == 184, "wait %d", svc_dial_wait_ms(&w, 0xFFFFFF10ull));
+    svc_dial_tick(&w, &cbw, 0x100000010ull);   /* past 2^32 ms: due, no wrap confusion */
+    CHECK(rw.n_step == 2, "flush after 2^32 ms");
+    svc_dial_rotate(&w, &cbw, 1, 0x100000020ull);   /* 0x10 ms after the last flush: debounced */
+    int wms = svc_dial_wait_ms(&w, 0x100000020ull);
+    CHECK(rw.n_step == 2 && wms > 0 && wms <= 200, "debounce wait across 2^32: %d", wms);
+    svc_dial_rotate(&w, &cbw, 1, 0x100000020ull + 0x80000000ull * 3);   /* idle for more than 2^31 ms: due at once */
+    CHECK(rw.n_step == 3, "rotation after > 2^31 ms idle is not deferred");
+    CHECK(svc_dial_wait_ms(&w, 0x100000020ull + 0x80000000ull * 3) == -1, "nothing left waiting");
 }
 
 /* ---------------------------------------------------------------- text */
@@ -481,8 +498,8 @@ static void test_text(void)
     CHECK(strlen(o) < 8 && (unsigned char)o[0] == 0xe6, "byte cap respected (%zu)", strlen(o));
     svc_utf8_clip(o, 3, "abcdef", 10);
     CHECK(strlen(o) <= 2, "tiny cap");
-    svc_utf8_clip(o, sizeof(o), "ab\xe6\x97", 10);   /* truncated sequence at the end */
-    CHECK(strlen(o) >= 2, "invalid tail survives");
+    svc_utf8_clip(o, sizeof(o), "ab\xe6\x97", 10);   /* truncated sequence at the end: never copied half */
+    CHECK(!strcmp(o, "ab\xe2\x80\xa6"), "partial character dropped: %s", o);
     svc_utf8_clip(o, sizeof(o), NULL, 3);
     CHECK(o[0] == 0, "NULL src");
     svc_utf8_clip(NULL, 4, "a", 3);
@@ -665,8 +682,10 @@ static void test_redirect_parse(void)
     CHECK(svc_parse_redirect_input(big, "A", bigcode, sizeof(bigcode), err, sizeof(err)), "input of max length accepted");
     free(big);
     /* a code containing an escaped NUL must not be silently truncated into something shorter */
-    CHECK(svc_parse_redirect_input("code=ab%00cd&state=A", "A", code, sizeof(code), err, sizeof(err)) == true && strlen(code) == 2,
-          "escaped NUL ends the C string (host never sees past it)");
+    CHECK(!svc_parse_redirect_input("code=ab%00cd&state=A", "A", code, sizeof(code), err, sizeof(err)) && !code[0] && err[0],
+          "escaped NUL in the code: refused, code cleared");
+    CHECK(!svc_parse_redirect_input("code=abcd&state=A%00B", "A", code, sizeof(code), err, sizeof(err)) && !code[0], "escaped NUL in the state: refused");
+    CHECK(svc_parse_redirect_input("code=ab%2Fcd&state=A", "A", code, sizeof(code), err, sizeof(err)) && !strcmp(code, "ab/cd"), "ordinary escapes still decode");
     /* tiny err buffer */
     char e3[3];
     CHECK(!svc_parse_redirect_input("code=a&state=B", "A", code, sizeof(code), e3, sizeof(e3)) && strlen(e3) == 2, "err truncated");
@@ -684,7 +703,10 @@ static void test_token_and_error_json(void)
     CHECK(svc_parse_token("{\"access_token\":\"BQabc\"}", at, sizeof(at), NULL, 0, NULL), "NULL optional outputs");
     CHECK(svc_parse_token("{\"access_token\":\"BQabc\",\"expires_in\":3600}", at, sizeof(at), NULL, 0, NULL), "expires_in present, NULL expires_in output");
     CHECK(!svc_parse_token("{\"access_token\":\"0123456789\"}", at, 10, rt, sizeof(rt), &ex), "access token too long for buffer");
-    CHECK(svc_parse_token("{\"access_token\":\"a\",\"refresh_token\":\"0123456789\"}", at, sizeof(at), rt, 10, &ex) && !rt[0], "refresh too long: ignored");
+    CHECK(!svc_parse_token("{\"access_token\":\"a\",\"refresh_token\":\"0123456789\"}", at, sizeof(at), rt, 10, &ex) && !rt[0],
+          "refresh present but too long: an error, not 'not rotated'");
+    CHECK(svc_parse_token("{\"access_token\":\"a\",\"refresh_token\":\"012345678\"}", at, sizeof(at), rt, 10, &ex) && !strcmp(rt, "012345678"), "refresh just fits");
+    CHECK(svc_parse_token("{\"access_token\":\"a\",\"refresh_token\":\"0123456789\"}", at, sizeof(at), NULL, 0, &ex), "caller without a refresh buffer");
     CHECK(!svc_parse_token("{\"error\":\"invalid_grant\"}", at, sizeof(at), rt, sizeof(rt), &ex) && !at[0], "error body");
     CHECK(!svc_parse_token("{\"access_token\":\"\"}", at, sizeof(at), rt, sizeof(rt), &ex), "empty token");
     CHECK(!svc_parse_token("{\"access_token\":5}", at, sizeof(at), rt, sizeof(rt), &ex) && !svc_parse_token("x", at, sizeof(at), rt, sizeof(rt), &ex) &&

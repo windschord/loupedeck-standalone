@@ -64,12 +64,14 @@ const P_STEP = { name: 'step', label: '刻み', type: 'int', required: false, mi
 const P_VAL = { name: 'value', label: '音量', type: 'int', required: true, min: 0, max: 100, default: 50 };
 const P_URI = { name: 'uri', label: 'URI', type: 'uri', required: true, max_len: 20 };
 const P_ENUM = { name: 'e', label: '種類', type: 'enum', required: false, choices: [{ value: 'a', label: 'エー' }, { value: 'b', label: 'ビー' }] };
+const P_STR = { name: 'device', label: 'デバイス', type: 'string', required: true, max_len: 20 };
 const P_LIST = { name: 'uris', label: '一覧', type: 'urilist', required: false, max_len: 10, max_items: 2 };
 const SCHEMA = [{ id: 'sp', name: 'Sp', auth: 'oauth_pkce', ops: [
   { id: 'next', label: '次', inputs: ['key', 'rotate', 'press'], params: [] },
   { id: 'vol', label: '音量', inputs: ['key'], params: [P_STEP] },
   { id: 'set', label: '指定', inputs: ['key'], params: [P_VAL, P_ENUM] },
-  { id: 'play', label: '再生', inputs: ['key'], params: [P_URI] }],
+  { id: 'play', label: '再生', inputs: ['key'], params: [P_URI] },
+  { id: 'dev', label: '転送', inputs: ['key'], params: [P_STR] }],
   modes: [{ id: 'track', label: '曲', kind: 'delta', params: [] }, { id: 'volume', label: '音量', kind: 'delta', params: [P_STEP] },
     { id: 'pl', label: 'リスト', kind: 'select', params: [P_LIST] }] }];
 F.svcSet(SCHEMA);
@@ -77,6 +79,14 @@ t('service action round trip', () => {
   for (const c of [{ type: 'service', service: 'sp', op: 'next' }, { type: 'service', service: 'sp', op: 'vol', step: 3 },
     { type: 'service', service: 'sp', op: 'set', value: 0, e: 'b' }, { type: 'service', service: 'sp', op: 'play', uri: 'spotify:x', future: 1 }])
     assert.deepStrictEqual(rt(c), c);
+});
+t('string parameter keeps its surrounding blanks (uri is trimmed)', () => {
+  const c = { type: 'service', service: 'sp', op: 'dev', device: ' Room ' };
+  assert.deepStrictEqual(rt(c), c);
+  const m1 = F.actEmpty('service'); m1.op = 'dev'; m1.params = { device: '   ' };
+  assert.strictEqual(F.actBuild(m1).a.device, undefined);   /* blank only: still absent */
+  m1.op = 'play'; m1.params = { uri: ' spotify:x ' };
+  assert.deepStrictEqual(F.actBuild(m1).a.uri, 'spotify:x');
 });
 t('service action unknown service / op / types -> JSON mode', () => {
   for (const c of [{ type: 'service', service: 'zz', op: 'next' }, { type: 'service', service: 'sp', op: 'zz' }, { type: 'service', service: 'sp', op: 'vol', step: 'x' },

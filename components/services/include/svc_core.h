@@ -30,6 +30,7 @@ typedef enum {
 #define SVC_STR_DEFAULT_MAX 200
 #define SVC_LIST_DEFAULT_MAX 8
 #define SVC_SERVICE_ID_MAX 11  /* service id: NVS namespace "svc_<id>" must fit in 15 characters */
+#define SVC_ENUM_VALUE_MAX 63  /* longest ENUM choice value (describe exposes it verbatim) */
 #define SVC_ID_MAX 16          /* service / op / mode id: [a-z0-9_], at most this many characters */
 
 /** Optional semantic check of a string value (return false and write a reason to err). */
@@ -182,26 +183,26 @@ typedef struct {
     uint16_t flush_ms[SVC_DIAL_MAX_MODES];
     int acc, inflight;           /* DELTA: ticks waiting / being sent */
     bool has_flushed;
-    uint32_t last_flush;
+    uint64_t last_flush;
     int cand;                    /* SELECT: highlighted index or -1 */
     bool cand_pending;
-    uint32_t apply_at;
-    uint32_t enter_at;           /* time of the last enter() (rate limit of the SELECT list reload) */
+    uint64_t apply_at;
+    uint64_t enter_at;           /* time of the last enter() (rate limit of the SELECT list reload) */
 } svc_dial_t;
 
 /** n modes in order (1..SVC_DIAL_MAX_MODES). Does not call enter(): use svc_dial_start(). */
 void svc_dial_init(svc_dial_t *d, const svc_mode_t *const *modes, int n);
-void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now);
+void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
 /** A SELECT list that is empty (count() <= 0: the fetch in enter() failed, e.g. network not up yet) is reloaded by
  *  re-running enter() on rotation, at most every SVC_DIAL_REENTER_MS. */
 #define SVC_DIAL_REENTER_MS 3000
-void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint32_t now);
+void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t now);
 /** Commit anything pending, then switch to the next mode (cycling) and enter it. */
-void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now);
+void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
 /** Flush / apply what is due. */
-void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now);
+void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
 /** Milliseconds until svc_dial_tick() has work to do, or -1 when idle. */
-int svc_dial_wait_ms(const svc_dial_t *d, uint32_t now);
+int svc_dial_wait_ms(const svc_dial_t *d, uint64_t now);
 
 /* ---------------------------------------------------------------- text */
 

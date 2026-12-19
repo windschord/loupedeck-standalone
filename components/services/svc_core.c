@@ -25,6 +25,13 @@ void svc_utf8_copy(char *dst, size_t cap, const char *src)
     dst[n] = 0;
 }
 
+/* Cut a (user supplied) string for an error text at a character boundary. */
+static const char *u8cut(char *buf, size_t cap, const char *s)
+{
+    svc_utf8_copy(buf, cap, s ? s : "?");
+    return buf;
+}
+
 static const char *str_of(const cJSON *o, const char *key)
 {
     const cJSON *v = cJSON_GetObjectItem(o, key);
@@ -59,11 +66,19 @@ void svc_utf8_clip(char *dst, size_t cap, const char *src, int max_chars)
     const unsigned char *p = (const unsigned char *)src;
     while (*p) {
         size_t l = (*p < 0x80) ? 1 : ((*p & 0xE0) == 0xC0) ? 2 : ((*p & 0xF0) == 0xE0) ? 3 : ((*p & 0xF8) == 0xF0) ? 4 : 1;
+        bool broken = false;
         for (size_t i = 1; i < l; i++) {
-            if ((p[i] & 0xC0) != 0x80) {   /* truncated / invalid sequence: stop here */
-                l = i;
+            if ((p[i] & 0xC0) != 0x80) {   /* truncated sequence: never copy the partial character */
+                broken = true;
                 break;
             }
+        }
+        if (broken) {
+            if (o + 3 + 1 <= cap) {
+                memcpy(dst + o, "\xE2\x80\xA6", 3);
+                o += 3;
+            }
+            break;
         }
         bool more = p[l] != 0;
         /* room for this character and, when the text goes on, for the "…" (3 bytes) */
@@ -158,6 +173,15 @@ static bool params_def_check(const svc_param_t *p, size_t np, const char *who, c
             if (n < 1 || (p[i].choice_labels && count_choices(p[i].choice_labels) != n)) {
                 SET_ERR("%s.%s: enum choices/labels mismatch", who, p[i].name);
                 return false;
+            }
+            const char *c = p[i].choices;   /* every value must be exposable verbatim by describe (the Web UI sends it back) */
+            while (c && *c) {
+                const char *ce = strchr(c, '|');
+                if ((ce ? (size_t)(ce - c) : strlen(c)) > SVC_ENUM_VALUE_MAX) {
+                    SET_ERR("%s.%s: enum value longer than %d bytes", who, p[i].name, SVC_ENUM_VALUE_MAX);
+                    return false;
+                }
+                c = ce ? ce + 1 : NULL;
             }
         }
         if ((int)p[i].type < 0 || p[i].type > SVC_P_URILIST) {
@@ -360,7 +384,8 @@ bool svc_params_validate(const svc_param_t *p, size_t np, const cJSON *obj, cons
             known = it->string && !strcmp(skip[i], it->string);
         }
         if (!known) {
-            SET_ERR("%s: 不明なパラメータ \"%.32s\"", who, it->string ? it->string : "?");
+            char k[33];
+            SET_ERR("%s: 不明なパラメータ \"%s\"", who, u8cut(k, sizeof(k), it->string));
             return false;
         }
     }
@@ -435,12 +460,14 @@ bool svc_validate_action(const cJSON *a, char *err, size_t err_len)
     }
     const svc_service_t *s = svc_find(sv->valuestring);
     if (!s) {
-        SET_ERR("未知のサービスです: %.20s", sv->valuestring);
+        char k[21];
+        SET_ERR("未知のサービスです: %s", u8cut(k, sizeof(k), sv->valuestring));
         return false;
     }
     const svc_op_t *o = svc_find_op(s, op->valuestring);   /* internal ops (leading '_') are not in the table */
     if (!o) {
-        SET_ERR("%s: 未知の操作です: %.24s", s->id, op->valuestring);
+        char k[25];
+        SET_ERR("%s: 未知の操作です: %s", s->id, u8cut(k, sizeof(k), op->valuestring));
         return false;
     }
     char who[48];
@@ -459,7 +486,8 @@ bool svc_validate_dial(const cJSON *d, char *err, size_t err_len)
     }
     const svc_service_t *s = svc_find(sv->valuestring);
     if (!s || s->nmodes == 0) {
-        SET_ERR("ダイヤルに使えないサービスです: %.20s", sv->valuestring);
+        char k[21];
+        SET_ERR("ダイヤルに使えないサービスです: %s", u8cut(k, sizeof(k), sv->valuestring));
         return false;
     }
     static const char *const skip_top[] = { "type", "service", "modes", NULL };
@@ -470,7 +498,8 @@ bool svc_validate_dial(const cJSON *d, char *err, size_t err_len)
             known = known || (it->string && !strcmp(skip_top[i], it->string));
         }
         if (!known) {
-            SET_ERR("dial: 不明なキー \"%.32s\"", it->string ? it->string : "?");
+            char k[33];
+            SET_ERR("dial: 不明なキー \"%s\"", u8cut(k, sizeof(k), it->string));
             return false;
         }
     }
@@ -531,7 +560,7 @@ static cJSON *describe_params(const svc_param_t *p, size_t np)
                 const char *ce = strchr(c, '|');
                 size_t cl = ce ? (size_t)(ce - c) : strlen(c);
                 cJSON *e = cJSON_CreateObject();
-                char val[64], lab[96];
+                char val[SVC_ENUM_VALUE_MAX + 1], lab[96];
                 snprintf(val, sizeof(val), "%.*s", (int)cl, c);
                 if (l && *l) {
                     const char *le = strchr(l, '|');
@@ -617,9 +646,9 @@ cJSON *svc_describe(const svc_service_t *s)
 
 #define DIAL_ACC_MAX 1000
 
-static bool due(uint32_t now, uint32_t at)
+static bool due(uint64_t now, uint64_t at)
 {
-    return (int32_t)(now - at) >= 0;
+    return now >= at;
 }
 
 void svc_dial_init(svc_dial_t *d, const svc_mode_t *const *modes, int n)
@@ -639,7 +668,7 @@ void svc_dial_init(svc_dial_t *d, const svc_mode_t *const *modes, int n)
     }
 }
 
-static void dial_flush(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
+static void dial_flush(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
     if (d->acc == 0) {
         return;
@@ -665,14 +694,14 @@ static void dial_apply_cand(svc_dial_t *d, const svc_dial_cb_t *cb)
     cb->changed(cb->ctx);
 }
 
-void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
+void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
     d->enter_at = now;
     cb->enter(cb->ctx, d->cur);
     cb->changed(cb->ctx);
 }
 
-void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint32_t now)
+void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t now)
 {
     if (delta == 0) {
         return;
@@ -708,7 +737,7 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint32_t
     cb->changed(cb->ctx);
 }
 
-void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
+void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
     if (d->kind[d->cur] == SVC_MODE_DELTA) {
         dial_flush(d, cb, now);
@@ -724,7 +753,7 @@ void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
     cb->changed(cb->ctx);
 }
 
-void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
+void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
     if (d->kind[d->cur] == SVC_MODE_DELTA) {
         if (d->acc != 0 && due(now, d->last_flush + d->flush_ms[d->cur])) {
@@ -735,9 +764,9 @@ void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint32_t now)
     }
 }
 
-int svc_dial_wait_ms(const svc_dial_t *d, uint32_t now)
+int svc_dial_wait_ms(const svc_dial_t *d, uint64_t now)
 {
-    uint32_t at;
+    uint64_t at;
     if (d->kind[d->cur] == SVC_MODE_DELTA) {
         if (d->acc == 0) {
             return -1;
@@ -748,8 +777,11 @@ int svc_dial_wait_ms(const svc_dial_t *d, uint32_t now)
     } else {
         return -1;
     }
-    int32_t w = (int32_t)(at - now);
-    return w < 0 ? 0 : (int)w;
+    if (at <= now) {
+        return 0;
+    }
+    uint64_t w = at - now;
+    return w > INT32_MAX ? INT32_MAX : (int)w;
 }
 
 /* ---------------------------------------------------------------- PKCE / OAuth */
@@ -940,6 +972,9 @@ static bool pct_decode(const char *s, size_t n, char *out, size_t cap)
             if (a < 0 || b < 0) {
                 return false;
             }
+            if (a == 0 && b == 0) {   /* a decoded NUL would silently truncate the C string */
+                return false;
+            }
             c = (char)((a << 4) | b);
             i += 2;
         } else if (c == '+') {
@@ -1089,8 +1124,12 @@ bool svc_parse_token(const char *json, char *access, size_t access_cap, char *re
     bool ok = at && at[0] && strlen(at) < access_cap;
     if (ok) {
         strcpy(access, at);
-        if (rt && rt[0] && strlen(rt) < refresh_cap) {
-            strcpy(refresh, rt);
+        if (rt && rt[0] && refresh && refresh_cap) {
+            if (strlen(rt) >= refresh_cap) {   /* present but not storable: not the same as "not rotated" */
+                ok = false;
+            } else {
+                strcpy(refresh, rt);
+            }
         }
         const cJSON *ex = cJSON_GetObjectItem(root, "expires_in");
         if (expires_in && cJSON_IsNumber(ex) && ex->valuedouble >= 1 && ex->valuedouble <= 86400) {

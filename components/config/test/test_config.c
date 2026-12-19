@@ -308,6 +308,8 @@ static void test_validate(void)
         { "dial not object", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"dial\":5}]}]}", false, "service_dial" },
         { "dial no type", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"dial\":{}}]}]}", false, "service_dial" },
         { "dial knob 0", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":0,\"dial\":{\"type\":\"service_dial\"}}]}]}", false, "knob index 1..6" },
+        { "service_dial is no key action", "{\"pages\":[{\"name\":\"A\",\"keys\":[{\"index\":0,\"action\":{\"type\":\"service_dial\",\"service\":\"s\"}}]}]}", false, "only allowed as knobs[].dial" },
+        { "service_dial is no knob cw action", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":1,\"cw\":{\"type\":\"service_dial\"}}]}]}", false, "only allowed as knobs[].dial" },
         { "dial content goes through the validator", "{\"pages\":[{\"name\":\"A\",\"knobs\":[{\"index\":2,\"dial\":{\"type\":\"service_dial\",\"service\":\"bad\"}}]}]}", true, NULL },
     };
     run_cases(dv, sizeof(dv) / sizeof(dv[0]));

@@ -44,6 +44,11 @@ static int s_ndev = -1;
 static struct { char uri[SPOTIFY_URI_MAX]; char name[48]; } s_names[NAME_CACHE_MAX];   /* names of fixed playlists */
 static int s_nnames;
 static char s_applied[48];                   /* name of the playlist the dial applied last */
+/* Identity (playlist URI / device id) of the candidate each knob last SHOWED from a shared list. The dial state machine only keeps
+ * an index; the lists are shared between knobs and refreshed by every enter(), so the index alone could point to another item
+ * when the candidate is finally applied. apply() resolves the shown identity again and refuses when it is gone. */
+#define CAND_KNOBS 7
+static struct { bool valid; char id[SPOTIFY_URI_MAX]; } s_cand[CAND_KNOBS];
 
 void spotify_last_error(char *out, size_t len)
 {
@@ -64,8 +69,9 @@ static esp_err_t status_to_err(const svc_resp_t *r)
         svc_clear_error(&SPOTIFY);
         return ESP_OK;
     }
-    char reason[64];
+    char reason[64], r40[41];
     svc_parse_api_error(r->body, reason, sizeof(reason));
+    svc_utf8_copy(r40, sizeof(r40), reason);   /* cut at a character boundary (%.40s could leave half a character) */
     char msg[256];
     esp_err_t e = ESP_FAIL;
     switch (r->status) {
@@ -74,14 +80,14 @@ static esp_err_t status_to_err(const svc_resp_t *r)
         e = ESP_ERR_INVALID_STATE;
         break;
     case 403:
-        snprintf(msg, sizeof(msg), "操作が許可されていません (Premium が必要 / デバイス非対応: %.40s)", reason);
+        snprintf(msg, sizeof(msg), "操作が許可されていません (Premium が必要 / デバイス非対応: %s)", r40);
         break;
     case 404:
         if (!strcmp(reason, "NO_ACTIVE_DEVICE") || !reason[0]) {
             err_noactive();
             return ESP_ERR_NOT_FOUND;
         }
-        snprintf(msg, sizeof(msg), "見つかりません (HTTP 404 %.40s)", reason);
+        snprintf(msg, sizeof(msg), "見つかりません (HTTP 404 %s)", r40);
         e = ESP_ERR_NOT_FOUND;
         break;
     case 429:
@@ -90,7 +96,7 @@ static esp_err_t status_to_err(const svc_resp_t *r)
         snprintf(msg, sizeof(msg), "Spotify のレート制限中です (%s)", wait);
         break;
     default:
-        snprintf(msg, sizeof(msg), "Spotify エラー (HTTP %d %.40s)", r->status, reason);
+        snprintf(msg, sizeof(msg), "Spotify エラー (HTTP %d %s)", r->status, r40);
         break;
     }
     svc_set_error(&SPOTIFY, msg);
@@ -439,8 +445,9 @@ static int sp_exec(const svc_service_t *s, const char *op, const cJSON *p)
         }
         CACHE_UNLOCK();
         if (i < 0) {
-            char msg[160];
-            snprintf(msg, sizeof(msg), "デバイス「%.48s」が見つかりません (起動しているか、名前を確認してください)", q ? q : "");
+            char msg[160], q48[49];
+            svc_utf8_copy(q48, sizeof(q48), q ? q : "");
+            snprintf(msg, sizeof(msg), "デバイス「%s」が見つかりません (起動しているか、名前を確認してください)", q48);
             svc_set_error(&SPOTIFY, msg);
             return ESP_ERR_NOT_FOUND;
         }
@@ -599,9 +606,24 @@ static int sp_dial_current(const svc_service_t *s, int knob, const svc_mode_t *m
     return cur;
 }
 
+/* The index of the shown candidate in the current list (by identity), or -1 when it is not there any more. cache lock held. */
+static int cand_resolve_locked(int knob, bool devices, int idx)
+{
+    if (knob < 1 || knob >= CAND_KNOBS || !s_cand[knob].valid) {
+        return idx;   /* nothing recorded: the index is all there is */
+    }
+    int n = devices ? (s_ndev > 0 ? s_ndev : 0) : (s_npl > 0 ? s_npl : 0);
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(devices ? s_dev[i].id : s_pl[i].uri, s_cand[knob].id)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx)
 {
-    (void)s; (void)knob;
+    (void)s;
     esp_err_t e = ESP_ERR_INVALID_ARG;
     if (is_mode(m, "playlist")) {
         char uri[SPOTIFY_URI_MAX], name[48] = "";
@@ -617,6 +639,10 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
             CACHE_UNLOCK();
         } else {
             CACHE_LOCK();
+            idx = cand_resolve_locked(knob, false, idx);
+            if (knob >= 1 && knob < CAND_KNOBS) {
+                s_cand[knob].valid = false;
+            }
             if (idx >= 0 && idx < s_npl) {
                 strcpy(uri, s_pl[idx].uri);
                 strlcpy(name, s_pl[idx].name, sizeof(name));
@@ -632,11 +658,18 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
                 s_np_valid = false;
                 CACHE_UNLOCK();
             }
+        } else {
+            svc_set_error(&SPOTIFY, "選択した候補が一覧から消えました。もう一度選んでください");
+            e = ESP_ERR_NOT_FOUND;
         }
     } else if (is_mode(m, "device")) {
         spotify_device_t d = { 0 };
         bool ok = false;
         CACHE_LOCK();
+        idx = cand_resolve_locked(knob, true, idx);
+        if (knob >= 1 && knob < CAND_KNOBS) {
+            s_cand[knob].valid = false;
+        }
         if (idx >= 0 && idx < s_ndev) {
             d = s_dev[idx];
             ok = true;
@@ -644,6 +677,9 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
         CACHE_UNLOCK();
         if (ok) {
             e = transfer_to(&d);
+        } else {
+            svc_set_error(&SPOTIFY, "選択した候補が一覧から消えました。もう一度選んでください");
+            e = ESP_ERR_NOT_FOUND;
         }
     }
     return e == ESP_OK ? 0 : (int)e;
@@ -652,11 +688,14 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
 static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
                          svc_view_t *out)
 {
-    (void)s; (void)knob;
+    (void)s;
     memset(out, 0, sizeof(*out));
     CACHE_LOCK();
+    if (knob >= 1 && knob < CAND_KNOBS) {
+        s_cand[knob].valid = false;   /* set again below when a candidate of a shared list is shown */
+    }
     if (is_mode(m, "track")) {
-        strlcpy(out->text, s_np_valid && s_np.active && s_np.title[0] ? s_np.title : "--", sizeof(out->text));
+        svc_utf8_copy(out->text, sizeof(out->text), s_np_valid && s_np.active && s_np.title[0] ? s_np.title : "--");
     } else if (is_mode(m, "volume")) {
         if (s_np_valid && s_np.active && s_np.volume >= 0) {
             out->has_value = true;
@@ -689,22 +728,30 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
                     }
                 }
             }
-            snprintf(out->text, sizeof(out->text), "%s", nm ? nm : "?");
+            svc_utf8_copy(out->text, sizeof(out->text), nm ? nm : "?");
         } else if (cand >= 0 && cand < s_npl) {
-            snprintf(out->text, sizeof(out->text), "%s", s_pl[cand].name);
+            svc_utf8_copy(out->text, sizeof(out->text), s_pl[cand].name);
+            if (knob >= 1 && knob < CAND_KNOBS) {
+                s_cand[knob].valid = true;
+                strlcpy(s_cand[knob].id, s_pl[cand].uri, sizeof(s_cand[knob].id));
+            }
         } else if (s_applied[0]) {
-            snprintf(out->text, sizeof(out->text), "%s", s_applied);
+            svc_utf8_copy(out->text, sizeof(out->text), s_applied);
         } else {
             strlcpy(out->text, "Turn knob", sizeof(out->text));
         }
     } else if (is_mode(m, "device")) {
         if (cand >= 0 && cand < s_ndev) {
-            snprintf(out->text, sizeof(out->text), "%s", s_dev[cand].name);
+            svc_utf8_copy(out->text, sizeof(out->text), s_dev[cand].name);
+            if (knob >= 1 && knob < CAND_KNOBS) {
+                s_cand[knob].valid = true;
+                strlcpy(s_cand[knob].id, s_dev[cand].id, sizeof(s_cand[knob].id));
+            }
         } else if (s_np_valid && s_np.active && s_np.device[0]) {
-            snprintf(out->text, sizeof(out->text), "%s", s_np.device);
+            svc_utf8_copy(out->text, sizeof(out->text), s_np.device);
         } else {
             int a = spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
-            snprintf(out->text, sizeof(out->text), "%s", a >= 0 ? s_dev[a].name : "Turn knob");
+            svc_utf8_copy(out->text, sizeof(out->text), a >= 0 ? s_dev[a].name : "Turn knob");
         }
     }
     CACHE_UNLOCK();

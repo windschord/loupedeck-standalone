@@ -256,7 +256,8 @@ function pToForm(p,v){if(p.type==='int')return typeof v==='number'?String(v):nul
  if(p.type==='urilist')return Array.isArray(v)&&v.every(x=>typeof x==='string')?v.join('\n'):null;return typeof v==='string'?v:null;}
 function pFromForm(p,v,errs){const t=String(v===undefined?'':v);if(t.trim()==='')return undefined;
  if(p.type==='int'){const n=actNum(t);if(n===null){errs.push({f:p.name,msg:p.label+': 数値で指定してください'});return undefined;}return n;}
- if(p.type==='urilist'){const l=t.split('\n').map(x=>x.trim()).filter(x=>x!=='');return l.length?l:undefined;}return t.trim();}
+ if(p.type==='urilist'){const l=t.split('\n').map(x=>x.trim()).filter(x=>x!=='');return l.length?l:undefined;}
+ return p.type==='string'?t:t.trim();}   /* string: surrounding blanks are part of the value (a device name " Room " matches exactly before it matches loosely) */
 function pCheck(p,v,e){const bytes=x=>new TextEncoder().encode(x).length;
  if(v===undefined){if(p.required)e(p.name,p.label+' は必須です');return;}
  if(p.type==='int'){if(typeof v!=='number'||!Number.isInteger(v)||v<p.min||v>p.max)e(p.name,p.label+' は '+p.min+'〜'+p.max+' の整数にしてください');}
@@ -559,9 +560,10 @@ let dialM={service:'',items:[]}, dialRaw=null;   /* dialRaw: a stored dial the f
 function dialRender(){
  const sel=$('kdSvc');sel.replaceChildren(new Option('(なし: 右回し / 左回し / 押し込みのアクションを使う)',''));
  SVC.filter(x=>x.modes.length).forEach(x=>sel.append(new Option(x.name,x.id)));sel.value=dialM.service&&svcFind(dialM.service)?dialM.service:'';
+ if(dialRaw){sel.append(new Option('(現在の設定を保持: フォームで表示できません)','__keep'));sel.value='__keep';}   /* distinct from "なし", which clears it */
  const box=$('kdModes');box.replaceChildren();$('kdErr').textContent='';
  const h=(tag,o,...kids)=>{const e=Object.assign(document.createElement(tag),o||{});kids.forEach(k=>e.append(k));return e;};
- if(dialRaw){box.append(h('p',{className:'fe',textContent:'この設定はフォームで表示できません ('+dialRaw.reason+')。そのまま保持されます。サービスを選ぶと置き換わります。'}));return;}
+ if(dialRaw){box.append(h('p',{className:'fe',textContent:'この設定はフォームで表示できません ('+dialRaw.reason+')。そのまま保持されます。サービスを選ぶと置き換わり、「なし」を選ぶと解除されます。'}));return;}
  const sv=svcFind(dialM.service);if(!sv)return;
  const upd=()=>{const r=dialBuild(dialM);$('kdErr').textContent=r.errs.map(e=>e.msg).join(' / ');};
  dialM.items.forEach((it,i)=>{const md=modeFind(sv,it.mode);if(!md)return;
@@ -571,7 +573,7 @@ function dialRender(){
   md.params.forEach(p=>row.append(h('label',{},p.label+' ',svcInput(p,it.params,()=>{if(!it.on){it.on=true;on.checked=true;}upd();}))));
   box.append(row);});
 }
-$('kdSvc').onchange=()=>{dialRaw=null;dialM=dialEmpty($('kdSvc').value);dialM.items.forEach(it=>it.on=true);dialRender();};
+$('kdSvc').onchange=()=>{if($('kdSvc').value==='__keep')return;dialRaw=null;dialM=dialEmpty($('kdSvc').value);dialM.items.forEach(it=>it.on=true);dialRender();};
 function dialSet(d){const r=dialToForm(d);dialRaw=null;if(r.ok)dialM=r.m;else{dialM={service:'',items:[]};dialRaw={d,reason:r.reason};}dialRender();}
 function fillKnob(){const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
  if(!on)return;$('kSelName').textContent=ksel+' ('+KNOB_TAG[ksel]+')';

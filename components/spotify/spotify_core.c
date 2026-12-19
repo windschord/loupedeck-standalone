@@ -284,18 +284,23 @@ static char *body_one(const char *key, const char *val, bool array, bool with_pl
     if (!o) {
         return NULL;
     }
+    bool ok = true;
     if (array) {
         cJSON *a = cJSON_AddArrayToObject(o, key);
-        if (a) {
-            cJSON_AddItemToArray(a, cJSON_CreateString(val));
+        cJSON *it = a ? cJSON_CreateString(val) : NULL;
+        if (!it) {
+            ok = false;
+        } else if (!cJSON_AddItemToArray(a, it)) {
+            cJSON_Delete(it);
+            ok = false;
         }
     } else {
-        cJSON_AddStringToObject(o, key, val);
+        ok = cJSON_AddStringToObject(o, key, val) != NULL;
     }
-    if (with_play) {
-        cJSON_AddBoolToObject(o, "play", true);
+    if (ok && with_play) {
+        ok = cJSON_AddBoolToObject(o, "play", true) != NULL;
     }
-    char *t = cJSON_PrintUnformatted(o);
+    char *t = ok ? cJSON_PrintUnformatted(o) : NULL;
     cJSON_Delete(o);
     return t;
 }

@@ -24,7 +24,8 @@
  * deadline (this is the only place that adds the time; the Berry wrappers do not). */
 static void native_leave_extend(int64_t t0_us)
 {
-    int64_t ms = (esp_timer_get_time() - t0_us) / 1000;
+    /* same clock as the VM (whole milliseconds): the difference of the truncated values, not the truncated difference */
+    int64_t ms = esp_timer_get_time() / 1000 - t0_us / 1000;
     script_vm_extend_deadline(ms > 0 ? (uint32_t)ms : 0);
     script_native_leave();
 }
@@ -403,6 +404,8 @@ typedef struct {
     spotify_np_t np;
     esp_err_t e;
     char err[160];
+    int64_t deadline_us;    /* absolute: the script call is over at this time */
+    int64_t finish_us;      /* when the helper finished (written before state becomes DONE) */
 } sp_job_t;
 
 static void sp_job_release(sp_job_t *j)
@@ -422,8 +425,9 @@ static void sp_task(void *arg)
     if (j->now_playing) {
         j->e = spotify_now_playing(&j->np, j->err, sizeof(j->err));
     } else {
-        j->e = services_call("spotify", j->op, j->params, j->err, sizeof(j->err));
+        j->e = services_call_until("spotify", j->op, j->params, j->deadline_us, j->err, sizeof(j->err));
     }
+    j->finish_us = esp_timer_get_time();
     int expect = JOB_RUNNING;
     if (__atomic_compare_exchange_n(&j->state, &expect, JOB_DONE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         xSemaphoreGive(j->done);
@@ -454,6 +458,7 @@ static sp_job_t *sp_run(bool now_playing, const char *op, cJSON *params, char *e
         goto out;
     }
     j->refs = 2;   /* script task + helper */
+    j->deadline_us = t0_us + (int64_t)SP_DEADLINE_MS * 1000;
     j->now_playing = now_playing;
     j->params = params;
     if (op) {
@@ -470,8 +475,10 @@ static sp_job_t *sp_run(bool now_playing, const char *op, cJSON *params, char *e
     }
     xSemaphoreTake(j->done, pdMS_TO_TICKS(SP_DEADLINE_MS));
     int expect = JOB_RUNNING;
-    if (__atomic_compare_exchange_n(&j->state, &expect, JOB_ABANDONED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        strlcpy(err, "Spotify から時間内に応答がありませんでした (タイムアウト)", err_len);
+    bool late = __atomic_compare_exchange_n(&j->state, &expect, JOB_ABANDONED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    /* a result that was published after the deadline is a timeout too (the helper does not judge the time itself) */
+    if (late || j->finish_us > j->deadline_us) {
+        strlcpy(err, "Spotify から時間内に応答がありませんでした (タイムアウト。操作の結果は不明です)", err_len);
         sp_job_release(j);
         j = NULL;
     }
@@ -492,13 +499,13 @@ static int h_spotify_now_playing(script_spotify_np_t *out, char *err, size_t err
         out->playing = j->np.is_playing;
         out->shuffle = j->np.shuffle;
         out->volume = j->np.volume;
-        strlcpy(out->repeat, j->np.repeat, sizeof(out->repeat));
-        strlcpy(out->title, j->np.title, sizeof(out->title));
-        strlcpy(out->artist, j->np.artist, sizeof(out->artist));
-        strlcpy(out->device, j->np.device, sizeof(out->device));
+        svc_utf8_copy(out->repeat, sizeof(out->repeat), j->np.repeat);
+        svc_utf8_copy(out->title, sizeof(out->title), j->np.title);
+        svc_utf8_copy(out->artist, sizeof(out->artist), j->np.artist);
+        svc_utf8_copy(out->device, sizeof(out->device), j->np.device);
         ret = 0;
     } else {
-        strlcpy(err, j->err[0] ? j->err : esp_err_to_name(j->e), err_len);
+        svc_utf8_copy(err, err_len, j->err[0] ? j->err : esp_err_to_name(j->e));
     }
     sp_job_release(j);
     return ret;
@@ -512,11 +519,17 @@ static int h_spotify_cmd(const char *op, const char *str, int value, bool has_va
         strlcpy(err, "out of memory", err_len);
         return -1;
     }
+    bool added = true;
     if (has_value) {
-        cJSON_AddNumberToObject(p, (!strcmp(op, "volume_set")) ? "value" : "step", value);
+        added = cJSON_AddNumberToObject(p, (!strcmp(op, "volume_set")) ? "value" : "step", value) != NULL;
     } else if (str) {
         const char *key = !strcmp(op, "transfer_device") ? "device" : "uri";
-        cJSON_AddStringToObject(p, key, str);
+        added = cJSON_AddStringToObject(p, key, str) != NULL;
+    }
+    if (!added) {   /* never send the command without the argument the script gave (it would run with a default) */
+        cJSON_Delete(p);
+        strlcpy(err, "out of memory", err_len);
+        return -1;
     }
     sp_job_t *j = sp_run(false, op, p, err, err_len);   /* takes p */
     if (!j) {
@@ -524,7 +537,7 @@ static int h_spotify_cmd(const char *op, const char *str, int value, bool has_va
     }
     int ret = j->e == ESP_OK ? 0 : -1;
     if (ret != 0) {
-        strlcpy(err, j->err[0] ? j->err : esp_err_to_name(j->e), err_len);
+        svc_utf8_copy(err, err_len, j->err[0] ? j->err : esp_err_to_name(j->e));
     }
     sp_job_release(j);
     return ret;

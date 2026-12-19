@@ -110,7 +110,11 @@ size_t rt_sanitize(char *dst, size_t cap, const char *src, rt_glyph_fn has, void
         size_t tl;
         if (!drawable(has, ctx, cp)) {
             if (cp == 0x2026 && drawable(has, ctx, '.')) {
-                if (pend_space && o > line_start) {
+                bool sp = pend_space && o > line_start;
+                if (o + (sp ? 1u : 0u) + 3 + 1 > cap) {   /* the space and the text go together: no trailing blank */
+                    goto done;
+                }
+                if (sp) {
                     EMIT(" ", 1);
                 }
                 pend_space = false;
@@ -124,11 +128,14 @@ size_t rt_sanitize(char *dst, size_t cap, const char *src, rt_glyph_fn has, void
                 continue;
             }
         }
+        tl = encode(cp, tmp);
+        if (o + (pend_space ? 1u : 0u) + tl + 1 > cap) {   /* the space and the character go together: no trailing blank */
+            goto done;
+        }
         if (pend_space) {
             EMIT(" ", 1);
             pend_space = false;
         }
-        tl = encode(cp, tmp);
         EMIT(tmp, tl);
     }
     END_LINE();
@@ -149,26 +156,47 @@ bool rt_words_fit(const char *text, int max_w, rt_width_fn width, void *ctx)
     }
     char w[64];
     size_t n = 0;
+    long acc = 0;   /* width of the pieces of the current word measured so far */
     for (const char *p = text;; p++) {
         if (*p == 0 || *p == ' ' || *p == '\n') {
             if (n > 0) {
                 w[n] = 0;
-                if (width(ctx, w) > max_w) {
-                    return false;
-                }
+                acc += width(ctx, w);
                 n = 0;
             }
+            if (acc > max_w) {
+                return false;
+            }
+            acc = 0;
             if (*p == 0) {
                 return true;
             }
         } else if (n < sizeof(w) - 1) {
             w[n++] = *p;
-        } else {   /* absurdly long word: measure what fits and keep going (it will not fit anyway) */
-            w[n] = 0;
-            if (width(ctx, w) > max_w) {
+        } else {   /* a long word is measured in pieces (cut at a character boundary) and the widths are added up */
+            size_t keep = 0;
+            if (((unsigned char)*p & 0xC0) == 0x80) {   /* *p continues a character that started inside w */
+                size_t k = n;
+                while (k > 0 && ((unsigned char)w[k - 1] & 0xC0) == 0x80) {
+                    k--;
+                }
+                if (k > 0) {
+                    k--;   /* the lead byte */
+                }
+                keep = n - k;
+                if (k == 0) {
+                    keep = 0;   /* (no boundary at all: invalid text, measure as is) */
+                }
+            }
+            char carry[sizeof(w)];
+            memcpy(carry, w + n - keep, keep);
+            w[n - keep] = 0;
+            acc += width(ctx, w);
+            if (acc > max_w) {
                 return false;
             }
-            n = 0;
+            memcpy(w, carry, keep);
+            n = keep;
             w[n++] = *p;
         }
     }

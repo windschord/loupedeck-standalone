@@ -11,14 +11,16 @@ flags=""
 [ "${SANITIZE:-0}" = 1 ] && flags="$flags -fsanitize=address,undefined -fno-sanitize-recover=all -g"
 cj=${CJSON_DIR:-}
 [ -z "$cj" ] && [ -f "${IDF_PATH:-/opt/esp-idf}/components/json/cJSON/cJSON.c" ] && cj=${IDF_PATH:-/opt/esp-idf}/components/json/cJSON
-if [ -n "$cj" ]; then
-    cjflags="-I$cj"   # vendored cJSON is third-party code: compiled without -Werror below
-    cc -std=gnu99 $flags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON.o"
-    cjobj="$out/cJSON.o"; cjlib=""
-else
-    cjflags="-I/usr/include/cjson"; cjobj=""; cjlib="-lcjson"
-fi
+# Every path is quoted as ONE argument (the checkout / output / cJSON directories may contain blanks); $flags holds only our own
+# blank-free option words.
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/../../script/include" $cjflags \
-   "$here/test_config.c" "$here/../config_validate.c" $cjobj $cjlib -o "$out/test_config"
+if [ -n "$cj" ]; then
+    # vendored cJSON is third-party code: compiled without -Werror
+    cc -std=gnu99 $flags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON.o"
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/../../script/include" -I"$cj" \
+       "$here/test_config.c" "$here/../config_validate.c" "$out/cJSON.o" -o "$out/test_config"
+else
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/../../script/include" -I/usr/include/cjson \
+       "$here/test_config.c" "$here/../config_validate.c" -lcjson -o "$out/test_config"
+fi
 "$out/test_config"

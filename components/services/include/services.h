@@ -89,6 +89,10 @@ cJSON *services_list_json(void);
 /** Run one operation synchronously on the calling task (script task): validates, takes the io lock, runs. params: object of
  *  the op's parameters (may be NULL). Returns 0 or an esp_err_t; err gets the Japanese reason. */
 esp_err_t services_call(const char *service, const char *op, const cJSON *params, char *err, size_t err_len);
+/** services_call() that must be over at deadline_us (absolute esp_timer time): the wait for the io lock and every request of the
+ *  operation are bounded by it, and no further request is started after it passed (a caller that already reported a timeout
+ *  must not see a new state change begin). A request already sent may still complete: its outcome is unknown to that caller. */
+esp_err_t services_call_until(const char *service, const char *op, const cJSON *params, int64_t deadline_us, char *err, size_t err_len);
 
 /* ---- dials (main.c event handler) ---- */
 
