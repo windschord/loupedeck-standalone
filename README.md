@@ -57,11 +57,13 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
+| `components/spotify/` | Spotify Web API での再生操作 (`spotify` アクション、OAuth PKCE、トークンは NVS)。詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md) |
 | `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
-| `components/script/` | スクリプト実行: 専用タスク、`ld`/`net` モジュール、`script` アクション、スクリプト保存 |
+| `components/script/` | スクリプト実行: 専用タスク、`ld`/`net`/`spotify` モジュール、`script` アクション、スクリプト保存 |
 | `components/render/` | 90x90 RGB565 キー画像の合成 (背景色 + アイコン + LVGL v9 によるラベル) |
 | `components/webui/` | REST API と埋め込み Web エディタ |
 | `docs/PROTOCOL.md` | プロトコルの調査結果 (上流 foxxyz/loupedeck の行番号つき) |
+| `docs/SPOTIFY.md` | Spotify 操作の設計・セットアップ・設定例・トラブルシューティング |
 
 スレッド方針: USB の受信コールバックは**ブロックしない** (イベントを `esp_event_post(..., 0)` するだけ)。アクションは専用ワーカータスク、描画は UI タスクで実行する。
 
@@ -100,6 +102,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
   * `wol`: `{mac, broadcast?}` (UDP 9)
   * `page`: `{page: <index|name>}` または `{delta: +1|-1}`
   * `script`: `{fn, args?[]}` グローバル関数 `fn` を Berry で呼ぶ (下記「スクリプト」)
+  * `spotify`: `{op, step?, value?, device_id?}` Spotify の再生操作 (`op` = `play_pause`/`play`/`pause`/`next`/`prev`/`volume_up`/`volume_down`/`volume_set`/`shuffle`/`repeat`)。下記「Spotify」
 
 ## スクリプト (Berry)
 
@@ -110,7 +113,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 
 * Berry VM は**専用タスク `script` だけ**が触る。USB/イベントループ側は `xQueueSend(…, 0)` でイベントを積むだけでブロックしない (キュー満杯時は破棄しログに警告)。スクリプト側に該当ハンドラが無いイベントは積みもしない。
 * VM のヒープは **PSRAM のみ** (`script_alloc.c`: 内部 RAM へのフォールバックなし) で、上限付きカウントアロケータ経由。上限は menuconfig `LDP_SCRIPT_HEAP_MAX_KB` (既定 2048KB)。超えると Berry が `memory_error` を投げる (スクリプトが `var` でグローバルに溜め込んだ分は reload まで解放されない)。上限の手前に GC 用の余裕 (上限/32) を残す。
-* ファイル/OS/`sys`/共有ライブラリ/バイトコード読み書きは**無効** (`berry_conf.h`)。ファイルは `ld.include("name")` (= `/data/scripts/name.be`) だけ。使えるモジュール: `string json math time global gc introspect strict` と `ld` `net` (`import` 不要でグローバルとしても見える)。
+* ファイル/OS/`sys`/共有ライブラリ/バイトコード読み書きは**無効** (`berry_conf.h`)。ファイルは `ld.include("name")` (= `/data/scripts/name.be`) だけ。使えるモジュール: `string json math time global gc introspect strict` と `ld` `net` `spotify` (`import` 不要でグローバルとしても見える)。
 * **暴走対策 (協調停止。タスクの kill はしない)**:
   1. VM のハートビート (約 16k 命令ごと、命令の境界でのみ実行) が実時間を見て、1 ハンドラあたり `LDP_SCRIPT_BUDGET_MS` (既定 3000ms) を超えると `timeout_error` を投げる (`net.http` 等の待ち時間は数えない)。期限を過ぎている間は**ハートビートのたびに**再度投げる。
   2. `try/except` で握り潰して回り続けても、期限から 500ms 後には VM が最上位の保護呼び出しへ `longjmp` で強制的に戻り、**VM を破棄**する (スクリプトの状態は失われ、`main.be` を自動で再読込。2 回連続、または `main.be` の読み込み中に起きた場合は再読込せずセーフモードへ)。ネイティブ関数の途中では止まらない (命令境界のみ) ので、ロック保持中に止まることはない。
@@ -141,6 +144,14 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | `ld.tick(ms)` | `on_tick` の周期 (0 で停止, 最小 100)。既定は menuconfig `LDP_SCRIPT_TICK_MS` (1000) |
 | `ld.millis()` | 起動からの ms |
 | `ld.include("name")` | `/data/scripts/name.be` を読み込んで実行 |
+
+`spotify` (詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md))
+
+| 関数 | 説明 |
+|---|---|
+| `spotify.now_playing()` | `{"title","artist","device","is_playing","shuffle","repeat" [,"volume"]}`。アクティブなデバイスが無い/失敗は `nil` |
+| `spotify.cmd(op [, value])` | `spotify` アクションと同じ `op` を同期実行。`bool` |
+| `spotify.error()` | 直近の失敗理由 |
 
 `net` (ネットワーク)
 
@@ -233,6 +244,18 @@ components/script/test/run_host_test.sh   # Berry をホストでビルドして
                                           #                  通常ビルドと ASan+UBSan (リークも検出) の両方で実行 (ASAN=0 で後者を省略)
 ```
 
+## Spotify
+
+Spotify Web API で、キー/ノブ/ボタンから再生・一時停止・次/前・音量・シャッフル・リピートを PC なしで操作する (`spotify` アクション) 。Berry からは `spotify.now_playing()` で再生中の曲名などを取得して、キーに表示できる。
+**Spotify Premium が必要**で、この機器自体は音を出さず、アカウントのアクティブな Spotify デバイスを操作する。認可は PKCE (Client Secret 不要)。リダイレクト先 `http://127.0.0.1:8888/callback` は開けないので、Web UI の「Spotify」タブに**ブラウザのアドレスバーの URL を貼り付けて**連携する。トークンは NVS に保存され、`config.json` にも API にも出ない。
+
+```json
+{ "index": 5, "cw": {"type":"spotify","op":"volume_up","step":5}, "ccw": {"type":"spotify","op":"volume_down","step":5},
+  "press": {"type":"spotify","op":"play_pause"} }
+```
+
+セットアップ手順、設計 (スレッド/トークン/エラー処理)、設定例、Berry の例、トラブルシューティングは [`docs/SPOTIFY.md`](docs/SPOTIFY.md)。
+
 ## ラベル描画と日本語フォント
 
 ラベルは LVGL v9 でオフスクリーン描画する (表示ドライバなし。90x90 の RGB565 バッファに FULL モードで描画し、そのまま `ld_draw_key()` へ渡す。LVGL の RGB565 はメモリ上リトルエンディアンで、スワップ不要)。
@@ -272,6 +295,11 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
+| GET | `/api/spotify` | Spotify の状態 `{linked, client_id_set, client_id, auth_pending, last_error, redirect_uri}` (トークン類は返さない) |
+| POST | `/api/spotify/client` | `{"client_id":"..."}` を NVS に保存 (変更すると連携解除) |
+| POST | `/api/spotify/auth/start` | 認可 URL `{"url":"https://accounts.spotify.com/authorize?..."}` を返す |
+| POST | `/api/spotify/auth/finish` | `{"input":"<貼り付けた URL または code>"}` でトークン交換 (最大 14 秒待つ) |
+| POST | `/api/spotify/unlink` | 連携解除 (refresh token を消す) |
 | POST | `/api/storage/format` | フラッシュ (LittleFS) を全消去して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。

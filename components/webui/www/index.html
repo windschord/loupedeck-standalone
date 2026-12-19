@@ -30,7 +30,7 @@
 <header>
  <b>Loupedeck P4</b>
  <span id="state">...</span>
- <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button>
+ <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button><button id="tabSp">Spotify</button>
  <button id="save">保存 (PUT /api/config)</button>
  <span id="msg"></span>
 </header>
@@ -75,7 +75,7 @@
   <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
   <textarea id="action" spellcheck="false"></textarea>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
-  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
+  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]}) / spotify ({"type":"spotify","op":"play_pause"}、Spotify タブ参照)。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
  </div>
 </main>
 <section id="mainScr" style="display:none;padding:12px">
@@ -91,6 +91,27 @@
  <h3>ログ (直近の print / エラー)</h3>
  <pre id="scrLog" style="background:#000;color:#cfc;height:200px;overflow:auto;margin:0;padding:6px"></pre>
  <p style="color:#888">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
+</section>
+<section id="mainSp" style="display:none;padding:12px;max-width:760px">
+ <h3 style="margin-top:0">Spotify 連携</h3>
+ <p id="spState">...</p>
+ <p style="color:#f88" id="spErr"></p>
+ <h3>1. Client ID</h3>
+ <div class="row"><input id="spCid" size="40" placeholder="Spotify Developer Dashboard の Client ID" autocomplete="off">
+  <button id="spCidSave">保存</button></div>
+ <p style="color:#888">Dashboard (developer.spotify.com) でアプリを作成し、Redirect URI に <code id="spRedir">http://127.0.0.1:8888/callback</code> を登録、Web API を有効にしてください。Client ID を変更すると連携は解除されます。</p>
+ <h3>2. 認可</h3>
+ <div class="row"><button id="spStart">認可を開始</button> <a id="spLink" href="#" target="_blank" rel="noopener noreferrer" style="display:none;color:#8cf">Spotify でログインして許可する</a></div>
+ <p style="color:#888">許可後、ブラウザは <code>127.0.0.1:8888</code> を開けずエラーになりますが正常です。アドレスバーの URL (<code>?code=...&amp;state=...</code> を含む) 全体をコピーして下に貼り付けてください (code だけでも可)。</p>
+ <textarea id="spPaste" spellcheck="false" style="height:70px" placeholder="http://127.0.0.1:8888/callback?code=...&amp;state=..."></textarea>
+ <div class="row"><button id="spFinish">連携を完了</button> <button id="spUnlink">連携を解除</button></div>
+ <h3>3. 動作テスト</h3>
+ <div class="row"><button class="spT" data-a='{"type":"spotify","op":"play_pause"}'>再生/一時停止</button>
+  <button class="spT" data-a='{"type":"spotify","op":"prev"}'>前へ</button><button class="spT" data-a='{"type":"spotify","op":"next"}'>次へ</button>
+  <button class="spT" data-a='{"type":"spotify","op":"volume_down","step":5}'>音量 -5</button><button class="spT" data-a='{"type":"spotify","op":"volume_up","step":5}'>音量 +5</button></div>
+ <p style="color:#888">Spotify Premium が必要です。この機器は音を出さず、アカウントで再生中の (または直近の) デバイスを操作します。キー/ノブへの割り当ては action に
+  <code>{"type":"spotify","op":"play_pause|play|pause|next|prev|volume_up|volume_down|volume_set|shuffle|repeat","step":5,"value":50}</code> を設定します (docs/SPOTIFY.md)。
+  トークンはこの機器の NVS にだけ保存され、config.json や API には出力されません。</p>
 </section>
 <script>
 const $=id=>document.getElementById(id);
@@ -161,6 +182,18 @@ $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').val
   delete iconCache[n+'.rgb565'];await loadIcons();$('icon').value=n+'.rgb565';msg('アップロード完了');drawGrid();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
 $('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
+/* ---- spotify tab ---- */
+async function spLoad(){try{const s=await api('/api/spotify');
+ $('spState').textContent=(s.linked?'連携済み':'未連携')+' / Client ID '+(s.client_id_set?'設定済み':'未設定')+(s.auth_pending?' / 認可待ち (URL を貼り付けてください)':'');
+ $('spState').style.color=s.linked?'#8f8':'#fc8';$('spErr').textContent=s.last_error?'直近のエラー: '+s.last_error:'';
+ if(document.activeElement!==$('spCid'))$('spCid').value=s.client_id||'';$('spRedir').textContent=s.redirect_uri;}
+ catch(e){$('spState').textContent='取得失敗: '+e.message;}}
+$('spCidSave').onclick=async()=>{try{await api('/api/spotify/client',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_id:$('spCid').value.trim()})});msg('Client ID を保存しました');spLoad();}catch(e){msg(e.message,1);}};
+$('spStart').onclick=async()=>{try{const r=await api('/api/spotify/auth/start',{method:'POST'});const a=$('spLink');a.href=r.url;a.style.display='';msg('リンクを開いて Spotify で許可してください');spLoad();}catch(e){msg(e.message,1);}};
+$('spFinish').onclick=async()=>{const v=$('spPaste').value.trim();if(!v)return msg('URL またはコードを貼り付けてください',1);
+ try{await api('/api/spotify/auth/finish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input:v})});$('spPaste').value='';$('spLink').style.display='none';msg('Spotify と連携しました');}catch(e){msg(e.message,1);}spLoad();};
+$('spUnlink').onclick=async()=>{if(!confirm('Spotify との連携を解除しますか?'))return;try{await api('/api/spotify/unlink',{method:'POST'});msg('連携を解除しました');}catch(e){msg(e.message,1);}spLoad();};
+document.querySelectorAll('.spT').forEach(b=>b.onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:b.dataset.a});msg('実行OK');}catch(e){msg('失敗: '+e.message,1);}spLoad();});
 /* ---- scripts tab ---- */
 /* scrLoaded = the file whose text is in the editor (null: none), scrClean = that text as loaded/saved. Saving always
  * targets scrLoaded, never the select box, and every response is checked against scrGen so a slow GET for a file the
@@ -171,9 +204,10 @@ function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
 function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
- $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
+ $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainSp').style.display=t==='sp'?'':'none';
+ if(t==='sp')spLoad();
  if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
-$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
+$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabSp').onclick=()=>showTab('sp');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
 async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
  if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */

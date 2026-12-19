@@ -19,6 +19,7 @@
 #include "actions.h"
 #include "render.h"
 #include "script.h"
+#include "spotify.h"
 #include "webui.h"
 
 static const char *TAG = "main";
@@ -228,6 +229,11 @@ void app_main(void)
     err = script_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "script_init: %s (continuing without scripting)", esp_err_to_name(err));
+    }
+    /* The "spotify" action type must exist before config_init() validates the stored config. Optional like scripting. */
+    err = spotify_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "spotify_init: %s (continuing without Spotify)", esp_err_to_name(err));
     }
     config_set_action_validator(actions_validate);
     if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {

@@ -32,6 +32,19 @@ typedef struct {
     char error[64];
 } script_http_res_t;
 
+/* Spotify now-playing snapshot (spotify.now_playing()). */
+typedef struct {
+    bool active;            /* a Spotify device is active; false = nothing to show */
+    bool playing;
+    bool shuffle;
+    int volume;             /* 0..100, -1 unknown */
+    char repeat[8];         /* off | context | track */
+    char title[96];
+    char artist[96];
+    char device[48];
+} script_spotify_np_t;
+#define SCRIPT_SPOTIFY_ERR_LEN 256
+
 typedef struct {
     /* page < 0: the active page */
     int (*label)(int page, int key, const char *text);
@@ -51,6 +64,10 @@ typedef struct {
     int (*read_script)(const char *name, char **buf, size_t *len);
     void (*set_tick)(int ms);
     uint32_t (*now_ms)(void);
+    /* Spotify (blocking on the script task like net.http). Both return 0 = ok, else -1 with err filled (UTF-8). */
+    int (*spotify_now_playing)(script_spotify_np_t *np, char *err, size_t err_len);
+    /* value is only meaningful when has_value: volume_set = target, volume_up/down = step. */
+    int (*spotify_cmd)(const char *op, int value, bool has_value, char *err, size_t err_len);
 } script_host_t;
 
 #ifdef __cplusplus

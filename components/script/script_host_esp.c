@@ -15,6 +15,7 @@
 #include "loupedeck.h"
 #include "script.h"
 #include "script_priv.h"
+#include "spotify.h"
 
 /* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
 #define NATIVE(expr) ({ script_native_enter(); __typeof__(expr) _r = (expr); script_native_leave(); _r; })
@@ -347,6 +348,74 @@ static int h_read_script(const char *name, char **buf, size_t *len)
     return NATIVE(script_store_read(fn, buf, len)) == ESP_OK ? 0 : -1;
 }
 
+/* Spotify: blocks the script task for one or a few HTTPS requests (spotify.c bounds the wait for its lock at 10 s and each
+ * socket operation at 5 s). Runs in-line (no helper task) because the spotify component never waits for the script task:
+ * the actions worker only holds its lock while talking to Spotify, so the two cannot deadlock. script_native_enter()
+ * gives the supervisor the same extended grace period as net.http. */
+static void sp_fail(char *err, size_t err_len, esp_err_t e)
+{
+    spotify_last_error(err, err_len);
+    if (!err[0]) {
+        strlcpy(err, esp_err_to_name(e), err_len);
+    }
+}
+
+static int h_spotify_now_playing(script_spotify_np_t *out, char *err, size_t err_len)
+{
+    script_native_enter();
+    spotify_np_t np;
+    esp_err_t e = spotify_now_playing(&np);
+    int ret = -1;
+    if (e == ESP_OK) {
+        out->active = np.active;
+        out->playing = np.is_playing;
+        out->shuffle = np.shuffle;
+        out->volume = np.volume;
+        strlcpy(out->repeat, np.repeat, sizeof(out->repeat));
+        strlcpy(out->title, np.title, sizeof(out->title));
+        strlcpy(out->artist, np.artist, sizeof(out->artist));
+        strlcpy(out->device, np.device, sizeof(out->device));
+        ret = 0;
+    } else {
+        sp_fail(err, err_len, e);
+    }
+    script_native_leave();
+    return ret;
+}
+
+static int h_spotify_cmd(const char *op, int value, bool has_value, char *err, size_t err_len)
+{
+    spotify_cmd_t c;
+    memset(&c, 0, sizeof(c));
+    c.step = SPOTIFY_STEP_DEFAULT;
+    int o = spotify_op_parse(op);
+    if (o < 0) {
+        strlcpy(err, "unknown spotify op", err_len);
+        return -1;
+    }
+    c.op = (spotify_op_t)o;
+    if (c.op == SPOTIFY_OP_VOLUME_SET) {
+        if (!has_value || value < 0 || value > 100) {
+            strlcpy(err, "volume_set needs a value 0..100", err_len);
+            return -1;
+        }
+        c.value = value;
+    } else if ((c.op == SPOTIFY_OP_VOLUME_UP || c.op == SPOTIFY_OP_VOLUME_DOWN) && has_value) {
+        if (value < 1 || value > 100) {
+            strlcpy(err, "step must be 1..100", err_len);
+            return -1;
+        }
+        c.step = value;
+    }
+    script_native_enter();
+    esp_err_t e = spotify_exec(&c);
+    if (e != ESP_OK) {
+        sp_fail(err, err_len, e);
+    }
+    script_native_leave();
+    return e == ESP_OK ? 0 : -1;
+}
+
 static void h_set_tick(int ms) { script_set_tick_ms(ms); }
 static uint32_t h_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -354,4 +423,5 @@ const script_host_t SCRIPT_ESP_HOST = {
     .label = h_label, .bg = h_bg, .redraw = h_redraw, .button_color = h_button_color, .vibrate = h_vibrate,
     .page_index = h_page_index, .page_name = h_page_name, .brightness = h_brightness, .log = h_log,
     .http = h_http, .mqtt = h_mqtt, .wol = h_wol, .read_script = h_read_script, .set_tick = h_set_tick, .now_ms = h_now,
+    .spotify_now_playing = h_spotify_now_playing, .spotify_cmd = h_spotify_cmd,
 };

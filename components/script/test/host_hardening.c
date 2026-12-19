@@ -137,6 +137,7 @@ static uint32_t h_now(void)
 
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+    NULL, NULL,   /* no Spotify host: the module must raise instead of crashing */
 };
 
 static void reset(void)
@@ -602,6 +603,14 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "net.wol()", "type_error" },
     { "net.wol(5)", "type_error" },
     { "net.wol('aa:bb:cc:dd:ee:ff', 5)", "type_error" },
+    { "spotify.now_playing(1)", "type_error" },
+    { "spotify.now_playing()", "runtime_error" },   /* HOST has no Spotify support */
+    { "spotify.cmd()", "type_error" },
+    { "spotify.cmd(1)", "type_error" },
+    { "spotify.cmd('next', 'x')", "type_error" },
+    { "spotify.cmd('next', 1, 2)", "type_error" },
+    { "spotify.cmd('next')", "runtime_error" },
+    { "spotify.error(1)", "type_error" },
 };
 
 static void test_args(void)

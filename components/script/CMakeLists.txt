@@ -2,7 +2,7 @@ idf_component_register(SRCS "script_vm.c" "script_mods.c" "script_task.c" "scrip
                             "script_alloc.c" "script_logbuf.c" "script_safe.c" "script_times.c"
                        INCLUDE_DIRS "include"
                        REQUIRES cjson
-                       PRIV_REQUIRES berry config actions loupedeck render esp_http_client esp-tls mbedtls esp_timer
+                       PRIV_REQUIRES berry config actions spotify loupedeck render esp_http_client esp-tls mbedtls esp_timer
                                      esp_event freertos log nvs_flash esp_system)
 
 # Picolibc has no times() (clock() would always fail): script_times.c provides it; -u keeps the libc stub from winning.

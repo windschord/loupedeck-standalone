@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
-          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|berry/port))/" ; then
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|spotify|berry/port))/" ; then
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi
@@ -84,7 +84,7 @@ jobs:
           gcc -Wall -Wextra -Werror -Icomponents/render/include \
             components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
           /tmp/test_ttf_check
-      - name: Config / web UI hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
+      - name: Config / web UI / Spotify core hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
           SANITIZE=1 scripts/host_tests_hardening.sh /tmp/hardening
