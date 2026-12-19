@@ -50,7 +50,7 @@ typedef struct {
     int status;
     char *body;        /* malloc'd, NUL terminated (may be empty) */
     size_t len;
-    int retry_after;   /* seconds, 0 if absent */
+    int retry_after;   /* seconds; -1 = absent / not a plain number of seconds (unknown) */
 } svc_resp_t;
 void svc_resp_free(svc_resp_t *r);
 /** One HTTPS request (certificate bundle verified, 5 s per socket operation and a hard 15 s for the whole request: it runs on a helper task and returns ESP_ERR_TIMEOUT at the deadline whatever

@@ -85,7 +85,9 @@ static esp_err_t status_to_err(const svc_resp_t *r)
         e = ESP_ERR_NOT_FOUND;
         break;
     case 429:
-        snprintf(msg, sizeof(msg), "Spotify のレート制限中です (Retry-After %d 秒)", r->retry_after);
+        char wait[48];
+        svc_retry_after_text(r->retry_after, wait, sizeof(wait));
+        snprintf(msg, sizeof(msg), "Spotify のレート制限中です (%s)", wait);
         break;
     default:
         snprintf(msg, sizeof(msg), "Spotify エラー (HTTP %d %.40s)", r->status, reason);

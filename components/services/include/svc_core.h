@@ -204,6 +204,16 @@ int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_
 /** Result of the one extra read after the body buffer filled up: 0 = the body ended exactly there (accept), 1 = more data (too
  *  large), -1 = the read failed / timed out (the response is incomplete). */
 int svc_body_tail(int extra_read_result);
+/** Retry-After header value: only all-digit seconds (surrounding blanks allowed) in 0..86400; anything else (HTTP-date, "30abc",
+ *  out of range, NULL) is -1 = unknown. */
+int svc_parse_retry_after(const char *v);
+/** "Retry-After N 秒", or "待ち時間は不明" for a negative (unknown) value. */
+void svc_retry_after_text(int seconds, char *out, size_t cap);
+/** Refresh token record kept in NVS: "1:<client_id>:<token>". The token is bound to the client id that issued it, so after a crash
+ *  between the client id and the token write a mismatching token is simply not used. unpack: false (out empty) when rec does not
+ *  belong to client_id / has another format / does not fit. */
+bool svc_refresh_pack(const char *client_id, const char *token, char *out, size_t cap);
+bool svc_refresh_unpack(const char *rec, const char *client_id, char *out, size_t cap);
 /* ---- one "finish linking" attempt (shared between the waiting Web UI handler and the actions worker) ----
  * The worker may commit (write the tokens) only while the waiter has not given up; the waiter may give up only while the worker
  * has not committed. Both decide under the same mutex, so exactly one of them wins. */

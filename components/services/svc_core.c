@@ -1155,3 +1155,62 @@ int svc_body_tail(int extra_read_result)
 {
     return extra_read_result < 0 ? -1 : (extra_read_result > 0 ? 1 : 0);
 }
+
+int svc_parse_retry_after(const char *v)
+{
+    if (!v) {
+        return -1;
+    }
+    while (*v == ' ' || *v == '\t') {
+        v++;
+    }
+    if (!isdigit((unsigned char)*v)) {
+        return -1;
+    }
+    long n = 0;
+    while (isdigit((unsigned char)*v)) {
+        n = n * 10 + (*v++ - '0');
+        if (n > 86400) {
+            return -1;
+        }
+    }
+    while (*v == ' ' || *v == '\t') {
+        v++;
+    }
+    return *v ? -1 : (int)n;
+}
+
+void svc_retry_after_text(int seconds, char *out, size_t cap)
+{
+    if (seconds < 0) {
+        snprintf(out, cap, "待ち時間は不明");
+    } else {
+        snprintf(out, cap, "Retry-After %d 秒", seconds);
+    }
+}
+
+bool svc_refresh_pack(const char *client_id, const char *token, char *out, size_t cap)
+{
+    if (!client_id || !client_id[0] || !token || !token[0]) {
+        return false;
+    }
+    int n = snprintf(out, cap, "1:%s:%s", client_id, token);
+    return n > 0 && (size_t)n < cap;
+}
+
+bool svc_refresh_unpack(const char *rec, const char *client_id, char *out, size_t cap)
+{
+    if (out && cap) {
+        out[0] = 0;
+    }
+    if (!rec || !client_id || !client_id[0] || !out || !cap) {
+        return false;
+    }
+    size_t cl = strlen(client_id);
+    if (strncmp(rec, "1:", 2) != 0 || strncmp(rec + 2, client_id, cl) != 0 || rec[2 + cl] != ':' || !rec[3 + cl] ||
+        strlen(rec + 3 + cl) >= cap) {
+        return false;   /* old format / refresh token issued for another client id */
+    }
+    strcpy(out, rec + 3 + cl);
+    return true;
+}

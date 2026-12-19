@@ -721,6 +721,33 @@ static void test_deadline_and_tail(void)
     CHECK(svc_body_tail(0) == 0 && svc_body_tail(1) == 1 && svc_body_tail(-1) == -1 && svc_body_tail(-0x7002) == -1, "body tail");
 }
 
+static void test_retry_after_and_refresh_record(void)
+{
+    CHECK(svc_parse_retry_after("30") == 30 && svc_parse_retry_after("0") == 0 && svc_parse_retry_after("86400") == 86400, "retry-after digits");
+    CHECK(svc_parse_retry_after("  5 \t") == 5 && svc_parse_retry_after("007") == 7, "retry-after blanks / leading zeros");
+    CHECK(svc_parse_retry_after("86401") == -1 && svc_parse_retry_after("99999999999999999999") == -1, "retry-after out of range");
+    CHECK(svc_parse_retry_after(NULL) == -1 && svc_parse_retry_after("") == -1 && svc_parse_retry_after("  ") == -1, "retry-after missing / empty");
+    CHECK(svc_parse_retry_after("30abc") == -1 && svc_parse_retry_after("-5") == -1 && svc_parse_retry_after("+5") == -1 &&
+          svc_parse_retry_after("1 2") == -1 && svc_parse_retry_after("1.5") == -1, "retry-after junk");
+    CHECK(svc_parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT") == -1, "retry-after HTTP-date is unknown");
+    char t[48];
+    svc_retry_after_text(-1, t, sizeof(t));
+    CHECK(strstr(t, "不明") && !strstr(t, "0 秒"), "unknown wait text");
+    svc_retry_after_text(0, t, sizeof(t));
+    CHECK(strstr(t, "Retry-After 0 秒"), "zero wait text");
+
+    char rec[600], tok[600];
+    CHECK(svc_refresh_pack("abcdefgh12", "tok:en", rec, sizeof(rec)) && !strcmp(rec, "1:abcdefgh12:tok:en"), "pack");
+    CHECK(svc_refresh_unpack(rec, "abcdefgh12", tok, sizeof(tok)) && !strcmp(tok, "tok:en"), "unpack (token may hold ':')");
+    CHECK(!svc_refresh_unpack(rec, "abcdefgh13", tok, sizeof(tok)) && !tok[0], "token of another client id is discarded");
+    CHECK(!svc_refresh_unpack(rec, "abcdefgh1", tok, sizeof(tok)) && !svc_refresh_unpack(rec, "abcdefgh123", tok, sizeof(tok)), "client id prefix / extension");
+    CHECK(!svc_refresh_unpack("rawoldtoken", "abcdefgh12", tok, sizeof(tok)) && !svc_refresh_unpack("1:abcdefgh12:", "abcdefgh12", tok, sizeof(tok)) &&
+          !svc_refresh_unpack("", "abcdefgh12", tok, sizeof(tok)) && !svc_refresh_unpack(NULL, "abcdefgh12", tok, sizeof(tok)) &&
+          !svc_refresh_unpack(rec, "", tok, sizeof(tok)), "old format / empty record");
+    CHECK(!svc_refresh_unpack(rec, "abcdefgh12", tok, 4), "does not fit");
+    CHECK(!svc_refresh_pack("abcdefgh12", "tok", rec, 8) && !svc_refresh_pack("", "tok", rec, sizeof(rec)) && !svc_refresh_pack("abcdefgh12", "", rec, sizeof(rec)), "pack limits");
+}
+
 static void test_finish_attempt(void)
 {
     CHECK(svc_fin_may_commit(SVC_FIN_WAITING, 7, 7, 100, 200), "commit while waited for and in time");
@@ -738,6 +765,7 @@ int main(void)
 {
     test_finish_attempt();
     test_deadline_and_tail();
+    test_retry_after_and_refresh_record();
     test_registry();
     test_def_check();
     test_action_validation();

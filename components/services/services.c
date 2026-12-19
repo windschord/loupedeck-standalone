@@ -172,25 +172,19 @@ static esp_err_t nvs_put(const rt_t *r, const char *key, const char *val)
     return e;
 }
 
-/* Set (or erase, when empty) two keys in ONE commit: both change or neither does. */
-static esp_err_t nvs_put2(const rt_t *r, const char *k1, const char *v1, const char *k2, const char *v2)
+/* The refresh token is stored bound to the client id that issued it ("1:<client_id>:<token>", see svc_refresh_pack): NVS cannot
+ * commit two keys atomically, so a crash between a client id change and the token erase must not leave a usable stale token. */
+static esp_err_t refresh_put(const rt_t *r, const char *token)
 {
-    nvs_handle_t h;
-    esp_err_t e = nvs_open(r->ns, NVS_READWRITE, &h);
-    if (e != ESP_OK) {
-        return e;
+    if (!token || !token[0]) {
+        return nvs_put(r, NVS_KEY_REFRESH, NULL);
     }
-    const char *keys[2] = { k1, k2 }, *vals[2] = { v1, v2 };
-    for (int i = 0; i < 2 && e == ESP_OK; i++) {
-        e = (vals[i] && vals[i][0]) ? nvs_set_str(h, keys[i], vals[i]) : nvs_erase_key(h, keys[i]);
-        if (e == ESP_ERR_NVS_NOT_FOUND) {
-            e = ESP_OK;
-        }
+    char rec[SVC_CLIENT_ID_MAX + 2 + REFRESH_MAX + 1];
+    if (!svc_refresh_pack(r->client_id, token, rec, sizeof(rec))) {
+        return ESP_ERR_INVALID_SIZE;
     }
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
+    esp_err_t e = nvs_put(r, NVS_KEY_REFRESH, rec);
+    memset(rec, 0, sizeof(rec));
     return e;
 }
 
@@ -295,8 +289,7 @@ static esp_err_t resp_event(esp_http_client_event_t *ev)
 {
     if (ev->event_id == HTTP_EVENT_ON_HEADER && ev->user_data && ev->header_key && ev->header_value &&
         strcasecmp(ev->header_key, "Retry-After") == 0) {
-        long v = strtol(ev->header_value, NULL, 10);   /* seconds; an HTTP-date form yields 0 */
-        ((hjob_t *)ev->user_data)->retry_after = v < 0 ? 0 : (v > 86400 ? 86400 : (int)v);
+        ((hjob_t *)ev->user_data)->retry_after = svc_parse_retry_after(ev->header_value);   /* -1: unknown */
     }
     return ESP_OK;
 }
@@ -369,6 +362,9 @@ static void http_run(hjob_t *j)
         if (got < 0) {
             e = ESP_FAIL;
         } else if (got == 0) {
+            if (!esp_http_client_is_complete_data_received(c)) {
+                e = ESP_FAIL;   /* the connection ended before the announced / chunked body was complete */
+            }
             break;
         } else {
             n += (size_t)got;
@@ -383,7 +379,7 @@ static void http_run(hjob_t *j)
             esp_http_client_set_timeout_ms(c, left);
             int t = svc_body_tail(esp_http_client_read(c, &extra, 1));
             e = t > 0 ? ESP_ERR_INVALID_SIZE   /* longer than we are willing to buffer */
-                      : (t < 0 ? ESP_FAIL : ESP_OK);   /* a failed / timed out read: the answer may be incomplete */
+                      : (t < 0 || !esp_http_client_is_complete_data_received(c) ? ESP_FAIL : ESP_OK);   /* a failed / timed out read: incomplete */
         }
     }
     esp_http_client_close(c);
@@ -437,6 +433,7 @@ static esp_err_t http_do(svc_http_method_t m, const char *url, const char *beare
         return ESP_ERR_NO_MEM;
     }
     j->refs = 2;   /* caller + helper */
+    j->retry_after = -1;
     j->method = METHODS[m];
     j->t0_us = now;
     j->total_ms = total_ms;
@@ -487,16 +484,16 @@ esp_err_t svc_http(svc_http_method_t m, const char *url, const char *bearer, con
 /* Store the tokens of a successful token endpoint answer (refresh may be empty = not rotated). linking: a first link, which
  * is only taken over when the NVS write succeeded (the previous state stays untouched otherwise). A rotated token of an
  * existing link is used from RAM even when the write fails, and the write is retried (refresh_dirty, see token_get). */
-static esp_err_t store_tokens(rt_t *r, const char *access, const char *refresh, int expires_in, uint32_t gen, bool linking)
+static esp_err_t store_tokens(rt_t *r, const char *access, const char *refresh, int expires_in, uint32_t gen, uint32_t attempt, bool linking)
 {
     esp_err_t e = ESP_OK;
     ST_LOCK(r);
-    if (gen != r->gen) {   /* unlinked / client_id changed while the request was in flight */
+    if (gen != r->gen || (linking && attempt != r->attempt)) {   /* unlinked / client_id changed / newer authorization (checked under this same lock) */
         ST_UNLOCK(r);
         return ESP_ERR_INVALID_STATE;
     }
     if (refresh && refresh[0] && (linking || strcmp(refresh, r->refresh) != 0)) {   /* new link or refresh-token rotation */
-        e = nvs_put(r, NVS_KEY_REFRESH, refresh);
+        e = refresh_put(r, refresh);
         if (e != ESP_OK) {
             ESP_LOGE(TAG, "storing the refresh token failed: %s", esp_err_to_name(e));
         }
@@ -528,7 +525,9 @@ static void token_error(const svc_service_t *s, const svc_resp_t *resp, bool lin
     } else if (resp->status == 400 || resp->status == 401) {
         snprintf(msg, sizeof(msg), "Client ID が正しくないか連携が無効です (HTTP %d %.40s)", resp->status, reason);
     } else if (resp->status == 429) {
-        snprintf(msg, sizeof(msg), "%s のレート制限中です (Retry-After %d 秒)", s->name, resp->retry_after);
+        char wait[48];
+        svc_retry_after_text(resp->retry_after, wait, sizeof(wait));
+        snprintf(msg, sizeof(msg), "%s のレート制限中です (%s)", s->name, wait);
     } else {
         snprintf(msg, sizeof(msg), "トークン取得に失敗 (HTTP %d %.40s)", resp->status, reason);
     }
@@ -557,7 +556,7 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
 {
     char cid[SVC_CLIENT_ID_MAX + 1];
     ST_LOCK(r);
-    if (r->refresh_dirty && r->refresh[0] && nvs_put(r, NVS_KEY_REFRESH, r->refresh) == ESP_OK) {
+    if (r->refresh_dirty && r->refresh[0] && refresh_put(r, r->refresh) == ESP_OK) {
         r->refresh_dirty = false;   /* a rotated token that could not be written earlier is persisted now */
     }
     if (!force && r->access[0] && esp_timer_get_time() + ACCESS_MARGIN_US < r->access_exp_us) {
@@ -612,7 +611,7 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
         goto out;
     }
     svc_resp_free(&resp);
-    e = store_tokens(r, t->access, t->refresh_new, expires, gen, false);
+    e = store_tokens(r, t->access, t->refresh_new, expires, gen, 0, false);
     if (e == ESP_ERR_INVALID_STATE) {
         goto out;   /* unlinked while the request was in flight */
     }
@@ -676,8 +675,10 @@ static void fin_record_locked(rt_t *r, uint32_t id, esp_err_t e)
     r->fin_state = SVC_FIN_DONE;
 }
 
-/* Runs on the actions worker (op "_link"), io lock held. fin_id: the attempt this worker serves (see services_auth_finish). */
-static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int64_t deadline_us, uint32_t fin_id)
+/* Runs on the actions worker (op "_link"), io lock held. fin_id: the attempt this worker serves (see services_auth_finish);
+ * gen / attempt: the link generation and authorization attempt captured when the job was queued. */
+static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int64_t deadline_us, uint32_t fin_id, uint32_t gen,
+                         uint32_t attempt)
 {
     char cid[SVC_CLIENT_ID_MAX + 1], verifier[VERIFIER_MAX], state[32];
     ST_LOCK(r);
@@ -685,10 +686,14 @@ static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int
     strlcpy(cid, r->client_id, sizeof(cid));
     strlcpy(verifier, r->verifier, sizeof(verifier));
     strlcpy(state, r->state, sizeof(state));
-    uint32_t gen = r->gen, attempt = r->attempt;
+    bool same = gen == r->gen && attempt == r->attempt;   /* an authorization / unlink / client id change since the job was queued */
     ST_UNLOCK(r);
     esp_err_t e = ESP_ERR_INVALID_STATE;
     tokbuf_t *t = NULL;
+    if (!same) {
+        svc_set_error(s, "連携中に設定が変更されたか、新しい認可が開始されました。やり直してください");
+        goto out;
+    }
     if (deadline_us && esp_timer_get_time() > deadline_us) {   /* the Web UI already gave up waiting (504) */
         svc_set_error(s, "通信が時間内に終わりませんでした。「認可を開始」からやり直してください");
         e = ESP_ERR_TIMEOUT;
@@ -747,16 +752,11 @@ static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int
         e = ESP_ERR_TIMEOUT;
         goto out;
     }
-    ST_LOCK(r);
-    bool same = gen == r->gen && attempt == r->attempt;   /* unlinked / client id changed / a newer authorization was started */
-    ST_UNLOCK(r);
-    if (!same) {
-        svc_set_error(s, "連携中に設定が変更されたか、新しい認可が開始されました。やり直してください");
-        e = ESP_ERR_INVALID_STATE;
-    } else {
-        e = store_tokens(r, t->access, t->refresh_new, expires, gen, true);   /* NVS first: a failed write leaves everything as it was */
+    {
+        /* gen and attempt are checked inside store_tokens under the same st hold as the write */
+        e = store_tokens(r, t->access, t->refresh_new, expires, gen, attempt, true);   /* NVS first: a failed write leaves everything as it was */
         if (e != ESP_OK) {
-            svc_set_error(s, e == ESP_ERR_INVALID_STATE ? "連携中に設定が変更されました。やり直してください" : "トークンを NVS に保存できませんでした");
+            svc_set_error(s, e == ESP_ERR_INVALID_STATE ? "連携中に設定が変更されたか、新しい認可が開始されました。やり直してください" : "トークンを NVS に保存できませんでした");
         } else {
             ST_LOCK(r);
             if (attempt == r->attempt) {   /* (a newer authorization started meanwhile keeps its own verifier / state) */
@@ -814,6 +814,10 @@ esp_err_t services_auth_finish(const svc_service_t *s, const char *input, uint32
     cJSON_AddStringToObject(a, "op", "_link");
     cJSON_AddStringToObject(a, "input", input);
     cJSON_AddNumberToObject(a, "fin_id", (double)id);
+    ST_LOCK(r);
+    cJSON_AddNumberToObject(a, "gen", (double)r->gen);   /* the authorization this paste belongs to: captured now, not when the worker starts */
+    cJSON_AddNumberToObject(a, "attempt", (double)r->attempt);
+    ST_UNLOCK(r);
     /* the worker may keep going after a timeout here: the deadline and the attempt id travel with the job, and the worker commits
      * only while the attempt is still waited for (fin_mx), so a late result is never saved after a timeout was reported */
     cJSON_AddNumberToObject(a, "deadline_us", (double)(esp_timer_get_time() + (int64_t)wait_ms * 1000));
@@ -925,11 +929,12 @@ esp_err_t services_unlink(const svc_service_t *s)
     if (!r) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* RAM drop, pending mark and NVS delete happen under one st hold (the delete is bounded, like the write in store_tokens): a
+     * concurrent services_status() never sees "unlinked" before the delete has succeeded. */
     ST_LOCK(r);
     forget_link_locked(r);
-    ST_UNLOCK(r);
+    r->unlink_pending = true;
     esp_err_t e = nvs_put(r, NVS_KEY_REFRESH, NULL);
-    ST_LOCK(r);
     r->unlink_pending = e != ESP_OK;
     ST_UNLOCK(r);
     return e;
@@ -953,15 +958,16 @@ esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *e
     if (!changed) {
         return ESP_OK;
     }
-    /* new client id + dropped refresh token (it is bound to the app that issued it) in ONE commit: on failure the old client id
-     * and its link stay exactly as they were */
-    esp_err_t e = nvs_put2(r, NVS_KEY_CLIENT, id, NVS_KEY_REFRESH, NULL);
+    /* The client id is ONE key write: on failure the old client id and its link stay exactly as they were. The refresh token record
+     * is bound to its client id, so even if the erase below never happens (crash / NVS error) the old token is not used again. */
+    esp_err_t e = nvs_put(r, NVS_KEY_CLIENT, id);
     if (e != ESP_OK) {
         if (err && err_len) {
             strlcpy(err, "NVS への保存に失敗しました (設定は変更されていません)", err_len);
         }
         return e;
     }
+    (void)nvs_put(r, NVS_KEY_REFRESH, NULL);
     ST_LOCK(r);
     forget_link_locked(r);
     r->unlink_pending = false;
@@ -1087,7 +1093,9 @@ static esp_err_t act_execute(const cJSON *a)
             return e;
         }
         const cJSON *dl = cJSON_GetObjectItem(a, "deadline_us"), *fid = cJSON_GetObjectItem(a, "fin_id");
-        e = do_link(s, r, in, cJSON_IsNumber(dl) ? (int64_t)dl->valuedouble : 0, cJSON_IsNumber(fid) ? (uint32_t)fid->valuedouble : 0);
+        const cJSON *jg = cJSON_GetObjectItem(a, "gen"), *ja = cJSON_GetObjectItem(a, "attempt");
+        e = do_link(s, r, in, cJSON_IsNumber(dl) ? (int64_t)dl->valuedouble : 0, cJSON_IsNumber(fid) ? (uint32_t)fid->valuedouble : 0,
+                    cJSON_IsNumber(jg) ? (uint32_t)jg->valuedouble : 0, cJSON_IsNumber(ja) ? (uint32_t)ja->valuedouble : 0);
         svc_io_unlock(s);
         return e;
     }
@@ -1138,10 +1146,15 @@ esp_err_t services_register(const svc_service_t *s)
     r->fin_mx = xSemaphoreCreateMutexStatic(&r->fin_buf);
     snprintf(r->ns, sizeof(r->ns), "svc_%s", s->id);
     nvs_load(r, NVS_KEY_CLIENT, r->client_id, sizeof(r->client_id));
-    nvs_load(r, NVS_KEY_REFRESH, r->refresh, sizeof(r->refresh));
     if (r->client_id[0] && !svc_client_id_valid(r->client_id)) {
         r->client_id[0] = 0;
     }
+    char rec[SVC_CLIENT_ID_MAX + 2 + REFRESH_MAX + 1];
+    nvs_load(r, NVS_KEY_REFRESH, rec, sizeof(rec));
+    if (!svc_refresh_unpack(rec, r->client_id, r->refresh, sizeof(r->refresh)) && rec[0]) {
+        ESP_LOGW(TAG, "%s: stored refresh token does not belong to the client id: ignored", s->id);
+    }
+    memset(rec, 0, sizeof(rec));
     ESP_LOGI(TAG, "%s: client_id %s, %s", s->id, r->client_id[0] ? "set" : "not set", r->refresh[0] ? "linked" : "not linked");
     return ESP_OK;
 }
