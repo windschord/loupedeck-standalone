@@ -67,6 +67,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
 | `components/services/` | 外部サービス連携の共通基盤: サービスレジストリ、`service` アクション、ノブの**ダイヤルモード**、共通の OAuth2 PKCE (トークンは NVS)、`/api/services`。詳細は [`docs/SERVICES.md`](docs/SERVICES.md) |
 | `components/spotify/` | Spotify サービス (再生操作、プレイリスト/デバイス/音量/シークのダイヤル)。詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md) |
+| `components/backup/` | 設定のバックアップ/復元のうち本体側で行う部分: 連携情報 (Client ID・refresh token) の暗号化 (PBKDF2-HMAC-SHA256 + AES-256-GCM、PSA Crypto) と封筒の解析。詳細は [`docs/BACKUP.md`](docs/BACKUP.md) |
 | `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
 | `components/script/` | スクリプト実行: 専用タスク、`ld`/`net`/`spotify` モジュール、`script` アクション、スクリプト保存 |
 | `components/render/` | 90x90 RGB565 キー画像・60x90 のダイヤル横画面の合成 (背景色 + アイコン + LVGL v9 によるラベル/値バー) |
@@ -312,6 +313,14 @@ Spotify は Web API で、再生・一時停止・次/前・音量・シャッ�
 
 レジストリの設計・サービスの追加手順は [`docs/SERVICES.md`](docs/SERVICES.md)。Spotify のセットアップ、ダイヤルモード、設定例、Berry の例、トラブルシューティングは [`docs/SPOTIFY.md`](docs/SPOTIFY.md)。
 
+## バックアップ / 復元 / 既定に戻す
+
+Web UI の「バックアップ」タブで、キー設定・全スクリプト・全アイコンを 1 つの JSON ファイルに保存 (「バックアップ」)・復元 (「読み込み」) できる。「既定に戻す」はキー設定だけをファームウェアの初期設定に戻す (確認あり)。ラベル用フォント、ログインパスワード、セッション、API トークンは含まれない。
+
+* 連携情報 (Client ID・refresh token。登録済みの全サービス) は**選んだときだけ**含める。含める場合は「パスフレーズで暗号化」(推奨、PBKDF2-HMAC-SHA256 10 万回 + AES-256-GCM。**本体で**暗号化する: Web UI は HTTP 配信でブラウザの `crypto.subtle` が使えないため) か、警告付きで平文かを選ぶ。含めなければ、復元後に「連携」タブで再認可する。
+* 復元は先に全体を検査 (ファイルの形式・名前・サイズ、キー設定の検証、連携情報の復号) し、1 つでも不正なら何も書き込まない。通れば 1 件ずつ書き込み、結果を項目ごとに表示する (同名のスクリプト・アイコンは上書き、ファイルに無いものは残す)。
+* 形式、暗号化の仕様、セキュリティ上の注意は [`docs/BACKUP.md`](docs/BACKUP.md)。
+
 ## ラベル描画と日本語フォント
 
 ラベルは LVGL v9 でオフスクリーン描画する (表示ドライバなし。90x90 の RGB565 バッファに FULL モードで描画し、そのまま `ld_draw_key()` へ渡す。LVGL の RGB565 はメモリ上リトルエンディアンで、スワップ不要)。
@@ -345,6 +354,10 @@ Web UI のキー編集パネルからもアップロード/削除できる。`/d
 | POST | `/api/auth/password` | `{"current","new"}`。要ログイン (トークン不可)。全セッション破棄 |
 | GET / POST / DELETE | `/api/auth/tokens`, `/api/auth/tokens/{id}` | API トークンの一覧 / 発行 `{"name"}` (トークンは応答に 1 回だけ) / 無効化。要ログイン (トークン不可) |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画 |
+| POST | `/api/config/validate` | 設定 JSON の検証だけ (`PUT` の予行。保存しない)。`{"ok":true}` または 400 `{"error"}` |
+| POST | `/api/config/reset` | ボディ `{"confirm":"RESET"}` 必須。キー設定を初期設定に戻す (アイコン・スクリプト・フォント・連携・パスワードは変わらない) |
+| POST | `/api/backup/secrets` | 連携情報のバックアップ用。`{"encrypt":false}` または `{"encrypt":true,"passphrase":"..."}` (8〜128 バイト)。平文、または PBKDF2-HMAC-SHA256 + AES-256-GCM の封筒を返す (`docs/BACKUP.md`) |
+| POST | `/api/backup/secrets/import` | `{"secrets":{...},"passphrase":"...","dry_run":bool}`。連携情報の検査 / 復元。サービスごとの結果 `results[]` を返す。パスフレーズ違い・改ざんは 400 |
 | GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ, `storage` (下記) |
 | GET | `/api/icons` | アイコン一覧 `[{name,size}]` (`size` が 16200 ならキー用、10800 なら横画面用。Web UI のキー用アイコン選択は 16200 のものだけを出す) |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは RGB565 LE の生データで、**16200 バイト** (90x90 キー用) か **10800 バイト** (60x90 横画面用)。用途はサイズで決まる) / 削除 |

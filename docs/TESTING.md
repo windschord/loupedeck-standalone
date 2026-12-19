@@ -6,7 +6,7 @@
 
 | ゲート | 内容 |
 |---|---|
-| ファームウェアビルド | ESP-IDF v6.0.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script, services, spotify) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
+| ファームウェアビルド | ESP-IDF v6.0.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script, services, spotify, backup) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
 | 警告 grep (安全網) | ビルドログに自前ソースパスの `warning:` があれば失敗 |
 | ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 92%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
 | 依存ロック artifact | CI が解決した `dependencies.lock` を artifact `dependencies-lock` として保存 |
@@ -41,7 +41,8 @@ components/loupedeck/test/run_host_test.sh      # プロトコルテスト
 components/script/test/run_host_test.sh         # Berry スモークテスト
 gcc -Icomponents/render/include components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/t && /tmp/t   # TTF 検証
 components/render/test/run_host_test.sh          # ラベルの純粋ヘルパ (render_text.c: 描画できない文字の除去、単語幅判定)
-scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト + 認証 (components/auth/test)
+components/backup/test/run_host_test.sh        # 設定バックアップ (base64、連携情報の封筒、AES-256-GCM の既知解、改ざん検出)。docs/BACKUP.md
+scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト + 認証 (components/auth/test) + バックアップ
 scripts/host_coverage.sh [出力先]               # loupedeck+script+config(config_validate.c)+auth + gcovr (pip install gcovr)
 ```
 
@@ -53,6 +54,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script+config(con
 | `components/script/test/host_smoke.c` (21 チェック) | `script_vm.c`, `script_mods.c` | Berry VM をホストでビルドし ld/net モジュールをスタブ化。ロード、tick、`on_knob`/`on_button` 呼び出し、http+json+label/bg/redraw、mqtt/button/page/brightness/wol、混在引数、未定義関数、構文/実行時エラー、不正な色、無限ループの時間予算による中断と VM 再利用、file/os の遮断、README の例 |
 | `components/script/test/host_hardening.c` | `script_vm.c`, `script_mods.c`, `script_alloc.c`, `script_logbuf.c`, `script_safe.c` | 悪性/壊れたスクリプトを実 Berry VM + 実アロケータ (上限・スタックガード) で実行。**firmware と同じ 32KB の pthread スタック** (ガードページ付き、使用量の最大値を測定) と、ASan+UBSan (リーク検出込み) の両方。内容: `ld.include` の自己/相互再帰、`tostring` の自己/相互再帰、深くネストしたデータの `str`/`json.dump`/`==`、深い `json.load` 入力 (45 段/10 万段/32 段境界)、上限までのメモリ増加 (list/文字列倍々/map) と回復、ld/net 全関数の引数不足・型違い (古いスタック値がホストに届かないこと)、**`try/except` で握り潰す無限ループ (spin2) の強制停止** (通常/`ld.include` 内/`tostring` 内/読み込み中、停止後のヒープ解放)、`deinit` のある VM の破棄、コンパイラの深いネスト、5000 バイトの引数。加えてアロケータ (上限・失敗した realloc)、ログリング (再起動後の `since` > head)、セーフモード状態遷移の単体テスト |
 | `components/auth/test/test_auth.c` (約 400 チェック) | `auth_core.c`, `auth_store.c`, `auth_reset.c` | 認証 (REQ-0113, 0636〜0642)。暗号バックエンドはホスト用 (`auth_crypto_host.c`) で、SHA-256 / PBKDF2 (RFC 7914 他と 100,000 回の値) を既知ベクタで確認。パスワード規則 (11/12/128/129 文字、スペース・非 ASCII・制御文字、複雑さ無検査)、設定・検証・物理リセット (トークン保持)、レコードの直列化と 25 種超の壊れた入力 (チェックサム、重複 ID、反復回数の範囲、名前の UTF-8 など。対象は無変更)、平文が含まれないこと、セッション (期限・最長寿命・ログアウト・LRU 追い出し・パスワード変更で全破棄)、トークン (発行・最終使用・無効化・満杯)、バックオフ (指数・上限・IP 別/全体・リセット・忘却、攻撃者が失敗を続けてもログイン済み IP は待たされない・信頼 IP 表の上限と物理リセットでの消去)、Cookie/Bearer の解析、リクエスト判定の全組み合わせ (未設定/設定済み/Bearer+Cookie の CSRF/session 限定/破損=fail closed)、保存 (tmp 作成失敗・rename 失敗でも旧ファイル無傷、破損・空・巨大ファイルは fail closed)、物理リセット状態機械 (60 秒窓・10 秒長押し・15 秒確認・取り消し・再接続)、セットアップコード (6 桁、欠落/誤り、5 回で入れ替え、累計 20 回で閉鎖・物理ボタン相当の解除・リセットで解除、設定後・リセット後の再生成、レコードに出ない)、PBKDF2 の起動時自己テスト関数 (ホスト実装に対して)、NVS 相当のバックエンドの保存と再読込 (書き込み失敗で旧レコード維持、破損・読み取りエラーは fail closed、バッファ不足は 0、最大サイズのレコードが収まる)。**「フォーマットで認証情報が消えない」はホストテストでは検証していない** (ソース検査と実機手順、下記) |
+| `components/backup/test/test_backup.c` (約 120 チェック) + `components/webui/test/test_backup_ui.js` | `backup_core.c`、`www/index.html` のバックアップ関数 | 設定バックアップ (docs/BACKUP.md)。base64 (RFC 4648 ベクタ、末尾ビット・パディング位置・URL 文字の拒否)、パスフレーズ規則、連携情報 JSON の検査、AES-256-GCM のホスト用参照実装 (`aead_host.c`) を Python `cryptography` の既知解と照合、**別実装 (hashlib + AESGCM) が作った暗号化ファイルの復号**、salt / iv / ct / tag / iter の 1 文字改変は必ず拒否、不正な封筒 15 種、正しく認証されたが中身が不正な暗号文、往復と毎回異なる salt / iv。JS 側はファイルの全体検査 (形式・version・スクリプト/アイコンの名前とサイズ・重複・連携情報の形) と base64 / ファイル名 / パスフレーズ規則。実機の PSA AES-GCM と PBKDF2 の所要時間は未検証 |
 | `components/render/test/test_ttf_check.c` | `render_ttf.c` (`render_ttf_check`) | 最小の有効な TrueType (cmap format 4、loca 短形式) と、拒否ケースごとの細工ブロブ: sfnt ディレクトリ/テーブル範囲、CFF/OTTO、maxp numGlyphs、head indexToLocFormat、loca の長さ/単調性/glyf 超過、hhea/hmtx、cmap の encoding record・サブテーブル範囲・format 0/4/6/12 の内部カウントと glyphIdArray 到達範囲・グリフ ID 範囲。ASan+UBSan 付きでも実行して確認 (CI は `-Wall -Wextra -Werror`)。アップロード経路は `render_font_probe` がこれを呼ぶ (旧 `webui_ttf_check` は重複のため削除) |
 
 `script_task.c` (FreeRTOS キュー/タスク/NVS/esp_timer) を FreeRTOS POSIX port でテストすることはしていない: port には IDF の FreeRTOS ソース一式と config/actions/loupedeck/NVS/esp_timer のスタブが必要で、証明できることに対してコストが大きい。代わりに停止ロジックの本体 (予算超過 → `timeout_error` → 握り潰されたら強制停止して VM 破棄) を `script_vm.c` に置き、ホストで直接テストしている。`script_task.c` は `SCRIPT_VM_ABORTED` を受けて再読込/セーフモードにするだけの制御フローで、ファームウェアビルド (`-Werror`) と実機確認で担保する。

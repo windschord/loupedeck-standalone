@@ -1,6 +1,6 @@
 #!/bin/sh
 # Host tests for config validation / name rules / JSON depth guard, the web UI request guards (CSRF, bounded
-# body reader) and the auth component (password/session/token/backoff/reset logic), the service registry core (schema validation, dial state machine, OAuth PKCE helpers) and the Spotify core (URI normalisation, JSON parsing). Usage: host_tests_hardening.sh [outdir]; env: SANITIZE=1 (ASan+UBSan), COVERAGE=1.
+# body reader) and the auth component (password/session/token/backoff/reset logic), the service registry core (schema validation, dial state machine, OAuth PKCE helpers) the Spotify core (URI normalisation, JSON parsing) and the settings backup (base64, credential envelope, AES-GCM known answers). Usage: host_tests_hardening.sh [outdir]; env: SANITIZE=1 (ASan+UBSan), COVERAGE=1.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$(mktemp -d)}
@@ -10,3 +10,4 @@ out=${1:-$(mktemp -d)}
 "$root/components/services/test/run_host_test.sh" "$out/services"
 "$root/components/spotify/test/run_host_test.sh" "$out/spotify"
 "$root/components/render/test/run_host_test.sh" "$out/render"
+"$root/components/backup/test/run_host_test.sh" "$out/backup"
