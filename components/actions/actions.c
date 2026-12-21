@@ -64,6 +64,7 @@ esp_err_t actions_validate(const cJSON *a, char *err, size_t err_len)
     return t->validate ? t->validate(a, err, err_len) : ESP_OK;
 }
 
+/* REQ-0004: execute an action (http / mqtt / wol / page / script) */
 esp_err_t actions_execute_sync(const cJSON *a)
 {
     const action_type_t *t = find_type(a);

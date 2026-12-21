@@ -78,6 +78,7 @@ static esp_err_t body_failed(httpd_req_t *req, webui_read_result_t res, const ch
     return res == WEBUI_READ_TIMEOUT ? send_timeout(req) : send_error(req, "400 Bad Request", msg);
 }
 
+/* REQ-0010: CSRF protection for state-changing requests */
 /*
  * CSRF: every state-changing request (POST/PUT/DELETE) needs "X-LD-Request: 1" (forces a CORS preflight for
  * cross-origin pages, which we never grant) and, if the browser sent Origin, Origin must match Host.
@@ -177,6 +178,7 @@ static esp_err_t h_put_config(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
+/* REQ-0001: report the connection state via GET /api/state */
 static esp_err_t h_state(httpd_req_t *req)
 {
     cJSON *j = cJSON_CreateObject();
@@ -646,6 +648,7 @@ static esp_err_t h_script_log(httpd_req_t *req)
     return send_cjson(req, script_log_json(since));
 }
 
+/* REQ-0009: REST API */
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();

@@ -39,6 +39,7 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     ESP_LOGI(TAG, "got ip " IPSTR " (hostname %s)", IP2STR(&s_ip), CONFIG_LDP_HOSTNAME);
 }
 
+/* REQ-0008: mDNS host name loupedeck-standalone.local */
 static esp_err_t start_mdns(void)
 {
     esp_err_t err = mdns_init();
@@ -50,6 +51,7 @@ static esp_err_t start_mdns(void)
     return mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
 }
 
+/* REQ-0008: Ethernet with an IP address from DHCP */
 esp_err_t netif_eth_start(void)
 {
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_init());

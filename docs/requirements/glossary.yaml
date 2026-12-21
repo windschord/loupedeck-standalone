@@ -1,0 +1,55 @@
+# 用語集と検査ポリシー（reqctl.py が読む。手編集する唯一のレジストリファイル）
+terms:
+  - name: アクション
+    definition: キー・ノブ・ボタンの操作で実行される処理。種別は http / mqtt / wol / page / script
+    aliases: [コマンド]
+  - name: ページ
+    definition: キー・ノブ・ボタンの割り当て一式（config.json の pages[]）
+  - name: セーフモード
+    definition: 前回の起動がスクリプト実行中の異常で落ちた場合に main.be を自動読込しない状態
+
+policy:
+  ambiguous_words:
+    - 適切に
+    - 適宜
+    - 必要に応じて
+    - など
+    - なるべく
+    - 可能な限り
+    - 高速
+    - 十分
+    - 柔軟
+    - 簡単に
+    - 素早く
+    - 使いやすい
+    - ユーザーフレンドリー
+    - 基本的に
+    - 原則として
+    - 極力
+  multi_value_keys: []
+  stale_days: 365
+  manual_stale_days: 180
+  human_verifiers: []
+
+  # reqctl.py trace が要求IDを探すフォルダ（CIの段3と手元で同じ設定を使う）
+  trace_src:
+    - main
+    - components/actions
+    - components/config
+    - components/loupedeck
+    - components/netif_eth
+    - components/render
+    - components/script
+    - components/webui
+  trace_tests:
+    - components/loupedeck/test
+    - components/script/test
+    - components/render/test
+    - components/config/test
+    - components/webui/test
+  # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）
+  trace_exclude: []
+  trace_inline_tests: false
+
+  # 要求・ストーリーを置いてよいファイル。spec/（CUE）が正なので、生成物の requirements.yaml だけにする
+  canonical_files: [requirements.yaml]

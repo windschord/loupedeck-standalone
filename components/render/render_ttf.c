@@ -136,6 +136,7 @@ static const char *check_subtable(const uint8_t *s, size_t len, uint32_t num_gly
     return "unsupported cmap format (need 0, 4, 6 or 12)";
 }
 
+/* REQ-0013: accept only structurally valid TrueType fonts */
 const char *render_ttf_check(const uint8_t *d, size_t size)
 {
     if (!d || size < 12) {

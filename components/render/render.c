@@ -252,6 +252,7 @@ render_font_state_t render_font_status(const char **reason)
     return (render_font_state_t)s_font_state;
 }
 
+/* REQ-0012: compose a key image from background, icon and label */
 esp_err_t render_key(const config_key_t *k, uint16_t *out)
 {
     if (!k || !out) {

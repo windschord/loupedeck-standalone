@@ -258,6 +258,7 @@ static void safe_enter_commit_reboot(const char *why)
     script_safe_ctl_commit_reboot(&s_safe_ctl, &s_safe_ops);   /* latch + RTC commit marker first, then enter */
 }
 
+/* REQ-0016: clear safe mode */
 /* Leaves safe mode only if that is stored: a failed NVS write keeps safe mode (state == what the next boot will do). */
 esp_err_t script_safe_mode_clear(void)
 {
@@ -811,6 +812,7 @@ out:
     return ret;
 }
 
+/* REQ-0014: run main.be on a dedicated task */
 esp_err_t script_start(void)
 {
     if (!s_ready) {

@@ -131,6 +131,7 @@ static void run_cases(const vcase_t *c, size_t n)
     }
 }
 
+/* REQ-0005 */
 static void test_validate(void)
 {
     config_set_action_validator(NULL);
@@ -260,6 +261,7 @@ static char *nested(char open, char close, int depth)
     return s;
 }
 
+/* REQ-0011 */
 static void test_depth(void)
 {
     static const struct { const char *s; int max; bool ok; } t[] = {
