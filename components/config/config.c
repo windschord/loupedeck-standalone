@@ -159,14 +159,14 @@ static void note(const char *what, const char *detail)
     snprintf(s_info.note, sizeof(s_info.note), "%s%s%s", what, detail && detail[0] ? ": " : "", detail ? detail : "");
 }
 
-/* Install the default config (RAM always; flash best effort). */
-static esp_err_t install_default(void)
+/* Install the default config (RAM always; flash best effort when `persist`). */
+static esp_err_t install_default(bool persist)
 {
     cJSON *root = make_default();
     if (!root) {
         return ESP_ERR_NO_MEM;
     }
-    if (s_info.mounted) {
+    if (persist && s_info.mounted) {
         char *t = cJSON_PrintUnformatted(root);
         if (t) {
             if (save_text_atomic(t) != ESP_OK) {
@@ -204,7 +204,7 @@ esp_err_t config_init(void)
         ESP_LOGE(TAG, "littlefs unavailable (%s): running with default config in RAM, nothing is persisted. "
                       "POST /api/storage/format to wipe and re-create the filesystem.", esp_err_to_name(err));
         note("flash storage unavailable", esp_err_to_name(err));
-        return install_default();
+        return install_default(false);
     }
     s_info.mounted = true;
     mkdir(CONFIG_ICON_DIR, 0755);
@@ -223,10 +223,16 @@ esp_err_t config_init(void)
         ESP_LOGW(TAG, "stored config invalid (%s); kept as %s (%s), using default", why, CONFIG_BAD_PATH,
                  s_info.bad_saved ? "saved" : "RENAME FAILED");
         note("config.json invalid", why);
+        if (!s_info.bad_saved) {
+            /* REQ-0006: the invalid file could not be moved aside, so writing the defaults would destroy it.
+             * Run on RAM defaults and keep config.json as it is; the next save from the Web UI replaces it. */
+            note("config.json invalid and could not be kept as .bad; defaults are not saved", why);
+            return install_default(false);
+        }
     } else {
         ESP_LOGI(TAG, "no stored config; creating default");
     }
-    return install_default();
+    return install_default(true);
 }
 
 void config_storage_info(config_storage_info_t *out)
@@ -252,7 +258,7 @@ esp_err_t config_storage_format(void)
     s_info.note[0] = 0;
     mkdir(CONFIG_ICON_DIR, 0755);
     mkdir(CONFIG_FONT_DIR, 0755);
-    return install_default();
+    return install_default(true);
 }
 
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)

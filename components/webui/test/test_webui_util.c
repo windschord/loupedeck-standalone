@@ -70,12 +70,12 @@ static void test_read(void)
         CHECK(run_read(sc, 1, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_OK, "single read"); }
     {   static const int sc[] = { 3, 3, 3, 1 };
         CHECK(run_read(sc, 4, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_OK, "fragmented read"); }
+    {   static const int sc[] = { T, T, 10 };
+        CHECK(run_read(sc, 3, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_OK, "2 timeouts are retried"); }
     {   static const int sc[] = { T, T, T, 10 };
-        CHECK(run_read(sc, 4, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_OK, "3 timeouts are retried"); }
-    {   static const int sc[] = { T, T, T, T, 10 };
-        CHECK(run_read(sc, 5, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_TIMEOUT, "4th consecutive timeout -> 408"); }
-    {   static const int sc[] = { T, T, T, 2, T, T, T, 8 };
-        CHECK(run_read(sc, 8, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_OK, "progress resets the timeout counter"); }
+        CHECK(run_read(sc, 4, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_TIMEOUT, "3rd consecutive timeout -> 408"); }
+    {   static const int sc[] = { T, T, 2, T, T, 8 };
+        CHECK(run_read(sc, 6, 10, 10, 3, 1000, 1, NULL) == WEBUI_READ_OK, "progress resets the timeout counter"); }
     {   static const int sc[] = { T };
         CHECK(run_read(sc, 1, 10, 10, 0, 1000, 1, NULL) == WEBUI_READ_TIMEOUT, "max_timeouts=0: first timeout fails"); }
     {   static const int sc[] = { T, T, T, T, T, T, T, T, T, T, T, T };   /* never-ending silence is bounded, not endless */

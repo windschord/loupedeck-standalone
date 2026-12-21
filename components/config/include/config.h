@@ -81,7 +81,8 @@ typedef struct {
  * The partition is NEVER formatted implicitly unless it is completely blank (virgin flash): a failed mount
  * is retried once and then the device runs with the defaults in RAM (see config_storage_info()); use
  * config_storage_format() (POST /api/storage/format) to wipe it explicitly. An invalid config.json is
- * renamed to config.json.bad before the defaults are written. Returns ESP_OK also in the degraded mode.
+ * renamed to config.json.bad before the defaults are written; if the rename fails, the defaults run from RAM only
+ * and config.json is left untouched. Returns ESP_OK also in the degraded mode.
  */
 esp_err_t config_init(void);
 /** Snapshot of the storage state. */
