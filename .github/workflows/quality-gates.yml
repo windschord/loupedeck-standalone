@@ -1,0 +1,84 @@
+# 要求充足の品質ゲート（段1だけ先に実行し、通ったら段2〜5を並列で実行する）
+# 配置: .github/workflows/quality-gates.yml
+# 使い方: 段4・段5の run を、プロジェクトのコマンドに差し替える。
+#         ブランチ保護で stage1〜stage4 のすべてを必須チェックにする。
+#         本リポジトリは spec/model/ を使わない（形式検証をしない）ため stage5 を消した。
+name: quality-gates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 17 * * *" # 毎晩（UTC 17:00 = 日本時間 翌2:00）に全体を検証する
+
+jobs:
+  stage1-spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install pyyaml # CUEなしのときの reqctl.py 用
+      # CUEを使うプロジェクト（spec/ が正）。CUEなしなら、次の setup-cue と cue vet の2ステップを
+      # `python3 scripts/reqctl.py validate --check-tests` の1ステップに差し替える
+      - uses: cue-lang/setup-cue@v1.0.1
+        with: { version: "v0.18.1" } # 固定する（出力形式の変更で段2が落ちるのを防ぐ）
+      - run: cue vet -c ./spec/...
+
+  stage2-regenerate:
+    needs: stage1-spec # 段2〜5は互いに独立（並列）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install pyyaml
+      - uses: cue-lang/setup-cue@v1.0.1
+        with: { version: "v0.18.1" } # 固定する（出力形式の変更で段2が落ちるのを防ぐ）
+      # spec/ からの再生成（CUEなしなら setup-cue と cue export の2ステップを消す）。Gherkin/OpenAPI等の生成コマンドもここに足す
+      - name: 要求の正本が spec/ だけであること（旧YAMLの残りを検出）
+        run: |
+          extra=$(ls docs/requirements/*.yaml 2>/dev/null | grep -v -e '/requirements.yaml$' -e '/glossary.yaml$' || true)
+          if [ -n "$extra" ]; then echo "spec/ 以外に要求YAMLがあります（削除してください）:"; echo "$extra"; exit 1; fi
+      - run: cue export ./spec --out yaml > docs/requirements/requirements.yaml
+      - run: python3 scripts/reqctl.py validate --check-tests
+      - run: python3 scripts/reqctl.py generate
+      - name: 生成物に差分がないこと（未コミットの新規ファイルも検出する）
+        run: |
+          for p in docs/requirements tests/acceptance/features tests/contract; do
+            [ -e "$p" ] && git add -N "$p"
+          done
+          git diff --exit-code HEAD -- docs/requirements tests/acceptance/features tests/contract
+
+  stage3-trace:
+    needs: stage1-spec
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install pyyaml
+      # 段2とは独立に、必要な生成物をこのジョブ内で作る（CUEなしなら setup-cue と cue export の2ステップを消す）
+      - uses: cue-lang/setup-cue@v1.0.1
+        with: { version: "v0.18.1" } # 固定する（出力形式の変更で段2が落ちるのを防ぐ）
+      - run: cue export ./spec --out yaml > docs/requirements/requirements.yaml
+      - run: python3 scripts/reqctl.py trace --src main components/actions components/config components/loupedeck components/netif_eth components/render components/script components/webui --tests components/loupedeck/test components/script/test components/render/test components/config/test components/webui/test
+
+  stage4-acceptance:
+    needs: stage1-spec
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive # Berry (components/berry/berry) が必要
+      # 本リポジトリに実起動の受入・契約テストは無い。代わりに既存のホストテストを実行する（build.yml の host-tests と同じ手順）
+      - run: components/loupedeck/test/run_host_test.sh /tmp/proto
+      - run: components/script/test/run_host_test.sh /tmp/script
+      - run: |
+          gcc -Wall -Wextra -Werror -Icomponents/render/include \
+            components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
+          /tmp/test_ttf_check
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
+          SANITIZE=1 scripts/host_tests_hardening.sh /tmp/hardening
