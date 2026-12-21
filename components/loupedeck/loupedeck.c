@@ -69,6 +69,7 @@ static ld_ctx_t s;
 /* Makes "is this the awaited ack? -> store response -> clear wait" atomic w.r.t. the sender's timeout path. */
 static portMUX_TYPE s_ack_mux = portMUX_INITIALIZER_UNLOCKED;
 
+/* REQ-0003: close and reconnect automatically on disconnect / error */
 /* Ask conn_task to close and reopen the device (same path as a physical unplug). */
 static void request_reconnect(const char *why)
 {
@@ -466,6 +467,7 @@ static esp_err_t query_info(void)
     return ESP_OK;
 }
 
+/* REQ-0001: handshake after the CDC-ACM connection */
 static esp_err_t do_handshake(void)
 {
     xSemaphoreTake(s.hs_sem, 0);

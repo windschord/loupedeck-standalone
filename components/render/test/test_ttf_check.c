@@ -77,6 +77,7 @@ static void build(void)
 static uint8_t T[2048];
 static void fresh(void) { memcpy(T, F.b, sizeof(T)); }
 
+/* REQ-0013 */
 int main(void)
 {
     build();

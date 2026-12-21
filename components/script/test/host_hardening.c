@@ -528,6 +528,7 @@ static void test_json(void)
     expect("VM alive after json tests", vm_alive());
 }
 
+/* REQ-0015: VM heap cap */
 static void test_memory(void)
 {
     printf("-- memory cap\n");
@@ -631,6 +632,7 @@ static void test_args(void)
     expect("VM alive after argument errors", vm_alive());
 }
 
+/* REQ-0015: budget overrun and forced stop */
 static void test_swallowed_timeout(void)
 {
     printf("-- swallowed timeouts (spin2)\n");
@@ -808,6 +810,7 @@ static void test_logbuf(void)
     free(lb.e);
 }
 
+/* REQ-0016 */
 static void test_safe_mode(void)
 {
     printf("-- safe mode state machine\n");

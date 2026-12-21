@@ -1,6 +1,7 @@
 #include <string.h>
 #include "script_safe.h"
 
+/* REQ-0016: boot into safe mode after a crash while a script ran */
 bool script_safe_on_boot(script_safe_rtc_t *rtc, script_boot_kind_t kind)
 {
     bool trusted = kind != SCRIPT_BOOT_COLD && rtc->magic == SCRIPT_SAFE_MAGIC;

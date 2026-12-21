@@ -41,6 +41,7 @@ void ld_pkt_header(uint8_t out[LD_PKT_HDR_LEN], uint8_t cmd, uint8_t tid, size_t
     out[2] = tid;
 }
 
+/* REQ-0002: turn 0x82 frames into button / knob / touch events */
 bool ld_pkt_parse(const uint8_t *payload, size_t len, ld_pkt_t *out)
 {
     if (len < LD_PKT_HDR_LEN) {
@@ -88,6 +89,7 @@ static void rx_process(ld_rx_t *rx, ld_frame_cb_t cb, void *arg)
     }
 }
 
+/* REQ-0002: reassemble frames split across arbitrary chunks */
 void ld_rx_feed(ld_rx_t *rx, const uint8_t *data, size_t n, ld_frame_cb_t cb, void *arg)
 {
     while (n) {

@@ -133,6 +133,7 @@ static esp_err_t mount_fs(void)
     return esp_vfs_littlefs_register(&conf);
 }
 
+/* REQ-0007: auto-format only an all-0xFF (first boot) partition */
 /* True if the first two erase blocks are all 0xFF: a never-written partition (first boot). */
 static bool partition_is_blank(void)
 {
@@ -180,6 +181,7 @@ static esp_err_t install_default(void)
     return ESP_OK;
 }
 
+/* REQ-0006: move a broken config to .bad / REQ-0007: retry a failed mount without formatting */
 esp_err_t config_init(void)
 {
     s_lock = xSemaphoreCreateMutex();

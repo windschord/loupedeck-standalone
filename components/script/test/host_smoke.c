@@ -86,6 +86,7 @@ static void reset(void)
     g_log[0] = 0;
 }
 
+/* REQ-0014 / REQ-0017 */
 int main(void)
 {
     char err[200];
