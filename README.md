@@ -325,8 +325,16 @@ release-please が Conventional Commits からリリース用PR（ブランチ `
 
 GITHUB_TOKEN で作られたリリース用PRでは、CI が自動では動かない。人の操作（人のトークン）でPRを開き直したり更新したりすると、pull_request の CI が動く。Actions 画面の「Run workflow」（workflow_dispatch）で付いたチェックは必須チェックとして数えられないので、その代わりにはならない。マージする直前に、次の手順で CI を動かす。
 
-1. `main` の release-please の実行が終わっていることを確かめる（`gh api "repos/windschord/loupedeck-standalone/actions/workflows/release-please.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].status'` が `completed`）。実行中に閉じたり取り込んだりすると、release-please が新しいリリース用PRを作り直したり、取り込みを上書きしたりする。PRが二重になったら、古い方は閉じたままにして、新しい方で2からやり直す。
-2. リリース用PRが `main` に追いついているかを見る。遅れていれば `gh pr update-branch <番号>`（REST なら `gh api -X PUT repos/windschord/loupedeck-standalone/pulls/<番号>/update-branch`）で取り込む（これで CI が動く）。確認記録だけのマージ（`docs:`）では release-please がリリース用PRを更新しないので、このときも取り込む。
+1. `main` の先頭のコミットで release-please の実行が成功して終わっていることを確かめる。次の1つ目の出力が `completed success <2つ目の出力>` ならよい。先頭と違うコミットが出たら（push 直後でまだ一覧に出ていない）、数秒待って取り直す。`success` でなければ、原因を見てから進める（失敗した実行のあとでは、直近のコミットがリリース用PRに反映されていない）。
+
+   ```bash
+   gh api "repos/windschord/loupedeck-standalone/actions/workflows/release-please.yml/runs?branch=main&event=push&per_page=1" \
+     --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.head_sha)"'
+   gh api repos/windschord/loupedeck-standalone/commits/main --jq .sha
+   ```
+
+   実行中に閉じたり取り込んだりすると、release-please が新しいリリース用PRを作り直したり、取り込みを上書きしたりする。PRが二重になったら、古い方は閉じたままにして、新しい方で2からやり直す。
+2. リリース用PRが `main` に追いついているかを見る。遅れていれば `gh pr update-branch <番号>`（REST なら `gh api -X PUT repos/windschord/loupedeck-standalone/pulls/<番号>/update-branch`）で取り込む（これで CI が動く）。確認記録だけのマージ（`docs:`）では release-please がリリース用PRを更新しないことがあるので、このときも取り込む（日付が変わっていると作り直されることがあり、そのときは3の開き直しを使う）。
 3. 追いついていて CI がまだ動いていなければ、リリース用PRを閉じて開き直す（`gh pr close <番号> && gh pr reopen <番号>`。REST なら `gh api -X PATCH repos/windschord/loupedeck-standalone/pulls/<番号> -f state=closed` のあと `-f state=open`）。
 4. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れ、1からやり直す。
 5. マージの直前に、リリース用PRがまだ `main` に追いついていることを確かめる（遅れていれば1から）。release-please がリリース用PRを更新した場合も、新しいコミットにはチェックが無いので1からやり直す。
