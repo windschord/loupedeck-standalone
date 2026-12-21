@@ -318,7 +318,10 @@ ld_vibrate(0x01);
 
 release-please が Conventional Commits からリリース用PR（ブランチ `release-please--branches--main`）を作り、そのPRをマージするとタグと GitHub Release が作られる。トークンは GITHUB_TOKEN を使うので、合鍵の管理はいらない。
 
-初回だけ、Settings > Actions > General > Workflow permissions で「Allow GitHub Actions to create and approve pull requests」を有効にする。
+初回だけ、次の2つを設定する。
+
+- Settings > Actions > General > Workflow permissions で「Allow GitHub Actions to create and approve pull requests」を有効にする。
+- main のルールセットの必須チェックに `human-review-gate` を足す（通常のPRではスキップされて成功扱いになり、止まるのはリリース用PRだけ）。足さないと、手動実行を忘れたままリリース用PRをマージできてしまう。
 
 GITHUB_TOKEN で作られたリリース用PRでは、CI が自動では動かない。マージする直前に、次の手順で手動実行する。
 
@@ -330,7 +333,7 @@ GITHUB_TOKEN で作られたリリース用PRでは、CI が自動では動か�
    done
    ```
 
-2. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れる。
+2. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れる。確認記録だけのマージ（`docs:`）ではリリース用PRは更新されないので、`gh pr update-branch <番号>` で `main` を取り込む（人の操作での更新なので CI は自動で動く。動かなければ1をやり直す）。
 3. リリース用PRをマージする。手動実行のあとに release-please がリリース用PRを更新した場合は、1からやり直す（チェックは実行したコミットにだけ付く）。
 
 ## ステータス / 未検証事項
