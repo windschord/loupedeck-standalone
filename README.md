@@ -325,7 +325,8 @@ release-please が Conventional Commits からリリース用PR（ブランチ `
 
 GITHUB_TOKEN で作られたリリース用PRでは、CI が自動では動かない。マージする直前に、次の手順で手動実行する。
 
-1. リリース用PRのブランチで、3つのワークフローを手動実行する（Actions 画面の「Run workflow」でブランチを選ぶか、次のコマンド）。
+1. リリース用PRが `main` に追いついている（「This branch is up to date」）ことを確かめる。遅れていれば `gh pr update-branch <番号>` で取り込む（人の操作での更新なので、CI は自動で動く）。確認記録だけのマージ（`docs:`）では release-please がリリース用PRを更新しないので、このときも取り込む。
+2. リリース用PRのブランチで、3つのワークフローを手動実行する（Actions 画面の「Run workflow」でブランチを選ぶか、次のコマンド）。
 
    ```bash
    for w in build.yml quality-gates.yml release-please.yml; do
@@ -333,8 +334,8 @@ GITHUB_TOKEN で作られたリリース用PRでは、CI が自動では動か�
    done
    ```
 
-2. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れる。確認記録だけのマージ（`docs:`）ではリリース用PRは更新されないので、`gh pr update-branch <番号>` で `main` を取り込む（人の操作での更新なので CI は自動で動く。動かなければ1をやり直す）。
-3. リリース用PRをマージする。手動実行のあとに release-please がリリース用PRを更新した場合は、1からやり直す（チェックは実行したコミットにだけ付く）。
+3. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。手動実行のチェックがPRに付いても、マージが必須チェック待ちのままなら、リリース用PRを閉じて開き直す（人の操作なので pull_request のCIが動く）。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れ、1からやり直す。
+4. リリース用PRをマージする。手動実行のあとに release-please がリリース用PRを更新した場合は、2からやり直す（チェックは実行したコミットにだけ付く）。
 
 ## ステータス / 未検証事項
 
