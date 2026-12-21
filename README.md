@@ -321,12 +321,12 @@ release-please が Conventional Commits からリリース用PR（ブランチ `
 初回だけ、次の2つを設定する。
 
 - Settings > Actions > General > Workflow permissions で「Allow GitHub Actions to create and approve pull requests」を有効にする。
-- main のルールセットの必須チェックに `human-review-gate` を足す（通常のPRではスキップされて成功扱いになり、止まるのはリリース用PRだけ）。足さないと、CI を動かし忘れたままリリース用PRをマージできてしまう。
+- main のルールセットの必須チェックに `human-review-gate` を足す（通常のPRではスキップされて成功扱いになり、止まるのはリリース用PRだけ）。足さないと、CI を動かし忘れたままリリース用PRをマージできてしまう。必須チェックを足すと、そのチェックがまだ付いていない既存のPRはマージ待ちのままになるので、閉じて開き直すか `main` を取り込んでチェックを付ける。
 
 GITHUB_TOKEN で作られたリリース用PRでは、CI が自動では動かない。人の操作（人のトークン）でPRを開き直したり更新したりすると、pull_request の CI が動く。Actions 画面の「Run workflow」（workflow_dispatch）で付いたチェックは必須チェックとして数えられないので、その代わりにはならない。マージする直前に、次の手順で CI を動かす。
 
-1. リリース用PRが `main` に追いついているかを見る。遅れていれば `gh pr update-branch <番号>` で取り込む（これで CI が動く）。確認記録だけのマージ（`docs:`）では release-please がリリース用PRを更新しないので、このときも取り込む。
-2. 追いついていて CI がまだ動いていなければ、リリース用PRを閉じて開き直す（`gh pr close <番号> && gh pr reopen <番号>`）。
+1. リリース用PRが `main` に追いついているかを見る。遅れていれば `gh pr update-branch <番号>`（REST なら `gh api -X PUT repos/windschord/loupedeck-standalone/pulls/<番号>/update-branch`）で取り込む（これで CI が動く）。確認記録だけのマージ（`docs:`）では release-please がリリース用PRを更新しないので、このときも取り込む。
+2. 追いついていて CI がまだ動いていなければ、リリース用PRを閉じて開き直す（`gh pr close <番号> && gh pr reopen <番号>`。REST なら `gh api -X PATCH repos/windschord/loupedeck-standalone/pulls/<番号> -f state=closed` のあと `-f state=open`）。
 3. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れ、1からやり直す。
 4. マージの直前に、リリース用PRがまだ `main` に追いついていることを確かめる（遅れていれば1から）。release-please がリリース用PRを更新した場合も、新しいコミットにはチェックが無いので2からやり直す。
 5. リリース用PRのマージは人が行う。Claude が1〜4を代行したときは、結果を伝えてマージの指示を待つ。
