@@ -10,6 +10,7 @@ on:
     branches: [main]
   schedule:
     - cron: "0 17 * * *" # 毎晩（UTC 17:00 = 日本時間 翌2:00）に全体を検証する
+  workflow_dispatch: # リリース用PR（GITHUB_TOKEN で作られ、自動では動かない）のブランチで手動実行する
 
 jobs:
   stage1-spec:
