@@ -21,7 +21,7 @@ infn && /AUTH_GUARD_OPERATION|AUTH_POLICY_OPERATION/ && !(name in ok) { print "h
 infn && /^}/ { infn = 0 }
 END { exit bad }' "$f"
 # ... and nothing outside the handlers may use it either: only require_auth() and the macro name the policy.
-n=$(grep -c 'AUTH_POLICY_OPERATION' "$f"); m=$(grep -c 'AUTH_GUARD_OPERATION' "$f")
+n=$(grep -c 'AUTH_POLICY_OPERATION' "$f" || true); m=$(grep -c 'AUTH_GUARD_OPERATION' "$f" || true)
 if [ "$n" != 2 ] || [ "$m" != 3 ]; then
     echo "AUTH_POLICY_OPERATION / AUTH_GUARD_OPERATION used in an unexpected place ($n, $m lines; expected 2, 3)"; exit 1
 fi
