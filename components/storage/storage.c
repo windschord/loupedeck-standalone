@@ -5,6 +5,9 @@
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "diskio_impl.h"        /* after esp_vfs_fat.h: needs the types of ff.h */
+#include "diskio_sdmmc.h"
+#include "sd_pwr_ctrl.h"
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 #include "sdkconfig.h"
 #include "sdmmc_cmd.h"
@@ -13,6 +16,7 @@ static const char *TAG = "storage";
 
 #define SD_POWER_OFF_MS 100   /* long enough for the card to lose its state (a warm restart does not reset the card) */
 #define SD_POWER_ON_MS  50
+#define SD_IO_MV        3300
 #define SD_MAX_FILES    8
 
 static sdmmc_card_t *s_card;                /* non-NULL: mounted */
@@ -23,10 +27,16 @@ static esp_err_t io_power_init(void)
 #if CONFIG_LDP_SD_LDO_CHAN >= 0
     if (!s_io_power) {
         const sd_pwr_ctrl_ldo_config_t cfg = { .ldo_chan_id = CONFIG_LDP_SD_LDO_CHAN };
-        return sd_pwr_ctrl_new_on_chip_ldo(&cfg, &s_io_power);
+        esp_err_t err = sd_pwr_ctrl_new_on_chip_ldo(&cfg, &s_io_power);
+        if (err != ESP_OK) {
+            return err;
+        }
     }
-#endif
+    /* The LDO also feeds the pad of the power switch: without the full voltage "off" would not turn the P-MOSFET off. */
+    return sd_pwr_ctrl_set_io_voltage(s_io_power, SD_IO_MV);
+#else
     return ESP_OK;
+#endif
 }
 
 static esp_err_t card_power_cycle(void)
@@ -48,6 +58,34 @@ static esp_err_t card_power_cycle(void)
     return ESP_OK;
 }
 
+/* The file system half of esp_vfs_fat_sdmmc_mount(), which reports every f_mount() error as ESP_FAIL. We must tell "not FAT"
+ * (the user is asked to format the card) from "could not be read" (the card may be perfectly fine). */
+static esp_err_t mount_fat(sdmmc_card_t *card, FRESULT *res)
+{
+    BYTE pdrv = FF_DRV_NOT_USED;
+    if (ff_diskio_get_drive(&pdrv) != ESP_OK || pdrv == FF_DRV_NOT_USED) {
+        return ESP_ERR_NO_MEM;
+    }
+    ff_diskio_register_sdmmc(pdrv, card);
+    ff_sdmmc_set_disk_status_check(pdrv, true);     /* a pulled card fails at once instead of running into timeouts */
+
+    const char drv[3] = { (char)('0' + pdrv), ':', 0 };
+    const esp_vfs_fat_conf_t conf = { .base_path = STORAGE_MOUNT_POINT, .fat_drive = drv, .max_files = SD_MAX_FILES };
+    FATFS *fs = NULL;
+    esp_err_t err = esp_vfs_fat_register_cfg(&conf, &fs);
+    if (err == ESP_OK) {
+        *res = f_mount(fs, drv, 1);     /* never f_mkfs(): the card may hold data of the user */
+        if (*res == FR_OK) {
+            return ESP_OK;
+        }
+        err = ESP_FAIL;
+        f_mount(NULL, drv, 0);
+        esp_vfs_fat_unregister_path(STORAGE_MOUNT_POINT);
+    }
+    ff_diskio_unregister(pdrv);
+    return err;
+}
+
 /* REQ-0022: mount the SD card, never format it */
 storage_state_t storage_mount(esp_err_t *err_out)
 {
@@ -57,6 +95,8 @@ storage_state_t storage_mount(esp_err_t *err_out)
         }
         return STORAGE_READY;
     }
+    static sdmmc_card_t card;       /* referenced by the disk driver as long as the card is mounted */
+    FRESULT res = FR_OK;
     esp_err_t err = io_power_init();
     if (err == ESP_OK) {
         err = card_power_cycle();
@@ -77,22 +117,32 @@ storage_state_t storage_mount(esp_err_t *err_out)
         slot.d3 = CONFIG_LDP_SD_D3_GPIO;
         slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;   /* in addition to the board's 51k */
 
-        const esp_vfs_fat_mount_config_t mount = {
-            .format_if_mount_failed = false,        /* the card may hold data of the user */
-            .max_files = SD_MAX_FILES,
-            .disk_status_check_enable = true,       /* a pulled card fails at once instead of running into timeouts */
-        };
-        err = esp_vfs_fat_sdmmc_mount(STORAGE_MOUNT_POINT, &host, &slot, &mount, &s_card);
+        err = sdmmc_host_init();
+        if (err == ESP_OK) {
+            err = sdmmc_host_init_slot(host.slot, &slot);
+            if (err == ESP_OK) {
+                err = sdmmc_card_init(&host, &card);
+            }
+            if (err == ESP_OK) {
+                err = mount_fat(&card, &res);
+            }
+            if (err != ESP_OK) {
+                sdmmc_host_deinit_slot(host.slot);      /* the last slot also stops the host */
+            }
+        }
     }
     if (err_out) {
         *err_out = err;
     }
     if (err == ESP_OK) {
+        s_card = &card;
         ESP_LOGI(TAG, "SD card '%s' mounted at %s", s_card->cid.name, STORAGE_MOUNT_POINT);
         return STORAGE_READY;
     }
-    s_card = NULL;
-    /* esp_vfs_fat_sdmmc_mount() reports every failure of the file system step (f_mount) as ESP_FAIL: by then the card has
-     * answered. A missing card ends in a timeout during card init. */
-    return err == ESP_FAIL ? STORAGE_UNREADABLE : STORAGE_NO_CARD;
+    if (res != FR_OK) {
+        ESP_LOGW(TAG, "f_mount: %d", res);
+    }
+    /* Only a card whose sectors were read and hold no FAT is "unreadable". Everything else (no answer, bad contact, read
+     * errors) is a matter of inserting the card properly. */
+    return res == FR_NO_FILESYSTEM ? STORAGE_UNREADABLE : STORAGE_NO_CARD;
 }

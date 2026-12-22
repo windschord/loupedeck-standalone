@@ -13,8 +13,8 @@ extern "C" {
 
 typedef enum {
     STORAGE_READY = 0,
-    STORAGE_NO_CARD,        /* no card answers in the slot */
-    STORAGE_UNREADABLE,     /* a card answers but holds no FAT file system that can be mounted (exFAT, unformatted, ...) */
+    STORAGE_NO_CARD,        /* no card answers in the slot, or its sectors cannot be read (bad contact) */
+    STORAGE_UNREADABLE,     /* the card can be read but holds no FAT file system (exFAT, unformatted, ...) */
 } storage_state_t;
 
 /**
