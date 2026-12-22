@@ -213,6 +213,7 @@ void auth_reset_password(auth_t *a)
     }
     memset(a->trusted_ip, 0, sizeof(a->trusted_ip));
     a->trusted_next = 0;
+    a->ops_open = false;    /* whoever sets the next password starts from the default */
     a->setup_fails_total = 0;
     a->setup_locked = false;
     auth_setup_code_regen(a);   /* a fresh owner-verification code for the next initial setup */
@@ -866,7 +867,7 @@ auth_decision_t auth_decide(auth_t *a, auth_policy_t policy, bool mutating, cons
         }
         return csrf_ok ? AUTH_ALLOW : AUTH_DENY_CSRF;
     }
-    /* PROTECTED / SESSION_ONLY */
+    /* PROTECTED / OPERATION / SESSION_ONLY */
     char sid[AUTH_SESSION_ID_LEN + 2];
     bool have_cookie = auth_cookie_get(cookie_hdr, AUTH_COOKIE_NAME, sid, sizeof(sid));
     const char *tok;
@@ -897,5 +898,11 @@ auth_decision_t auth_decide(auth_t *a, auth_policy_t policy, bool mutating, cons
         }
         return AUTH_ALLOW;
     }
-    return a->kind == AUTH_UNSET ? AUTH_DENY_SETUP_REQUIRED : AUTH_DENY_UNAUTH;
+    if (a->kind == AUTH_UNSET) {
+        return AUTH_DENY_SETUP_REQUIRED;    /* also with ops_open: nothing is open before the owner has set a password */
+    }
+    if (policy == AUTH_POLICY_OPERATION && a->ops_open) {
+        return (mutating && !csrf_ok) ? AUTH_DENY_CSRF : AUTH_ALLOW;
+    }
+    return AUTH_DENY_UNAUTH;
 }
