@@ -477,19 +477,19 @@ requirements: [
 	{
 		id: "REQ-0027"
 		title: "内蔵フラッシュへ書き込まない"
-		statement: "システムは動作中に、スクリプトのセーフモードの印と落ちた理由の要点（どちらも NVS）以外を内蔵フラッシュに書き込んではならない"
+		statement: "システムは動作中に、スクリプトのセーフモードの印、落ちた理由の要点、パスワードと API トークンの記録、Spotify の連携情報（Client ID と refresh token）（いずれも NVS）以外を内蔵フラッシュに書き込んではならない"
 		type: "constraint"
 		status: "active"
 		priority: "must"
 		stories: ["US-006"]
 		depends_on: ["REQ-0016"]
 		rationale: {
-			why: "書き込みによる内蔵フラッシュの劣化を避けるため。この2つは SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない"
-			source: "Issue #29、2026-12-22 の所有者の決定"
-			decided_at: "2026-12-22"
+			why: "書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印と落ちた理由は SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない。パスワードと連携情報は、カードを抜かれても読まれないように内蔵フラッシュに残す。パスワードと API トークンの記録は、設定・変更・初期化した時などにだけ書く。Spotify の連携情報は、Spotify が新しい refresh token を返すと書くので、使っている間は普段1時間に1回ほどになる"
+			source: "Issue #29、2026-12-22 と 2026-12-23（パスワードと連携情報）の所有者の決定"
+			decided_at: "2026-12-23"
 		}
 		verification: [
-			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印と crashlog.c の要点だけであることをコードで確認する"},
+			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印、crashlog.c の要点、パスワードと API トークンの記録、Spotify の連携情報だけであることをコードで確認する"},
 		]
 	},
 	{
