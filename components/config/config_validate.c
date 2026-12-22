@@ -312,14 +312,19 @@ bool config_stamp_saved(cJSON *j, const cJSON *old, time_t now)
 {
     remove_saved_at(j);
     if (old) {
-        cJSON *was = cJSON_Duplicate(cJSON_GetObjectItem(old, SAVED_AT), true);
-        if (was && !cJSON_AddItemToObject(j, SAVED_AT, was)) {
-            cJSON_Delete(was);
+        cJSON *plain = cJSON_Duplicate(old, true);  /* without the key: somebody may have written it as "Saved_At" on a PC */
+        if (plain) {
+            remove_saved_at(plain);
         }
-        if (cJSON_Compare(j, old, true)) {
+        const bool same = plain && cJSON_Compare(j, plain, true);
+        cJSON_Delete(plain);
+        if (same) {
+            cJSON *was = cJSON_Duplicate(cJSON_GetObjectItem(old, SAVED_AT), true);
+            if (was && !cJSON_AddItemToObject(j, SAVED_AT, was)) {
+                cJSON_Delete(was);
+            }
             return true;
         }
-        remove_saved_at(j);
     }
     if (now > 0) {
         cJSON_AddNumberToObject(j, SAVED_AT, (double)now);
