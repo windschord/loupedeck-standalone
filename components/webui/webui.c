@@ -205,14 +205,14 @@ static esp_err_t h_put_config(httpd_req_t *req)
     if (!body) {
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
-    char err[192] = "";
+    char err[256] = "";
     esp_err_t r = config_set_from_text(body, client_time(req), err, sizeof(err));
     free(body);
     if (r == ESP_ERR_INVALID_ARG) {
         return send_error(req, "400 Bad Request", err);
     }
     if (r != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", err[0] ? err : "save failed");
+        return send_error(req, r == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error", err[0] ? err : "save failed");
     }
     return send_saved(req);
 }
@@ -260,11 +260,11 @@ static esp_err_t h_get_history(httpd_req_t *req)
 static esp_err_t h_restore_history(httpd_req_t *req)
 {
     CSRF_GUARD(req);
-    char err[192] = "";
+    char err[256] = "";
     esp_err_t r = config_history_restore(history_id(req, "/restore"), client_time(req), err, sizeof(err));
     if (r != ESP_OK) {
         return send_error(req, r == ESP_ERR_NOT_FOUND ? "404 Not Found" : r == ESP_ERR_INVALID_ARG ? "400 Bad Request"
-                                                                        : "500 Internal Server Error", err[0] ? err : "restore failed");
+                               : r == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error", err[0] ? err : "restore failed");
     }
     return send_saved(req);
 }

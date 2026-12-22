@@ -84,7 +84,7 @@ requirements:
         ref: components/config/test/test_config.c::config_validate
   - id: REQ-0006
     title: 壊れた設定の退避
-    statement: 保存された設定が不正な時、システムは旧ファイルを同じフォルダの config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない。退避できなかった時と、読み取りエラーで中身が分からない時は、旧ファイルを config.json のまま残して初期設定を RAM 上だけで使い、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に退避を再試行し、それでも失敗したら警告のうえ上書きしてよい）
+    statement: 保存された設定が不正な時、システムは旧ファイルを同じフォルダの config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない。退避できなかった時と、読み取りエラーで中身が分からない時は、旧ファイルを config.json のまま残して初期設定を RAM 上だけで使い、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に退避を再試行し、それでも失敗したら警告のうえ上書きしてよい。前の保存が途中で切れ、完全な設定が config.json.tmp にしかない時は、上書きせず保存を断る）
     type: functional
     status: active
     priority: must
