@@ -553,20 +553,21 @@ requirements: [
 	},
 	{
 		id: "REQ-0031"
-		title: "スクリプトのログの保存"
-		statement: "スクリプトの print またはエラーが出た時、システムは2秒以内ごとにまとめて SD カードの loupedeck/log/script.log に追記し、256KB を超えたら1つ前のファイルとして残して新しいファイルに切り替えなければならない"
-		type: "functional"
+		title: "スクリプトのログを SD カードに書かない"
+		statement: "システムはスクリプトの print とエラーを RAM にだけ持ち、落ちた時の記録に含める直前の行を除いて、SD カードに書き込んではならない"
+		type: "constraint"
 		status: "active"
-		priority: "should"
-		stories: ["US-005"]
-		depends_on: ["REQ-0014", "REQ-0022"]
+		priority: "must"
+		stories: ["US-005", "US-006"]
+		depends_on: ["REQ-0014", "REQ-0030"]
 		rationale: {
-			why: "落ちないエラーの内容も、再起動の後に調べられるようにするため"
-			source: "Issue #29、2026-12-22 の所有者の決定（後で読んで原因を特定できる内容を残す）"
+			why: "出力が続くスクリプトで SD カードに書き続け、カードが劣化するのを避けるため"
+			source: "Issue #29、2026-12-22 の所有者の決定（ログの書き込みもやめる）"
 			decided_at: "2026-12-22"
+			tradeoff: "落ちなかったエラーのログは、再起動すると消える"
 		}
 		verification: [
-			{kind: "manual", ref: "実機でスクリプトのエラーを起こし、再起動の後も SD カードの script.log にエラーと traceback が残ることを確認する", method: "device"},
+			{kind: "review", ref: "components/script で、スクリプトのログを SD カードに書く処理がないことを確認する"},
 		]
 	},
 ]

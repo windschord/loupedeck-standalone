@@ -57,9 +57,6 @@ esp_err_t script_action_test(const cJSON *action, uint32_t wait_ms, char *err, s
  *  A `since` newer than the newest line (the device restarted since the client last asked) restarts from the oldest line. Caller cJSON_Delete()s. */
 cJSON *script_log_json(uint32_t since);
 
-/** Start copying the script log to the card. Call once, after config_init(). */
-void script_logfile_start(void);
-
 /* script file store: SCRIPT_DIR/<name>.be, name = [A-Za-z0-9_-]{1,32}.be */
 bool script_name_valid(const char *name);
 /* ESP_ERR_INVALID_STATE: a script exists whose name differs only in upper/lower case (FAT cannot hold both) */
