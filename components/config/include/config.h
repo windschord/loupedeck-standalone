@@ -131,6 +131,8 @@ typedef struct {
  * file as config.json.bad if it can, or is refused until the flash was copied.
  */
 esp_err_t config_init(void);
+/** Before config_init(): true = do not copy the PC pairing when the data of an older firmware is taken over from the flash. */
+void config_skip_old_pairing(bool skip);
 /** Snapshot of the storage state. */
 void config_storage_info(config_storage_info_t *out);
 /** Delete all our data on the card (config and its history, icons, font, scripts, PC pairing) and install the default config.

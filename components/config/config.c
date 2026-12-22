@@ -213,6 +213,13 @@ static void make_dirs(void)
     unlink(CONFIG_FONT_UPLOAD_PATH);    /* an upload that was interrupted */
 }
 
+static bool s_skip_old_pairing;
+
+void config_skip_old_pairing(bool skip)
+{
+    s_skip_old_pairing = skip;
+}
+
 /* REQ-0006: move a broken config to .bad / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
 esp_err_t config_init(void)
 {
@@ -231,7 +238,7 @@ esp_err_t config_init(void)
     if (before != ESP_OK) {
         int skipped = 0;
         /* if it is not known whether that was done already, neither copy old data nor give up on it */
-        esp_err_t err = before == ESP_FAIL ? ESP_FAIL : flash_migrate_to_card(&s_info.migrated, &skipped);
+        esp_err_t err = before == ESP_FAIL ? ESP_FAIL : flash_migrate_to_card(&s_info.migrated, &skipped, !s_skip_old_pairing);
         if (err != ESP_OK) {
             /* Tried again at the next boot. A save would end that (the card then has a config.json), so it is refused. */
             s_info.migrated = false;

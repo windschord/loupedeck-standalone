@@ -543,6 +543,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, on_ip_event, NULL));
 
+    config_skip_old_pairing(pclink_old_pairing_gone());
     err = config_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));

@@ -9,5 +9,6 @@
  * are kept.
  * Fails if the flash holds something that cannot be read. config.json is copied last, so an interrupted copy starts over at
  * the next boot. The caller must run this only once per card: the copy in the flash gets older and older.
+ * pairing: also copy the PC pairing (pclink.tok).
  */
-esp_err_t flash_migrate_to_card(bool *found, int *skipped);
+esp_err_t flash_migrate_to_card(bool *found, int *skipped, bool pairing);

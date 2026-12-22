@@ -258,7 +258,7 @@ const NO_HIST='前の設定は履歴に残せませんでした。SDカードの
 function noHist(r){return r.history===false?' ('+NO_HIST+')':'';}
 /* after everything that writes config.json */
 function afterSave(t){saves++;showSaved(t);loadHist();}
-/* every request: the CSRF header (a custom header forces a CORS preflight) and the browser's clock (the device has none; it dates saves and crash records) */
+/* every request: the CSRF header (a custom header forces a CORS preflight) and the browser's clock, which dates saves */
 const ldHeaders=()=>({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))});
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
 const NAME_CLASH={'a file exists whose name differs only in upper/lower case':'大文字・小文字だけが違う名前のファイルが既にあります'};
@@ -730,8 +730,10 @@ async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e)
  l.forEach(v=>{const r=document.createElement('div');r.className='row';r.style.margin='2px 0';const s=document.createElement('span');
   s.textContent=fmtTime(v.time)+' に保存した設定';
   const b=document.createElement('button');b.textContent='この設定に戻す';b.onclick=()=>restoreHist(v.id,s.textContent);r.append(s,b);box.appendChild(r);});}
+/* the device holds other settings now: what the page has must not be saved over them, even if reading them fails */
+async function reloadCfg(){cfg=blankCfg();try{cfg=await api('/api/config');}catch(e){showCfg();throw Object.assign(new Error('設定を戻しましたが、読み込めませんでした。画面を開き直してください'),{done:true});}}
 async function restoreHist(id,name){if(!confirm(name+'に戻しますか？\n今の設定は履歴に残ります。画面で編集中の内容は消えます。'))return;
- try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});cfg=await api('/api/config');showCfg();afterSave(r.saved_at);msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg('戻せませんでした: '+e.message,1);}}
+ try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});await reloadCfg();showCfg();afterSave(r.saved_at);msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg((e.done?'':'戻せませんでした: ')+e.message,1);}}
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
  try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};
@@ -1038,7 +1040,7 @@ $('bkFile').onchange=async()=>{const f=$('bkFile').files[0];bkState=null;bkLogCl
  $('bkImpSecRow').style.display=sm.secrets==='none'?'none':'';$('bkImpPwRow').style.display=sm.secrets==='encrypted'?'':'none';$('bkImpPw').value='';
  };
 function fmtIso(t){const d=new Date(t);return isNaN(d)?t:d.toLocaleString('ja-JP');}
-async function bkRefreshUi(){cfg=await api('/api/config');Object.keys(iconCache).forEach(k=>delete iconCache[k]);Object.keys(sideCache).forEach(k=>delete sideCache[k]);
+async function bkRefreshUi(){await reloadCfg();Object.keys(iconCache).forEach(k=>delete iconCache[k]);Object.keys(sideCache).forEach(k=>delete sideCache[k]);
  pg=0;await svcLoad();await loadIcons();showCfg();afterSave(cfg.saved_at);}
 /* 1) validate everything without writing (config via the firmware, credentials via a dry run), 2) apply item by item and report each */
 async function bkApply(){if(!bkState)return;const r=bkState,sm=r.summary,b=r.bundle;bkLogClear();
@@ -1089,7 +1091,7 @@ $('bkApply').onclick=bkApply;
 $('bkReset').onclick=async()=>{if(!confirm('キー設定をファームウェアの初期設定に戻します。現在のキー設定は「設定の履歴」に残ります (スクリプト・アイコン・フォント・連携情報・パスワードはそのままです)。続けますか?'))return;
  bkLogClear();$('bkReset').disabled=true;
  try{const r=await bkJson('/api/config/reset','POST',{confirm:'RESET'});await bkRefreshUi();bkNote(r.changed===false?'今の設定が既定と同じなので、書き込みませんでした':'キー設定を既定に戻しました'+noHist(r),r.history===false);}
- catch(e){bkNote('既定に戻せませんでした: '+e.message,1);}
+ catch(e){bkNote((e.done?'':'既定に戻せませんでした: ')+e.message,1);}
  finally{$('bkReset').disabled=false;}};
 async function startApp(){msg('');const first=!appStarted;appStarted=true;if(!first)showTab('cfg');
  /* also after a new login: showAuth() has emptied cfg, and saving that would replace the settings */

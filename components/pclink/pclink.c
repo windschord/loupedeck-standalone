@@ -410,13 +410,13 @@ static void on_response(void *ctx, const pl_msg_t *m)
 
 /* ------------------------------------------------------------------ pairing record */
 
-/* The internal flash of a device that ran an older firmware still holds the pairing of that time, and it is copied again when a
- * blank card is inserted (components/config/flash_migrate.c). Once the user has unpaired, that copy must not come back. This is
+/* The internal flash of a device that ran an older firmware still holds the pairing of that time, and it would be copied again
+ * when a blank card is inserted (components/config/flash_migrate.c). Once the user has unpaired, it must not come back. This is
  * written to the flash once in the life of the device. */
 #define NVS_NS       "pclink"
 #define NVS_OLD_GONE "old_gone"
 
-static bool old_pairing_gone(void)
+bool pclink_old_pairing_gone(void)
 {
     nvs_handle_t h;
     uint8_t v = 0;
@@ -430,7 +430,7 @@ static bool old_pairing_gone(void)
 static void set_old_pairing_gone(void)
 {
     nvs_handle_t h;
-    if (old_pairing_gone()) {
+    if (pclink_old_pairing_gone()) {
         return;
     }
     esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
@@ -446,12 +446,6 @@ static void set_old_pairing_gone(void)
 
 static void load_pairing(void)
 {
-    config_storage_info_t si;
-    config_storage_info(&si);
-    if ((si.migrated || si.migrate_failed) && old_pairing_gone()) {
-        pl_tokfile_delete(PCLINK_TOKEN_PATH);
-        return;
-    }
     pl_pairing_t p;
     int r = pl_tokfile_load(PCLINK_TOKEN_PATH, &p);
     LOCK(s_lock);

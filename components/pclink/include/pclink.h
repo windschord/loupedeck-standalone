@@ -56,6 +56,9 @@ typedef struct {
     uint16_t port;
 } pclink_agent_t;
 
+/** True once the user has unpaired on this device: a pairing in the internal flash (older firmware) must not be taken over.
+ *  Needs only NVS; call before config_init(). */
+bool pclink_old_pairing_gone(void);
 /** Load the pairing record, create the link task, start SNTP. Call after config_init() (SD card mounted). */
 esp_err_t pclink_init(void);
 void pclink_get_status(pclink_status_t *out);
