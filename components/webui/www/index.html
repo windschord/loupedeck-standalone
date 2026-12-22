@@ -24,17 +24,52 @@
  #msg.err{color:#f88}
  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
  h3{margin:12px 0 4px}
+ .locked header,.locked main,.locked #mainScr,.locked #mainAcc,.locked #mainSp,.locked #mainBk{display:none!important}
+ #authScreen{display:none;max-width:420px;margin:48px auto;padding:20px;background:#22252a;border:1px solid #333;border-radius:8px}
+ .locked #authScreen{display:block}
+ #authScreen input{width:100%;box-sizing:border-box}
+ .err{color:#f88} .ok{color:#8f8} .hint{color:#999;font-size:12px}
+ table.tok{border-collapse:collapse;width:100%;margin-top:6px} table.tok td,table.tok th{border-bottom:1px solid #333;padding:4px 6px;text-align:left}
+ #newTok{display:none;margin:8px 0;padding:8px;background:#102010;border:1px solid #3a6;border-radius:4px;word-break:break-all}
+ #newTok code{user-select:all}
+ .deck{display:flex;gap:6px;align-items:flex-start;background:#000;padding:0 4px;width:min-content}
+ .deck .grid{padding:4px 0;background:none}
+ .kcol{display:flex;flex-direction:column;gap:4px;padding:4px 0}
+ .knob{width:60px;height:90px;background:#111;border:2px solid #333;box-sizing:border-box;color:#fff;font-size:11px;
+      display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
+ .knob.sel{border-color:#ff0}
+ .knob canvas{position:absolute;inset:0;width:100%;height:100%}
+ .knob span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
+ .bk{border:1px solid #333;border-radius:4px;padding:8px 10px;margin:8px 0;background:#202328}
+ .bk label.inl{display:inline-block;margin:4px 12px 4px 0}
+ .bk .warn{color:#fb4;font-size:12px;margin:4px 0}
+ #bkLog{list-style:none;padding:0;margin:6px 0;font-size:13px} #bkLog li.err{color:#f88} #bkLog li.ok{color:#8f8} #bkLog li.skip{color:#999}
+ .af{border:1px solid #333;border-radius:4px;padding:6px;margin:4px 0;background:#202328}
+ .af .fe{color:#f88;font-size:12px;min-height:0}
+ .af .hint{color:#888;font-size:12px}
+ .af label{margin:4px 0 2px}
+ .knob i{position:absolute;left:2px;top:1px;font:9px monospace;color:#888;font-style:normal}
 </style>
 </head>
 <body>
 <header>
  <b>Loupedeck P4</b>
  <span id="state">...</span>
- <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button>
+ <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button><button id="tabAcc">アカウント</button><button id="tabSp">連携</button><button id="tabBk">バックアップ</button>
  <button id="save">保存 (PUT /api/config)</button>
  <span id="savedAt" style="color:#888"></span>
  <span id="msg"></span>
+ <button id="logout">ログアウト</button>
 </header>
+<div id="authScreen">
+ <h2 id="authTitle"></h2>
+ <p id="authHint" class="hint"></p>
+ <label id="authPwLbl">パスワード <input id="authPw" type="password" autocomplete="current-password"></label>
+ <label id="authPw2Row">パスワード（確認） <input id="authPw2" type="password" autocomplete="new-password"></label>
+ <label id="authCodeRow">セットアップコード（6桁） <input id="authCode" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="000000"></label>
+ <p id="authCodeHint" class="hint">本体の画面に表示されたコードを入力してください（Loupedeck の画面中段に表示されます。本体を操作できる人だけが設定できるようにするためのコードです）。</p>
+ <p><button id="authGo"></button> <span id="authMsg" class="err"></span></p>
+</div>
 <main id="mainCfg">
  <div>
   <div class="row">
@@ -43,17 +78,68 @@
    <button id="delPage">-ページ</button>
    <input id="pageName" size="12" placeholder="ページ名">
   </div>
+  <div class="row">
+   <label>ボタン色 <input id="pageBtnColor" type="color" value="#ffffff"></label>
+   <button id="pageBtnDefault" title="button_color を削除して既定のパレット色に戻す">既定色</button>
+   <span id="btnPreview" style="display:flex;gap:4px;align-items:center"></span>
+  </div>
+  <p style="color:#888;margin:2px 0">下の丸ボタン i はページ i を選択します (濃い=このページ / 薄い=他ページ / 黒=ページなし)。</p>
   <h3>キー (4x3)</h3>
-  <div class="grid" id="grid"></div>
+  <div class="deck"><div class="kcol" id="kleft"></div><div class="grid" id="grid"></div><div class="kcol" id="kright"></div></div>
+  <p style="color:#888;margin:4px 0">左右の細い枠がダイヤル (左: TL/CL/BL = 1〜3, 右: TR/CR/BR = 4〜6)。クリックでダイヤルを編集。</p>
   <h3>設定全体 (JSON)</h3>
   <div class="row"><label>brightness 0-10 <input id="bright" type="number" min="0" max="10" style="width:60px"></label>
    <label>MQTT URI <input id="mqtt" size="24" placeholder="mqtt://host:1883"></label></div>
+  <div class="row"><label><input id="hapOn" type="checkbox"> 押したときの振動</label>
+   <label>強さ <select id="hapStr"><option value="short">短</option><option value="medium">中</option><option value="long">長</option></select></label></div>
   <h3>設定の履歴</h3>
   <div class="row"><label>残す世代数 0-100 <input id="histKeep" type="number" min="0" max="100" style="width:60px"></label></div>
   <p style="color:#888;margin:4px 0">保存するたびに、前の設定が1世代ずつ残る。</p>
   <div id="hist"></div>
  </div>
- <div class="panel">
+ <div class="panel" id="knobPanel" style="display:none">
+  <h3>選択ダイヤル: <span id="kSelName">-</span></h3>
+  <div id="kDisp">
+   <label>背景色 <input id="kbg" type="color" value="#000000"></label>
+   <label>ラベル (UTF-8 47バイトまで。横画面は幅60px) <input id="klabel"> <span id="klbytes" style="opacity:.7"></span></label>
+   <div class="row">
+    <label>文字色 <input id="klcolor" type="color" value="#ffffff"></label>
+    <label>サイズ <select id="klsize"><option value="small" selected>small (14)</option><option value="medium">medium (20)</option><option value="large">large (28)</option></select></label>
+    <label>位置 <select id="klpos"><option value="top">top</option><option value="center" selected>center</option><option value="bottom">bottom</option></select></label>
+    <label>バー <select id="kbar"><option value="horizontal" selected>horizontal (下に横バー)</option><option value="vertical">vertical (右端に縦バー)</option><option value="none">none (数字だけ)</option></select></label>
+   </div>
+   <label>アイコン (60x90)
+    <select id="kicon"><option value="">(なし)</option></select>
+   </label>
+   <div class="row">
+    <input id="kfile" type="file" accept="image/*">
+    <input id="kiconName" size="12" placeholder="名前 (英数_-)">
+    <button id="kupload">60x90に変換してアップロード</button>
+    <button id="kdelIcon">アイコン削除</button>
+   </div>
+  </div>
+  <p id="kNoDisp" style="display:none;color:#fa6">この機種 (Live S) にはダイヤル横の画面がないため、表示の項目は使われません。アクションだけ設定できます。</p>
+  <h4 style="margin:10px 0 4px">サービスダイヤル (回して操作・押してモード切替)</h4>
+  <div class="row"><label>サービス <select id="kdSvc"></select></label></div>
+  <div id="kdModes"></div>
+  <div class="fe" id="kdErr"></div>
+  <p class="hint" id="kdHint">サービスを選ぶと、そのダイヤルは「押す = モード切替 / 回す = 現在のモードの操作」になり、下の右回し・左回し・押し込みのアクションは使われません。現在のモードと値は横の画面に出ます。</p>
+  <label>回転の実行回数 (repeat)
+   <select id="krepeat"><option value="step" selected>step (ひとコマごとに実行。1回の回転で最大10回)</option><option value="once">once (1回の回転イベントにつき1回だけ)</option></select>
+  </label>
+  <label>右回し cw</label>
+  <div id="kcwForm"></div>
+  <div class="row"><button class="ktest" data-t="cw">右回しをテスト実行</button></div>
+  <label>左回し ccw</label>
+  <div id="kccwForm"></div>
+  <div class="row"><button class="ktest" data-t="ccw">左回しをテスト実行</button></div>
+  <label>押し込み press</label>
+  <div id="kpressForm"></div>
+  <div class="row"><button class="ktest" data-t="press">押し込みをテスト実行</button></div>
+  <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button></div>
+  <p style="color:#888">action は種類「なし」なら未設定。「詳細 (JSON)」で生の JSON も編集できる。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは右上の「保存」で書き込む。</p>
+ </div>
+ <div class="panel" id="keyPanel">
   <h3>選択キー: <span id="selName">-</span></h3>
   <label>背景色 <input id="bg" type="color" value="#000000"></label>
   <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label"> <span id="lbytes" style="opacity:.7"></span></label>
@@ -77,10 +163,10 @@
    <button id="fontUp">フォントをアップロード</button>
    <button id="fontDel">フォント削除</button>
   </div>
-  <label>action (JSON, 例: {"type":"http","method":"GET","url":"http://..."})</label>
-  <textarea id="action" spellcheck="false"></textarea>
+  <label>action</label>
+  <div id="actionForm"></div>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
-  <p style="color:#888">type: http / mqtt / wol / page / script ({"type":"script","fn":"関数名","args":[...]})。ノブ・ボタンは設定JSONを直接編集 (README参照)。</p>
+  <p style="color:#888">種類 (http / mqtt / wol / page / script / サービス) を選んで入力。「詳細 (JSON)」で生の JSON も編集できる。ダイヤルは左右の細い枠をクリックして編集。下の丸ボタンはページ切替専用です。</p>
  </div>
 </main>
 <section id="mainScr" style="display:none;padding:12px">
@@ -99,55 +185,507 @@
  <div id="crashes"></div>
  <p style="color:#888">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
 </section>
+<section id="mainAcc" style="display:none;padding:12px;max-width:640px">
+ <h3>パスワードの変更</h3>
+ <p class="hint">12文字以上、半角英数字と記号のみ（スペース不可）。変更するとすべてのログインが無効になり、再ログインが必要です。</p>
+ <label>現在のパスワード <input id="pwCur" type="password" autocomplete="current-password"></label>
+ <label>新しいパスワード <input id="pwNew" type="password" autocomplete="new-password"></label>
+ <label>新しいパスワード（確認） <input id="pwNew2" type="password" autocomplete="new-password"></label>
+ <p><button id="pwChange">パスワードを変更</button> <span id="pwMsg"></span></p>
+ <h3>API トークン</h3>
+ <p class="hint">PC アプリ・スクリプト・Docker / Kubernetes などから使います。<code>Authorization: Bearer &lt;トークン&gt;</code> で送ります。トークンは発行時に一度しか表示されません。1 つずつ無効化できます（最大 8 個）。</p>
+ <div class="row"><input id="tokName" size="24" maxlength="32" placeholder="名前（例: pc-app, k8s-home）"><button id="tokCreate">トークンを発行</button><span id="tokMsg"></span></div>
+ <div id="newTok"><b>新しいトークン（この画面を閉じると二度と表示されません）</b><br><code id="newTokVal"></code> <button id="tokCopy">コピー</button></div>
+ <table class="tok"><thead><tr><th>名前</th><th>作成</th><th>最終使用</th><th></th></tr></thead><tbody id="tokList"></tbody></table>
+ <p class="hint">最終使用は再起動で消えます（再び使われると更新）。本体の時計は、最初にブラウザから操作した時刻に合わせます。</p>
+</section>
+<section id="mainSp" style="display:none;padding:12px;max-width:760px">
+ <h3 style="margin-top:0">外部サービスとの連携</h3>
+ <p style="color:#888;margin-top:0">この機器から操作するサービスの認証をここで行います。トークンはこの機器の NVS にだけ保存され、config.json や API には出力されません。キー・ダイヤルへの割り当ては「キー設定」タブの action 種類「サービス」とダイヤル設定から (docs/SERVICES.md)。</p>
+ <div id="svcList">...</div>
+</section>
+<section id="mainBk" style="display:none;padding:12px;max-width:760px">
+ <h3 style="margin-top:0">設定のバックアップと復元</h3>
+ <p class="hint" style="margin-top:0">キー設定 (config.json)・すべてのスクリプト・すべてのアイコンを 1 つの JSON ファイルにまとめます。ラベル用フォント、スクリプトが <code>ld.save</code> で残した値、設定の履歴、落ちた記録、ログインパスワード、セッション、API トークンは含まれません。保存されているデータが対象で、キー設定タブの未保存の編集は含まれません。詳細は docs/BACKUP.md。</p>
+ <div class="bk">
+  <b>バックアップ</b>
+  <div><label class="inl"><input type="checkbox" id="bkSecInc"> 連携情報 (Client ID・refresh token) も含める</label></div>
+  <div id="bkSecOpt" style="display:none;margin-left:18px">
+   <label class="inl"><input type="checkbox" id="bkSecEnc" checked> パスフレーズで暗号化する (推奨)</label>
+   <div id="bkPwBox">
+    <label>パスフレーズ (8〜128 文字) <input id="bkPw" type="password" autocomplete="new-password" size="28"></label>
+    <label>パスフレーズ (確認) <input id="bkPw2" type="password" autocomplete="new-password" size="28"></label>
+    <div class="hint">暗号化は本体で行います (AES-256-GCM)。パスフレーズは本体にも保存されません。忘れると連携情報だけが復元できなくなります (設定・スクリプト・アイコンは復元できます)。</div>
+   </div>
+   <div id="bkPlainWarn" class="warn" style="display:none">警告: 暗号化しないと、refresh token が平文のままファイルに入ります。このファイルを持っている人は、連携を解除するまであなたのアカウントでサービスを操作できます。ファイルの保管と共有に注意してください。</div>
+  </div>
+  <div class="hint" id="bkSecNone">連携情報を含めない場合、復元後に「連携」タブで再認可してください。</div>
+  <p><button id="bkBackup">バックアップ</button></p>
+ </div>
+ <div class="bk">
+  <b>読み込み (復元)</b>
+  <p class="hint" style="margin:4px 0">バックアップファイルを選ぶと、まず内容を検査します (何も書き込みません)。問題がなければ「復元を実行」で、<b>本体の内容をファイルの内容で丸ごと置き換えます</b>: キー設定は置き換え、ファイルのスクリプト・アイコンを書き込み、<b>ファイルに無いスクリプト・アイコンは本体から削除します</b>。ファイルに連携情報があればそれを復元し、無ければ本体の連携情報はそのままです。ラベル用フォントと <code>ld.save</code> の値も変わりません。置き換える前のキー設定は「設定の履歴」に残ります (残す世代数はファイルの値になります)。</p>
+  <p><button id="bkImport">読み込み</button><input type="file" id="bkFile" accept=".json,application/json" style="display:none"> <span id="bkFileName" class="hint"></span></p>
+  <div id="bkImpBox" style="display:none">
+   <div id="bkImpSum"></div>
+   <div id="bkImpErr" class="err"></div>
+   <div id="bkImpOpt">
+    <div id="bkImpSecRow"><label class="inl"><input type="checkbox" id="bkImpSec" checked> 連携情報も復元する</label>
+     <span id="bkImpPwRow"><label class="inl">パスフレーズ <input id="bkImpPw" type="password" autocomplete="off" size="24"></label></span></div>
+    <div id="bkImpReloadRow"><label class="inl"><input type="checkbox" id="bkImpReload" checked> 復元後にスクリプトを再読込する</label></div>
+    <p><button id="bkApply">復元を実行</button> <button id="bkCancel">やめる</button></p>
+   </div>
+  </div>
+ </div>
+ <div class="bk">
+  <b>既定に戻す</b>
+  <p class="hint" style="margin:4px 0">キー設定だけをファームウェアの初期設定に戻します。スクリプト・アイコン・フォント・連携情報・パスワードはそのままです。今のキー設定は「設定の履歴」に残ります。先にバックアップを取っておくと安心です。</p>
+  <p><button id="bkReset">既定に戻す</button></p>
+ </div>
+ <div id="bkMsg" class="hint"></div>
+ <ul id="bkLog"></ul>
+</section>
 <script>
 const $=id=>document.getElementById(id);
-let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
-const iconCache={};
+/* a placeholder until the settings are loaded; it must never be saved */
+const blankCfg=()=>({unloaded:true,pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0});
+let cfg=blankCfg(), pg=0, sel=-1, ksel=0, icons=[], sideIcons=[], hasSide=true;
+const iconCache={}, sideCache={};
 function fmtTime(t){return t?new Date(t*1000).toLocaleString('ja-JP'):'日時不明';}
 let saves=0;   /* so that a slow /api/state from before a save does not bring the old time back */
 function showSaved(t){$('savedAt').textContent='最後に保存: '+(t?fmtTime(t):'記録なし');}
-function noHist(r){return r.history===false?' (前の設定は履歴に残せませんでした。SDカードの空きを確認してください)':'';}
+const NO_HIST='前の設定は履歴に残せませんでした。SDカードの空きを確認してください';
+function noHist(r){return r.history===false?' ('+NO_HIST+')':'';}
+/* after everything that writes config.json */
+function afterSave(t){saves++;showSaved(t);loadHist();}
+/* every request: the CSRF header (a custom header forces a CORS preflight) and the browser's clock, which dates saves */
+const ldHeaders=()=>({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))});
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
-async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
- if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
+const NAME_CLASH={'a file exists whose name differs only in upper/lower case':'大文字・小文字だけが違う名前のファイルが既にあります'};
+async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign(ldHeaders(),opt.headers);const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
+ if(!r.ok){const e=new Error((j&&NAME_CLASH[j.error])||(j&&j.error)||r.status);e.status=r.status;if(r.status===401&&!opt.noRedirect)checkAuth();throw e;}return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
- const r=await fetch('/api/icons/'+name);if(!r.ok)return null;const b=new Uint16Array(await r.arrayBuffer());
+ let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
+ if(ab.byteLength!==16200)return null;/* 60x90 side-screen icon: not a key icon */const b=new Uint16Array(ab);
  const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');const d=x.createImageData(90,90);
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
+let gridGen=0;
 async function drawGrid(){
+ const gen=++gridGen;/* a newer redraw supersedes this one */
  const g=$('grid');g.innerHTML='';
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
-  if(k&&k.icon){const ic=await loadIcon(k.icon);if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+  if(k&&k.icon){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
   const s=document.createElement('span');s.textContent=(k&&k.label)||'';
   if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'14px',medium:'20px',large:'28px'}[k.label_size||'medium']+'';
    d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
   d.appendChild(s);
-  d.onclick=()=>{sel=i;fillForm();drawGrid();};g.appendChild(d);}
+  d.onclick=()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();};g.appendChild(d);}
 }
+function knob(i){return (cfg.pages[pg].knobs||[]).find(k=>k.index===i);}
+async function loadSideIcon(name){ if(sideCache[name])return sideCache[name];
+ let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
+ if(ab.byteLength!==10800)return null;/* 90x90 key icon: not a side-screen icon */const b=new Uint16Array(ab);
+ const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');const d=x.createImageData(60,90);
+ for(let i=0;i<5400;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
+ x.putImageData(d,0,0);sideCache[name]=c;return c;}
+const KNOB_TAG={1:'TL',2:'CL',3:'BL',4:'TR',5:'CR',6:'BR'};
+let knobGen=0;
+async function drawKnobs(){
+ const gen=++knobGen;/* a newer redraw supersedes this one: stale slots must not be appended after the awaits */
+ for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const g=$(col);g.innerHTML='';
+  for(const i of ids){const k=knob(i);const d=document.createElement('div');d.className='knob'+(i===ksel?' sel':'');
+   d.style.background=(k&&k.bg)||'#111';
+   if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+   const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
+   const s=document.createElement('span');s.textContent=(k&&k.label)||'';
+   if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'11px',medium:'14px',large:'18px'}[k.label_size||'small'];
+    d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
+   d.appendChild(s);d.onclick=()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();};g.appendChild(d);}}
+}
+/* ---- action form: pure functions (form model <-> action JSON). Extracted and unit-tested by components/webui/test/test_action_form.js ---- */
+/* ==ACTFORM-PURE-BEGIN== */
+const ACT_TYPES=['http','mqtt','wol','page','script','service'];
+const ACT_LABELS={http:'http',mqtt:'mqtt',wol:'wol',page:'page',script:'script',service:'サービス'};
+const ACT_KNOWN={http:['method','url','body','headers','timeout_ms'],mqtt:['topic','payload','qos','retain'],wol:['mac','broadcast'],page:['page','delta'],script:['fn','args'],service:['service','op']};   /* service: + the op's parameters (svcKnown) */
+/* service schemas from GET /api/services (the forms are generated from them; set by svcSet) */
+let SVC=[];
+function svcSet(l){SVC=Array.isArray(l)?l:[];}
+const svcFind=id=>SVC.find(s=>s.id===id), opFind=(s,id)=>s?s.ops.find(o=>o.id===id):undefined, modeFind=(s,id)=>s?s.modes.find(o=>o.id===id):undefined;
+const svcKnown=a=>{const o=opFind(svcFind(a.service),a.op);return ['service','op',...(o?o.params.map(p=>p.name):[])];};
+/* parameter value (JSON) <-> form text; null = not representable */
+function pToForm(p,v){if(p.type==='int')return typeof v==='number'?String(v):null;
+ if(p.type==='urilist')return Array.isArray(v)&&v.every(x=>typeof x==='string')?v.join('\n'):null;return typeof v==='string'?v:null;}
+function pFromForm(p,v,errs){const t=String(v===undefined?'':v);if(t.trim()==='')return undefined;
+ if(p.type==='int'){const n=actNum(t);if(n===null){errs.push({f:p.name,msg:p.label+': 数値で指定してください'});return undefined;}return n;}
+ if(p.type==='urilist'){const l=t.split('\n').map(x=>x.trim()).filter(x=>x!=='');return l.length?l:undefined;}
+ return p.type==='string'?t:t.trim();}   /* string: surrounding blanks are part of the value (a device name " Room " matches exactly before it matches loosely) */
+function pCheck(p,v,e){const bytes=x=>new TextEncoder().encode(x).length;
+ if(v===undefined){if(p.required)e(p.name,p.label+' は必須です');return;}
+ if(p.type==='int'){if(typeof v!=='number'||!Number.isInteger(v)||v<p.min||v>p.max)e(p.name,p.label+' は '+p.min+'〜'+p.max+' の整数にしてください');}
+ else if(p.type==='enum'){if(!p.choices.some(c=>c.value===v))e(p.name,p.label+' は '+p.choices.map(c=>c.value).join(' / ')+' のいずれかです');}
+ else if(p.type==='urilist'){if(!Array.isArray(v)||v.length<1||v.length>p.max_items||v.some(x=>typeof x!=='string'||x===''||bytes(x)>p.max_len))e(p.name,p.label+' は 1〜'+p.max_items+' 件の文字列にしてください');}
+ else if(typeof v!=='string'||v===''||bytes(v)>p.max_len)e(p.name,p.label+' は 1〜'+p.max_len+' バイトの文字列にしてください');}
+const HTTP_METHODS=['GET','POST','PUT','PATCH','DELETE','HEAD'];   /* act_http.c parse_method (case-insensitive) */
+const ACT_HTTP_TIMEOUT_MAX=10000, SCRIPT_MAX_ARGS=8, SCRIPT_FN_MAX=63;
+const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+function actEmpty(type){return {type,extra:{},had:{},method:'',url:'',body:'',headers:[],timeout:'',topic:'',payload:'',qos:'0',retain:false,
+ mac:'',broadcast:'',pageMode:'page',page:'i:0',delta:'1',fn:'',args:[],
+ service:type==='service'&&SVC.length?SVC[0].id:'',op:type==='service'&&SVC.length&&SVC[0].ops.length?SVC[0].ops[0].id:'',params:{}};}
+function actNum(s){const t=String(s).trim();if(t===''||!isFinite(Number(t)))return null;return Number(t);}
+function argRow(v){if(typeof v==='string')return {t:'str',v};if(typeof v==='number')return {t:'num',v:String(v)};
+ if(typeof v==='boolean')return {t:'bool',v:String(v)};if(v===null)return {t:'null',v:''};return {t:'json',v:JSON.stringify(v)};}
+/* action object -> form model. {ok:false,reason} when the action cannot be shown as a form (unknown type / odd field types):
+ * the UI then stays in JSON mode so nothing is rewritten. Unknown keys are kept in m.extra and written back by actBuild. */
+function actToForm(a){
+ if(a===undefined||a===null)return {ok:true,m:actEmpty('')};
+ if(!isObj(a))return {ok:false,reason:'action がオブジェクトではありません'};
+ const t=a.type;
+ if(!ACT_TYPES.includes(t))return {ok:false,reason:'type が '+ACT_TYPES.join(' / ')+' のいずれでもありません'};
+ const m=actEmpty(t),known=t==='service'?svcKnown(a):ACT_KNOWN[t];
+ for(const k of Object.keys(a)){if(k==='type')continue;if(known.includes(k))m.had[k]=true;else m.extra[k]=a[k];}
+ const bad=f=>({ok:false,reason:f+' の型がフォームで扱えません'});
+ const isS=k=>a[k]===undefined||typeof a[k]==='string', isN=k=>a[k]===undefined||typeof a[k]==='number';
+ if(t==='http'){
+  for(const k of ['method','url','body'])if(!isS(k))return bad(k);
+  if(!isN('timeout_ms'))return bad('timeout_ms');
+  m.method=a.method??'';m.url=a.url??'';m.body=a.body??'';m.timeout=a.timeout_ms===undefined?'':String(a.timeout_ms);
+  if(a.headers!==undefined){if(!isObj(a.headers)||Object.values(a.headers).some(v=>typeof v!=='string'))return bad('headers');
+   m.headers=Object.entries(a.headers).map(([k,v])=>({k,v}));}
+ }else if(t==='mqtt'){
+  for(const k of ['topic','payload'])if(!isS(k))return bad(k);
+  if(!isN('qos'))return bad('qos');if(a.retain!==undefined&&typeof a.retain!=='boolean')return bad('retain');
+  m.topic=a.topic??'';m.payload=a.payload??'';m.qos=a.qos===undefined?'0':String(a.qos);m.retain=!!a.retain;
+ }else if(t==='wol'){
+  for(const k of ['mac','broadcast'])if(!isS(k))return bad(k);
+  m.mac=a.mac??'';m.broadcast=a.broadcast??'';
+ }else if(t==='page'){
+  if(a.page!==undefined&&typeof a.page!=='number'&&typeof a.page!=='string')return bad('page');
+  if(!isN('delta'))return bad('delta');
+  if(a.page!==undefined){m.pageMode='page';m.page=(typeof a.page==='number'?'i:':'n:')+a.page;
+   if(a.delta!==undefined){m.extra.delta=a.delta;delete m.had.delta;}}   /* page wins in the firmware: keep delta untouched */
+  else if(a.delta!==undefined){m.pageMode='delta';m.delta=String(a.delta);}
+  else return {ok:false,reason:'page / delta のどちらもありません'};
+ }else if(t==='script'){
+  if(!isS('fn'))return bad('fn');
+  if(a.args!==undefined&&!Array.isArray(a.args))return bad('args');
+  m.fn=a.fn??'';m.args=(a.args||[]).map(argRow);
+ }else if(t==='service'){
+  const o=opFind(svcFind(a.service),a.op);
+  if(!o)return {ok:false,reason:'未知のサービス / 操作です (サービス一覧を取得できていないか、ファームウェアが対応していません)'};
+  m.service=a.service;m.op=a.op;
+  for(const p of o.params){if(a[p.name]===undefined)continue;const v=pToForm(p,a[p.name]);if(v===null)return bad(p.name);m.params[p.name]=v;}
+ }
+ return {ok:true,m};
+}
+/* form model -> {a: action|undefined, errs:[{f,msg}]}. errs are conversion problems (unparsable numbers / JSON). */
+function actBuild(m){
+ const errs=[],t=m.type;if(!t)return {a:undefined,errs};
+ const a={type:t},had=m.had||{};
+ if(t==='http'){
+  if(m.method)a.method=m.method;
+  a.url=m.url;
+  if(m.body!==''||had.body)a.body=m.body;
+  const h={},seen={};let hn=0;
+  for(const r of m.headers){const k=r.k.trim();if(k===''&&r.v==='')continue;
+   if(k===''){errs.push({f:'headers',msg:'ヘッダ名が空です'});continue;}
+   if(seen[k]){errs.push({f:'headers',msg:'ヘッダ名「'+k+'」が重複しています'});continue;}
+   seen[k]=1;h[k]=r.v;hn++;}
+  if(hn||had.headers)a.headers=h;
+  if(m.timeout.trim()!==''){const n=actNum(m.timeout);if(n===null)errs.push({f:'timeout_ms',msg:'数値で指定してください'});else a.timeout_ms=n;}
+ }else if(t==='mqtt'){
+  a.topic=m.topic;
+  if(m.payload!==''||had.payload)a.payload=m.payload;
+  if(had.qos||m.qos!=='0'){const n=actNum(m.qos);if(n===null)errs.push({f:'qos',msg:'数値で指定してください'});else a.qos=n;}
+  if(m.retain||had.retain)a.retain=!!m.retain;
+ }else if(t==='wol'){
+  a.mac=m.mac.trim();if(m.broadcast.trim()!=='')a.broadcast=m.broadcast.trim();
+ }else if(t==='page'){
+  if(m.pageMode==='page'){if(m.page.startsWith('n:'))a.page=m.page.slice(2);else{const n=actNum(m.page.slice(2));if(n===null)errs.push({f:'page',msg:'ページを選択してください'});else a.page=n;}}
+  else{const n=actNum(m.delta);if(n===null)errs.push({f:'delta',msg:'数値で指定してください'});else a.delta=n;}
+ }else if(t==='script'){
+  a.fn=m.fn.trim();
+  const args=[];
+  m.args.forEach((r,i)=>{const p='引数'+(i+1)+': ';
+   if(r.t==='str')args.push(r.v);
+   else if(r.t==='num'){const n=actNum(r.v);if(n===null)errs.push({f:'args',msg:p+'数値ではありません'});else args.push(n);}
+   else if(r.t==='bool')args.push(r.v==='true');
+   else if(r.t==='null')args.push(null);
+   else{try{args.push(JSON.parse(r.v));}catch(e){errs.push({f:'args',msg:p+'JSON が不正です'});}}});
+  if(args.length||had.args)a.args=args;
+ }else if(t==='service'){
+  a.service=m.service;a.op=m.op;
+  const o=opFind(svcFind(m.service),m.op);
+  for(const p of (o?o.params:[])){const v=pFromForm(p,m.params[p.name],errs);if(v!==undefined)a[p.name]=v;}
+ }
+ for(const k of Object.keys(m.extra||{}))if(!(k in a))a[k]=m.extra[k];   /* unknown keys survive the round trip */
+ return {a,errs};
+}
+/* Mirrors the firmware validators (act_http.c / act_mqtt.c / act_wol.c / act_page.c / script_task.c act_validate). Returns [{f,msg}]. */
+function actCheck(a){
+ const E=[],e=(f,msg)=>E.push({f,msg});
+ if(!isObj(a)){e('','action はオブジェクトで指定してください');return E;}
+ const t=a.type,has=k=>a[k]!==undefined,isS=k=>typeof a[k]==='string',isN=k=>typeof a[k]==='number'&&isFinite(a[k]);
+ if(!ACT_TYPES.includes(t)){e('type','type は '+ACT_TYPES.join(' / ')+' のいずれかを指定してください');return E;}
+ if(t==='service'){
+  const sv=svcFind(a.service);if(!sv){e('service','サービスを選択してください');return E;}
+  const o=opFind(sv,a.op);if(!o){e('op','操作を選択してください');return E;}
+  for(const p of o.params)pCheck(p,a[p.name],e);
+  for(const k of Object.keys(a))if(!svcKnown(a).includes(k)&&k!=='type')e('','不明なキー「'+k+'」はこの操作では使えません');
+  return E;
+ }
+ if(t==='http'){
+  if(has('timeout_ms')&&!isN('timeout_ms'))e('timeout_ms','timeout_ms は数値で指定してください');
+  if(!isS('url')||a.url==='')e('url','URL は必須です');
+  else if(!/^https?:\/\//.test(a.url))e('url','URL は http:// か https:// で始めてください');
+  if(has('method')&&(!isS('method')||!HTTP_METHODS.includes(a.method.toUpperCase())))e('method','method は '+HTTP_METHODS.join(' / ')+' のいずれかです');
+  if(has('body')&&!isS('body'))e('body','body は文字列で指定してください');
+  if(has('headers')){if(!isObj(a.headers))e('headers','headers はオブジェクトで指定してください');
+   else if(Object.values(a.headers).some(v=>typeof v!=='string'))e('headers','ヘッダの値は文字列で指定してください');}
+ }else if(t==='mqtt'){
+  if(!isS('topic')||a.topic==='')e('topic','topic は必須です');
+  if(has('payload')&&!isS('payload'))e('payload','payload は文字列で指定してください');
+  if(has('qos')&&(!isN('qos')||a.qos<0||a.qos>2))e('qos','qos は 0〜2 です');
+  if(has('retain')&&typeof a.retain!=='boolean')e('retain','retain は真偽値で指定してください');
+ }else if(t==='wol'){
+  if(!isS('mac')||!/^[0-9a-f]{1,2}([:-][0-9a-f]{1,2}){5}$/i.test(a.mac.trim()))e('mac','MAC アドレスは aa:bb:cc:dd:ee:ff の形式で指定してください');
+  if(has('broadcast')&&(!isS('broadcast')||!/^(\d{1,3})(\.\d{1,3}){3}$/.test(a.broadcast)||a.broadcast.split('.').some(x=>+x>255)))e('broadcast','broadcast は IPv4 アドレス (例 192.168.1.255) で指定してください');
+ }else if(t==='page'){
+  if(!(typeof a.page==='number'||typeof a.page==='string'||typeof a.delta==='number'))e('page','page (番号/名前) か delta (+1/-1) を指定してください');
+  else if(typeof a.page==='string'&&a.page==='')e('page','ページ名が空です');
+ }else if(t==='script'){
+  if(!isS('fn')||!/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.fn))e('fn','fn は関数名 (英数字と _ 、先頭は数字以外) で指定してください');
+  else if(a.fn.length>SCRIPT_FN_MAX)e('fn','fn が長すぎます (最大 '+SCRIPT_FN_MAX+' 文字)');
+  if(has('args')&&(!Array.isArray(a.args)||a.args.length>SCRIPT_MAX_ARGS))e('args','args は配列で最大 '+SCRIPT_MAX_ARGS+' 個までです');
+ }
+ return E;
+}
+/* knob "dial" ({"type":"service_dial","service":..,"modes":[{"mode":..,<params>}]}) <-> form model {service, items:[{mode,on,params}]}:
+ * the enabled modes in their order first, then the service's other modes (off). {ok:false,reason} when it cannot be shown. */
+function dialToForm(d){
+ if(d===undefined||d===null)return {ok:true,m:{service:'',items:[]}};
+ const sv=isObj(d)&&d.type==='service_dial'?svcFind(d.service):undefined;
+ if(!sv||!Array.isArray(d.modes))return {ok:false,reason:'未知のサービス、または形式がフォームで扱えません'};
+ const items=[],seen={};
+ for(const e of d.modes){const md=isObj(e)?modeFind(sv,e.mode):undefined;if(!md||seen[e.mode])return {ok:false,reason:'モード '+(isObj(e)?e.mode:'?')+' を扱えません'};
+  seen[e.mode]=1;const params={};
+  for(const p of md.params){if(e[p.name]===undefined)continue;const v=pToForm(p,e[p.name]);if(v===null)return {ok:false,reason:p.name+' の型がフォームで扱えません'};params[p.name]=v;}
+  for(const k of Object.keys(e))if(k!=='mode'&&!md.params.some(p=>p.name===k))return {ok:false,reason:'不明なキー '+k};
+  items.push({mode:e.mode,on:true,params});}
+ for(const md of sv.modes)if(!seen[md.id])items.push({mode:md.id,on:false,params:{}});
+ for(const k of Object.keys(d))if(!['type','service','modes'].includes(k))return {ok:false,reason:'不明なキー '+k};
+ return {ok:true,m:{service:d.service,items}};
+}
+function dialEmpty(service){const sv=svcFind(service);return {service:service||'',items:sv?sv.modes.map(md=>({mode:md.id,on:false,params:{}})):[]};}
+/* model -> {d: dial|undefined, errs}; checks what the firmware checks (svc_validate_dial) */
+function dialBuild(m){
+ const errs=[];if(!m.service)return {d:undefined,errs};
+ const sv=svcFind(m.service);if(!sv)return {d:undefined,errs:[{f:'service',msg:'サービスを選択してください'}]};
+ const modes=[];
+ for(const it of m.items){if(!it.on)continue;const md=modeFind(sv,it.mode);if(!md)continue;const o={mode:it.mode};
+  for(const p of md.params){const v=pFromForm(p,it.params[p.name],errs);if(v!==undefined)o[p.name]=v;}
+  pChecks(md,o,errs);modes.push(o);}
+ if(!modes.length)errs.push({f:'modes',msg:'モードを 1 つ以上選んでください'});
+ if(modes.length>8)errs.push({f:'modes',msg:'モードは最大 8 個です'});
+ return {d:{type:'service_dial',service:m.service,modes},errs};
+}
+function pChecks(md,o,errs){for(const p of md.params)pCheck(p,o[p.name],(f,msg)=>errs.push({f:md.id+'.'+f,msg:md.label+': '+msg}));}
+/* ==ACTFORM-PURE-END== */
+/* schema-driven input for one service parameter p; values are kept as text in store[p.name] */
+const svcHint=p=>p.type==='int'?p.min+'〜'+p.max+(p.required?'':' (空欄で '+p.default+')'):(p.hint||'');
+function svcInput(p,store,changed){
+ const h=(tag,o)=>Object.assign(document.createElement(tag),o||{});
+ let i;
+ if(p.type==='enum'){i=h('select');if(!p.required)i.append(new Option('(既定)',''));p.choices.forEach(c=>i.append(new Option(c.label,c.value)));i.value=store[p.name]||'';
+  i.onchange=()=>{store[p.name]=i.value;changed();};return i;}
+ if(p.type==='urilist'){i=h('textarea',{value:store[p.name]||'',spellcheck:false,placeholder:(p.hint||'')+'\n(1 行に 1 件、最大 '+p.max_items+' 件)'});i.style.height='70px';
+  i.oninput=()=>{store[p.name]=i.value;changed();};return i;}
+ i=h('input',{value:store[p.name]||'',placeholder:p.type==='int'?String(p.default):(p.hint||''),size:p.type==='int'?6:40});
+ i.oninput=()=>{store[p.name]=i.value;changed();};return i;
+}
+/* ---- action form component: afCreate(host,{pages:()=>[names]}) -> {set(action), get(show)->{action,errors}, refresh()} ---- */
+let afSeq=0;
+const afAll=[];
+function afCreate(host,opts){
+ const uid=++afSeq;let mode='form',m=actEmpty(''),shown=false;
+ const h=(tag,p,...kids)=>{const e=document.createElement(tag);Object.assign(e,p||{});kids.forEach(k=>e.append(k));return e;};
+ const typeSel=h('select');[['','なし'],...ACT_TYPES.map(t=>[t,ACT_LABELS[t]||t]),['*','(JSON で指定)']].forEach(([v,l])=>{const o=new Option(l,v);if(v==='*')o.disabled=true;typeSel.append(o);});
+ const jsonChk=h('input',{type:'checkbox'});
+ const body=h('div'),ta=h('textarea',{spellcheck:false}),noteBox=h('div',{className:'fe'}),errBox=h('div',{className:'fe'});
+ ta.style.height='110px';
+ const root=h('div',{className:'af'},h('div',{className:'row'},h('label',{},'種類 ',typeSel),h('label',{},jsonChk,' 詳細 (JSON)')),body,ta,noteBox,errBox);
+ host.append(root);
+ function fld(name,text,input,hint){const w=h('div',{},h('label',{},text+' ',input));const e=h('div',{className:'fe'});e.dataset.f=name;w.append(e);if(hint)w.append(h('div',{className:'hint',textContent:hint}));return w;}
+ function txt(key,ph,size){const i=h('input',{value:m[key],placeholder:ph||''});if(size)i.size=size;i.oninput=()=>{m[key]=i.value;changed();};return i;}
+ function sel(key,list,onch){const s=h('select');const vals=list.map(x=>x[0]);if(!vals.includes(m[key]))list=[...list,[m[key],m[key]+' (現在値)']];
+  list.forEach(([v,l])=>s.append(new Option(l,v)));s.value=m[key];s.onchange=()=>{m[key]=s.value;if(onch)onch();changed();};return s;}
+ function btn(t,fn){return h('button',{type:'button',textContent:t,onclick:fn});}
+ function rows(listKey,addText,addFn,rowFn,max){const box=h('div');m[listKey].forEach((r,i)=>box.append(rowFn(r,i)));
+  const add=btn(addText,()=>{addFn();render();changed();});if(max&&m[listKey].length>=max)add.disabled=true;box.append(add);return box;}
+ function build(){
+  const t=m.type;
+  if(t==='http'){
+   const ms=h('select');ms.append(new Option('(未指定: GET)',''));HTTP_METHODS.forEach(x=>ms.append(new Option(x,x)));
+   ms.value=HTTP_METHODS.includes(m.method.toUpperCase())?m.method.toUpperCase():'';ms.onchange=()=>{m.method=ms.value;changed();};
+   const bd=h('textarea',{value:m.body,spellcheck:false});bd.style.height='60px';bd.oninput=()=>{m.body=bd.value;changed();};
+   const hb=rows('headers','+ヘッダ追加',()=>m.headers.push({k:'',v:''}),(r,i)=>{
+    const k=h('input',{value:r.k,placeholder:'名前',size:14}),v=h('input',{value:r.v,placeholder:'値',size:20});
+    k.oninput=()=>{r.k=k.value;changed();};v.oninput=()=>{r.v=v.value;changed();};
+    return h('div',{className:'row'},k,v,btn('×',()=>{m.headers.splice(i,1);render();changed();}));});
+   const hw=h('div',{},h('label',{},'ヘッダ'),hb);const he=h('div',{className:'fe'});he.dataset.f='headers';hw.append(he);
+   body.append(fld('method','method',ms),fld('url','URL',txt('url','http://host/path',40)),fld('body','body',bd),hw,
+    fld('timeout_ms','timeout_ms (ミリ秒)',txt('timeout','5000',8),'空欄で 5000。最大 10000 (超えると 10000 に丸められる)'));
+  }else if(t==='mqtt'){
+   const rc=h('input',{type:'checkbox',checked:m.retain});rc.onchange=()=>{m.retain=rc.checked;changed();};
+   body.append(fld('topic','topic',txt('topic','home/lamp',30)),fld('payload','payload',txt('payload','',30)),
+    fld('qos','qos',sel('qos',[['0','0'],['1','1'],['2','2']])),fld('retain','retain',rc),
+    h('div',{className:'hint',textContent:'ブローカーは設定全体の MQTT URI'}));
+  }else if(t==='wol'){
+   body.append(fld('mac','MAC アドレス',txt('mac','aa:bb:cc:dd:ee:ff',20)),fld('broadcast','broadcast (省略可)',txt('broadcast','255.255.255.255',16),'空欄で 255.255.255.255'));
+  }else if(t==='page'){
+   const pn=opts.pages();const pl=pn.map((n,i)=>['i:'+i,i+': '+n]);
+   if(m.page.startsWith('n:'))pl.push([m.page,'名前: '+m.page.slice(2)]);
+   const ps=h('select');pl.forEach(([v,l])=>ps.append(new Option(l,v)));
+   if(!pl.some(x=>x[0]===m.page))ps.append(new Option(m.page.slice(2)+' (範囲外)',m.page));
+   ps.value=m.page;ps.onchange=()=>{m.page=ps.value;changed();};
+   const ds=sel('delta',[['1','次のページ (+1)'],['-1','前のページ (-1)']]);
+   const mk=(v,text)=>{const r=h('input',{type:'radio',name:'afpm'+uid,checked:m.pageMode===v});
+    r.onchange=()=>{if(!r.checked)return;m.pageMode=v;delete m.extra.page;delete m.extra.delta;render();changed();};return h('label',{},r,' '+text+' ');};
+   ps.disabled=m.pageMode!=='page';ds.disabled=m.pageMode!=='delta';
+   const pe=h('div',{className:'fe'});pe.dataset.f='page';const de=h('div',{className:'fe'});de.dataset.f='delta';
+   body.append(h('div',{className:'row'},mk('page','ページを指定'),ps),pe,h('div',{className:'row'},mk('delta','前後に移動'),ds),de,
+    h('div',{className:'hint',textContent:'前後移動は端でループする'}));
+  }else if(t==='script'){
+   const fnI=txt('fn','toggle_light',24);fnI.maxLength=SCRIPT_FN_MAX;
+   const ab=rows('args','+引数追加',()=>m.args.push({t:'str',v:''}),(r,i)=>{
+    const ts=h('select');[['str','文字列'],['num','数値'],['bool','真偽'],['null','null'],['json','JSON (オブジェクト/配列)']].forEach(([v,l])=>ts.append(new Option(l,v)));ts.value=r.t;
+    ts.onchange=()=>{r.t=ts.value;r.v=r.t==='bool'?'true':'';render();changed();};
+    let vi;if(r.t==='bool'){vi=h('select');vi.append(new Option('true','true'),new Option('false','false'));vi.value=r.v;vi.onchange=()=>{r.v=vi.value;changed();};}
+    else if(r.t==='null')vi=h('span',{textContent:'null',className:'hint'});
+    else{vi=h('input',{value:r.v,size:24});vi.oninput=()=>{r.v=vi.value;changed();};}
+    return h('div',{className:'row'},h('span',{textContent:'#'+(i+1),className:'hint'}),ts,vi,btn('×',()=>{m.args.splice(i,1);render();changed();}));},SCRIPT_MAX_ARGS);
+   const aw=h('div',{},h('label',{},'args (最大 '+SCRIPT_MAX_ARGS+' 個)'),ab);const ae=h('div',{className:'fe'});ae.dataset.f='args';aw.append(ae);
+   body.append(fld('fn','fn (Berry のグローバル関数名)',fnI),aw);
+  }else if(t==='service'){
+   const sv=svcFind(m.service),inp=opts.input;
+   const ss=h('select');SVC.forEach(x=>ss.append(new Option(x.name,x.id)));if(!sv)ss.append(new Option('(未選択)',''));ss.value=sv?m.service:'';
+   ss.onchange=()=>{m.service=ss.value;const x=svcFind(m.service);m.op=x&&x.ops.length?x.ops[0].id:'';m.params={};render();changed();};
+   const os=h('select');(sv?sv.ops:[]).forEach(o=>os.append(new Option(o.label+(!inp||o.inputs.includes(inp)?'':' (この入力には不向き)'),o.id)));os.value=m.op;
+   os.onchange=()=>{m.op=os.value;m.params={};render();changed();};
+   body.append(fld('service','サービス',ss),fld('op','操作',os));
+   const o=opFind(sv,m.op);
+   for(const p of (o?o.params:[]))body.append(fld(p.name,p.label+(p.required?' *':''),svcInput(p,m.params,changed),svcHint(p)));
+   if(!SVC.length)body.append(h('div',{className:'hint',textContent:'サービスが登録されていません (ファームウェアが対応していないか、取得に失敗しました)'}));
+   else body.append(h('div',{className:'hint',textContent:'連携が必要なサービスは「連携」タブで接続してください'}));
+  }
+  if(t){const te=h('div',{className:'fe'});te.dataset.f='type';body.append(te);}
+ }
+ function current(){
+  if(mode==='form'){const r=actBuild(m);const errs=r.errs.slice();
+   if(r.a)for(const x of actCheck(r.a))if(!errs.some(y=>y.f===x.f))errs.push(x);
+   return {action:r.a,errors:errs};}
+  const t=ta.value.trim();if(!t)return {action:undefined,errors:[]};
+  let a;try{a=JSON.parse(t);}catch(e){return {action:undefined,errors:[{f:'',msg:'JSON が不正です: '+e.message}]};}
+  return {action:a,errors:actCheck(a)};
+ }
+ function showErr(){const r=current();root.querySelectorAll('.fe[data-f]').forEach(e=>e.textContent='');const left=[];
+  if(shown)for(const e of r.errors){const t=mode==='form'&&root.querySelector('.fe[data-f="'+e.f+'"]');
+   if(t)t.textContent+=(t.textContent?' / ':'')+e.msg;else left.push(e.msg);}
+  errBox.textContent=left.join(' / ');}
+ function changed(){shown=true;noteBox.textContent='';showErr();}
+ function render(){const js=mode==='json';typeSel.value=js?'*':m.type;typeSel.disabled=js;jsonChk.checked=js;
+  body.replaceChildren();body.style.display=js?'none':'';ta.style.display=js?'':'none';if(!js)build();showErr();}
+ typeSel.onchange=()=>{m=actEmpty(typeSel.value);shown=false;noteBox.textContent='';render();};
+ ta.oninput=()=>{noteBox.textContent='';shown=true;showErr();};
+ jsonChk.onchange=()=>{
+  if(jsonChk.checked){const r=actBuild(m);ta.value=r.a?JSON.stringify(r.a,null,1):'';mode='json';noteBox.textContent='';render();return;}
+  const t=ta.value.trim();let a;
+  if(t){try{a=JSON.parse(t);}catch(e){jsonChk.checked=true;noteBox.textContent='JSON が不正なためフォームに戻せません: '+e.message;return;}}
+  const r=actToForm(a);
+  if(!r.ok){jsonChk.checked=true;noteBox.textContent='フォームに戻せません: '+r.reason+' (JSON のまま使えます)';return;}
+  m=r.m;mode='form';noteBox.textContent='';shown=true;render();};
+ const api_={
+  set(a){shown=false;noteBox.textContent='';const r=actToForm(a);
+   if(r.ok){mode='form';m=r.m;}else{mode='json';m=actEmpty('');ta.value=JSON.stringify(a,null,1);noteBox.textContent='フォームで扱えない形式のため JSON 表示です: '+r.reason;}
+   render();},
+  get(show){if(show)shown=true;const r=current();showErr();return r;},
+  refresh(){render();}};
+ afAll.push(api_);render();return api_;
+}
+const afMsg=(label,errors)=>label+': '+errors.map(e=>e.msg).join(' / ');
+async function afTest(c){const r=c.get(true);if(r.errors.length)return msg(afMsg('入力エラー',r.errors),1);if(!r.action)return msg('action が空です',1);
+ try{await api('/api/actions/test',{method:'POST',body:JSON.stringify(r.action)});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}}
+const AFO=input=>({pages:()=>cfg.pages.map(p=>p.name),input});
+const afKey=afCreate($('actionForm'),AFO('key')), afKnob={cw:afCreate($('kcwForm'),AFO('rotate')),ccw:afCreate($('kccwForm'),AFO('rotate')),press:afCreate($('kpressForm'),AFO('press'))};
+/* ---- service dial editor (schema-driven: modes and their options come from GET /api/services) ---- */
+let dialM={service:'',items:[]}, dialRaw=null;   /* dialRaw: a stored dial the form cannot show; kept as is until changed or cleared */
+function dialRender(){
+ const sel=$('kdSvc');sel.replaceChildren(new Option('(なし: 右回し / 左回し / 押し込みのアクションを使う)',''));
+ SVC.filter(x=>x.modes.length).forEach(x=>sel.append(new Option(x.name,x.id)));sel.value=dialM.service&&svcFind(dialM.service)?dialM.service:'';
+ if(dialRaw){sel.append(new Option('(現在の設定を保持: フォームで表示できません)','__keep'));sel.value='__keep';}   /* distinct from "なし", which clears it */
+ const box=$('kdModes');box.replaceChildren();$('kdErr').textContent='';
+ const h=(tag,o,...kids)=>{const e=Object.assign(document.createElement(tag),o||{});kids.forEach(k=>e.append(k));return e;};
+ if(dialRaw){box.append(h('p',{className:'fe',textContent:'この設定はフォームで表示できません ('+dialRaw.reason+')。そのまま保持されます。サービスを選ぶと置き換わり、「なし」を選ぶと解除されます。'}));return;}
+ const sv=svcFind(dialM.service);if(!sv)return;
+ const upd=()=>{const r=dialBuild(dialM);$('kdErr').textContent=r.errs.map(e=>e.msg).join(' / ');};
+ dialM.items.forEach((it,i)=>{const md=modeFind(sv,it.mode);if(!md)return;
+  const on=h('input',{type:'checkbox',checked:it.on});on.onchange=()=>{it.on=on.checked;upd();};
+  const mv=d=>h('button',{type:'button',textContent:d<0?'↑':'↓',onclick:()=>{const j=i+d;if(j<0||j>=dialM.items.length)return;[dialM.items[i],dialM.items[j]]=[dialM.items[j],dialM.items[i]];dialRender();}});
+  const row=h('div',{className:'row'},h('label',{},on,' '+md.label+(md.kind==='select'?' (回して選択)':'')),mv(-1),mv(1));
+  md.params.forEach(p=>row.append(h('label',{},p.label+' ',svcInput(p,it.params,()=>{if(!it.on){it.on=true;on.checked=true;}upd();}))));
+  box.append(row);});
+}
+$('kdSvc').onchange=()=>{if($('kdSvc').value==='__keep')return;dialRaw=null;dialM=dialEmpty($('kdSvc').value);dialM.items.forEach(it=>it.on=true);dialRender();};
+function dialSet(d){const r=dialToForm(d);dialRaw=null;if(r.ok)dialM=r.m;else{dialM={service:'',items:[]};dialRaw={d,reason:r.reason};}dialRender();}
+function fillKnob(){const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
+ if(!on)return;$('kSelName').textContent=ksel+' ('+KNOB_TAG[ksel]+')';
+ $('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';
+ $('kbg').value=(k&&k.bg)||'#000000';$('klabel').value=(k&&k.label)||'';klbl();$('kicon').value=(k&&k.icon)||'';
+ $('klcolor').value=(k&&k.label_color)||'#ffffff';$('klsize').value=(k&&k.label_size)||'small';$('klpos').value=(k&&k.label_pos)||'center';
+ $('kbar').value=(k&&k.bar)||'horizontal';$('krepeat').value=(k&&k.repeat)||'step';
+ for(const f of ['cw','ccw','press'])afKnob[f].set(k&&k[f]);
+ dialSet(k&&k.dial);}
 function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();$('icon').value=(k&&k.icon)||'';
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
- $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
+ afKey.set(k&&k.action);}
+const BTN_PALETTE=['#ffffff','#ff0000','#00c800','#0064ff','#ffc800','#c800ff','#00c8c8','#ff6400'];
+const btnColor=i=>(cfg.pages[i]&&cfg.pages[i].button_color)||BTN_PALETTE[i];
+function dimHex(h){const c=[1,3,5].map(o=>parseInt(h.substr(o,2),16)).map(v=>v?Math.max(Math.floor(v*25/100),Math.min(v,16)):0);return '#'+c.map(v=>v.toString(16).padStart(2,'0')).join('');}
+/* preview of the 8 round buttons: button i selects page i; lit in the page colour (full when it is the page being edited, dimmed otherwise), black = no page */
+function drawBtnPreview(){const p=$('btnPreview');p.innerHTML='';
+ for(let i=0;i<8;i++){const d=document.createElement('div');const has=i<cfg.pages.length;
+  d.style.cssText='width:22px;height:22px;border-radius:50%;border:2px solid '+(i===pg?'#fff':'#444')+';box-sizing:border-box;font-size:10px;display:flex;align-items:center;justify-content:center;color:#888';
+  d.style.background=has?(i===pg?btnColor(i):dimHex(btnColor(i))):'#000';d.title=has?('ボタン'+i+' → ページ'+i+': '+cfg.pages[i].name):('ボタン'+i+': ページなし (消灯)');
+  if(!has)d.textContent=i;p.appendChild(d);}
+ $('pageBtnColor').value=btnColor(pg);}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
- s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('histKeep').value=cfg.history??10;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
-async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];}
+ afAll.forEach(f=>f.refresh());s.value=pg;drawBtnPreview();$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('histKeep').value=cfg.history??10;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';
+ $('hapOn').checked=!(cfg.haptic&&cfg.haptic.enabled===false);$('hapStr').value=(cfg.haptic&&cfg.haptic.strength)||'short';}
+async function loadIcons(){try{const all=await api('/api/icons');icons=all.filter(i=>i.size===16200).map(i=>i.name);/* 10800-byte side-screen icons (60x90) are not key icons */sideIcons=all.filter(i=>i.size===10800).map(i=>i.name);}catch(e){icons=[];sideIcons=[];}
+ const ks=$('kicon'),kc=ks.value;ks.innerHTML='<option value="">(なし)</option>';sideIcons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;ks.appendChild(o);});ks.value=kc;
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
-$('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
+$('page').onchange=e=>{pg=+e.target.value;sel=-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();};
+$('pageBtnColor').oninput=e=>{cfg.pages[pg].button_color=e.target.value;drawBtnPreview();};
+$('pageBtnDefault').onclick=()=>{delete cfg.pages[pg].button_color;drawBtnPreview();};
 $('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
 const utf8len=v=>new TextEncoder().encode(v).length;
 const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
 $('label').oninput=lbl;
+const klbl=()=>{const n=utf8len($('klabel').value);$('klbytes').textContent='残り '+(47-n)+' バイト';$('klbytes').style.color=n>47?'#f66':'';};
+$('klabel').oninput=klbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
 $('histKeep').onchange=e=>{if(e.target.value.trim()===''){e.target.value=cfg.history??10;return;}   /* empty is not 0: that would delete the history */
  const v=Math.max(0,Math.min(100,Math.round(+e.target.value)||0));e.target.value=v;cfg.history=v;};
+const setHap=()=>{cfg.haptic={enabled:$('hapOn').checked,strength:$('hapStr').value};};
+$('hapOn').onchange=setHap;$('hapStr').onchange=setHap;
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
-$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
-$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
-$('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
- try{a=t?JSON.parse(t):undefined}catch(e){return msg('action JSON error: '+e.message,1);}
+$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[]});pg=cfg.pages.length-1;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();};
+$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();}};
+$('apply').onclick=()=>{if(sel<0)return;const ar=afKey.get(true);
+ if(ar.errors.length)return msg(afMsg('action',ar.errors),1);const a=ar.action;
  const k={index:sel,bg:$('bg').value};const l=$('label').value;
  if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
  if(l){k.label=l;
@@ -155,22 +693,51 @@ $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
-$('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
-$('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
- const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});saves++;showSaved(r.saved_at);msg(r.changed===false?'変更がないので、書き込みませんでした':'保存しました'+noHist(r),r.history===false);loadHist();}catch(e){msg('保存失敗: '+e.message,1);}};
+$('test').onclick=()=>afTest(afKey);
+/* ---- knob editor ---- */
+$('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
+ for(const f of ['cw','ccw','press']){const r=afKnob[f].get(true);if(r.errors.length)return msg(afMsg(f,r.errors),1);if(r.action)k[f]=r.action;}
+ if($('krepeat').value!=='step')k.repeat=$('krepeat').value;
+ if(dialRaw)k.dial=dialRaw.d;
+ else if(dialM.service){const r=dialBuild(dialM);if(r.errs.length)return msg('dial: '+r.errs.map(e=>e.msg).join(' / '),1);k.dial=r.d;}
+ if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
+  if($('kbg').value!=='#000000')k.bg=$('kbg').value;
+  if(l)k.label=l;/* style fields are independent of the label (label_color also colours the value/bar) */
+  if($('klcolor').value!=='#ffffff')k.label_color=$('klcolor').value;if($('klsize').value!=='small')k.label_size=$('klsize').value;if($('klpos').value!=='center')k.label_pos=$('klpos').value;
+  if($('kbar').value!=='horizontal')k.bar=$('kbar').value;const ic=$('kicon').value;if(ic)k.icon=ic;}
+ else{const o=knob(ksel);if(o)for(const f of ['bg','label','label_color','label_size','label_pos','bar','icon'])if(o[f]!==undefined)k[f]=o[f];}/* keep display fields already in the config */
+ const ks=cfg.pages[pg].knobs=cfg.pages[pg].knobs||[];const i=ks.findIndex(x=>x.index===ksel);if(i>=0)ks[i]=k;else ks.push(k);
+ msg('ダイヤルに反映 (未保存)');drawKnobs();};
+$('kclear').onclick=()=>{if(ksel<1)return;cfg.pages[pg].knobs=(cfg.pages[pg].knobs||[]).filter(k=>k.index!==ksel);fillKnob();drawKnobs();msg('ダイヤル削除 (未保存)');};
+document.querySelectorAll('.ktest').forEach(b=>b.onclick=()=>afTest(afKnob[b.dataset.t]));
+$('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName').value.trim();
+ if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
+ try{const bmp=await createImageBitmap(f);const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');
+  x.fillStyle='#000';x.fillRect(0,0,60,90);const s=Math.min(60/bmp.width,90/bmp.height);const w=bmp.width*s,h=bmp.height*s;x.drawImage(bmp,(60-w)/2,(90-h)/2,w,h);
+  const d=x.getImageData(0,0,60,90).data;const out=new Uint8Array(10800);
+  for(let i=0;i<5400;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}
+  await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
+  delete sideCache[n+'.rgb565'];await loadIcons();$('kicon').value=n+'.rgb565';msg('アップロード完了');drawKnobs();}
+ catch(e){msg('アップロード失敗: '+e.message,1);}};
+$('kdelIcon').onclick=async()=>{const n=$('kicon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete sideCache[n];delete iconCache[n];await loadIcons();msg('削除しました');drawKnobs();drawGrid();}catch(e){msg(e.message,1);}};
+$('save').onclick=async()=>{if(cfg.unloaded)return msg('設定を読み込めていないので保存できません。画面を開き直してください',1);
+ try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
+ const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});afterSave(r.saved_at);msg(r.changed===false?'変更がないので、書き込みませんでした':'保存しました'+noHist(r),r.history===false);}catch(e){msg('保存失敗: '+e.message,1);}};
+/* show cfg from the start: first page, nothing selected */
+function showCfg(){pg=0;sel=-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();}
 async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e){return;}
  const box=$('hist');box.textContent=l.length?'':'(まだありません)';
  l.forEach(v=>{const r=document.createElement('div');r.className='row';r.style.margin='2px 0';const s=document.createElement('span');
   s.textContent=fmtTime(v.time)+' に保存した設定';
   const b=document.createElement('button');b.textContent='この設定に戻す';b.onclick=()=>restoreHist(v.id,s.textContent);r.append(s,b);box.appendChild(r);});}
+/* the device holds other settings now: what the page has must not be saved over them, even if reading them fails */
+async function reloadCfg(){cfg=blankCfg();try{cfg=await api('/api/config');}catch(e){showCfg();throw Object.assign(new Error('設定を戻しましたが、読み込めませんでした。画面を開き直してください'),{done:true});}}
 async function restoreHist(id,name){if(!confirm(name+'に戻しますか？\n今の設定は履歴に残ります。画面で編集中の内容は消えます。'))return;
- try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});cfg=await api('/api/config');pg=0;sel=-1;fillPages();fillForm();drawGrid();saves++;showSaved(r.saved_at);msg('設定を戻しました'+noHist(r),r.history===false);loadHist();}catch(e){msg('戻せませんでした: '+e.message,1);}}
-loadHist();
+ try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});await reloadCfg();showCfg();afterSave(r.saved_at);msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg((e.done?'':'戻せませんでした: ')+e.message,1);}}
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
  try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};
 $('fontDel').onclick=async()=>{try{await api('/api/fonts/label.ttf',{method:'DELETE'});msg('フォント削除');fontInfo();}catch(e){msg(e.message,1);}};
-fontInfo();
 // image -> 90x90 RGB565 little-endian
 $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').value.trim();
  if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
@@ -182,6 +749,47 @@ $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').val
   delete iconCache[n+'.rgb565'];await loadIcons();$('icon').value=n+'.rgb565';msg('アップロード完了');drawGrid();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
 $('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
+/* ---- services: schema (GET /api/services) drives the action forms, the dial editor and the 連携 tab ---- */
+async function svcLoad(){try{svcSet(await api('/api/services'));}catch(e){svcSet([]);}}
+const svcPost=(id,what,body)=>api('/api/services/'+id+'/'+what,Object.assign({method:'POST'},body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
+async function spLoad(){const box=$('svcList');
+ try{await svcLoad();}catch(e){}
+ if(!SVC.length){box.textContent='サービスを取得できませんでした (ファームウェアが対応していないか、初期化に失敗しています)';return;}
+ /* An edited, unsaved Client ID survives the redraw (not only while focused): it differs from what the server had when the
+  * field was drawn. The authorize link / pasted text survive only while the server still has that authorization pending, so
+  * they disappear after an unlink / client id change. */
+ const keep={},auth={};
+ box.querySelectorAll('input[data-cid]').forEach(i=>{if(i.value!==i.dataset.saved)keep[i.dataset.cid]=i.value;});
+ box.querySelectorAll('a[data-lnk]').forEach(a=>{if(a.style.display!=='none')auth[a.dataset.lnk]={href:a.href};});
+ box.querySelectorAll('textarea[data-paste]').forEach(t=>{(auth[t.dataset.paste]=auth[t.dataset.paste]||{}).paste=t.value;});
+ box.replaceChildren();
+ for(const s of SVC){
+  const st=s.status||{},card=document.createElement('div');card.className='panel';card.style.marginBottom='12px';
+  const h=(tag,o,...kids)=>{const e=Object.assign(document.createElement(tag),o||{});kids.forEach(k=>e.append(k));return e;};
+  card.append(h('h3',{textContent:s.name,style:'margin-top:0'}));
+  const state=h('p',{textContent:(s.auth==='none'?'認証不要':(st.linked?'連携済み':'未連携')+' / Client ID '+(st.client_id_set?'設定済み':'未設定')+(st.auth_pending?' / 認可待ち (URL を貼り付けてください)':''))});
+  state.style.color=st.linked?'#8f8':'#fc8';card.append(state);
+  if(st.last_error)card.append(h('p',{textContent:'直近のエラー: '+st.last_error,style:'color:#f88'}));
+  if(s.setup_help)card.append(h('p',{textContent:s.setup_help,style:'color:#aaa'}));
+  if(s.auth==='oauth_pkce'){
+   const cid=h('input',{size:40,placeholder:'Client ID',autocomplete:'off',value:keep[s.id]!==undefined?keep[s.id]:(st.client_id||'')});cid.dataset.cid=s.id;cid.dataset.saved=st.client_id||'';
+   card.append(h('div',{className:'row'},cid,h('button',{textContent:'Client ID を保存',onclick:async()=>{try{await svcPost(s.id,'client',{client_id:cid.value.trim()});msg('Client ID を保存しました');}catch(e){msg(e.message,1);}spLoad();}})));
+   card.append(h('p',{className:'hint',textContent:'Redirect URI に '+s.redirect_uri+' を登録してください。Client ID を変更すると連携は解除されます。'}));
+   const link=h('a',{href:'#',target:'_blank',rel:'noopener noreferrer',textContent:'ログインして許可する',style:'display:none;color:#8cf'});
+   const paste=h('textarea',{spellcheck:false,placeholder:s.redirect_uri+'?code=...&state=...'});paste.style.height='60px';
+   link.dataset.lnk=s.id;paste.dataset.paste=s.id;
+   const pa=auth[s.id];if(st.auth_pending&&pa){if(pa.href){link.href=pa.href;link.style.display='';}if(pa.paste)paste.value=pa.paste;}
+   card.append(h('div',{className:'row'},h('button',{textContent:'認可を開始',onclick:async()=>{try{const r=await svcPost(s.id,'auth/start');link.href=r.url;link.style.display='';msg('リンクを開いて許可してください');}catch(e){msg(e.message,1);}}}),link));
+   card.append(h('p',{className:'hint',textContent:'許可後、ブラウザは '+s.redirect_uri.replace(/^https?:\/\//,'').split('/')[0]+' を開けずエラーになりますが正常です。アドレスバーの URL 全体 (?code=...&state=... を含む) をコピーして下に貼り付けてください (code だけでも可)。'}),paste);
+   card.append(h('div',{className:'row'},h('button',{textContent:'連携を完了',onclick:async()=>{const v=paste.value.trim();if(!v)return msg('URL またはコードを貼り付けてください',1);
+     try{await svcPost(s.id,'auth/finish',{input:v});paste.value='';msg(s.name+' と連携しました');}catch(e){msg(e.message,1);}spLoad();}}),
+    h('button',{textContent:'連携を解除',onclick:async()=>{if(!confirm(s.name+' との連携を解除しますか?'))return;try{await svcPost(s.id,'unlink');msg('連携を解除しました');}catch(e){msg(e.message,1);}spLoad();}})));
+  }
+  const tests=s.ops.filter(o=>!o.params.some(p=>p.required)&&o.params.length===0);
+  if(tests.length){card.append(h('h4',{textContent:'動作テスト',style:'margin:10px 0 4px'}));
+   card.append(h('div',{className:'row'},...tests.map(o=>h('button',{textContent:o.label,onclick:async()=>{try{await api('/api/actions/test',{method:'POST',body:JSON.stringify({type:'service',service:s.id,op:o.id})});msg('実行OK');}catch(e){msg('失敗: '+e.message,1);}spLoad();}}))));}
+  box.append(card);}
+}
 /* ---- scripts tab ---- */
 /* scrLoaded = the file whose text is in the editor (null: none), scrClean = that text as loaded/saved. Saving always
  * targets scrLoaded, never the select box, and every response is checked against scrGen so a slow GET for a file the
@@ -192,14 +800,15 @@ function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
 function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
- $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
+ $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainAcc').style.display=t==='acc'?'':'none';$('mainSp').style.display=t==='sp'?'':'none';$('mainBk').style.display=t==='bk'?'':'none';
+ if(t==='acc')loadAccount();if(t==='sp')spLoad();
  if(t==='scr'){loadScripts();loadCrashes();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
-$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
+$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabAcc').onclick=()=>showTab('acc');$('tabSp').onclick=()=>showTab('sp');$('tabBk').onclick=()=>showTab('bk');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
 async function loadCrashes(){let l;try{l=await api('/api/crashes');}catch(e){return;}
  const kinds={panic:'異常終了',watchdog:'応答なしで再起動',script_stuck:'スクリプトが止まらず再起動',script_hang:'スクリプトが繰り返し停止',brownout:'電圧低下'};
  const box=$('crashes');box.textContent=l.length?'':'(ありません)';
- l.forEach(c=>{const r=document.createElement('div');const a=document.createElement('a');a.href='/api/crashes/'+c.id;a.target='_blank';a.style.color='#8cf';a.textContent='詳細';
+ l.forEach(c=>{const r=document.createElement('div');const a=document.createElement('a');a.href='/api/crashes/'+c.id;a.target='_blank';a.rel='noopener';a.style.color='#8cf';a.textContent='詳細';
   r.append(fmtTime(c.time)+' '+(kinds[c.kind]||c.kind)+(c.repeats?' (起動のたびに繰り返し、'+c.repeats+'回以上)':'')+(c.handler?' / '+c.handler:'')+(c.line?' / '+c.source+' '+c.line+'行目':'')+' ',a);box.appendChild(r);});}
 async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
  if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
@@ -212,19 +821,19 @@ async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scr
   return;}
  await loadScript();}
 async function loadScript(){const n=$('scrSel').value;const g=++scrGen;scrBusy(true);const snap=$('scrText').value;
- try{const r=await fetch('/api/scripts/'+n);if(g!==scrGen)return;
+ try{const r=await fetch('/api/scripts/'+n,{headers:ldHeaders()});if(g!==scrGen)return;
   /* the editor is read-only while loading; if its text changed anyway, never overwrite it */
   if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);
    if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;return;}
   if(r.ok){const t=await r.text();if(g!==scrGen)return;if($('scrText').value!==snap){msg('読込中に編集されたため、読み込みを中止しました (未保存の編集を保持)',1);if(scrLoaded!==null)$('scrSel').value=scrLoaded;return;}$('scrText').value=t;scrClean=t;scrLoaded=n;}
   else if(r.status===404){$('scrText').value='';scrClean='';scrLoaded=n;}   /* not on the device yet (e.g. a new main.be) */
-  else throw new Error(r.status);}
+  else{if(r.status===401)checkAuth();throw new Error(r.status);}}
  catch(e){if(g!==scrGen)return;msg('読込失敗: '+e.message,1);
   if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;}   /* the editor still shows scrLoaded */
  finally{if(g===scrGen)scrBusy(false);}}
 $('scrSel').onchange=()=>{if(scrDirty()&&!confirm('未保存の編集があります。破棄して切り替えますか?')){$('scrSel').value=scrLoaded;return;}loadScript();};
 $('scrNew').onclick=()=>{const n=$('scrName').value.trim();if(!/^[A-Za-z0-9_-]{1,32}\.be$/.test(n)){msg('名前は [A-Za-z0-9_-]{1,32}.be',1);return;}
- if([...$('scrSel').options].some(o=>o.value===n)){msg(n+' は既にあります (一覧から選択してください)',1);return;}
+ if([...$('scrSel').options].some(o=>o.value.toLowerCase()===n.toLowerCase())){msg(n+' は既にあります (一覧から選択してください)',1);return;}
  if(scrDirty()&&!confirm('未保存の編集があります。破棄して新規作成しますか?'))return;
  ++scrGen;scrBusy(false);scrOption(n);$('scrSel').value=n;$('scrText').value='';scrClean='';scrLoaded=n;};
 /* Saves are serialized (a chain of PUTs, so the device sees them in order). EVERY successful PUT marks its own body as
@@ -252,12 +861,243 @@ $('scrDel').onclick=async()=>{if(scrBusyFlag||scrLoaded===null)return;const n=sc
  catch(e){msg(e.message,1);}
  finally{if(g===scrGen)scrBusy(false);}};
 window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.returnValue='';}});
-async function pollLog(){try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
+async function pollLog(){if(locked)return;try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
-async function pollState(){const n=saves;try{const s=await api('/api/state');$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);const st=s.storage||{};if(st.degraded)msg('SDカードの設定を使えないため、初期設定で動いています ('+(st.note||'')+')'+(st.config_invalid_kept?'。元の設定は SD カードに残っています。保存すると config.json.bad への退避を試し、だめなら上書きします (上書きできない時は理由を表示します)':''),1);else if(st.migrated&&!window.told){window.told=1;msg('内蔵フラッシュの設定をSDカードに写しました'+(st.note?' ('+st.note+')':''),!!st.note);}else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json を読み込めなかったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':' (旧ファイルは退避できず、保存で上書きしました)'),1);}}catch(e){$('state').textContent='offline';}}
-(async()=>{try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
- await loadIcons();fillPages();fillForm();drawGrid();pollState();setInterval(pollState,3000);})();
+async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);
+ const st=s.storage||{};if(st.degraded)msg('SDカードの設定を使えないため、初期設定で動いています ('+(st.note||'')+')'+(st.config_invalid_kept?'。元の設定は SD カードに残っています。保存すると config.json.bad への退避を試し、だめなら上書きします (上書きできない時は理由を表示します)':''),1);else if(st.migrated&&!window.told){window.told=1;msg('内蔵フラッシュの設定をSDカードに写しました'+(st.note?' ('+st.note+')':''),!!st.note);}else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json を読み込めなかったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':' (旧ファイルは退避できず、保存で上書きしました)'),1);}}catch(e){$('state').textContent='offline';}}
+/* ---- authentication: setup / login / logout / password / tokens (docs/AUTH.md) ---- */
+let locked=true, authMode='', appStarted=false;
+/* ==BACKUP-PURE-BEGIN== */
+/* Backup file (docs/BACKUP.md): {format,version,created,config,scripts:[{name,text}],icons:[{name,size,data(base64)}],secrets?}.
+   secrets is the answer of POST /api/backup/secrets (plain or encrypted); the browser never sees it decrypted. */
+const BK_FORMAT='loupedeck-standalone-backup',BK_VERSION=1,BK_ICON_SIZES=[16200,10800],BK_SCRIPT_MAX=32768,BK_MAX_ITEMS=300;
+function bkUtf8Len(t){return new TextEncoder().encode(t).length;}
+function bkB64enc(u8){let s='';for(let i=0;i<u8.length;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return btoa(s);}
+function bkB64dec(t){if(typeof t!=='string'||t.length%4||!/^[A-Za-z0-9+\/]*={0,2}$/.test(t))return null;let s;try{s=atob(t);}catch(e){return null;}
+ const u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u;}
+function bkFileName(d){const p=(n,w)=>String(n).padStart(w||2,'0');
+ return 'loupedeck-backup-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+'.json';}
+/* '' = ok, else the reason (same rule as the firmware: 8..128 bytes, no control characters; the 2nd field must match) */
+function bkCheckPassphrase(p,p2){const n=bkUtf8Len(p);
+ if(n<8||n>128)return 'パスフレーズは 8〜128 バイト (半角なら 8〜128 文字) にしてください';
+ if(/[\x00-\x1f\x7f]/.test(p))return 'パスフレーズに制御文字は使えません';
+ if(p!==p2)return '確認用のパスフレーズが一致しません';return '';}
+/* parts: {config, scripts:[{name,text}], icons:[{name,bytes:Uint8Array}], secrets: envelope|null, now: Date} */
+function bkBuild(parts){const b={format:BK_FORMAT,version:BK_VERSION,created:parts.now.toISOString(),config:parts.config,
+ scripts:parts.scripts.map(x=>({name:x.name,text:x.text})),icons:parts.icons.map(x=>({name:x.name,size:x.bytes.length,data:bkB64enc(x.bytes)}))};
+ if(parts.secrets)b.secrets=parts.secrets;return b;}
+/* Validate a whole backup file text BEFORE anything is written. -> {ok,errs[],bundle,iconBytes:[{name,bytes}],summary} (the firmware still validates the config itself) */
+function bkParse(text){const errs=[],fail=()=>({ok:false,errs});const add=m=>{if(errs.length<12)errs.push(m);};
+ let b;try{b=JSON.parse(text);}catch(e){add('JSON として読めません: '+e.message);return fail();}
+ if(!b||typeof b!=='object'||Array.isArray(b)||b.format!==BK_FORMAT){add('このバックアップ形式ではありません (format が '+BK_FORMAT+' ではありません)');return fail();}
+ if(!Number.isInteger(b.version)||b.version<1){add('version が不正です');return fail();}
+ if(b.version>BK_VERSION){add('新しい形式 (version '+b.version+') のバックアップです。この本体の Web UI は version '+BK_VERSION+' までに対応しています。ファームウェアを更新してください');return fail();}
+ if(!b.config||typeof b.config!=='object'||Array.isArray(b.config)||!Array.isArray(b.config.pages))add('config が不正です (pages 配列がありません)');
+ const scripts=b.scripts===undefined?[]:b.scripts,icons=b.icons===undefined?[]:b.icons;const seen=new Set();
+ if(!Array.isArray(scripts))add('scripts が配列ではありません');
+ else{if(scripts.length>BK_MAX_ITEMS)add('スクリプトが多すぎます ('+scripts.length+')');
+  scripts.slice(0,BK_MAX_ITEMS).forEach((s,i)=>{const n=s&&s.name;
+   if(!s||typeof n!=='string'||!/^[A-Za-z0-9_-]{1,32}\.be$/.test(n))add('scripts['+i+']: 名前が不正です (英数字 _ - の 1〜32 文字 + .be)');
+   else if(typeof s.text!=='string')add('スクリプト '+n+': text が文字列ではありません');
+   else if(bkUtf8Len(s.text)>BK_SCRIPT_MAX)add('スクリプト '+n+': 32KB を超えています');
+   else if(seen.has(n))add('スクリプト '+n+' が重複しています');else seen.add(n);});}
+ const iconBytes=[];const seenI=new Set();
+ if(!Array.isArray(icons))add('icons が配列ではありません');
+ else{if(icons.length>BK_MAX_ITEMS)add('アイコンが多すぎます ('+icons.length+')');
+  icons.slice(0,BK_MAX_ITEMS).forEach((c,i)=>{const n=c&&c.name;
+   if(!c||typeof n!=='string'||!/^[A-Za-z0-9_-]{1,32}\.rgb565$/.test(n)){add('icons['+i+']: 名前が不正です (英数字 _ - の 1〜32 文字 + .rgb565)');return;}
+   const u=bkB64dec(c.data);
+   if(!u)add('アイコン '+n+': data が base64 ではありません');
+   else if(!BK_ICON_SIZES.includes(u.length))add('アイコン '+n+': サイズ '+u.length+' バイトは不正です (16200 か 10800)');
+   else if(c.size!==undefined&&c.size!==u.length)add('アイコン '+n+': size が data と一致しません');
+   else if(seenI.has(n))add('アイコン '+n+' が重複しています');
+   else{seenI.add(n);iconBytes.push({name:n,bytes:u});}});}
+ let sec='none',services=[];const s=b.secrets;
+ if(s!==undefined&&s!==null){
+  if(typeof s!=='object'||Array.isArray(s)||typeof s.encrypted!=='boolean')add('secrets (連携情報) の形式が不正です');
+  else if(s.encrypted){sec='encrypted';
+   if(!['alg','salt','iv','ct','tag'].every(k=>typeof s[k]==='string')||typeof s.iter!=='number')add('secrets (暗号化された連携情報) が壊れています');}
+  else{sec='plain';const sv=s.services;
+   if(!sv||typeof sv!=='object'||Array.isArray(sv))add('secrets.services が不正です');
+   else for(const id of Object.keys(sv)){const e=sv[id];
+    if(!/^[a-z0-9_]{1,11}$/.test(id)||!e||typeof e!=='object'||typeof e.client_id!=='string'||(e.refresh_token!==undefined&&typeof e.refresh_token!=='string'))add('secrets.services.'+id+' が不正です');else services.push(id);}}}
+ if(errs.length)return fail();
+ return {ok:true,errs,bundle:b,iconBytes,summary:{created:typeof b.created==='string'?b.created:'',pages:b.config.pages.length,scripts:scripts.length,icons:iconBytes.length,secrets:sec,services}};}
+/* Import = replace everything: what to write (the bundle's items) and what to delete (device items not in the bundle).
+   devScripts/devIcons: name arrays from the device, or null when unknown/unavailable (then nothing of that kind is deleted).
+   caseScripts/caseIcons: device items whose name differs from one of the bundle only in upper/lower case. The card (FAT) cannot
+   hold both, so the firmware refuses the write (409) until they are deleted. */
+function bkPlan(bundle,devScripts,devIcons){const bs=(bundle.scripts||[]).map(x=>x.name),bi=(bundle.icons||[]).map(x=>x.name);
+ const clash=(n,keep)=>keep.some(k=>k.toLowerCase()===n.toLowerCase());
+ const extra=(dev,keep,c)=>Array.isArray(dev)?dev.filter(n=>!keep.includes(n)&&clash(n,keep)===c).sort():[];
+ return {writeIcons:bi,writeScripts:bs,delScripts:extra(devScripts,bs,false),delIcons:extra(devIcons,bi,false),caseScripts:extra(devScripts,bs,true),caseIcons:extra(devIcons,bi,true)};}
+/* ==BACKUP-PURE-END== */
+const PW_RULE='12文字以上、半角英数字と記号のみ（スペース不可）';
+function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角英数字と記号のみ使えます（スペース不可）';
+ if(p.length<12)return 'パスワードは12文字以上にしてください（現在 '+p.length+' 文字）';if(p.length>128)return 'パスワードは128文字以内にしてください';return '';}
+function clearSensitive(){   /* shown-once token, editor text and the loaded config must not outlive the session */
+ $('newTokVal').textContent='';$('newTok').style.display='none';$('scrText').value='';scrClean='';scrLoaded=null;$('hist').textContent=$('crashes').textContent=$('savedAt').textContent='';bkClear();
+ cfg=blankCfg();}
+function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('locked');
+ clearSensitive();
+ $('authPw').value='';$('authPw2').value='';$('authMsg').textContent='';
+ const setup=mode==='setup';$('authPw2Row').style.display=setup?'':'none';$('authCodeRow').style.display=setup?'':'none';$('authCodeHint').style.display=setup?'':'none';$('authCode').value='';$('authPw').autocomplete=setup?'new-password':'current-password';
+ $('authPwLbl').style.display=mode==='corrupt'?'none':'';$('authGo').style.display=mode==='corrupt'?'none':'';
+ $('authTitle').textContent=setup?'初期設定: パスワードを決めてください':mode==='corrupt'?'認証情報ファイルが壊れています':'ログイン';
+ $('authHint').textContent=setup?'この本体にはまだパスワードがありません。'+PW_RULE+'。忘れた場合は本体のボタン長押しで初期化できます（docs/AUTH.md）。':
+  mode==='corrupt'?'本体のボタン長押しでパスワードを初期化してください（起動後60秒以内に右端の丸ボタンを10秒長押し。docs/AUTH.md）。':'';
+ $('authGo').textContent=setup?'パスワードを設定':'ログイン';}
+function hideAuth(){locked=false;document.body.classList.remove('locked');}
+async function checkAuth(){let st;
+ try{const r=await fetch('/api/auth/status',{headers:ldHeaders()});st=await r.json();}catch(e){showAuth('login');$('authMsg').textContent='本体に接続できません';return;}
+ if(st.state==='corrupt')showAuth('corrupt');else if(st.state==='unset')showAuth('setup');
+ else if(!st.authenticated)showAuth('login');else{hideAuth();startApp();}}
+$('authGo').onclick=async()=>{const p=$('authPw').value;const m=$('authMsg');m.className='err';m.textContent='';
+ if(authMode==='setup'){const e=pwCheck(p);if(e){m.textContent=e;return;}if(p!==$('authPw2').value){m.textContent='確認用のパスワードが一致しません';return;}
+  if(!/^[0-9]{6}$/.test($('authCode').value)){m.textContent='本体の画面に表示された6桁のコードを入力してください';return;}}
+ else if(!p){m.textContent='パスワードを入力してください';return;}
+ $('authGo').disabled=true;m.className='hint';m.textContent=authMode==='setup'?'設定中…（数秒かかります）':'確認中…（数秒かかります）';
+ try{await api(authMode==='setup'?'/api/auth/setup':'/api/auth/login',{method:'POST',noRedirect:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p,code:authMode==='setup'?$('authCode').value:undefined,now:Math.floor(Date.now()/1000)})});
+  $('authPw').value='';$('authPw2').value='';$('authCode').value='';hideAuth();startApp();}
+ catch(e){m.className='err';m.textContent=e.message;}
+ finally{$('authGo').disabled=false;}};
+$('authPw').onkeydown=$('authPw2').onkeydown=$('authCode').onkeydown=e=>{if(e.key==='Enter')$('authGo').click();};
+$('logout').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST',noRedirect:true});}catch(e){}location.reload();};
+const fmtT=t=>t?fmtTime(t):'-';
+async function loadAccount(){try{const l=await api('/api/auth/tokens');const b=$('tokList');b.innerHTML='';
+ l.forEach(t=>{const tr=document.createElement('tr');
+  [t.name,fmtT(t.created),t.last_used?fmtT(t.last_used):'(起動後は未使用)'].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.appendChild(td);});
+  const td=document.createElement('td');const bt=document.createElement('button');bt.textContent='無効化';
+  bt.onclick=async()=>{if(!confirm('トークン「'+t.name+'」を無効化しますか？ これを使っているクライアントは接続できなくなります。'))return;
+   try{await api('/api/auth/tokens/'+t.id,{method:'DELETE'});loadAccount();}catch(e){$('tokMsg').className='err';$('tokMsg').textContent=e.message;}};
+  td.appendChild(bt);tr.appendChild(td);b.appendChild(tr);});
+ if(!l.length){const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=4;td.textContent='トークンはありません';tr.appendChild(td);b.appendChild(tr);}}
+ catch(e){$('tokMsg').className='err';$('tokMsg').textContent=e.message;}}
+$('tokCreate').onclick=async()=>{const n=$('tokName').value.trim();const m=$('tokMsg');m.className='err';m.textContent='';
+ if(!n){m.textContent='名前を入力してください';return;}
+ try{const r=await api('/api/auth/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,now:Math.floor(Date.now()/1000)})});
+  $('newTokVal').textContent=r.token;$('newTok').style.display='block';$('tokName').value='';loadAccount();}
+ catch(e){m.textContent=e.message;}};
+$('tokCopy').onclick=async()=>{const t=$('newTokVal').textContent;try{await navigator.clipboard.writeText(t);$('tokMsg').className='ok';$('tokMsg').textContent='コピーしました';}
+ catch(e){const r=document.createRange();r.selectNodeContents($('newTokVal'));const s=getSelection();s.removeAllRanges();s.addRange(r);$('tokMsg').className='err';$('tokMsg').textContent='自動コピーできません。選択済みなので手動でコピーしてください';}};
+$('pwChange').onclick=async()=>{const m=$('pwMsg');m.className='err';m.textContent='';const cur=$('pwCur').value,nw=$('pwNew').value;
+ const e=pwCheck(nw);if(!cur){m.textContent='現在のパスワードを入力してください';return;}if(e){m.textContent=e;return;}
+ if(nw!==$('pwNew2').value){m.textContent='確認用のパスワードが一致しません';return;}
+ m.className='hint';m.textContent='変更中…（数秒かかります）';
+ try{await api('/api/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({current:cur,new:nw})});
+  $('pwCur').value=$('pwNew').value=$('pwNew2').value='';$('newTok').style.display='none';checkAuth();}
+ catch(e){m.className='err';m.textContent=e.message;}};
+
+/* ---- バックアップ / 復元 / 既定に戻す (docs/BACKUP.md) ---- */
+let bkState=null;   /* result of bkParse for the chosen file */
+function bkLogClear(){$('bkLog').innerHTML='';$('bkMsg').textContent='';$('bkMsg').className='hint';}
+function bkLog(t,cls){const li=document.createElement('li');li.textContent=t;if(cls)li.className=cls;$('bkLog').appendChild(li);}
+function bkNote(t,err){$('bkMsg').textContent=t;$('bkMsg').className=err?'err':'hint';}
+function bkClear(){bkState=null;['bkPw','bkPw2','bkImpPw'].forEach(i=>$(i).value='');$('bkImpBox').style.display='none';$('bkFile').value='';$('bkFileName').textContent='';bkLogClear();}
+function bkSecUi(){const inc=$('bkSecInc').checked,enc=$('bkSecEnc').checked;$('bkSecOpt').style.display=inc?'':'none';$('bkSecNone').style.display=inc?'none':'';
+ $('bkPwBox').style.display=inc&&enc?'':'none';$('bkPlainWarn').style.display=inc&&!enc?'':'none';}
+$('bkSecInc').onchange=$('bkSecEnc').onchange=bkSecUi;
+/* api() tries JSON.parse on every body, which would mangle a script that happens to be valid JSON: these two return the raw body */
+async function bkGet(path,bin){const r=await fetch(path,{headers:ldHeaders()});
+ if(!r.ok){let m=r.status;try{m=(await r.json()).error||m;}catch(e){}if(r.status===401)checkAuth();const e=new Error(m);e.status=r.status;throw e;}
+ return bin?new Uint8Array(await r.arrayBuffer()):r.text();}
+const bkJson=(path,method,o)=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});
+async function bkBackup(){bkLogClear();const inc=$('bkSecInc').checked,enc=$('bkSecEnc').checked;
+ if(inc&&enc){const e=bkCheckPassphrase($('bkPw').value,$('bkPw2').value);if(e){bkNote(e,1);return;}}
+ if(inc&&!enc&&!confirm('連携情報 (refresh token) を暗号化せずにファイルへ保存します。ファイルを持っている人は、連携を解除するまであなたのアカウントでサービスを操作できます。続けますか?'))return;
+ $('bkBackup').disabled=true;
+ try{bkNote('バックアップを作成中…');
+  const config=await api('/api/config');let scripts=[];
+  try{const l=await api('/api/scripts');for(const x of l)scripts.push({name:x.name,text:await bkGet('/api/scripts/'+encodeURIComponent(x.name))});bkLog('スクリプト '+scripts.length+' 件','ok');}
+  catch(e){if(e.status===503)bkLog('スクリプト機能が使えないため、スクリプトは含めません','skip');else throw e;}
+  const icons=[];for(const x of await api('/api/icons'))icons.push({name:x.name,bytes:await bkGet('/api/icons/'+encodeURIComponent(x.name),true)});bkLog('アイコン '+icons.length+' 件','ok');
+  let secrets=null;
+  if(inc){bkNote(enc?'連携情報を暗号化中… (数秒かかります)':'連携情報を取得中…');
+   secrets=await bkJson('/api/backup/secrets','POST',enc?{encrypt:true,passphrase:$('bkPw').value}:{encrypt:false});
+   bkLog('連携情報 ('+(enc?'暗号化':'平文')+')','ok');}
+  const now=new Date(),text=JSON.stringify(bkBuild({config,scripts,icons,secrets,now}));
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.download=bkFileName(now);document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+  $('bkPw').value=$('bkPw2').value='';bkNote('バックアップを保存しました ('+a.download+', '+Math.round(text.length/1024)+'KB)');}
+ catch(e){bkNote('バックアップに失敗しました: '+e.message,1);}
+ finally{$('bkBackup').disabled=false;}}
+$('bkBackup').onclick=bkBackup;
+$('bkImport').onclick=()=>$('bkFile').click();
+$('bkCancel').onclick=bkClear;
+$('bkFile').onchange=async()=>{const f=$('bkFile').files[0];bkState=null;bkLogClear();$('bkImpBox').style.display='none';if(!f)return;
+ $('bkFileName').textContent=f.name;
+ if(f.size>16*1024*1024){bkNote('ファイルが大きすぎます (16MB まで)',1);return;}
+ let text;try{text=await f.text();}catch(e){bkNote('ファイルを読めません: '+e.message,1);return;}
+ const r=bkParse(text);$('bkImpBox').style.display='';$('bkImpSum').innerHTML='';$('bkImpErr').textContent='';
+ if(!r.ok){$('bkImpErr').textContent='このファイルは復元できません (本体は何も変更していません):\n'+r.errs.join('\n');$('bkImpErr').style.whiteSpace='pre-wrap';$('bkImpOpt').style.display='none';return;}
+ bkState=r;const sm=r.summary;$('bkImpOpt').style.display='';
+ const ul=document.createElement('ul');[ 'ページ '+sm.pages+' 件のキー設定 (config.json)','スクリプト '+sm.scripts+' 件','アイコン '+sm.icons+' 件',
+  '連携情報: '+(sm.secrets==='none'?'含まれていません (本体の連携情報はそのまま残します)':sm.secrets==='plain'?'含まれています (平文: '+(sm.services.join(', ')||'なし')+')':'含まれています (暗号化)')]
+  .forEach(t=>{const li=document.createElement('li');li.textContent=t;ul.appendChild(li);});
+ const c=document.createElement('div');c.textContent='作成日時: '+(sm.created?fmtIso(sm.created):'不明');
+ $('bkImpSum').append(c,ul);
+ $('bkImpSecRow').style.display=sm.secrets==='none'?'none':'';$('bkImpPwRow').style.display=sm.secrets==='encrypted'?'':'none';$('bkImpPw').value='';
+ };
+function fmtIso(t){const d=new Date(t);return isNaN(d)?t:d.toLocaleString('ja-JP');}
+async function bkRefreshUi(){await reloadCfg();Object.keys(iconCache).forEach(k=>delete iconCache[k]);Object.keys(sideCache).forEach(k=>delete sideCache[k]);
+ pg=0;await svcLoad();await loadIcons();showCfg();afterSave(cfg.saved_at);}
+/* 1) validate everything without writing (config via the firmware, credentials via a dry run), 2) apply item by item and report each */
+async function bkApply(){if(!bkState)return;const r=bkState,sm=r.summary,b=r.bundle;bkLogClear();
+ const wantSec=sm.secrets!=='none'&&$('bkImpSec').checked,pw=$('bkImpPw').value;
+ if(wantSec&&sm.secrets==='encrypted'&&!pw){bkNote('暗号化された連携情報を復元するにはパスフレーズを入力してください (復元しない場合は「連携情報も復元する」を外してください)',1);return;}
+ $('bkApply').disabled=true;
+ try{bkNote('内容を検査中…');
+  /* 1) validate everything and read the device lists; nothing is written or deleted yet */
+  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: キー設定: '+e.message,1);return;}
+  if(wantSec){try{await bkJson('/api/backup/secrets/import','POST',{secrets:b.secrets,passphrase:sm.secrets==='encrypted'?pw:undefined,dry_run:true});}
+   catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: 連携情報: '+e.message,1);return;}}
+  let devIcons,devScripts=null,scriptsOff=false;
+  try{devIcons=(await api('/api/icons')).map(x=>x.name);}catch(e){bkNote('本体のアイコン一覧を取得できません。本体は何も変更していません: '+e.message,1);return;}
+  try{devScripts=(await api('/api/scripts')).map(x=>x.name);}catch(e){if(e.status===503)scriptsOff=true;else{bkNote('本体のスクリプト一覧を取得できません。本体は何も変更していません: '+e.message,1);return;}}
+  const plan=bkPlan(b,devScripts,devIcons);
+  const lst=a=>a.length?a.join(', '):'なし';
+  const goneS=[...plan.caseScripts,...plan.delScripts],goneI=[...plan.caseIcons,...plan.delIcons],keep=b.config.history??10;
+  const ask='本体の内容を、このファイルの内容で全て置き換えます。元に戻せません (キー設定だけは、履歴を残す設定なら「設定の履歴」から戻せます)。\n\n'+
+   '・キー設定: ファイルの内容で置き換え (履歴に残す世代数は '+keep+' になり、'+(keep>0?'それより古い履歴は消えます':'今の履歴は全て消えます')+')\n'+
+   '・スクリプト: '+plan.writeScripts.length+' 件を書き込み / 本体にあってファイルに無い '+goneS.length+' 件を削除 ('+lst(goneS)+')'+(scriptsOff?' [スクリプト機能が使えないため対象外]':'')+'\n'+
+   '・アイコン: '+plan.writeIcons.length+' 件を書き込み / 本体にあってファイルに無い '+goneI.length+' 件を削除 ('+lst(goneI)+')\n'+
+   '・連携情報: '+(wantSec?'ファイルの内容で置き換え':'変更しない (本体のものを残す)')+'\n'+
+   '・ラベル用フォント: 変更しない\n\n続けますか?';
+  if(!confirm(ask)){bkNote('キャンセルしました。本体は何も変更していません');return;}
+  /* 2) apply: write icons, scripts, credentials, config; only after the config is in place delete what the file does not have */
+  bkNote('復元中…');let bad=0;
+  const step=async(label,fn)=>{try{const m=await fn();bkLog('✓ '+label+(typeof m==='string'&&m?' ('+m+')':''),'ok');return true;}catch(e){bad++;bkLog('✗ '+label+': '+e.message,'err');return false;}};
+  const del=(label,dir,n)=>step(label+' '+n,()=>api(dir+encodeURIComponent(n),{method:'DELETE'}));
+  for(const n of plan.caseIcons)await del('アイコン削除 (大文字・小文字だけが違う名前)','/api/icons/',n);
+  for(const n of plan.caseScripts)await del('スクリプト削除 (大文字・小文字だけが違う名前)','/api/scripts/',n);
+  for(const ic of r.iconBytes)await step('アイコン書き込み '+ic.name,()=>api('/api/icons/'+encodeURIComponent(ic.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:ic.bytes}));
+  for(const s of b.scripts||[])await step('スクリプト書き込み '+s.name,()=>api('/api/scripts/'+encodeURIComponent(s.name),{method:'PUT',headers:{'Content-Type':'text/plain'},body:s.text}));
+  if(wantSec)await step('連携情報',async()=>{const res=await bkJson('/api/backup/secrets/import','POST',{secrets:b.secrets,passphrase:sm.secrets==='encrypted'?pw:undefined});
+   const bads=res.results.filter(x=>x.status==='error');if(bads.length)throw new Error(bads.map(x=>x.name+': '+x.message).join(' / '));
+   return res.results.map(x=>x.name+(x.status==='skipped'?' (この本体に無いため除外)':' を復元')).join(', ')||'対象なし';});
+  else bkLog('連携情報: 変更なし (本体のものを残しました)','skip');
+  const cfgOk=await step('キー設定',async()=>{const x=await bkJson('/api/config','PUT',b.config);return x.changed===false?'今の設定と同じなので、書き込みませんでした':x.history===false?NO_HIST:'';});
+  if(cfgOk){
+   for(const n of plan.delScripts)await del('スクリプト削除','/api/scripts/',n);
+   for(const n of plan.delIcons)await del('アイコン削除','/api/icons/',n);}
+  else if(plan.delScripts.length||plan.delIcons.length)bkLog('キー設定を置き換えられなかったため、本体にだけあるスクリプト・アイコンの削除は行いませんでした','skip');
+  if(!scriptsOff&&(plan.writeScripts.length||goneS.length)&&$('bkImpReload').checked)await step('スクリプトの再読込',async()=>{const x=await api('/api/scripts/reload',{method:'POST'});if(x&&x.ok===false)throw new Error(x.error||'スクリプトエラー');});
+  try{await bkRefreshUi();}catch(e){bkLog('画面の更新に失敗しました: '+e.message,'err');}
+  bkNote(bad?'復元が完了しましたが、'+bad+' 件で失敗しました (上の一覧を確認してください)':'復元が完了しました',bad>0);
+  $('bkImpPw').value='';}
+ finally{$('bkApply').disabled=false;}}
+$('bkApply').onclick=bkApply;
+$('bkReset').onclick=async()=>{if(!confirm('キー設定をファームウェアの初期設定に戻します。現在のキー設定は「設定の履歴」に残ります (スクリプト・アイコン・フォント・連携情報・パスワードはそのままです)。続けますか?'))return;
+ bkLogClear();$('bkReset').disabled=true;
+ try{const r=await bkJson('/api/config/reset','POST',{confirm:'RESET'});await bkRefreshUi();bkNote(r.changed===false?'今の設定が既定と同じなので、書き込みませんでした':'キー設定を既定に戻しました'+noHist(r),r.history===false);}
+ catch(e){bkNote((e.done?'':'既定に戻せませんでした: ')+e.message,1);}
+ finally{$('bkReset').disabled=false;}};
+async function startApp(){msg('');const first=!appStarted;appStarted=true;if(!first)showTab('cfg');
+ /* also after a new login: showAuth() has emptied cfg, and saving that would replace the settings */
+ try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
+ pg=0;await svcLoad();await loadIcons();showCfg();fontInfo();loadHist();pollState();if(first)setInterval(pollState,3000);}
+checkAuth();
 </script>
 </body>
 </html>

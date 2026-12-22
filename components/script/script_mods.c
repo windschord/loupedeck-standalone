@@ -127,6 +127,86 @@ static int m_bg(bvm *vm)
     return ret_bool(vm, H->bg(page, key, r, g, b) == 0);
 }
 
+/* real-valued argument: int or real (nan is rejected: value_error) */
+static double to_real(bvm *vm, int idx, const char *use)
+{
+    if (!be_isnumber(vm, idx)) {
+        be_raise(vm, "type_error", use);
+    }
+    double v = (double)be_toreal(vm, idx);
+    if (v != v) {
+        be_raise(vm, "value_error", use);
+    }
+    return v;
+}
+
+/* ld.knob_label(knob, text [, opts]) : side screen next to knob 1..6 (1 TL, 2 CL, 3 BL, 4 TR, 5 CR, 6 BR).
+ * opts: {'fg': '#RRGGBB', 'bg': '#RRGGBB', 'icon': 'name.rgb565' ('' = none), 'page': int}. Overlay, RAM only. */
+static int m_knob_label(bvm *vm)
+{
+    static const char USE[] = "ld.knob_label(knob:int, text [, opts:map{fg,bg,icon,page}])";
+    check_count(vm, 2, 3, USE);
+    int knob = to_int(vm, 1, USE);
+    script_knob_label_t ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.text = NULL;   /* nil: leave the label alone ("" clears it) */
+    if (be_isstring(vm, 2) || be_isnumber(vm, 2) || be_isbool(vm, 2)) {
+        ov.text = be_tostring(vm, 2);
+    } else if (!be_isnil(vm, 2)) {
+        be_raise(vm, "type_error", USE);
+    }
+    int page = -1;
+    if (present(vm, 3)) {
+        if (!be_isinstance(vm, 3) || !be_getmember(vm, 3, ".p") || !be_ismap(vm, -1)) {
+            be_raise(vm, "type_error", USE);
+        }
+        be_pushiter(vm, -1);
+        while (be_iter_hasnext(vm, -2)) {
+            be_iter_next(vm, -2);   /* pushes key, value above the iterator */
+            const char *key = be_isstring(vm, -2) ? be_tostring(vm, -2) : NULL;
+            if (!key) {
+                be_raise(vm, "type_error", USE);
+            } else if (!strcmp(key, "fg") || !strcmp(key, "bg")) {
+                bool is_fg = key[0] == 'f';
+                uint8_t *rgb = is_fg ? ov.fg : ov.bg;
+                if (!be_isstring(vm, -1) || !parse_color(be_tostring(vm, -1), &rgb[0], &rgb[1], &rgb[2])) {
+                    be_raise(vm, "value_error", USE);
+                }
+                if (is_fg) {
+                    ov.has_fg = true;
+                } else {
+                    ov.has_bg = true;
+                }
+            } else if (!strcmp(key, "icon")) {
+                if (!be_isstring(vm, -1)) {
+                    be_raise(vm, "type_error", USE);
+                }
+                ov.icon = be_tostring(vm, -1);
+            } else if (!strcmp(key, "page")) {
+                page = to_int(vm, -1, USE);
+            } else {
+                be_raise(vm, "value_error", USE);   /* unknown option: a typo must not pass silently */
+            }
+            be_pop(vm, 2);
+        }
+        be_pop(vm, 2); /* iterator + raw map: strings stay alive via the argument */
+    }
+    return ret_bool(vm, H->knob_label(page, knob, &ov) == 0);
+}
+
+/* ld.knob_value(knob, value, min, max [, page]) : number + bar on the side screen; value within [min, max]. */
+static int m_knob_value(bvm *vm)
+{
+    static const char USE[] = "ld.knob_value(knob:int, value:number, min:number, max:number [, page:int])";
+    check_count(vm, 4, 5, USE);
+    int knob = to_int(vm, 1, USE);
+    double v = to_real(vm, 2, USE);
+    double lo = to_real(vm, 3, USE);
+    double hi = to_real(vm, 4, USE);
+    int page = opt_int(vm, 5, -1, USE);
+    return ret_bool(vm, H->knob_value(page, knob, v, lo, hi) == 0);
+}
+
 /* ld.redraw([key]) */
 static int m_redraw(bvm *vm)
 {
@@ -233,6 +313,8 @@ static int m_load(bvm *vm);
 static const bntvmodobj_t ld_attrs[] = {
     be_native_module_function("label", m_label),
     be_native_module_function("bg", m_bg),
+    be_native_module_function("knob_label", m_knob_label),
+    be_native_module_function("knob_value", m_knob_value),
     be_native_module_function("redraw", m_redraw),
     be_native_module_function("button_color", m_button_color),
     be_native_module_function("vibrate", m_vibrate),
@@ -325,9 +407,7 @@ static int m_http(bvm *vm)
     }
     script_http_res_t res;
     memset(&res, 0, sizeof(res));
-    uint32_t t0 = H->now_ms();
-    int r = H->http(&req, &res);
-    script_vm_extend_deadline(H->now_ms() - t0);
+    int r = H->http(&req, &res);   /* the host extends the deadline by the time spent inside */
     if (r != 0 && res.status == 0 && !res.error[0]) {
         strcpy(res.error, "request failed");
     }
@@ -392,6 +472,117 @@ static const bntvmodobj_t net_attrs[] = {
 
 const bntvmodule_t be_native_module_net = {
     "net", net_attrs, sizeof(net_attrs) / sizeof(net_attrs[0]), NULL
+};
+
+/* ---------------------------------------------------------------- spotify
+ * spotify.now_playing() -> {"title","artist","device","is_playing","shuffle","repeat" [,"volume"]} or nil (nothing active
+ *                          or an error: see spotify.error())
+ * spotify.cmd(op [, arg]) -> bool      op = play_pause|play|pause|next|prev|volume_up|volume_down|volume_set|shuffle|repeat|
+ *                                            play_track|play_playlist|transfer_device
+ *                                       arg: int for volume_up/down (step) and volume_set (target); string for play_track /
+ *                                       play_playlist (URI or open.spotify.com URL) and transfer_device (device name or id)
+ * spotify.error() -> text of the last failure ("" if the last call worked)
+ * Both calls block the script task (HTTPS to api.spotify.com, ~0.3-1 s; bounded by the host); like net.http the time
+ * does not count against the handler budget. */
+
+static char s_spotify_err[SCRIPT_SPOTIFY_ERR_LEN];   /* script task only */
+static const script_spotify_np_t *s_np;              /* input of np_build */
+
+static void map_set_bool(bvm *vm, const char *k, bool v)
+{
+    be_pushstring(vm, k);
+    be_pushbool(vm, v);
+    be_data_insert(vm, -3);
+    be_pop(vm, 2);
+}
+
+static int np_build(bvm *vm)
+{
+    const script_spotify_np_t *np = s_np;
+    be_stack_require(vm, 6 + BE_STACK_FREE_MIN);
+    be_newobject(vm, "map");
+    map_set_str(vm, "title", np->title);
+    map_set_str(vm, "artist", np->artist);
+    map_set_str(vm, "device", np->device);
+    map_set_str(vm, "repeat", np->repeat);
+    map_set_bool(vm, "is_playing", np->playing);
+    map_set_bool(vm, "shuffle", np->shuffle);
+    if (np->volume >= 0) {
+        map_set_int(vm, "volume", (bint)np->volume);
+    }
+    be_pop(vm, 1);
+    be_return(vm);
+}
+
+static int m_sp_now_playing(bvm *vm)
+{
+    check_count(vm, 0, 0, "spotify.now_playing()");
+    if (!H->spotify_now_playing) {
+        be_raise(vm, "runtime_error", "spotify: not available");
+    }
+    script_spotify_np_t np;
+    memset(&np, 0, sizeof(np));
+    np.volume = -1;
+    s_spotify_err[0] = 0;
+    int r = H->spotify_now_playing(&np, s_spotify_err, sizeof(s_spotify_err));
+    if (r != 0 || !np.active) {
+        if (r != 0 && !s_spotify_err[0]) {
+            strcpy(s_spotify_err, "request failed");
+        }
+        be_pushnil(vm);
+        be_return(vm);
+    }
+    s_np = &np;
+    be_pushntvfunction(vm, np_build);
+    int pr = be_pcall(vm, 0);   /* map allocation can raise memory_error: np is on the C stack, nothing to free */
+    s_np = NULL;
+    if (pr != 0) {
+        if (pr == BE_EXCEPTION && be_top(vm) >= 2 && be_isstring(vm, -2) && be_isstring(vm, -1)) {
+            be_raise(vm, be_tostring(vm, -2), be_tostring(vm, -1));
+        }
+        be_raise(vm, "memory_error", "spotify.now_playing: out of memory");
+    }
+    be_return(vm);
+}
+
+static int m_sp_cmd(bvm *vm)
+{
+    static const char USE[] = "spotify.cmd(op:string [, arg:int|string])";
+    check_count(vm, 1, 2, USE);
+    const char *op = to_str(vm, 1, USE);
+    bool has_arg = present(vm, 2);
+    const char *str = (has_arg && be_isstring(vm, 2)) ? be_tostring(vm, 2) : NULL;
+    bool has_value = has_arg && !str;
+    if (has_value && !be_isint(vm, 2)) {   /* a real (0.0) would be read as raw integer storage by be_toint() */
+        be_raise(vm, "type_error", USE);
+    }
+    int value = has_value ? to_int(vm, 2, USE) : 0;
+    if (!H->spotify_cmd) {
+        be_raise(vm, "runtime_error", "spotify: not available");
+    }
+    s_spotify_err[0] = 0;
+    int r = H->spotify_cmd(op, str, value, has_value, s_spotify_err, sizeof(s_spotify_err));
+    if (r != 0 && !s_spotify_err[0]) {
+        strcpy(s_spotify_err, "request failed");
+    }
+    return ret_bool(vm, r == 0);
+}
+
+static int m_sp_error(bvm *vm)
+{
+    check_count(vm, 0, 0, "spotify.error()");
+    be_pushstring(vm, s_spotify_err);
+    be_return(vm);
+}
+
+static const bntvmodobj_t spotify_attrs[] = {
+    be_native_module_function("now_playing", m_sp_now_playing),
+    be_native_module_function("cmd", m_sp_cmd),
+    be_native_module_function("error", m_sp_error),
+};
+
+const bntvmodule_t be_native_module_spotify = {
+    "spotify", spotify_attrs, sizeof(spotify_attrs) / sizeof(spotify_attrs[0]), NULL
 };
 
 /* ---------------------------------------------------------------- json (guarded front for Berry's json module)

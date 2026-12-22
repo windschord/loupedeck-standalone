@@ -7,5 +7,5 @@ mkdir -p "$out"
 cov=""
 [ "${COVERAGE:-0}" = 1 ] && cov="--coverage -O0"
 cc -std=gnu99 $cov -Wall -Wextra -Werror -I"$here/../include" \
-   "$here/test_proto.c" "$here/../ld_proto.c" -o "$out/test_proto"
+   "$here/test_proto.c" "$here/../ld_proto.c" -o "$out/test_proto" -lm
 "$out/test_proto"

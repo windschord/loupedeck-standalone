@@ -1,7 +1,6 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
-#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -28,8 +27,9 @@ bool storage_finish(FILE *f, bool ok)
 {
     ok = ok && fflush(f) == 0 && !ferror(f) && fsync(fileno(f)) == 0;
     if (!ok) {
-        /* never sync a part of the content: its size would make it look complete */
-        __fpurge(f);
+        /* never sync a part of the content: its size would make it look complete. fflush() so that fclose() has nothing left
+         * to write after ftruncate(); if it fails, Picolibc drops the buffer (there is no __fpurge()) */
+        fflush(f);
         if (ftruncate(fileno(f), 0) != 0) {
             /* the card is gone or broken: nothing left to do */
         }
@@ -49,7 +49,7 @@ static bool copy_data(const char *from, const char *to, bool *touched)
     while (ok && (n = fread(buf, 1, COPY_CHUNK, in)) > 0) {
         ok = fwrite(buf, 1, n, out) == n;
     }
-    ok = ok && !ferror(in);
+    ok = ok && feof(in);        /* not only !ferror(): without memory for its buffer, Picolibc's fread() just returns 0 */
     if (out) {
         ok = storage_finish(out, ok);
     }

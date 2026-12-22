@@ -9,7 +9,7 @@ on:
 jobs:
   firmware:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.4.1
+    container: espressif/idf:v6.0.1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,11 +25,15 @@ jobs:
       - name: Assert chip revision / PSRAM config in generated sdkconfig
         shell: bash
         run: |
-          # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not in IDF v5.4.1; add it here when upgrading IDF.
-          # Print the effective values first so the log shows what IDF v5.4.1 really resolved.
-          grep -E 'SPIRAM_(SPEED|MODE)|EXPERIMENTAL' sdkconfig || true
-          # PSRAM 200MHz needs IDF_EXPERIMENTAL_FEATURES in v5.4.1 (esp_psram/esp32p4/Kconfig.spiram); default is 20MHz.
-          for l in CONFIG_ESP32P4_REV_MIN_100=y CONFIG_SPIRAM=y CONFIG_IDF_EXPERIMENTAL_FEATURES=y \
+          # Print the effective values first so the log shows what IDF v6.0.1 really resolved.
+          grep -E 'SPIRAM_(SPEED|MODE)|ESP32P4_(SELECTS|REV_MIN)' sdkconfig || true
+          # Only ESP32-P4 rev v3.x is supported (rev v1.x intentionally unsupported): rev-less-v3 must be off and the
+          # IDF v6.0.1 default minimum (REV_MIN_301) must apply. PSRAM 200MHz HEX is explicit (esp_psram/esp32p4/Kconfig.spiram).
+          if grep -q '^CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' sdkconfig; then
+            echo "::error::CONFIG_ESP32P4_SELECTS_REV_LESS_V3 must not be y (rev v1.x unsupported)"
+            exit 1
+          fi
+          for l in CONFIG_ESP32P4_REV_MIN_301=y CONFIG_SPIRAM=y \
                    CONFIG_SPIRAM_MODE_HEX=y CONFIG_SPIRAM_SPEED_200M=y CONFIG_SPIRAM_SPEED=200; do
             if ! grep -qx "$l" sdkconfig; then
               echo "::error::$l missing from generated sdkconfig"
@@ -40,8 +44,15 @@ jobs:
         shell: bash
         run: |
           # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
-          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|berry/port))/" ; then
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|storage|crashlog|auth|pclink|services|spotify|backup|berry/port))/" ; then
             echo "::error::compiler warnings found in project sources"
+            exit 1
+          fi
+      - name: Fail on libc stubs linked (unimplemented syscalls, safety net)
+        shell: bash
+        run: |
+          if grep -E 'is not implemented and will always fail' build.log; then
+            echo "::error::libc stub linked (unimplemented syscall)"
             exit 1
           fi
       - name: Collect dependency lock (resolved versions)
@@ -71,12 +82,21 @@ jobs:
         run: components/loupedeck/test/run_host_test.sh /tmp/proto
       - name: Berry script smoke test (host build of the VM + stubbed ld/net modules, -Wall -Wextra -Werror)
         run: components/script/test/run_host_test.sh /tmp/script
+      - name: PC agent link tests (-Wall -Wextra -Werror, ASan+UBSan, interop vectors from pc-agent)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
+          SANITIZE=1 components/pclink/test/run_host_test.sh /tmp/pclink
       - name: TTF validator tests (-Wall -Wextra -Werror)
         run: |
           gcc -Wall -Wextra -Werror -Icomponents/render/include \
             components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/test_ttf_check
           /tmp/test_ttf_check
-      - name: Config / web UI hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
+          components/render/test/run_host_test.sh /tmp/render_text
+      - name: Auth storage guard (format must not touch the credentials in NVS)
+        run: scripts/check_auth_storage.sh
+      - name: Auth guard on every web handler (new routes must not ship unauthenticated)
+        run: scripts/check_auth_guards.sh
+      - name: Config / web UI / auth / services / Spotify core hardening tests (-Wall -Wextra -Werror, ASan+UBSan)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libcjson-dev
           SANITIZE=1 scripts/host_tests_hardening.sh /tmp/hardening

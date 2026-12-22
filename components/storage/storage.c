@@ -149,7 +149,7 @@ static esp_err_t mount_fat(sdmmc_card_t *card, FRESULT *res)
     const char drv[3] = { (char)('0' + pdrv), ':', 0 };
     const esp_vfs_fat_conf_t conf = { .base_path = STORAGE_MOUNT_POINT, .fat_drive = drv, .max_files = SD_MAX_FILES };
     FATFS *fs = NULL;
-    esp_err_t err = esp_vfs_fat_register_cfg(&conf, &fs);
+    esp_err_t err = esp_vfs_fat_register(&conf, &fs);
     if (err == ESP_OK) {
         *res = f_mount(fs, drv, 1);     /* never f_mkfs(): the card may hold data of the user */
         if (*res == FR_NO_FILESYSTEM || *res == FR_DISK_ERR) {
@@ -159,6 +159,9 @@ static esp_err_t mount_fat(sdmmc_card_t *card, FRESULT *res)
             return ESP_OK;
         }
         err = ESP_FAIL;
+#if FF_USE_DYN_BUFFER
+        ff_memfree(fs->win);            /* f_mount(NULL) only frees the buffer of a mounted volume, and we retry forever */
+#endif
         f_mount(NULL, drv, 0);
         esp_vfs_fat_unregister_path(STORAGE_MOUNT_POINT);
     }

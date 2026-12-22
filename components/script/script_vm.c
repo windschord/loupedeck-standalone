@@ -159,6 +159,7 @@ BERRY_LOCAL const bntvmodule_t *const be_module_table[] = {
     &be_native_module(undefined),
     &be_native_module_ld,
     &be_native_module_net,
+    &be_native_module_spotify,
     &be_native_module_json_stock,
     NULL
 };
@@ -302,7 +303,7 @@ bool script_vm_open(void)
     }
     be_set_obs_hook(s_vm, obs_hook);
     /* Make the modules available as globals too, so `ld.label(...)` works without `import ld`. */
-    static const char *const mods[] = { "ld", "net" };
+    static const char *const mods[] = { "ld", "net", "spotify" };
     for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
         if (be_getmodule(s_vm, mods[i])) {
             be_setglobal(s_vm, mods[i]);

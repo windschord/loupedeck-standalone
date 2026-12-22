@@ -443,6 +443,30 @@ esp_err_t ld_draw_key(uint8_t index, const uint16_t *px)
     return ld_draw_key_ex(index, px, true);
 }
 
+bool ld_has_side_screens(void)
+{
+    const ld_dev_desc_t *d = s.dev;
+    return d && s.connected && d->side_strips;
+}
+
+esp_err_t ld_draw_side_ex(uint8_t knob_id, const uint16_t *px, bool refresh)
+{
+    uint16_t x, y;
+    const ld_dev_desc_t *d = s.dev;   /* snapshot: the connection task clears s.dev on disconnect */
+    if (!d || !s.connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!d->side_strips || !ld_side_slot(knob_id, &x, &y)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return ld_draw_rect_ex(x, y, LD_SIDE_W, LD_SIDE_H, px, refresh);
+}
+
+esp_err_t ld_draw_side(uint8_t knob_id, const uint16_t *px)
+{
+    return ld_draw_side_ex(knob_id, px, true);
+}
+
 /* ------------------------------------------------------------------ connection management */
 
 static esp_err_t query_info(void)
@@ -579,8 +603,9 @@ esp_err_t ld_init(void)
     /*
      * VERIFY (P4): which USB-OTG controller (HS vs FS) the Waveshare board routes to the USB-A host
      * port. VBUS 5V is supplied by the board, not by this code: the owner's unit drives the Loupedeck
-     * with a direct USB-A connection (REQ-0021, 2026-12-23, PR #68 build).
-     * IDF 5.4 usb_host_config_t has no peripheral selector.
+     * with a direct USB-A connection (REQ-0021, 2026-12-23, PR #68 build). usb_host_config_t.peripheral_map
+     * selects the controller: 0 (default) = High-Speed OTG on P4, BIT1 = Full-Speed OTG. Set it below if the
+     * port is wired to FS.
      */
     const usb_host_config_t host_cfg = {
         .skip_phy_setup = false,

@@ -100,7 +100,7 @@ static esp_err_t copy_dir(const char *sub, int *skipped)
 }
 
 /* REQ-0026: take over the settings of an older firmware from the flash */
-esp_err_t flash_migrate_to_card(bool *found, int *skipped)
+esp_err_t flash_migrate_to_card(bool *found, int *skipped, bool pairing)
 {
     *found = false;
     *skipped = 0;
@@ -129,7 +129,11 @@ esp_err_t flash_migrate_to_card(bool *found, int *skipped)
         for (size_t i = 0; err == ESP_OK && i < sizeof(subs) / sizeof(subs[0]); i++) {
             err = copy_dir(subs[i], skipped);
         }
-        if (err == ESP_OK) {
+        if (err == ESP_OK && pairing && stat(STORAGE_DATA_DIR "/pclink.tok", &st) != 0) {   /* components/pclink */
+            err = storage_copy_file(FLASH_DIR "/pclink.tok", STORAGE_DATA_DIR "/pclink.tok");
+            err = err == ESP_ERR_NOT_FOUND ? ESP_OK : err;
+        }
+        if (err == ESP_OK) {        /* last: it says that everything was copied */
             err = storage_copy_file(FLASH_DIR "/config.json", CONFIG_FILE_PATH);
         }
     } else if (errno != ENOENT) {
