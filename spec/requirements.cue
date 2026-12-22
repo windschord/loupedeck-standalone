@@ -370,13 +370,17 @@ requirements: [
 		title:     "USB-A ポートの VBUS 供給"
 		statement: "システムは USB-A ホストポートの VBUS に 5V を供給し、Loupedeck Live を駆動できなければならない"
 		type:      "constraint"
-		status:    "draft"
+		status:    "active"
 		priority:  "must"
 		stories:   ["US-001"]
 		rationale: {
-			why:    "VBUS が供給されないと Loupedeck Live が起動しないため"
-			source: "README.md ハードウェア節（回路図で確認すること TODO: 未確認）"
+			why:        "VBUS が供給されないと Loupedeck Live が起動しないため"
+			source:     "README.md ハードウェア節。2026-12-23 に所有者が、給電ハブなどを挟まず本体の USB-A に直結して動いていると回答（確認用PR #68 の版の実機。main の版では未確認）"
+			decided_at: "2026-12-23"
 		}
+		verification: [
+			{kind: "manual", ref: "実機で給電ハブなどを挟まず本体の USB-A ポートに Loupedeck Live を直結し、起動してキー表示と操作が動くことを確認する", method: "device"},
+		]
 	},
 	{
 		id: "REQ-0022"
