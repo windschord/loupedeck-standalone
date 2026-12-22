@@ -335,10 +335,7 @@ static int history_keep(const cJSON *root)
 static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char *err, size_t err_len)
 {
     s_info.history_failed = false;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool same = !s_info.degraded && s_root && cJSON_Compare(j, s_root, true);
-    xSemaphoreGive(s_lock);
-    if (same) {
+    if (s_info.unchanged) {
         return ESP_OK;      /* "save" without a change: do not push a real version out of the history */
     }
     /* else config.json is not a version to go back to */
@@ -384,13 +381,18 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
         cJSON_Delete(j);
         return ESP_ERR_INVALID_ARG;
     }
-    char *t = cJSON_PrintUnformatted(j);
-    if (!t) {
-        cJSON_Delete(j);
-        return ESP_ERR_NO_MEM;
-    }
     storage_lock();     /* two saves at once must not take the same history number */
-    esp_err_t r = save_version(t, j, now, err, err_len);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_info.unchanged = config_stamp_saved(j, s_info.degraded ? NULL : s_root, now);
+    xSemaphoreGive(s_lock);
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = ESP_ERR_NO_MEM;
+    if (t && strlen(t) > CONFIG_MAX_BYTES) {        /* the next boot would refuse it */
+        SET_ERR("config larger than %d bytes", CONFIG_MAX_BYTES);
+        r = ESP_ERR_INVALID_ARG;
+    } else if (t) {
+        r = save_version(t, j, now, err, err_len);
+    }
     storage_unlock();
     free(t);
     if (r != ESP_OK) {
@@ -480,6 +482,14 @@ esp_err_t config_history_restore(uint32_t id, time_t now, char *err, size_t err_
         cJSON_AddItemToObject(j, "history", keep);
     }
     return set_from_json(j, now, err, err_len);
+}
+
+time_t config_saved_at(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    time_t t = config_saved_at_of(s_root);
+    xSemaphoreGive(s_lock);
+    return t;
 }
 
 char *config_to_text(void)

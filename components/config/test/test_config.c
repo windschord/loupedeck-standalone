@@ -316,6 +316,47 @@ static void test_depth(void)
     CHECK(config_json_parse_limited("{oops", NULL, 0) == NULL, "NULL err buffer");
 }
 
+/* ------------------------------------------------------------------ saved_at (REQ-0033) */
+static void test_saved_at(void)
+{
+    static const time_t T1 = 1766366000, T2 = 1766369600;
+    cJSON *old = cJSON_Parse("{\"brightness\":5,\"pages\":[]}");
+    cJSON *j = cJSON_Parse("{\"brightness\":6,\"pages\":[],\"saved_at\":1}");
+    CHECK(config_saved_at_of(old) == 0 && config_saved_at_of(j) == 0 && config_saved_at_of(NULL) == 0, "unknown");
+    CHECK(!config_stamp_saved(j, old, T1) && config_saved_at_of(j) == T1, "changed: the time of this save, not what the client sent");
+    char *t = cJSON_PrintUnformatted(j);
+    CHECK(t && strstr(t, "\"saved_at\":1766366000}"), "printed as an integer: %s", t ? t : "(null)");
+    free(t);
+    cJSON_Delete(old);
+    old = j;
+
+    j = cJSON_Parse("{\"pages\":[],\"brightness\":6}");
+    CHECK(config_stamp_saved(j, old, T2) && config_saved_at_of(j) == T1, "unchanged: the time stays");
+    CHECK(!config_stamp_saved(j, NULL, T2) && config_saved_at_of(j) == T2, "nothing to compare with");
+    CHECK(config_stamp_saved(j, old, 0) && config_saved_at_of(j) == T1, "unchanged and unknown time");
+    cJSON_ReplaceItemInObject(j, "brightness", cJSON_CreateNumber(7));
+    CHECK(!config_stamp_saved(j, old, 0) && !cJSON_GetObjectItem(j, "saved_at"), "changed at an unknown time: no old time stays");
+    cJSON_Delete(old);
+    old = j;
+    j = cJSON_Duplicate(old, true);
+    CHECK(config_stamp_saved(j, old, T2) && !cJSON_GetObjectItem(j, "saved_at"), "unchanged without a time");
+    cJSON_Delete(j);
+    cJSON_Delete(old);
+
+    /* edited on a PC: never a wrong date, and never a reason to refuse the settings */
+    static const char *const odd[] = { "{\"saved_at\":\"x\"}", "{\"saved_at\":-1}", "{\"saved_at\":1766366000000}", "{\"saved_at\":0}",
+                                       "{\"saved_at\":null}", "[]" };
+    for (size_t i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) {
+        j = cJSON_Parse(odd[i]);
+        CHECK(j && config_saved_at_of(j) == 0, "odd time '%s'", odd[i]);
+        cJSON_Delete(j);
+    }
+    char err[96] = "";
+    j = cJSON_Parse("{\"saved_at\":\"x\",\"pages\":[{\"name\":\"a\"}]}");
+    CHECK(config_validate(j, err, sizeof(err)) == ESP_OK, "validated: %s", err);
+    cJSON_Delete(j);
+}
+
 int main(void)
 {
     test_color();
@@ -324,6 +365,7 @@ int main(void)
     test_label_enums();
     test_validate();
     test_depth();
+    test_saved_at();
     printf("test_config: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

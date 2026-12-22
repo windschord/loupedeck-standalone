@@ -289,3 +289,33 @@ cJSON *config_json_parse_limited(const char *text, char *err, size_t err_len)
     }
     return j;
 }
+
+/* ---- "saved_at" (REQ-0033). In the file and not taken from the file's date: an editor on a PC changes that one. ---- */
+
+#define SAVED_AT "saved_at"
+
+time_t config_saved_at_of(const cJSON *root)
+{
+    const cJSON *v = cJSON_GetObjectItem(root, SAVED_AT);
+    /* 2020 to 2100, like the time that the browser sends */
+    return cJSON_IsNumber(v) && v->valuedouble >= 1577836800.0 && v->valuedouble < 4102444800.0 ? (time_t)v->valuedouble : 0;
+}
+
+bool config_stamp_saved(cJSON *j, const cJSON *old, time_t now)
+{
+    cJSON_DeleteItemFromObject(j, SAVED_AT);
+    if (old) {
+        cJSON *was = cJSON_Duplicate(cJSON_GetObjectItem(old, SAVED_AT), true);
+        if (was) {
+            cJSON_AddItemToObject(j, SAVED_AT, was);
+        }
+        if (cJSON_Compare(j, old, true)) {
+            return true;
+        }
+        cJSON_DeleteItemFromObject(j, SAVED_AT);
+    }
+    if (now > 0) {
+        cJSON_AddNumberToObject(j, SAVED_AT, (double)now);
+    }
+    return false;
+}
