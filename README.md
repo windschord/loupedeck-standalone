@@ -38,7 +38,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
   | カード電源スイッチ (Low で ON) | GPIO45 |
   | I/O 電源 | 内蔵 LDO チャネル 4 (3.3V) |
 
-  [Waveshare の回路図](https://files.waveshare.com/wiki/ESP32-P4-ETH/ESP32-P4-ETH-datasheet.pdf)で確認した値。カード検出ピンは配線されていない。実機でのマウントは**未確認**。
+  [Waveshare の回路図](https://files.waveshare.com/wiki/ESP32-P4-ETH/ESP32-P4-ETH-datasheet.pdf)で確認した値。カード検出ピンは配線されていない。実機でマウントできることを確認した (2026-12-23、PR #68 の版)。
 * チップリビジョン: ESP32-P4 rev v3.x のみ対応 (rev v1.x は非対応、2026-12-18 決定)。実機の Waveshare ESP32-P4-ETH は rev v3.2。ESP-IDF 6.0.1 の既定の最小リビジョン (`CONFIG_ESP32P4_REV_MIN_301`) をそのまま使い、`CONFIG_ESP32P4_SELECTS_REV_LESS_V3` / `REV_MIN_100` は設定しない。
 * `CONFIG_LDP_TEST_DEFAULTS` (既定は無効。実機確認用のブランチだけ `sdkconfig.defaults` で有効にする): 初期値に実機確認用のデータを入れる。キー12個 (K0〜K11、ノブとは連動しない) とノブ6個、下部ボタン8個のテスト用 config.json と、SD カードに `loupedeck/scripts/main.be` が無いときに書き込まれるテストスクリプト (既存の `main.be` がこのテストスクリプトの旧版、つまり先頭のヘッダコメント行が同じで内容が異なる場合は、起動時に最新版へ上書きする。ヘッダが違うユーザー自身のスクリプトには触れない)。
   * キーに触れると緑になり、タッチ回数を表示する。
@@ -546,7 +546,7 @@ GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは�
 
 * **実機未検証**。プロトコルは上流ソースとテストベクタから実装 (`docs/PROTOCOL.md`)。ソース中の `// VERIFY:` を参照。
 * スクリプト (Berry): ビルドとホストの煙テスト (スタブ `ld`/`net`) のみ。実機での動作、PSRAM 使用量、`net.http` の実通信、協調停止/強制停止・セーフモード (RTC_NOINIT + NVS)・`esp_restart` フォールバック・スタックガード (32KB で十分か、RISC-V での実使用量) は**ホストでのみ検証** (実機未検証)。
-* ダイヤル横の画面 (#31): 座標計算 (`ld_side_slot`)・バー長/値の整形・設定検証・`ld.knob_*` の引数検証はホストテスト済み。**左右 60px の列が実機で指定位置 (x=0 / x=420) に出ること、ノブ ID と画面位置の対応 (1..3 が左列の上から、4..6 が右列の上から)、60x90 アイコンとバー/数字の見た目・可読性、複数 FRAMEBUFF 後の単一 DRAW での反映は実機未検証** (`hw-verify`、REQ-0028)。
+* ダイヤル横の画面 (#31): 座標計算 (`ld_side_slot`)・バー長/値の整形・設定検証・`ld.knob_*` の引数検証はホストテスト済み。**左右 60px の列が実機で指定位置 (x=0 / x=420) に出ること、ノブ ID と画面位置の対応 (1..3 が左列の上から、4..6 が右列の上から)、60x90 アイコンとバー/数字の見た目・可読性、複数 FRAMEBUFF 後の単一 DRAW での反映は実機未検証** (`hw-verify`)。
 * ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
 * 堅牢化 (`fix/hardening`) の実機未検証項目: USB 切断/`CDC_ACM_HOST_ERROR`/ack 連続失敗時の自動再接続、遅延 ack の誤マッチ防止、`/api/actions/test` のワーカー待ち、`.bad` 退避、TTF アップロード時のパーサ検証 (PSRAM/スタック消費) はホストでは検証できず、実機で確認が必要。
 * 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS)、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
