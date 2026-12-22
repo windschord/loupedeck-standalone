@@ -834,6 +834,18 @@ static void test_safe_mode(void)
     expect("... and only that once", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
     script_safe_force_next_boot(&r);
     expect("power-on does not trust the marker", !script_safe_on_boot(&r, SCRIPT_BOOT_COLD) && r.force_safe == 0);
+    /* the previous run crashed in a script, and this boot restarts on purpose while it waits for the SD card */
+    script_safe_set_running(&r, true);
+    script_safe_carry_over(&r, SCRIPT_BOOT_CRASH);
+    script_safe_carry_over(&r, SCRIPT_BOOT_OTHER);
+    expect("crash verdict survives restarts before script_init()", script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
+    expect("... and is used up by it", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
+    script_safe_carry_over(&r, SCRIPT_BOOT_CRASH);
+    expect("crash while idle: nothing to carry over", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
+    script_safe_set_running(&r, true);
+    script_safe_carry_over(&r, SCRIPT_BOOT_COLD);
+    script_safe_carry_over(&r, SCRIPT_BOOT_OTHER);
+    expect("no crash: nothing to carry over", !script_safe_on_boot(&r, SCRIPT_BOOT_OTHER));
     {   /* quarantine latch: once the supervisor committed to a restart, a Web UI "clear" must be refused */
         script_latch_t l = { 0 };
         expect("latch: clear allowed while no restart is committed", !script_latch_is_set(&l) && script_safe_clear_allowed(&l));
