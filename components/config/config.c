@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "freertos/FreeRTOS.h"
@@ -81,7 +82,13 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
     *out = NULL;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
-        return LOAD_MISSING;
+        if (errno == ENOENT) {
+            return LOAD_MISSING;
+        }
+        /* REQ-0006: the file may exist but be unreadable right now (I/O error, ...). Treat it as invalid so it is
+         * moved aside (or kept) instead of being overwritten by the defaults. */
+        snprintf(why, why_len, "open failed: %s", strerror(errno));
+        return LOAD_INVALID;
     }
     char *buf = malloc(CONFIG_MAX_BYTES + 2);
     if (!buf) {
@@ -133,7 +140,7 @@ static esp_err_t mount_fs(void)
     return esp_vfs_littlefs_register(&conf);
 }
 
-/* REQ-0007: auto-format only an all-0xFF (first boot) partition */
+/* REQ-0007: auto-format only a never-written partition (first two erase blocks all 0xFF, first boot) */
 /* True if the first two erase blocks are all 0xFF: a never-written partition (first boot). */
 static bool partition_is_blank(void)
 {
@@ -228,7 +235,7 @@ esp_err_t config_init(void)
         if (!s_info.bad_saved) {
             /* REQ-0006: the invalid file could not be moved aside, so writing the defaults would destroy it.
              * Run on RAM defaults and keep config.json as it is; the next save from the Web UI replaces it. */
-            note("config.json invalid and could not be kept as .bad; defaults are not saved", why);
+            note("config.json invalid, .bad rename failed, not saved", why);
             return install_default(false);
         }
     } else {

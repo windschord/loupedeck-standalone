@@ -8,7 +8,7 @@
  *   "mqtt": { "uri": "mqtt://host:1883" },
  *   "pages": [ {
  *     "name": "Home",
- *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
+ *     "keys":    [ { "index": 0..14 (Live uses 0..11), "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
  *                 "label_pos": "top|center|bottom", "action": {..} } ],
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..} } ],
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
@@ -78,7 +78,7 @@ typedef struct {
 
 /**
  * Mount LittleFS, create icon dir, load (or create default) config. Posts CONFIG_EVT_RELOADED.
- * The partition is NEVER formatted implicitly unless it is completely blank (virgin flash): a failed mount
+ * The partition is NEVER formatted implicitly unless it was never written (first two erase blocks all 0xFF): a failed mount
  * is retried once and then the device runs with the defaults in RAM (see config_storage_info()); use
  * config_storage_format() (POST /api/storage/format) to wipe it explicitly. An invalid config.json is
  * renamed to config.json.bad before the defaults are written; if the rename fails, the defaults run from RAM only
