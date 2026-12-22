@@ -211,8 +211,15 @@ static script_boot_kind_t boot_kind(void)
 }
 
 bool script_safe_mode(void) { return s_safe; }
-void script_before_early_restart(void) { script_safe_carry_over(&s_rtc, boot_kind()); }
 bool script_available(void) { return s_ready; }
+
+/* REQ-0016 */
+void script_check_previous_run(void)
+{
+    if (script_safe_on_boot(&s_rtc, boot_kind()) && nvs_safe_set(true) != ESP_OK) {
+        script_safe_force_next_boot(&s_rtc);
+    }
+}
 
 /* Enter/clear ordering (gen/active counters, lock-free fallback so the reboot path never blocks, consistency argument)
  * lives in script_safe.c/.h where it is host-tested with every interleaving. This file only supplies the real setters. */
@@ -822,6 +829,8 @@ esp_err_t script_start(void)
     ev_t e = { .type = EV_RELOAD, .a = 0, .b = 0 };   /* autoload: skipped in safe mode; generation 0 = not a request */
     return xQueueSend(s_q, &e, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
 }
+
+void script_skip_start(const char *why) { script_log("main.be not started: %s", why); }
 
 /* ------------------------------------------------------------------ "script" action type */
 
