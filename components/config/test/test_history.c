@@ -28,6 +28,8 @@ static void test_history(void)
     CHECK(config_history_ids("/nonexistent", ids, 20) == 0);
     CHECK(config_history_ids(s_dir, ids, 20) == 0);
     CHECK(config_history_add(s_dir, s_src, &id) == ESP_ERR_NOT_FOUND && id == 0);
+    CHECK(storage_write_file(s_src, "", 0) == ESP_OK);      /* left by a save that failed half-way: not a version */
+    CHECK(config_history_add(s_dir, s_src, &id) == ESP_ERR_NOT_FOUND && id == 0);
 
     /* the content and the time of the replaced version are kept */
     CHECK(storage_write_file(s_src, "v1", 2) == ESP_OK);

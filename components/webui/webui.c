@@ -312,6 +312,7 @@ static esp_err_t h_list_crashes(httpd_req_t *req)
         }
         cJSON *o = cJSON_CreateObject();
         cJSON_AddNumberToObject(o, "id", c[i].id);
+        cJSON_AddNumberToObject(o, "folder", c[i].folder);
         cJSON_AddStringToObject(o, "kind", crash_kind_name(c[i].kind));
         cJSON_AddNumberToObject(o, "repeats", c[i].repeats);
         cJSON_AddNumberToObject(o, "time", (double)c[i].time);
@@ -464,13 +465,11 @@ static esp_err_t h_get_icon(httpd_req_t *req)
 
 static bool delete_file(const char *path)
 {
-    storage_lock();
-    bool ok = unlink(path) == 0;
-    if (!ok && errno != ENOENT) {
+    esp_err_t err = storage_delete(path);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
         storage_io_failed("deleting a file");
     }
-    storage_unlock();
-    return ok;
+    return err == ESP_OK;
 }
 
 static esp_err_t h_delete_icon(httpd_req_t *req)

@@ -276,6 +276,8 @@ void app_main(void)
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
     crashlog_start();
+    char page[48];
+    crashlog_page(config_active_page_info(page, sizeof(page)));     /* the event of config_init() came before that */
     err = netif_eth_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ethernet: %s (continuing without network)", esp_err_to_name(err));

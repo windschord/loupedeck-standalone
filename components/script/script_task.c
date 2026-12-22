@@ -277,7 +277,10 @@ static void safe_enter(const char *why)
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
     script_safe_ctl_enter(&s_safe_ctl, &s_safe_ops);
     if (s_ready) {
-        crashlog_hang(why, s_streak.count ? s_streak.what : "(loading main.be)");     /* during script_init() the crash that led here is recorded already */
+        /* during script_init() the crash that led here is recorded already */
+        char src[24];
+        int line = script_vm_abort_place(src, sizeof(src));
+        crashlog_hang(why, s_streak.count ? s_streak.what : "(loading main.be)", src, line);
     }
 }
 
@@ -427,14 +430,6 @@ static void refresh_handlers(void)
 
 static void do_reload(bool autoload_allowed);
 
-/* REQ-0030: for crashlog_hang(), after exec_end() has cleared what was running */
-static int note_abort_place(char *src, size_t len)
-{
-    int line = script_vm_abort_place(src, len);
-    crashlog_native(NULL, src, line);
-    return line;
-}
-
 /* A script ignored its time budget (swallowed timeout_error) and the VM had to be thrown away. */
 static void vm_lost(const char *what)
 {
@@ -442,7 +437,7 @@ static void vm_lost(const char *what)
     s_vm_lost = true;
     script_streak_abort(&s_streak, what);
     char src[24];
-    int line = note_abort_place(src, sizeof(src));
+    int line = script_vm_abort_place(src, sizeof(src));
     script_log("ERROR: %s did not stop after its time budget (at %s:%d); the VM was discarded (script state is lost)", what, src, line);
 }
 
@@ -558,7 +553,7 @@ static void do_reload(bool autoload_allowed)
     free(src);
     if (r == SCRIPT_VM_ABORTED) {
         char at[24];
-        int line = note_abort_place(at, sizeof(at));
+        int line = script_vm_abort_place(at, sizeof(at));
         script_log("ERROR loading %s: %s (at %s:%d)", SCRIPT_MAIN, s_reload_err, at, line);
         s_has = 0;
         safe_enter("main.be did not stop while loading");

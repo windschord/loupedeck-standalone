@@ -65,17 +65,13 @@ int crashlog_list(crash_summary_t out[CRASH_SLOTS])
     return n;
 }
 
-static esp_err_t write_slot(const crash_summary_t *s, uint32_t erase_id)
+static esp_err_t write_slot(const crash_summary_t *s)
 {
     char key[4];
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) {
         return err;
-    }
-    if (erase_id) {
-        slot_key(erase_id, key);
-        nvs_erase_key(h, key);
     }
     slot_key(s->id, key);
     err = nvs_set_blob(h, key, s, sizeof(*s));
@@ -101,14 +97,14 @@ static bool save_summary(crash_summary_t *s)
         s_loop.check = LOOP_CHECK;
         if (crash_store_count(s_loop.count) && s_loop.count > have[0].repeats) {
             have[0].repeats = s_loop.count;
-            write_slot(&have[0], 0);
+            write_slot(&have[0]);
         }
         ESP_LOGE(TAG, "crash %u again (%u times): %s", (unsigned)have[0].id, (unsigned)s_loop.count, s->detail);
         return false;
     }
     s->id = n > 0 && have[0].id < CRASH_ID_MAX ? have[0].id + 1 : 1;
-    s->repeats = 0;
-    esp_err_t err = write_slot(s, 0);
+    s->repeats = s->folder = 0;
+    esp_err_t err = write_slot(s);
     ESP_LOGE(TAG, "crash %u: %s, %s, script handler '%s' (NVS: %s)", (unsigned)s->id, crash_kind_name(s->kind), s->detail,
              s->handler, esp_err_to_name(err));
     return true;
@@ -116,15 +112,15 @@ static bool save_summary(crash_summary_t *s)
 
 /* ------------------------------------------------------------------ card */
 
-static void report_path(uint32_t id, char *out, size_t len)
+static void report_path(uint32_t folder, char *out, size_t len)
 {
-    snprintf(out, len, CRASH_DIR "/%06u/report.txt", (unsigned)id);
+    snprintf(out, len, CRASH_DIR "/%06u/report.txt", (unsigned)folder);
 }
 
-size_t crashlog_report(uint32_t id, char *out, size_t len)
+static size_t read_report(uint32_t folder, char *out, size_t len)
 {
     char path[STORAGE_PATH_MAX];
-    report_path(id, path, sizeof(path));
+    report_path(folder, path, sizeof(path));
     storage_lock();
     FILE *f = fopen(path, "rb");
     size_t n = f ? fread(out, 1, len, f) : 0;
@@ -132,16 +128,37 @@ size_t crashlog_report(uint32_t id, char *out, size_t len)
         fclose(f);
     }
     storage_unlock();
-    if (n > 0) {
-        return n;
-    }
+    return n;
+}
+
+size_t crashlog_report(uint32_t id, char *out, size_t len)
+{
     crash_summary_t s[CRASH_SLOTS];
+    int i = crashlog_list(s) - 1;
+    while (i >= 0 && s[i].id != id) {
+        i--;
+    }
+    if (i < 0) {
+        return read_report(id, out, len);       /* older than what NVS holds */
+    }
     crash_ctx_t *c = calloc(1, sizeof(*c));
-    for (int i = c ? crashlog_list(s) : 0; i > 0 && n == 0; i--) {
-        if (s[i - 1].id == id) {
-            c->s = s[i - 1];
-            n = crash_format(c, out, len);
+    if (!c) {
+        return 0;
+    }
+    c->s = s[i];
+    size_t n = s[i].folder ? read_report(s[i].folder, out, len) : 0;
+    if (n > 0) {
+        /* The card may have been used in another device: the part that comes from the summary must be the same. */
+        char head[400];
+        crash_format(c, head, sizeof(head));
+        const char *end = strstr(head, "\npage:");
+        const size_t same = end ? (size_t)(end - head) : 0;
+        if (n < same || memcmp(out, head, same) != 0) {
+            n = 0;
         }
+    }
+    if (n == 0) {
+        n = crash_format(c, out, len);
     }
     free(c);
     return n;
@@ -182,17 +199,13 @@ static void prune_dirs(void)
     }
 }
 
-/* The numbers come from NVS, which may be newer than the card (erased, another device): never reuse a folder, and stay above
- * the others because the lowest are deleted first. */
-static void renumber(crash_summary_t *s)
+/* The ids come from NVS, which may be newer than the card (erased, another device): never reuse a folder, and stay above
+ * the others because the lowest are deleted first. 0: no number left. */
+static uint32_t new_folder(uint32_t id)
 {
     uint32_t lowest, highest;
     scan_dirs(&lowest, &highest);
-    if (highest >= s->id && highest < CRASH_ID_MAX) {
-        const uint32_t old = s->id;
-        s->id = highest + 1;
-        write_slot(s, old);
-    }
+    return highest < id ? id : highest < CRASH_ID_MAX ? highest + 1 : 0;
 }
 
 static void copy_scripts(const char *dir)
@@ -215,27 +228,41 @@ static void copy_scripts(const char *dir)
     closedir(d);
 }
 
+/* The slot may have changed since c->s was copied: repeated, or taken by newer crashes. */
+static void set_folder(uint32_t id, uint32_t folder)
+{
+    crash_summary_t have[CRASH_SLOTS];
+    for (int i = crashlog_list(have) - 1; i >= 0; i--) {
+        if (have[i].id == id) {
+            have[i].folder = folder;
+            write_slot(&have[i]);
+        }
+    }
+}
+
 /* REQ-0030: the full record */
 static void save_details(crash_ctx_t *c)
 {
-    char dir[STORAGE_PATH_MAX], path[STORAGE_PATH_MAX];
     char *buf = malloc(CRASH_REPORT_BYTES);
     if (!buf) {
         return;
     }
-    storage_lock();
-    renumber(&c->s);
-    snprintf(dir, sizeof(dir), CRASH_DIR "/%06u", (unsigned)c->s.id);
-    report_path(c->s.id, path, sizeof(path));
     size_t n = crash_format(c, buf, CRASH_REPORT_BYTES);
-    mkdir(CRASH_DIR, 0755);
-    mkdir(dir, 0755);
-    esp_err_t err = storage_write_file(path, buf, n);
-    if (err == ESP_OK) {
-        copy_scripts(dir);
-        prune_dirs();
-    } else {
-        storage_io_failed("saving a crash report");
+    storage_lock();
+    const uint32_t folder = new_folder(c->s.id);
+    if (folder) {
+        char dir[STORAGE_PATH_MAX], path[STORAGE_PATH_MAX];
+        snprintf(dir, sizeof(dir), CRASH_DIR "/%06u", (unsigned)folder);
+        report_path(folder, path, sizeof(path));
+        mkdir(CRASH_DIR, 0755);
+        mkdir(dir, 0755);
+        if (storage_write_file(path, buf, n) == ESP_OK) {
+            set_folder(c->s.id, folder);
+            copy_scripts(dir);
+            prune_dirs();
+        } else {
+            storage_io_failed("saving a crash report");
+        }
     }
     storage_unlock();
     free(buf);
@@ -299,12 +326,14 @@ void crashlog_boot(void)
     const bool known = c->magic == CRASH_MAGIC;
     bool explained = !known;            /* the reset reason belongs to the run in crash_rtc (or nothing is known about it) */
     if (known && !c->done) {
-        /* If the boot after that run crashed as well, the reset reason is about that boot. */
-        crash_kind_t kind = early ? crash_evaluate(c, c->s.kind == CRASH_PANIC, false, false) : crash_evaluate(c, panic, wdt, brownout);
-        c->s.reset_reason = early ? 0 : (uint8_t)r;
+        /* If the boot after that run failed as well, the reset reason is about that boot. */
+        const bool captured = c->s.kind == CRASH_PANIC;     /* the panic handler ran at the end of that run */
+        const bool later = early || (captured && brownout);
+        crash_kind_t kind = later ? crash_evaluate(c, captured, false, false) : crash_evaluate(c, panic, wdt, brownout);
+        c->s.reset_reason = later ? 0 : (uint8_t)r;
         c->pending_id = kind != CRASH_NONE && save_summary(&c->s) ? c->s.id : 0;    /* details: crashlog_start() */
         c->done = 1;
-        explained = !early;
+        explained = !later;
     }
     if (early || (!explained && (panic || wdt || brownout))) {
         record_boot_crash(r, wdt ? CRASH_WATCHDOG : brownout ? CRASH_BROWNOUT : CRASH_PANIC, early ? &crash_early : NULL);
@@ -414,7 +443,7 @@ void crashlog_stuck(const char *why, struct tskTaskControlBlock *task)
     }
 }
 
-void crashlog_hang(const char *why, const char *handler)
+void crashlog_hang(const char *why, const char *handler, const char *src, int line)
 {
     if (!crash_collect) {
         return;
@@ -428,6 +457,8 @@ void crashlog_hang(const char *why, const char *handler)
     c->s.kind = CRASH_HANG;
     crash_str(c->s.detail, why, sizeof(c->s.detail));
     crash_str(c->s.handler, handler, sizeof(c->s.handler));
+    crash_str(c->s.source, src, sizeof(c->s.source));
+    c->s.line = line > 0 && line <= UINT16_MAX ? (uint16_t)line : 0;
     if (save_summary(&c->s)) {
         save_details(c);
     }

@@ -43,7 +43,7 @@ static bool flush(uint32_t *seen, bool *first)
     struct stat st;
     mkdir(LOG_DIR, 0755);       /* also gone after /api/storage/format */
     if (stat(LOG_PATH, &st) == 0 && st.st_size >= LOGFILE_MAX_BYTES) {
-        /* copied, not renamed: see storage_replace() */
+        /* copied, not renamed: see apply_tmp() in storage_fs.c */
         if (storage_copy_file(LOG_PATH, LOG_OLD_PATH) != ESP_OK || unlink(LOG_PATH) != 0) {
             return false;
         }

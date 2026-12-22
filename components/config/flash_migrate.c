@@ -1,5 +1,6 @@
 #include "flash_migrate.h"
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -52,19 +53,31 @@ static bool case_clash(const char *dir, const char *name)
     return clash;
 }
 
-static esp_err_t copy_dir(const char *sub)
+static bool ends_with(const char *s, const char *end)
+{
+    size_t n = strlen(s), e = strlen(end);
+    return n >= e && strcmp(s + n - e, end) == 0;
+}
+
+static esp_err_t copy_dir(const char *sub, int *skipped)
 {
     char dir[32], from[STORAGE_PATH_MAX], to[STORAGE_PATH_MAX];
     snprintf(dir, sizeof(dir), FLASH_DIR "/%s", sub);
     DIR *d = opendir(dir);
     if (!d) {
-        return ESP_OK;      /* never used */
+        return errno == ENOENT ? ESP_OK : ESP_FAIL;     /* ENOENT: never used */
     }
     esp_err_t err = ESP_OK;
     struct dirent *e;
-    while (err == ESP_OK && (e = readdir(d)) != NULL) {
-        if (e->d_type != DT_REG) {
-            continue;
+    while (err == ESP_OK) {
+        errno = 0;
+        e = readdir(d);
+        if (!e) {
+            err = errno == 0 ? ESP_OK : ESP_FAIL;
+            break;
+        }
+        if (e->d_type != DT_REG || ends_with(e->d_name, STORAGE_TMP_SUFFIX)) {
+            continue;       /* .tmp: an upload that the old firmware did not finish */
         }
         if (snprintf(from, sizeof(from), FLASH_DIR "/%s/%s", sub, e->d_name) >= (int)sizeof(from) ||
             snprintf(to, sizeof(to), STORAGE_DATA_DIR "/%s/%s", sub, e->d_name) >= (int)sizeof(to)) {
@@ -72,7 +85,12 @@ static esp_err_t copy_dir(const char *sub)
         }
         if (case_clash(dir, e->d_name)) {
             ESP_LOGW(TAG, "%s not copied: the SD card already holds this name in another case", from);
+            (*skipped)++;
             continue;
+        }
+        struct stat st;
+        if (stat(to, &st) == 0 && st.st_size > 0) {
+            continue;       /* from an earlier attempt, or newer: the user put it there */
         }
         err = storage_copy_file(from, to);
         ESP_LOGI(TAG, "%s -> %s: %s", from, to, esp_err_to_name(err));
@@ -82,9 +100,10 @@ static esp_err_t copy_dir(const char *sub)
 }
 
 /* REQ-0026: take over the settings of an older firmware from the flash */
-esp_err_t flash_migrate_to_card(bool *found)
+esp_err_t flash_migrate_to_card(bool *found, int *skipped)
 {
     *found = false;
+    *skipped = 0;
     const esp_vfs_littlefs_conf_t conf = {
         .base_path = FLASH_DIR,
         .partition_label = PART_LABEL,
@@ -108,11 +127,13 @@ esp_err_t flash_migrate_to_card(bool *found)
         *found = true;
         static const char *const subs[] = { "icons", "fonts", "scripts" };
         for (size_t i = 0; err == ESP_OK && i < sizeof(subs) / sizeof(subs[0]); i++) {
-            err = copy_dir(subs[i]);
+            err = copy_dir(subs[i], skipped);
         }
         if (err == ESP_OK) {
             err = storage_copy_file(FLASH_DIR "/config.json", CONFIG_FILE_PATH);
         }
+    } else if (errno != ENOENT) {
+        err = ESP_FAIL;
     }
     esp_vfs_littlefs_unregister(PART_LABEL);
     return err;

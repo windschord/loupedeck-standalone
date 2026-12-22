@@ -67,8 +67,14 @@ static uint64_t s_free = 1ULL << 30;
 
 uint64_t storage_free_bytes(void) { return s_free; }
 
+static const char *s_unopenable;    /* end of the path of a file that cannot be opened for writing */
+
 FILE *fat_fopen(const char *path, const char *mode)
 {
+    size_t n = s_unopenable ? strlen(s_unopenable) : 0;
+    if (n && mode[0] != 'r' && strcmp(path + strlen(path) - n, s_unopenable) == 0) {
+        return NULL;
+    }
     return mode[0] == 'r' || powered() ? fopen(path, mode) : NULL;
 }
 
@@ -136,7 +142,6 @@ static void test_replace(void)
     CHECK(storage_write_file(at("a"), "", 0) == ESP_OK && has("a", ""));
     CHECK(storage_write_file(at("a"), "three", 5) == ESP_OK && has("a", "three"));
     CHECK(storage_write_file(at("nodir/a"), "x", 1) == ESP_FAIL);
-    CHECK(storage_replace(at("a")) == ESP_FAIL && has("a", "three"));       /* no a.tmp */
 
     /* a longer version does not fit: the old one must survive; one that is not longer needs no space */
     s_free = 1000;
@@ -150,15 +155,45 @@ static void test_replace(void)
     /* ... and while the file itself is overwritten: the new version is complete in a.tmp, the next boot uses it */
     s_syncs_left = 1;
     CHECK(storage_write_file(at("a"), "three", 5) == ESP_FAIL && has("a", "") && has("a.tmp", "three"));
+    /* a retry that fails as well must not destroy a.tmp; one that works keeps going */
+    s_syncs_left = 0;
+    CHECK(storage_interrupted(at("a")));
+    CHECK(storage_write_file(at("a"), "four", 4) == ESP_FAIL && has("a.tmp", "three"));
+    CHECK(storage_copy_file(at("a.tmp"), at("a")) == ESP_FAIL && has("a.tmp", "three"));
     s_syncs_left = -1;
     s_free = 0;         /* an unknown free space does not stop the recovery of an empty file */
     storage_recover_dir(s_dir);
     s_free = 1ULL << 30;
-    CHECK(has("a", "three") && has("a.tmp", NULL));
+    CHECK(has("a", "three") && has("a.tmp", NULL) && !storage_interrupted(at("a")));
+
+    /* a new file that cannot be stored leaves nothing behind */
+    s_syncs_left = 1;
+    CHECK(storage_write_file(at("n"), "new", 3) == ESP_FAIL && has("n", NULL) && has("n.tmp", NULL));
+    s_syncs_left = -1;
+    s_free = 1000;
+    CHECK(storage_write_file(at("n"), "new", 3) == ESP_FAIL && has("n", NULL) && has("n.tmp", NULL));
+    s_free = 1ULL << 30;
+    /* the card fails before the file is opened for writing: still the old version, also after the next boot */
+    s_ops_left = 2;     /* open and sync a.tmp */
+    CHECK(storage_write_file(at("a"), "lost", 4) == ESP_FAIL && has("a", "three"));
+    s_ops_left = -1;
+    s_unopenable = "/a";
+    CHECK(storage_write_file(at("a"), "lost", 4) == ESP_FAIL && has("a", "three") && has("a.tmp", NULL));
+    s_unopenable = NULL;
+
+    /* delete: also what the next boot would bring back */
+    put("d", "1");
+    put("d.tmp", "2");
+    CHECK(storage_delete(at("d")) == ESP_OK && has("d", NULL) && has("d.tmp", NULL));
+    CHECK(storage_delete(at("d")) == ESP_ERR_NOT_FOUND);
 
     /* a file the caller could not write completely is left empty */
     FILE *f = fopen(at("part"), "wb");
     CHECK(f && fwrite("abc", 1, 3, f) == 3 && !storage_finish(f, false) && has("part", ""));
+    s_ops_left = 1;     /* power cut in the middle of that */
+    f = fopen(at("part"), "wb");
+    CHECK(f && fwrite("abc", 1, 3, f) == 3 && !storage_finish(f, false) && has("part", ""));
+    s_ops_left = -1;
     f = fopen(at("part"), "wb");
     CHECK(f && fwrite("abc", 1, 3, f) == 3 && storage_finish(f, true) && has("part", "abc"));
 
@@ -166,7 +201,7 @@ static void test_replace(void)
     memset(big, 'x', sizeof(big) - 1);
     big[sizeof(big) - 1] = 0;
     CHECK(storage_write_file(big, "x", 1) == ESP_ERR_INVALID_ARG);
-    CHECK(storage_replace(big) == ESP_ERR_INVALID_ARG);
+    CHECK(storage_delete(big) == ESP_ERR_INVALID_ARG && !storage_interrupted(big));
     CHECK(storage_copy_file(at("a"), big) == ESP_ERR_INVALID_ARG);
     CHECK(s_lock_depth == 0);
 }

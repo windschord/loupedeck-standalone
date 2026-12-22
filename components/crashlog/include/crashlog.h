@@ -42,7 +42,7 @@ struct tskTaskControlBlock;     /* TaskHandle_t; this header is also used withou
 #define CRASH_SUMMARY_VERSION 1
 typedef struct {
     uint8_t version, kind, reset_reason, core;
-    uint32_t id;                /* 1, 2, 3, ... = the folder name on the card */
+    uint32_t id;                /* 1, 2, 3, ... */
     uint32_t uptime_s;
     int64_t time;               /* 0 = the clock was never set */
     uint8_t elf_sha[8];         /* identifies the .elf that turns pc/ra into source lines */
@@ -58,6 +58,7 @@ typedef struct {
     uint32_t heap_int, heap_int_min, heap_psram, heap_vm;
     char detail[64];            /* abort/assert text, exception name or why the script was stopped */
     uint32_t repeats;           /* crash loop: at least this many more times */
+    uint32_t folder;            /* number of the folder on the card, 0: none. Usually the id, unless that was taken */
 } crash_summary_t;
 
 typedef struct {
@@ -96,8 +97,8 @@ void crashlog_log(uint32_t t_ms, const char *line);
 
 /** The device is about to be restarted because `task` is stuck in a script: the next boot records it. */
 void crashlog_stuck(const char *why, struct tskTaskControlBlock *task);
-/** A script was put into safe mode without a restart: record it now. Script task only (writes NVS and card). */
-void crashlog_hang(const char *why, const char *handler);
+/** A script was put into safe mode without a restart: record it now. src, line: where the script was stopped. Script task only (writes NVS and card). */
+void crashlog_hang(const char *why, const char *handler, const char *src, int line);
 
 /** Summaries from NVS, newest first. Returns the number written to out (<= CRASH_SLOTS). */
 int crashlog_list(crash_summary_t out[CRASH_SLOTS]);

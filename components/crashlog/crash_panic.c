@@ -118,6 +118,7 @@ void crash_snapshot(crash_ctx_t *c, struct tskTaskControlBlock *task)
         const uint32_t frame = (uint32_t)snap.pxTopOfStack;
         memcpy(c->regs, (const void *)frame, sizeof(c->regs));
         c->regs[2] = frame + RV_STK_FRMSZ;
+        c->regs[3] = c->regs[34] = c->regs[35] = 0;     /* gp, mcause, mtval: only saved for an exception */
         copy_stack(c, c->regs[2]);
         copy_str(c->s.task, pcTaskGetName(task), sizeof(c->s.task));
         c->panic_valid = 1;
