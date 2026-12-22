@@ -23,7 +23,7 @@ static int s_active_page;
 static config_storage_info_t s_info;
 
 /* Why the running config is not the one on the card, i.e. what the next save would destroy. */
-static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json exists but could not be read */,
+static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invalid and not in .bad */,
               SAVE_REFUSED /* the settings in the flash are not copied yet */ } s_save_mode;
 
 /* Exists once the settings of an older firmware were taken over from the flash, or there were none. From then on the flash
@@ -300,9 +300,16 @@ static esp_err_t keep_old_before_save(char *err, size_t err_len)
     }
     if (s_save_mode == SAVE_KEEP_OLD) {
         storage_recover_dir(STORAGE_DATA_DIR);      /* the version to keep may still wait in config.json.tmp */
-        esp_err_t r = storage_interrupted(CONFIG_FILE_PATH) ? ESP_FAIL : storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
+        if (storage_interrupted(CONFIG_FILE_PATH)) {
+            storage_io_failed("finishing config.json");
+            SET_ERR("config.json.tmp on the SD card holds the only complete settings and cannot be written to config.json "
+                    "(card full?); free some space and save again, or delete all stored data to start over");
+            return ESP_ERR_INVALID_STATE;
+        }
+        esp_err_t r = storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
         if (r == ESP_OK || r == ESP_ERR_NOT_FOUND) {
             s_info.bad_saved = r == ESP_OK;
+            s_info.config_recovered = r == ESP_OK;      /* not found: there was nothing to lose */
             s_info.invalid_kept = false;
             s_save_mode = SAVE_NORMAL;
         } else {        /* the owner's decision: the save goes ahead, the Web UI has warned about it */
