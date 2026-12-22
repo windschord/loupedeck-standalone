@@ -30,7 +30,7 @@
 #include "script_vm.h"
 
 #define STACK_RESERVE 8192          /* same as SCRIPT_STACK_RESERVE in script_task.c */
-#define HEAP_CAP      (256 * 1024)  /* smaller than the firmware default so growth tests finish fast */
+#define HEAP_CAP      (320 * 1024)  /* smaller than the firmware default so growth tests finish fast */
 
 static int g_fail;
 static char g_log[8192];
@@ -127,6 +127,18 @@ static int h_read(const char *n, char **buf, size_t *len)
     *len = strlen(src);
     return 0;
 }
+static int h_knob_label(int p, int k, const script_knob_label_t *o)
+{
+    rec("knob_label(%d,%d,%s,fg=%s%02x%02x%02x,bg=%s%02x%02x%02x,icon=%s)", p, k, o->text ? o->text : "<null>",
+        o->has_fg ? "" : "-", o->fg[0], o->fg[1], o->fg[2], o->has_bg ? "" : "-", o->bg[0], o->bg[1], o->bg[2],
+        o->icon ? o->icon : "<null>");
+    return k >= 1 && k <= 6 ? 0 : -1;
+}
+static int h_knob_value(int p, int k, double v, double lo, double hi)
+{
+    rec("knob_value(%d,%d,%g,%g,%g)", p, k, v, lo, hi);
+    return k >= 1 && k <= 6 && hi > lo ? 0 : -1;
+}
 static void h_tick(int ms) { rec("tick(%d)", ms); }
 static uint32_t h_now(void)
 {
@@ -142,6 +154,8 @@ static int h_load(const char *n, char **json) { (void)n; *json = g_saved[0] ? st
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
     NULL, h_save, h_load,
+    NULL, NULL,   /* no Spotify host: the module must raise instead of crashing */
+    h_knob_label, h_knob_value,
 };
 
 static void reset(void)
@@ -571,6 +585,27 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "ld.label(3, 'x', 'p')", "type_error" },
     { "ld.label(3, 'x', 1, 2)", "type_error" },
     { "ld.label(99999999999, 'x')", "value_error" },
+    { "ld.knob_label()", "type_error" },
+    { "ld.knob_label(1)", "type_error" },
+    { "ld.knob_label('a', 'b')", "type_error" },
+    { "ld.knob_label(1, [1])", "type_error" },
+    { "ld.knob_label(1, 'x', 5)", "type_error" },
+    { "ld.knob_label(1, 'x', {}, 4)", "type_error" },
+    { "ld.knob_label(1, 'x', {'fg': 'red'})", "value_error" },
+    { "ld.knob_label(1, 'x', {'bg': 5})", "value_error" },
+    { "ld.knob_label(1, 'x', {'icon': 5})", "type_error" },
+    { "ld.knob_label(1, 'x', {'page': 'a'})", "type_error" },
+    { "ld.knob_label(1, 'x', {'bogus': 1})", "value_error" },
+    { "ld.knob_label(1, 'x', {7: 1})", "type_error" },
+    { "ld.knob_label(99999999999, 'x')", "value_error" },
+    { "ld.knob_value()", "type_error" },
+    { "ld.knob_value(1, 2, 3)", "type_error" },
+    { "ld.knob_value(1, 'a', 0, 1)", "type_error" },
+    { "ld.knob_value(1, 2, nil, 1)", "type_error" },
+    { "ld.knob_value(1, 2, 0, 1, 'p')", "type_error" },
+    { "ld.knob_value(1, 2, 0, 1, 2, 3)", "type_error" },
+    { "ld.knob_value(99999999999, 2, 0, 1)", "value_error" },
+    { "import math\nld.knob_value(1, math.nan, 0, 1)", "value_error" },
     { "ld.bg()", "type_error" },
     { "ld.bg(1)", "type_error" },
     { "ld.bg(1, 2)", "type_error" },
@@ -617,6 +652,15 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "net.wol()", "type_error" },
     { "net.wol(5)", "type_error" },
     { "net.wol('aa:bb:cc:dd:ee:ff', 5)", "type_error" },
+    { "spotify.now_playing(1)", "type_error" },
+    { "spotify.now_playing()", "runtime_error" },   /* HOST has no Spotify support */
+    { "spotify.cmd()", "type_error" },
+    { "spotify.cmd(1)", "type_error" },
+    { "spotify.cmd('next', [1])", "type_error" },
+    { "spotify.cmd('next', 1, 2)", "type_error" },
+    { "spotify.cmd('volume_set', 0.0)", "type_error" },   /* a real is no integer argument */
+    { "spotify.cmd('next')", "runtime_error" },
+    { "spotify.error(1)", "type_error" },
 };
 
 static void test_args(void)

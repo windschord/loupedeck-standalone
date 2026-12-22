@@ -129,7 +129,11 @@ esp_err_t flash_migrate_to_card(bool *found, int *skipped)
         for (size_t i = 0; err == ESP_OK && i < sizeof(subs) / sizeof(subs[0]); i++) {
             err = copy_dir(subs[i], skipped);
         }
-        if (err == ESP_OK) {
+        if (err == ESP_OK && stat(STORAGE_DATA_DIR "/pclink.tok", &st) != 0) {  /* PC pairing, if there is one (components/pclink) */
+            err = storage_copy_file(FLASH_DIR "/pclink.tok", STORAGE_DATA_DIR "/pclink.tok");
+            err = err == ESP_ERR_NOT_FOUND ? ESP_OK : err;
+        }
+        if (err == ESP_OK) {        /* last: it says that everything was copied */
             err = storage_copy_file(FLASH_DIR "/config.json", CONFIG_FILE_PATH);
         }
     } else if (errno != ENOENT) {

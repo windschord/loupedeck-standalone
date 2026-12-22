@@ -32,6 +32,27 @@ typedef struct {
     char error[64];
 } script_http_res_t;
 
+/* Spotify now-playing snapshot (spotify.now_playing()). */
+typedef struct {
+    bool active;            /* a Spotify device is active; false = nothing to show */
+    bool playing;
+    bool shuffle;
+    int volume;             /* 0..100, -1 unknown */
+    char repeat[8];         /* off | context | track */
+    char title[96];
+    char artist[96];
+    char device[48];
+} script_spotify_np_t;
+#define SCRIPT_SPOTIFY_ERR_LEN 256
+/* ld.knob_label(): NULL text/icon and unset flags leave that property alone (Berry nil text = NULL); text "" clears the
+ * label, icon "" removes the overlaid icon. */
+typedef struct {
+    const char *text;
+    const char *icon;
+    bool has_fg, has_bg;
+    uint8_t fg[3], bg[3];
+} script_knob_label_t;
+
 typedef struct {
     /* page < 0: the active page */
     int (*label)(int page, int key, const char *text);
@@ -56,6 +77,14 @@ typedef struct {
      * NULL if it is not there; SCRIPT_DATA_OK or _NO_MEM. */
     int (*save)(const char *name, const char *json);
     int (*load)(const char *name, char **json);
+    /* Spotify (blocking on the script task like net.http). Both return 0 = ok, else -1 with err filled (UTF-8). */
+    int (*spotify_now_playing)(script_spotify_np_t *np, char *err, size_t err_len);
+    /* arg: an int (has_value) or a string (str != NULL), both optional: volume_set = target, volume_up/down = step,
+     * play_track / play_playlist = URI or URL, transfer_device = device name or id. */
+    int (*spotify_cmd)(const char *op, const char *str, int value, bool has_value, char *err, size_t err_len);
+    /* side screens next to the knobs (60x90, knob hardware id 1..6); page < 0: the active page. Runtime overlay only. */
+    int (*knob_label)(int page, int knob, const script_knob_label_t *ov);
+    int (*knob_value)(int page, int knob, double value, double vmin, double vmax);
 } script_host_t;
 
 #ifdef __cplusplus

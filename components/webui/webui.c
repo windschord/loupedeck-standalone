@@ -5,7 +5,6 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -21,8 +20,13 @@
 #include "crashlog.h"
 #include "render.h"
 #include "script.h"
+#include "pclink.h"
+#include "services.h"
 #include "webui.h"
 #include "webui_util.h"
+#include "auth_service.h"
+#include "backup.h"
+#include "lwip/sockets.h"
 
 static const char *TAG = "webui";
 
@@ -94,9 +98,9 @@ static esp_err_t body_failed(httpd_req_t *req, webui_read_result_t res, const ch
 /*
  * CSRF: every state-changing request (POST/PUT/DELETE) needs "X-LD-Request: 1" (forces a CORS preflight for
  * cross-origin pages, which we never grant) and, if the browser sent Origin, Origin must match Host.
- * Returns true (after sending 403) when the request must be rejected.
+ * The result feeds auth_decide(): cookie-authenticated mutating requests still need it, Bearer-token requests do not.
  */
-static bool csrf_reject(httpd_req_t *req)
+static bool csrf_ok_req(httpd_req_t *req)
 {
     char ld[8] = "", origin[128] = "", host[128] = "";
     bool have_origin = false;
@@ -115,13 +119,82 @@ static bool csrf_reject(httpd_req_t *req)
         host[0] = 0;
     }
     if (webui_csrf_ok(ld[0] ? ld : NULL, have_origin ? origin : NULL, host)) {
-        return false;
+        return true;
     }
-    ESP_LOGW(TAG, "CSRF guard rejected %s (X-LD-Request='%s' Origin='%s')", req->uri, ld, origin);
-    send_error(req, "403 Forbidden", "missing X-LD-Request: 1 header or cross-origin request");
-    return true;
+    return false;
 }
-#define CSRF_GUARD(req) do { if (csrf_reject(req)) { return ESP_OK; } } while (0)
+
+/* ---- authentication (docs/AUTH.md, REQ-0113 / REQ-0636..0642) ---- */
+
+static char *hdr_dup(httpd_req_t *req, const char *name)
+{
+    size_t n = httpd_req_get_hdr_value_len(req, name);
+    if (n == 0) {
+        return NULL;
+    }
+    char *b = malloc(n + 1);
+    if (b && httpd_req_get_hdr_value_str(req, name, b, n + 1) != ESP_OK) {
+        free(b);
+        b = NULL;
+    }
+    return b;
+}
+
+static void no_store(httpd_req_t *req)
+{
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+}
+
+static bool is_mutating(httpd_req_t *req)
+{
+    return req->method != HTTP_GET && req->method != HTTP_HEAD;
+}
+
+/* Decide; on denial the response is already sent and false is returned. */
+static bool require_auth(httpd_req_t *req, auth_policy_t policy, auth_who_t *who)
+{
+    char *cookie = hdr_dup(req, "Cookie");
+    char *authz = hdr_dup(req, "Authorization");
+    bool mut = is_mutating(req);
+    bool csrf = mut ? csrf_ok_req(req) : true;
+    auth_decision_t d = auth_service_decide(policy, mut, cookie, authz, csrf, who);
+    free(cookie);
+    free(authz);
+    if (d == AUTH_ALLOW) {
+        return true;
+    }
+    no_store(req);
+    if (req->content_len > 0) {
+        httpd_resp_set_hdr(req, "Connection", "close");   /* the unread body would desynchronise a kept-alive socket */
+    }
+    switch (d) {
+    case AUTH_DENY_CSRF:
+        ESP_LOGW(TAG, "CSRF guard rejected %s", req->uri);   /* only here: a valid Bearer request never needs the CSRF header */
+        send_error(req, "403 Forbidden", "missing X-LD-Request: 1 header or cross-origin request");
+        break;
+    case AUTH_DENY_SETUP_REQUIRED:
+        httpd_resp_set_hdr(req, "WWW-Authenticate", "Bearer");
+        send_error(req, "401 Unauthorized", "setup_required");
+        break;
+    case AUTH_DENY_ALREADY_SET:
+        send_error(req, "409 Conflict", "password is already set");
+        break;
+    case AUTH_DENY_SESSION_REQUIRED:
+        send_error(req, "403 Forbidden", "this needs a password login; API tokens cannot be used here");
+        break;
+    case AUTH_DENY_CORRUPT:
+        send_error(req, "503 Service Unavailable", "credential file is corrupt: reset the password with the device button (docs/AUTH.md)");
+        break;
+    default:
+        httpd_resp_set_hdr(req, "WWW-Authenticate", "Bearer");
+        send_error(req, "401 Unauthorized", "unauthorized");
+        break;
+    }
+    return false;
+}
+/* Every state-changing handler and every protected read starts with this (it includes the CSRF rule). */
+#define AUTH_GUARD(req) do { if (!require_auth((req), AUTH_POLICY_PROTECTED, NULL)) { return ESP_OK; } } while (0)
+#define AUTH_GUARD_POLICY(req, pol) do { if (!require_auth((req), (pol), NULL)) { return ESP_OK; } } while (0)
 
 /* Read the whole body (<= max) into a malloc'd NUL-terminated buffer. *res (optional) tells why it failed. */
 static char *read_body(httpd_req_t *req, size_t max, size_t *out_len, webui_read_result_t *res)
@@ -156,11 +229,14 @@ static char *read_body(httpd_req_t *req, size_t max, size_t *out_len, webui_read
 static esp_err_t h_index(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
+    /* ファーム更新後に古い Web UI がキャッシュから表示されないようにする */
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1); /* -1: appended NUL */
 }
 
 static esp_err_t h_get_config(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     char *t = config_to_text();
     if (!t) {
         return send_error(req, "500 Internal Server Error", "no config");
@@ -170,7 +246,8 @@ static esp_err_t h_get_config(httpd_req_t *req)
     return r;
 }
 
-/* The device has no clock: the page sends the time of the browser, which dates the versions in the history. */
+/* The page sends the time of the browser, which dates the versions in the history. The device has no clock of its own: SNTP
+ * (components/pclink) sets it where the network allows it. Call it only after the auth guard. */
 #define CLIENT_TIME_MIN 1577836800LL    /* 2020-01-01 */
 #define CLIENT_TIME_MAX 4102444800LL    /* 2100-01-01 */
 
@@ -181,11 +258,7 @@ static time_t client_time(httpd_req_t *req)
     if (t < CLIENT_TIME_MIN || t >= CLIENT_TIME_MAX) {      /* e.g. milliseconds: better none than a wrong one */
         return 0;
     }
-    time_t off = time(NULL) - (time_t)t;
-    if (off < -2 || off > 2) {      /* also dates crash reports and files on the card */
-        const struct timeval tv = { .tv_sec = (time_t)t };
-        settimeofday(&tv, NULL);
-    }
+    auth_service_clock_hint((uint32_t)t);   /* only if the clock was never set: SNTP must win, the PC link needs it */
     return (time_t)t;
 }
 
@@ -203,7 +276,7 @@ static esp_err_t send_saved(httpd_req_t *req)
 
 static esp_err_t h_put_config(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     webui_read_result_t rr;
     char *body = read_body(req, JSON_MAX_BODY, NULL, &rr);
     if (!body) {
@@ -224,6 +297,7 @@ static esp_err_t h_put_config(httpd_req_t *req)
 /* GET /api/config/history : [{"id","time"}], newest first; time = unix seconds, 0 = unknown */
 static esp_err_t h_list_history(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     config_version_t *v = calloc(CONFIG_HISTORY_MAX, sizeof(*v));
     if (!v) {
         return send_error(req, "503 Service Unavailable", "out of memory");
@@ -251,6 +325,7 @@ static uint32_t history_id(httpd_req_t *req, const char *suffix)
 
 static esp_err_t h_get_history(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     char *t = config_history_text(history_id(req, ""));
     if (!t) {
         return send_error(req, "404 Not Found", "no such version");
@@ -263,7 +338,7 @@ static esp_err_t h_get_history(httpd_req_t *req)
 /* POST /api/config/history/<id>/restore */
 static esp_err_t h_restore_history(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     char err[256] = "";
     esp_err_t r = config_history_restore(history_id(req, "/restore"), client_time(req), err, sizeof(err));
     if (r != ESP_OK) {
@@ -276,6 +351,7 @@ static esp_err_t h_restore_history(httpd_req_t *req)
 /* REQ-0001: report the connection state via GET /api/state */
 static esp_err_t h_state(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     client_time(req);
     cJSON *j = cJSON_CreateObject();
     char ip[16];
@@ -293,6 +369,7 @@ static esp_err_t h_state(httpd_req_t *req)
     ld_info_t info;
     if (c && ld_get_info(&info) == ESP_OK) {
         cJSON_AddStringToObject(d, "model", info.model);
+        cJSON_AddBoolToObject(d, "side_screens", ld_has_side_screens());
         cJSON_AddStringToObject(d, "serial", info.serial);
         cJSON_AddStringToObject(d, "firmware", info.version);
     }
@@ -316,6 +393,7 @@ static esp_err_t h_state(httpd_req_t *req)
 /* GET /api/crashes : the last crashes, newest first (from NVS, so also without their report on the card) */
 static esp_err_t h_list_crashes(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     crash_summary_t c[CRASH_SLOTS];
     int n = crashlog_list(c);
     cJSON *arr = cJSON_CreateArray();
@@ -351,6 +429,7 @@ static esp_err_t h_list_crashes(httpd_req_t *req)
 /* GET /api/crashes/<id> : report.txt from the card, or at least the summary */
 static esp_err_t h_get_crash(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     char *end;
     unsigned long id = strtoul(req->uri + strlen("/api/crashes/"), &end, 10);
     char *buf = malloc(CRASH_REPORT_BYTES);
@@ -377,13 +456,24 @@ static void request_redraw(void)
 
 static esp_err_t h_list_icons(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     cJSON *arr = cJSON_CreateArray();
     DIR *d = opendir(CONFIG_ICON_DIR);
     if (d) {
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
             if (config_icon_name_valid(e->d_name)) {
-                cJSON_AddItemToArray(arr, cJSON_CreateString(e->d_name));
+                char path[sizeof(CONFIG_ICON_DIR) + 256];   /* d_name is up to 255 bytes (the name rule keeps it <= 39) */
+                struct stat st;
+                snprintf(path, sizeof(path), CONFIG_ICON_DIR "/%s", e->d_name);
+                cJSON *o = cJSON_CreateObject();
+                if (o && stat(path, &st) == 0) {   /* size tells key icons (16200) from side-screen icons (10800) */
+                    cJSON_AddStringToObject(o, "name", e->d_name);
+                    cJSON_AddNumberToObject(o, "size", (double)st.st_size);
+                    cJSON_AddItemToArray(arr, o);
+                } else {
+                    cJSON_Delete(o);
+                }
             }
         }
         closedir(d);
@@ -425,21 +515,23 @@ static bool icon_path_from_uri(httpd_req_t *req, char *path, size_t len, char *n
 
 static esp_err_t h_post_icon(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     char path[96];
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
     }
-    if (req->content_len != CONFIG_ICON_BYTES) {
-        return send_error(req, "400 Bad Request", "body must be exactly 16200 bytes (90x90 RGB565 LE)");
+    /* 90x90 key icon (16200 bytes) or 60x90 side-screen icon (10800 bytes): the renderer uses the file size to tell them apart */
+    if (req->content_len != CONFIG_ICON_BYTES && req->content_len != CONFIG_SIDE_ICON_BYTES) {
+        return send_error(req, "400 Bad Request", "body must be exactly 16200 bytes (90x90 RGB565 LE key icon) or 10800 bytes (60x90 side screen icon)");
     }
     if (storage_name_clash(path)) {
         return send_error(req, "409 Conflict", NAME_CLASH);
     }
+    size_t want = req->content_len;
     size_t n = 0;
     webui_read_result_t rr;
-    char *buf = read_body(req, CONFIG_ICON_BYTES, &n, &rr);
-    if (!buf || n != CONFIG_ICON_BYTES) {
+    char *buf = read_body(req, want, &n, &rr);
+    if (!buf || n != want) {
         free(buf);
         return body_failed(req, rr, "could not read body");
     }
@@ -455,6 +547,7 @@ static esp_err_t h_post_icon(httpd_req_t *req)
 
 static esp_err_t h_get_icon(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     char path[96];
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
@@ -493,7 +586,7 @@ static bool delete_file(const char *path)
 
 static esp_err_t h_delete_icon(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     char path[96];
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
@@ -517,7 +610,7 @@ static bool font_sink(void *ctx, const char *data, size_t len)
 
 static esp_err_t h_post_font(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     size_t total = req->content_len;
     if (total < 1024 || total > CONFIG_FONT_MAX_BYTES) {
         return send_error(req, "400 Bad Request", "body must be a TTF file of 1KB..3MB");
@@ -571,7 +664,7 @@ static esp_err_t h_post_font(httpd_req_t *req)
 
 static esp_err_t h_delete_font(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     if (!delete_file(CONFIG_FONT_PATH)) {
         return send_error(req, "404 Not Found", "no font uploaded");
     }
@@ -581,6 +674,7 @@ static esp_err_t h_delete_font(httpd_req_t *req)
 
 static esp_err_t h_get_font_info(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     struct stat st;
     bool have = stat(CONFIG_FONT_PATH, &st) == 0;
     const char *reason = NULL;
@@ -603,7 +697,7 @@ static esp_err_t h_get_font_info(httpd_req_t *req)
  * "script" actions are queued to the script task, so that is what the wait is for (script_action_test()). */
 static esp_err_t h_test_action(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     webui_read_result_t rr;
     char *body = read_body(req, 4096, NULL, &rr);
     if (!body) {
@@ -651,10 +745,12 @@ static esp_err_t h_test_action(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts and their saved values, logs, crash reports. */
+/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts and their saved
+ * values, crash reports and the PC pairing record. Destructive like pair / unpair, so password session only (an API token must
+ * not be able to drop the PC link). */
 static esp_err_t h_storage_format(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
     webui_read_result_t rr;
     char *body = read_body(req, 256, NULL, &rr);
     if (!body) {
@@ -669,13 +765,19 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (!ok) {
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
+    bool erased = false;
     storage_lock();
-    esp_err_t r = config_storage_format();
+    esp_err_t r = config_storage_format(&erased);
     script_data_clear();        /* also after an error: what is gone must not come back */
     storage_unlock();
+    if (erased) {               /* not with the storage locked: pclink takes its own lock first */
+        pclink_unpair();        /* its record is gone: forget it in RAM as well */
+        request_redraw();
+    }
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }
+    /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (REQ-0109) */
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -702,12 +804,14 @@ static bool script_name_from_uri(httpd_req_t *req, char *name, size_t len)
 
 static esp_err_t h_list_scripts(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     return send_cjson(req, script_store_list());
 }
 
 static esp_err_t h_get_script(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
@@ -729,7 +833,7 @@ static esp_err_t h_get_script(httpd_req_t *req)
 
 static esp_err_t h_put_script(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
@@ -754,7 +858,7 @@ static esp_err_t h_put_script(httpd_req_t *req)
 
 static esp_err_t h_delete_script(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     char name[40];
     if (!script_name_from_uri(req, name, sizeof(name))) {
@@ -769,7 +873,7 @@ static esp_err_t h_delete_script(httpd_req_t *req)
 /* POST /api/scripts/reload : fresh VM, overlays cleared, main.be re-run. 200 {"ok":true} or 200 {"ok":false,"error":..} on a script error */
 static esp_err_t h_reload_scripts(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     char err[160] = "";
     esp_err_t r = script_reload(err, sizeof(err), 8000);
@@ -787,7 +891,7 @@ static esp_err_t h_reload_scripts(httpd_req_t *req)
 /* POST /api/scripts/safe_mode/clear : leave safe mode (main.be is loaded again on the next reload / boot) */
 static esp_err_t h_clear_safe_mode(httpd_req_t *req)
 {
-    CSRF_GUARD(req);
+    AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     esp_err_t cr = script_safe_mode_clear();
     if (cr == ESP_ERR_INVALID_STATE) {   /* restart into safe mode committed: clearing now is pointless */
@@ -807,6 +911,7 @@ static esp_err_t h_clear_safe_mode(httpd_req_t *req)
 /* GET /api/scripts/log?since=<seq> : {"next","safe_mode","lines"} */
 static esp_err_t h_script_log(httpd_req_t *req)
 {
+    AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     uint32_t since = 0;
     char q[32], v[16];
@@ -816,12 +921,812 @@ static esp_err_t h_script_log(httpd_req_t *req)
     return send_cjson(req, script_log_json(since));
 }
 
-/* REQ-0009: REST API */
+/*
+ * ---- PC agent link: /api/pc ----
+ *   GET    /api/pc            status (never contains the token)
+ *   GET    /api/pc/discover   mDNS scan for agents (blocks at most 2 s; a scan younger than 5 s is served from a cache)
+ *   POST   /api/pc/pair       body {"code":"123456","host":"192.168.1.20","port":47800,"agent_id":"..."}  (host/port/agent_id optional) -> 202
+ *   DELETE /api/pc            forget the pairing
+ * These endpoints decide what the device may do to a PC (pairing = a credential for remote keystrokes), so all four are
+ * behind the web UI authentication (docs/AUTH.md): status / discover accept a session or an API token, pair / unpair
+ * only a password session (like token management: an API token must not be able to re-point the PC link).
+ * POST /api/pc/pair is refused (409) while a pairing exists: unpair first.
+ */
+static const char *pc_state_name(pclink_state_t st)
+{
+    switch (st) {
+    case PCLINK_UNPAIRED: return "unpaired";
+    case PCLINK_WAITING: return "waiting";
+    case PCLINK_CONNECTING: return "connecting";
+    case PCLINK_CONNECTED: return "connected";
+    case PCLINK_AUTH_FAILED: return "auth_failed";
+    case PCLINK_DISABLED: return "disabled";
+    }
+    return "unknown";
+}
+
+static esp_err_t h_pc_status(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    no_store(req);      /* docs/AUTH.md: protected reads are never cached (agent, mute state) */
+    pclink_status_t st;
+    pclink_get_status(&st);
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "state", pc_state_name(st.state));
+    cJSON_AddBoolToObject(j, "paired", st.paired);
+    cJSON_AddBoolToObject(j, "time_synced", st.time_synced);
+    if (st.paired) {
+        cJSON_AddStringToObject(j, "agent_id", st.agent_id);
+        cJSON_AddStringToObject(j, "agent_name", st.agent_name);
+        cJSON_AddStringToObject(j, "host", st.host);
+        cJSON_AddNumberToObject(j, "port", st.port);
+    }
+    cJSON_AddStringToObject(j, "error", st.error);
+    static const char *const ps[] = { "idle", "running", "ok", "failed" };
+    cJSON *p = cJSON_AddObjectToObject(j, "pair");
+    cJSON_AddStringToObject(p, "state", ps[st.pair_state <= PCLINK_PAIR_FAILED ? st.pair_state : 0]);
+    cJSON_AddStringToObject(p, "error", st.pair_error);
+    cJSON_AddStringToObject(j, "mute", st.mute);
+    cJSON_AddNumberToObject(j, "overlays", st.overlays);
+    cJSON_AddNumberToObject(j, "rx_dropped", st.rx_dropped);
+    return send_cjson(req, j);
+}
+
+static esp_err_t h_pc_discover(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    no_store(req);
+    pclink_agent_t *a = calloc(6, sizeof(*a));
+    if (!a) {
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    size_t n = pclink_discover(a, 6, 2000);
+    cJSON *arr = cJSON_CreateArray();
+    for (size_t i = 0; i < n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "id", a[i].id);
+        cJSON_AddStringToObject(o, "name", a[i].name);
+        cJSON_AddStringToObject(o, "host", a[i].host);
+        cJSON_AddNumberToObject(o, "port", a[i].port);
+        cJSON_AddItemToArray(arr, o);
+    }
+    free(a);
+    return send_cjson(req, arr);
+}
+
+static esp_err_t h_pc_pair(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);   /* includes the CSRF rule for this mutating request */
+    webui_read_result_t rr;
+    char *body = read_body(req, 512, NULL, &rr);
+    if (!body) {
+        return body_failed(req, rr, "body {\"code\":\"123456\"} required");
+    }
+    cJSON *j = config_json_parse_limited(body, NULL, 0);
+    free(body);   /* the code is single-use but still not kept around */
+    const cJSON *code = j ? cJSON_GetObjectItem(j, "code") : NULL;
+    const cJSON *host = j ? cJSON_GetObjectItem(j, "host") : NULL;
+    const cJSON *port = j ? cJSON_GetObjectItem(j, "port") : NULL;
+    const cJSON *aid = j ? cJSON_GetObjectItem(j, "agent_id") : NULL;
+    esp_err_t r = ESP_ERR_INVALID_ARG;
+    if (cJSON_IsString(code) && (!host || cJSON_IsString(host)) && (!aid || cJSON_IsString(aid)) &&
+        (!port || (cJSON_IsNumber(port) && port->valuedouble >= 1 && port->valuedouble <= 65535 &&
+                  port->valuedouble == (double)(uint16_t)port->valuedouble))) {     /* an integer: 47800.5 is not 47800 */
+        r = pclink_pair_start(code->valuestring, host ? host->valuestring : NULL, port ? (uint16_t)port->valuedouble : 0,
+                              aid ? aid->valuestring : NULL);
+    }
+    cJSON_Delete(j);
+    if (r == ESP_ERR_INVALID_STATE) {
+        return send_error(req, "409 Conflict", "unpair first: this device is already paired");
+    }
+    if (r == ESP_ERR_NOT_FINISHED) {
+        return send_error(req, "409 Conflict", "a pairing is already running");
+    }
+    if (r == ESP_ERR_NOT_SUPPORTED) {
+        return send_error(req, "503 Service Unavailable", "the PC link is unavailable (crypto self-test failed or it could not start)");
+    }
+    if (r != ESP_OK) {
+        return send_error(req, "400 Bad Request", "need code (6 digits); optional host, port (1..65535), agent_id");
+    }
+    return send_json(req, "202 Accepted", "{\"ok\":true,\"pending\":true}");
+}
+
+static esp_err_t h_pc_unpair(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
+    esp_err_t r = pclink_unpair();
+    request_redraw();
+    return r == ESP_OK ? send_json(req, "200 OK", "{\"ok\":true}") : send_error(req, "500 Internal Server Error", "could not delete the pairing record");
+}
+
+/* ---- /api/auth/ endpoints: login, setup, logout, password, tokens ---- */
+
+#define AUTH_BODY_MAX 512
+#define MSG_PW_CHARS "パスワードは半角英数字と記号のみ使えます（スペース不可）"
+#define MSG_PW_SHORT "パスワードは12文字以上にしてください"
+#define MSG_PW_LONG  "パスワードは128文字以内にしてください"
+
+static uint32_t client_ip(httpd_req_t *req)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&ss, &sl) != 0) {
+        return 0;
+    }
+    if (ss.ss_family == AF_INET) {
+        return ((struct sockaddr_in *)&ss)->sin_addr.s_addr;
+    }
+#if LWIP_IPV6
+    if (ss.ss_family == AF_INET6) {
+        const uint8_t *b = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
+        uint32_t h = 2166136261u;   /* FNV-1a over the address (IPv4-mapped addresses differ only in the last 4 bytes) */
+        for (int i = 0; i < 16; i++) {
+            h = (h ^ b[i]) * 16777619u;
+        }
+        return h;
+    }
+#endif
+    return 0;
+}
+
+/* Read + parse a small JSON body; *keep_body is wiped by the caller through auth_json_free(). */
+typedef struct { char *body; size_t len; cJSON *j; } auth_json_t;
+
+static void auth_json_free(auth_json_t *a)
+{
+    if (a->j) {
+        const cJSON *it;
+        cJSON_ArrayForEach(it, a->j) {
+            if (cJSON_IsString(it) && it->valuestring) {
+                auth_wipe(it->valuestring, strlen(it->valuestring));   /* password / current / new */
+            }
+        }
+        cJSON_Delete(a->j);
+    }
+    if (a->body) {
+        auth_wipe(a->body, a->len);
+        free(a->body);
+    }
+    memset(a, 0, sizeof(*a));
+}
+
+/* false: an error response was sent */
+static bool auth_json_read(httpd_req_t *req, auth_json_t *a)
+{
+    memset(a, 0, sizeof(*a));
+    webui_read_result_t rr;
+    a->body = read_body(req, AUTH_BODY_MAX, &a->len, &rr);
+    if (!a->body) {
+        body_failed(req, rr, "empty, oversized or unreadable body");
+        return false;
+    }
+    char perr[64] = "";
+    a->j = config_json_parse_limited(a->body, perr, sizeof(perr));
+    if (!a->j) {
+        send_error(req, "400 Bad Request", perr);
+        auth_json_free(a);
+        return false;
+    }
+    return true;
+}
+
+static const char *json_str(const cJSON *j, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItem(j, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+static void take_clock_hint(const cJSON *j)
+{
+    const cJSON *v = cJSON_GetObjectItem(j, "now");
+    if (cJSON_IsNumber(v) && v->valuedouble > 0 && v->valuedouble < 4294967295.0) {
+        auth_service_clock_hint((uint32_t)v->valuedouble);   /* the device has no RTC: borrow the browser's clock once */
+    }
+}
+
+static esp_err_t send_pw_error(httpd_req_t *req, auth_err_t e)
+{
+    no_store(req);
+    switch (e) {
+    case AUTH_E_PW_CHARS: return send_error(req, "400 Bad Request", MSG_PW_CHARS);
+    case AUTH_E_PW_SHORT: return send_error(req, "400 Bad Request", MSG_PW_SHORT);
+    case AUTH_E_PW_LONG:  return send_error(req, "400 Bad Request", MSG_PW_LONG);
+    case AUTH_E_IO:       return send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした（フラッシュ未マウントか空き不足）");
+    case AUTH_E_STATE:    return send_error(req, "409 Conflict", "password is already set or the credential file is corrupt");
+    default:              return send_error(req, "500 Internal Server Error", "internal error");
+    }
+}
+
+static esp_err_t send_wait(httpd_req_t *req, uint32_t wait_ms)
+{
+    char ra[12];
+    snprintf(ra, sizeof(ra), "%u", (unsigned)((wait_ms + 999) / 1000));
+    httpd_resp_set_hdr(req, "Retry-After", ra);
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "error", "ログイン試行が多すぎます。しばらく待ってから再試行してください");
+    cJSON_AddNumberToObject(j, "retry_after_s", (double)((wait_ms + 999) / 1000));
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = send_json(req, "429 Too Many Requests", t ? t : "{}");
+    free(t);
+    cJSON_Delete(j);
+    return r;
+}
+
+static esp_err_t send_session_ok(httpd_req_t *req, const char *sid)
+{
+    char ck[160];
+    if (!auth_cookie_set_str(ck, sizeof(ck), sid)) {
+        return send_error(req, "500 Internal Server Error", "cookie");
+    }
+    httpd_resp_set_hdr(req, "Set-Cookie", ck);
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_health(httpd_req_t *req)
+{
+    no_store(req);
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+/* GET /api/auth/status : what the page needs to choose between setup / login / the editor. No secrets. */
+static esp_err_t h_auth_status(httpd_req_t *req)
+{
+    no_store(req);
+    auth_who_t who;
+    char *cookie = hdr_dup(req, "Cookie");
+    char *authz = hdr_dup(req, "Authorization");
+    auth_decision_t d = auth_service_decide(AUTH_POLICY_PROTECTED, false, cookie, authz, true, &who);
+    free(cookie);
+    free(authz);
+    auth_kind_t k = auth_service_kind();
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "state", k == AUTH_SET ? "set" : (k == AUTH_UNSET ? "unset" : "corrupt"));
+    cJSON_AddBoolToObject(j, "authenticated", d == AUTH_ALLOW);
+    cJSON_AddStringToObject(j, "via", d != AUTH_ALLOW ? "none" : (who.via == AUTH_VIA_TOKEN ? "token" : "session"));
+    return send_cjson(req, j);
+}
+
+static esp_err_t h_auth_setup(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SETUP);
+    no_store(req);
+    auth_json_t a;
+    if (!auth_json_read(req, &a)) {
+        return ESP_OK;
+    }
+    const char *pw = json_str(a.j, "password");
+    const char *code = json_str(a.j, "code");   /* one-time code shown on the Loupedeck screen */
+    esp_err_t r;
+    if (!pw) {
+        r = send_error(req, "400 Bad Request", "password required");
+    } else {
+        char sid[AUTH_SESSION_ID_LEN + 1];
+        uint32_t wait = 0;
+        auth_err_t e = auth_service_setup(pw, strlen(pw), code ? code : "", code ? strlen(code) : 0, client_ip(req), sid, &wait);
+        if (e == AUTH_OK) {
+            take_clock_hint(a.j);   /* only after the code and password were accepted */
+            r = send_session_ok(req, sid);
+        } else if (e == AUTH_E_WAIT) {
+            r = send_wait(req, wait);
+        } else if (e == AUTH_E_BADCODE) {
+            r = send_error(req, "403 Forbidden", "本体の画面に表示されたコードが違います（入力し直してください）");
+        } else if (e == AUTH_E_LOCKED) {
+            r = send_error(req, "423 Locked", "セットアップは失敗が続いたため停止しました。本体の右端の丸ボタンを押すと再開できます");
+        } else {
+            r = send_pw_error(req, e);
+        }
+        auth_wipe(sid, sizeof(sid));
+    }
+    auth_json_free(&a);
+    return r;
+}
+
+static esp_err_t h_auth_login(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_PUBLIC_CSRF);
+    no_store(req);
+    auth_json_t a;
+    if (!auth_json_read(req, &a)) {
+        return ESP_OK;
+    }
+    const char *pw = json_str(a.j, "password");
+    esp_err_t r;
+    if (!pw) {
+        r = send_error(req, "400 Bad Request", "password required");
+    } else {
+        char sid[AUTH_SESSION_ID_LEN + 1];
+        uint32_t wait = 0;
+        auth_err_t e = auth_service_login(pw, strlen(pw), client_ip(req), sid, &wait);
+        if (e == AUTH_OK) {
+            take_clock_hint(a.j);   /* only after the password was verified */
+            r = send_session_ok(req, sid);
+        } else if (e == AUTH_E_WAIT) {
+            r = send_wait(req, wait);
+        } else if (e == AUTH_E_BADPW) {
+            if (wait) {
+                httpd_resp_set_hdr(req, "Retry-After", "1");
+            }
+            r = send_error(req, "401 Unauthorized", "パスワードが違います");
+        } else if (e == AUTH_E_STATE) {
+            r = send_error(req, "409 Conflict", auth_service_kind() == AUTH_UNSET ? "setup_required" : "credential file is corrupt");
+        } else {
+            r = send_error(req, "500 Internal Server Error", "internal error");
+        }
+        auth_wipe(sid, sizeof(sid));
+    }
+    auth_json_free(&a);
+    return r;
+}
+
+static esp_err_t h_auth_logout(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_PUBLIC_CSRF);
+    no_store(req);
+    char *cookie = hdr_dup(req, "Cookie");
+    char sid[AUTH_SESSION_ID_LEN + 2];
+    if (cookie && auth_cookie_get(cookie, AUTH_COOKIE_NAME, sid, sizeof(sid))) {
+        auth_service_logout(sid, strlen(sid));
+    }
+    free(cookie);
+    char ck[96];
+    if (auth_cookie_clear_str(ck, sizeof(ck))) {
+        httpd_resp_set_hdr(req, "Set-Cookie", ck);
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_auth_password(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
+    no_store(req);
+    auth_json_t a;
+    if (!auth_json_read(req, &a)) {
+        return ESP_OK;
+    }
+    const char *cur = json_str(a.j, "current"), *neu = json_str(a.j, "new");
+    esp_err_t r;
+    if (!cur || !neu) {
+        r = send_error(req, "400 Bad Request", "current and new required");
+    } else {
+        uint32_t wait = 0;
+        auth_err_t e = auth_service_change_password(cur, strlen(cur), neu, strlen(neu), client_ip(req), &wait);
+        if (e == AUTH_OK) {
+            char ck[96];
+            if (auth_cookie_clear_str(ck, sizeof(ck))) {
+                httpd_resp_set_hdr(req, "Set-Cookie", ck);   /* every session, this one included, is gone: log in again */
+            }
+            r = send_json(req, "200 OK", "{\"ok\":true,\"relogin\":true}");
+        } else if (e == AUTH_E_WAIT) {
+            r = send_wait(req, wait);
+        } else if (e == AUTH_E_BADPW) {
+            r = send_error(req, "403 Forbidden", "現在のパスワードが違います");
+        } else {
+            r = send_pw_error(req, e);
+        }
+    }
+    auth_json_free(&a);
+    return r;
+}
+
+static esp_err_t h_auth_tokens_list(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
+    no_store(req);
+    auth_token_info_t list[AUTH_MAX_TOKENS];
+    int n = auth_service_token_list(list, AUTH_MAX_TOKENS);
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "id", list[i].id);
+        cJSON_AddStringToObject(o, "name", list[i].name);
+        cJSON_AddNumberToObject(o, "created", list[i].created);        /* unix s, 0 = unknown */
+        cJSON_AddNumberToObject(o, "last_used", list[i].last_used);    /* unix s, 0 = not since boot */
+        cJSON_AddItemToArray(arr, o);
+    }
+    return send_cjson(req, arr);
+}
+
+static esp_err_t h_auth_tokens_create(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
+    no_store(req);
+    auth_json_t a;
+    if (!auth_json_read(req, &a)) {
+        return ESP_OK;
+    }
+    const char *name = json_str(a.j, "name");
+    esp_err_t r;
+    if (!name) {
+        r = send_error(req, "400 Bad Request", "name required");
+    } else {
+        take_clock_hint(a.j);
+        char tok[AUTH_TOKEN_STR_LEN + 1];
+        uint32_t id = 0;
+        auth_err_t e = auth_service_token_create(name, strlen(name), tok, &id);
+        if (e == AUTH_OK) {
+            cJSON *j = cJSON_CreateObject();
+            cJSON_AddNumberToObject(j, "id", id);
+            cJSON_AddStringToObject(j, "name", name);
+            cJSON_AddStringToObject(j, "token", tok);   /* shown once: only its hash is stored */
+            char *t = cJSON_PrintUnformatted(j);
+            r = send_json(req, "200 OK", t ? t : "{}");
+            if (t) {
+                auth_wipe(t, strlen(t));
+            }
+            free(t);
+            cJSON_Delete(j);
+        } else if (e == AUTH_E_NAME) {
+            r = send_error(req, "400 Bad Request", "名前は 1〜32 バイトの文字列にしてください（制御文字は不可）");
+        } else if (e == AUTH_E_FULL) {
+            r = send_error(req, "409 Conflict", "トークンは最大 8 個までです。不要なものを無効化してください");
+        } else {
+            r = send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした");
+        }
+        auth_wipe(tok, sizeof(tok));
+    }
+    auth_json_free(&a);
+    return r;
+}
+
+static esp_err_t h_auth_tokens_delete(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
+    no_store(req);
+    const char *prefix = "/api/auth/tokens/";
+    char *end = NULL;
+    unsigned long id = strncmp(req->uri, prefix, strlen(prefix)) == 0 ? strtoul(req->uri + strlen(prefix), &end, 10) : 0;
+    if (!end || end == req->uri + strlen(prefix) || (*end != 0 && *end != '?') || id == 0 || id > 0xFFFFFFFFul) {
+        return send_error(req, "400 Bad Request", "invalid token id");
+    }
+    auth_err_t e = auth_service_token_revoke((uint32_t)id);
+    if (e == AUTH_E_NOTFOUND) {
+        return send_error(req, "404 Not Found", "no such token");
+    }
+    if (e != AUTH_OK) {
+        return send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+/* ---- services: /api/services (secrets never leave the device: only booleans, the client_id and the last error) ---- */
+
+#define REQUIRE_SERVICES(req) \
+    do { if (!services_available()) return send_error((req), "503 Service Unavailable", "services unavailable"); } while (0)
+#define SERVICE_FINISH_WAIT_MS 14000   /* token exchange on the actions worker (TLS to the provider). A 504 means the attempt was abandoned
+                                           (the worker will not save it); if saving had begun, services_auth_finish returns its real result */
+
+/* GET /api/services -> [ {id, name, auth, setup_help, redirect_uri, ops:[...], modes:[...], status:{...}} ] (the Web UI builds its
+ * action / dial forms and the 連携 tab from this; adding a service needs no UI change) */
+static esp_err_t h_services_list(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    no_store(req);      /* docs/AUTH.md: protected reads are never cached */
+    REQUIRE_SERVICES(req);
+    return send_cjson(req, services_list_json());
+}
+
+/* Parse a small JSON body {"<key>": "<string>"}; returns a copy of the string (free()) or NULL after sending the error. */
+static char *body_string(httpd_req_t *req, const char *key, size_t max_body)
+{
+    webui_read_result_t rr;
+    char *body = read_body(req, max_body, NULL, &rr);
+    if (!body) {
+        body_failed(req, rr, "empty, oversized or unreadable body");
+        return NULL;
+    }
+    char perr[64] = "";
+    cJSON *j = config_json_parse_limited(body, perr, sizeof(perr));
+    free(body);
+    if (!j) {
+        send_error(req, "400 Bad Request", perr);
+        return NULL;
+    }
+    const cJSON *v = cJSON_GetObjectItem(j, key);
+    char *s = cJSON_IsString(v) ? strdup(v->valuestring) : NULL;
+    cJSON_Delete(j);
+    if (!s) {
+        send_error(req, "400 Bad Request", "string field missing");
+        return NULL;
+    }
+    return s;
+}
+
+/* POST /api/services/<id>/client       {"client_id":"..."} ("" clears it; a different id drops the link)
+ * POST /api/services/<id>/auth/start   -> {"url": "https://.../authorize?..."}
+ * POST /api/services/<id>/auth/finish  {"input": "<pasted redirect URL or code>"}
+ * POST /api/services/<id>/unlink */
+static esp_err_t h_services_post(httpd_req_t *req)
+{
+    AUTH_GUARD(req);    /* session or API token; includes the CSRF rule for this mutating request */
+    REQUIRE_SERVICES(req);
+    char path[96];
+    strlcpy(path, req->uri, sizeof(path));
+    char *q = strchr(path, '?');
+    if (q) {
+        *q = 0;
+    }
+    static const char PFX[] = "/api/services/";
+    if (strncmp(path, PFX, sizeof(PFX) - 1) != 0) {
+        return send_error(req, "404 Not Found", "not found");
+    }
+    char *id = path + sizeof(PFX) - 1;
+    char *what = strchr(id, '/');
+    if (!what) {
+        return send_error(req, "404 Not Found", "not found");
+    }
+    *what++ = 0;
+    const svc_service_t *s = svc_find(id);
+    if (!s) {
+        return send_error(req, "404 Not Found", "unknown service");
+    }
+    char err[256] = "";
+    if (!strcmp(what, "client")) {
+        char *cid = body_string(req, "client_id", 256);
+        if (!cid) {
+            return ESP_OK;
+        }
+        esp_err_t r = services_set_client_id(s, cid, err, sizeof(err));
+        free(cid);
+        if (r == ESP_ERR_INVALID_ARG || r == ESP_ERR_INVALID_STATE) {
+            return send_error(req, "400 Bad Request", err[0] ? err : "this service has no client id");
+        }
+        if (r != ESP_OK) {
+            return send_error(req, "500 Internal Server Error", err[0] ? err : "save failed");
+        }
+        return send_json(req, "200 OK", "{\"ok\":true}");
+    }
+    if (!strcmp(what, "auth/start")) {
+        char url[768];
+        esp_err_t r = services_auth_start(s, url, sizeof(url), err, sizeof(err));
+        if (r == ESP_ERR_INVALID_STATE) {
+            return send_error(req, "409 Conflict", err[0] ? err : "not available for this service");
+        }
+        if (r != ESP_OK) {
+            return send_error(req, "500 Internal Server Error", err[0] ? err : "failed");
+        }
+        cJSON *j = cJSON_CreateObject();
+        cJSON_AddStringToObject(j, "url", url);
+        return send_cjson(req, j);
+    }
+    if (!strcmp(what, "auth/finish")) {
+        char *in = body_string(req, "input", 2048);
+        if (!in) {
+            return ESP_OK;
+        }
+        esp_err_t r = services_auth_finish(s, in, SERVICE_FINISH_WAIT_MS, err, sizeof(err));
+        memset(in, 0, strlen(in));   /* holds the one-time authorization code */
+        free(in);
+        if (r == ESP_OK) {
+            return send_json(req, "200 OK", "{\"ok\":true}");
+        }
+        if (r == ESP_ERR_TIMEOUT) {
+            return send_error(req, "504 Gateway Timeout", err[0] ? err : "timeout");
+        }
+        if (r == ESP_ERR_NO_MEM) {
+            return send_error(req, "503 Service Unavailable", "action queue is full, retry later");
+        }
+        return send_error(req, r == ESP_ERR_INVALID_ARG || r == ESP_ERR_INVALID_STATE ? "400 Bad Request" : "502 Bad Gateway",
+                          err[0] ? err : esp_err_to_name(r));
+    }
+    if (!strcmp(what, "unlink")) {
+        if (services_unlink(s) != ESP_OK) {
+            return send_error(req, "500 Internal Server Error", "NVS delete failed: the link is disabled but still stored, retry unlink");
+        }
+        return send_json(req, "200 OK", "{\"ok\":true}");
+    }
+    return send_error(req, "404 Not Found", "not found");
+}
+
+/* ---- settings backup / restore support (docs/BACKUP.md) ----
+ * The Web UI assembles the backup file itself from the existing APIs (config, scripts, icons). What lives only on the device are the
+ * integration credentials, and the browser cannot encrypt them (plain HTTP: no crypto.subtle), so these endpoints do it:
+ *   POST /api/config/validate        <config JSON>  -> 200 {"ok":true} | 400 {"error"}      (dry run of PUT /api/config)
+ *   POST /api/config/reset           {"confirm":"RESET"} -> config = firmware default (icons, scripts, credentials untouched)
+ *   POST /api/backup/secrets         {"encrypt":bool,"passphrase":"..."} -> plain or encrypted envelope (backup.h)
+ *   POST /api/backup/secrets/import  {"secrets":<envelope>,"passphrase":"...","dry_run":bool} -> per-service results
+ * All need a login / token and the CSRF header. Passphrases and credentials are never logged; request bodies are wiped after use. */
+
+#define BACKUP_BODY_MAX 8192
+
+/* Read + parse a small JSON object body. The raw text is wiped (it may hold a passphrase / credentials). NULL after an error answer. */
+static cJSON *read_json_secret_body(httpd_req_t *req, size_t max)
+{
+    webui_read_result_t rr;
+    size_t n = 0;
+    char *body = read_body(req, max, &n, &rr);
+    if (!body) {
+        body_failed(req, rr, "empty, oversized or unreadable body");
+        return NULL;
+    }
+    char perr[64] = "";
+    cJSON *j = config_json_parse_limited(body, perr, sizeof(perr));
+    memset(body, 0, n);
+    free(body);
+    if (!j || !cJSON_IsObject(j)) {
+        cJSON_Delete(j);
+        send_error(req, "400 Bad Request", perr[0] ? perr : "JSON object expected");
+        return NULL;
+    }
+    return j;
+}
+
+static esp_err_t send_cjson_wiped(httpd_req_t *req, cJSON *j)
+{
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
+    if (t) {
+        bk_wipe(t, strlen(t));
+    }
+    free(t);
+    cJSON_Delete(j);
+    return r;
+}
+
+static esp_err_t h_config_validate(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    webui_read_result_t rr;
+    char *body = read_body(req, JSON_MAX_BODY, NULL, &rr);
+    if (!body) {
+        return body_failed(req, rr, "empty, oversized or unreadable body");
+    }
+    char err[128] = "";
+    cJSON *j = config_json_parse_limited(body, err, sizeof(err));
+    free(body);
+    if (!j || config_validate(j, err, sizeof(err)) != ESP_OK) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", err[0] ? err : "invalid config");
+    }
+    cJSON_Delete(j);
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_config_reset(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    cJSON *j = read_json_secret_body(req, 64);
+    if (!j) {
+        return ESP_OK;
+    }
+    const cJSON *c = cJSON_GetObjectItem(j, "confirm");
+    bool ok = cJSON_IsString(c) && strcmp(c->valuestring, "RESET") == 0;
+    cJSON_Delete(j);
+    if (!ok) {
+        return send_error(req, "400 Bad Request", "body must be {\"confirm\":\"RESET\"}");
+    }
+    char err[256] = "";
+    esp_err_t r = config_reset_to_default(client_time(req), err, sizeof(err));
+    if (r != ESP_OK) {
+        return send_error(req, r == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error", err[0] ? err : "reset failed");
+    }
+    return send_saved(req);
+}
+
+static esp_err_t h_backup_secrets(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    no_store(req);
+    REQUIRE_SERVICES(req);
+    cJSON *j = read_json_secret_body(req, 1024);
+    if (!j) {
+        return ESP_OK;
+    }
+    const cJSON *enc = cJSON_GetObjectItem(j, "encrypt");
+    const cJSON *pw = cJSON_GetObjectItem(j, "passphrase");
+    if (!cJSON_IsBool(enc) || (pw && !cJSON_IsString(pw))) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", "{\"encrypt\":true|false,\"passphrase\":\"...\"} expected");
+    }
+    bool encrypt = cJSON_IsTrue(enc);
+    char err[160] = "";
+    if (encrypt && bk_passphrase_check(pw ? pw->valuestring : NULL, err, sizeof(err)) != BK_OK) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", err);
+    }
+    bk_secret_t *v = calloc(BK_MAX_SERVICES, sizeof(*v));
+    if (!v) {
+        cJSON_Delete(j);
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    size_t n = 0;
+    for (int i = 0; i < svc_count() && n < BK_MAX_SERVICES; i++) {
+        const svc_service_t *s = svc_at(i);
+        if (services_export_secrets(s, &v[n].sec) == ESP_OK && (v[n].sec.client_id[0] || v[n].sec.refresh_token[0])) {
+            strlcpy(v[n].service, s->id, sizeof(v[n].service));
+            n++;
+        } else {
+            bk_wipe(&v[n], sizeof(v[n]));
+        }
+    }
+    int rc = BK_OK;
+    cJSON *env = bk_secrets_export(v, n, encrypt ? pw->valuestring : NULL, 0, &rc);   /* encrypting runs PBKDF2: several seconds */
+    bk_wipe(v, BK_MAX_SERVICES * sizeof(*v));
+    free(v);
+    cJSON_Delete(j);   /* holds the passphrase (JSON strings are not wiped: it is only in RAM, and gone with the heap block) */
+    if (!env) {
+        return send_error(req, rc == BK_E_NOMEM ? "503 Service Unavailable" : "500 Internal Server Error",
+                          rc == BK_E_CRYPTO ? "crypto failed (random generator / AES)" : "export failed");
+    }
+    return send_cjson_wiped(req, env);
+}
+
+static esp_err_t h_backup_secrets_import(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    no_store(req);
+    REQUIRE_SERVICES(req);
+    cJSON *j = read_json_secret_body(req, BACKUP_BODY_MAX);
+    if (!j) {
+        return ESP_OK;
+    }
+    const cJSON *env = cJSON_GetObjectItem(j, "secrets");
+    const cJSON *pw = cJSON_GetObjectItem(j, "passphrase");
+    const cJSON *dry = cJSON_GetObjectItem(j, "dry_run");
+    if (!cJSON_IsObject(env) || (pw && !cJSON_IsString(pw)) || (dry && !cJSON_IsBool(dry))) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", "{\"secrets\":{...},\"passphrase\":\"...\",\"dry_run\":false} expected");
+    }
+    bool dry_run = cJSON_IsTrue(dry);
+    bk_secret_t *v = calloc(BK_MAX_SERVICES, sizeof(*v));
+    if (!v) {
+        cJSON_Delete(j);
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    size_t n = 0;
+    char err[160] = "";
+    int rc = bk_secrets_import(env, pw ? pw->valuestring : NULL, v, BK_MAX_SERVICES, &n, err, sizeof(err));   /* PBKDF2 when encrypted */
+    cJSON_Delete(j);
+    if (rc != BK_OK) {
+        bk_wipe(v, BK_MAX_SERVICES * sizeof(*v));
+        free(v);
+        return send_error(req, rc == BK_E_NOMEM ? "503 Service Unavailable" : rc == BK_E_CRYPTO ? "500 Internal Server Error" : "400 Bad Request",
+                          err[0] ? err : "invalid secrets");
+    }
+    cJSON *res = cJSON_CreateObject();
+    cJSON *arr = res ? cJSON_AddArrayToObject(res, "results") : NULL;
+    bool all_ok = true;
+    for (size_t i = 0; arr && i < n; i++) {
+        const svc_service_t *s = svc_find(v[i].service);
+        const char *status = "ok";
+        char msg[160] = "";
+        if (!s || s->auth != SVC_AUTH_OAUTH_PKCE) {
+            status = "skipped";
+            strlcpy(msg, "この本体にこのサービスはありません", sizeof(msg));
+        } else if (!dry_run) {
+            esp_err_t r = services_import_secrets(s, &v[i].sec, msg, sizeof(msg));
+            if (r != ESP_OK) {
+                status = "error";
+                all_ok = false;
+                if (!msg[0]) {
+                    strlcpy(msg, "復元に失敗しました", sizeof(msg));
+                }
+            }
+        }
+        cJSON *o = cJSON_CreateObject();
+        if (o) {
+            cJSON_AddStringToObject(o, "service", v[i].service);
+            cJSON_AddStringToObject(o, "name", s ? s->name : v[i].service);
+            cJSON_AddStringToObject(o, "status", status);
+            cJSON_AddStringToObject(o, "message", msg);
+            cJSON_AddItemToArray(arr, o);
+        }
+    }
+    bk_wipe(v, BK_MAX_SERVICES * sizeof(*v));
+    free(v);
+    if (!res || !arr) {
+        cJSON_Delete(res);
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    cJSON_AddBoolToObject(res, "ok", all_ok);
+    cJSON_AddBoolToObject(res, "dry_run", dry_run);
+    return send_cjson(req, res);
+}
+
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 16384; /* JSON depth is capped at CONFIG_JSON_MAX_DEPTH before parsing; the font probe runs LVGL/stb_truetype here */
-    cfg.max_uri_handlers = 28;
+    cfg.max_uri_handlers = 56;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
@@ -834,6 +1739,15 @@ esp_err_t webui_start(void)
     }
     const httpd_uri_t uris[] = {
         { .uri = "/",                   .method = HTTP_GET,    .handler = h_index },
+        { .uri = "/api/health",         .method = HTTP_GET,    .handler = h_health },
+        { .uri = "/api/auth/status",    .method = HTTP_GET,    .handler = h_auth_status },
+        { .uri = "/api/auth/setup",     .method = HTTP_POST,   .handler = h_auth_setup },
+        { .uri = "/api/auth/login",     .method = HTTP_POST,   .handler = h_auth_login },
+        { .uri = "/api/auth/logout",    .method = HTTP_POST,   .handler = h_auth_logout },
+        { .uri = "/api/auth/password",  .method = HTTP_POST,   .handler = h_auth_password },
+        { .uri = "/api/auth/tokens",    .method = HTTP_GET,    .handler = h_auth_tokens_list },
+        { .uri = "/api/auth/tokens",    .method = HTTP_POST,   .handler = h_auth_tokens_create },
+        { .uri = "/api/auth/tokens/*",  .method = HTTP_DELETE, .handler = h_auth_tokens_delete },
         { .uri = "/api/config",         .method = HTTP_GET,    .handler = h_get_config },
         { .uri = "/api/config",         .method = HTTP_PUT,    .handler = h_put_config },
         { .uri = "/api/config/history",   .method = HTTP_GET,  .handler = h_list_history },
@@ -841,6 +1755,10 @@ esp_err_t webui_start(void)
         { .uri = "/api/config/history/*", .method = HTTP_POST, .handler = h_restore_history },
         { .uri = "/api/crashes",          .method = HTTP_GET,  .handler = h_list_crashes },
         { .uri = "/api/crashes/*",        .method = HTTP_GET,  .handler = h_get_crash },
+        { .uri = "/api/config/validate", .method = HTTP_POST,  .handler = h_config_validate },
+        { .uri = "/api/config/reset",   .method = HTTP_POST,   .handler = h_config_reset },
+        { .uri = "/api/backup/secrets", .method = HTTP_POST,   .handler = h_backup_secrets },
+        { .uri = "/api/backup/secrets/import", .method = HTTP_POST, .handler = h_backup_secrets_import },
         { .uri = "/api/state",          .method = HTTP_GET,    .handler = h_state },
         { .uri = "/api/icons",          .method = HTTP_GET,    .handler = h_list_icons },
         { .uri = "/api/icons/*",        .method = HTTP_GET,    .handler = h_get_icon },
@@ -851,6 +1769,10 @@ esp_err_t webui_start(void)
         { .uri = "/api/fonts/label.ttf", .method = HTTP_DELETE, .handler = h_delete_font },
         { .uri = "/api/actions/test",   .method = HTTP_POST,   .handler = h_test_action },
         { .uri = "/api/storage/format", .method = HTTP_POST,   .handler = h_storage_format },
+        { .uri = "/api/pc",             .method = HTTP_GET,    .handler = h_pc_status },
+        { .uri = "/api/pc",             .method = HTTP_DELETE, .handler = h_pc_unpair },
+        { .uri = "/api/pc/discover",    .method = HTTP_GET,    .handler = h_pc_discover },
+        { .uri = "/api/pc/pair",        .method = HTTP_POST,   .handler = h_pc_pair },
         /* specific script URIs first: the wildcard below would also match them */
         { .uri = "/api/scripts",        .method = HTTP_GET,    .handler = h_list_scripts },
         { .uri = "/api/scripts/reload", .method = HTTP_POST,   .handler = h_reload_scripts },
@@ -859,6 +1781,8 @@ esp_err_t webui_start(void)
         { .uri = "/api/scripts/*",      .method = HTTP_GET,    .handler = h_get_script },
         { .uri = "/api/scripts/*",      .method = HTTP_PUT,    .handler = h_put_script },
         { .uri = "/api/scripts/*",      .method = HTTP_DELETE, .handler = h_delete_script },
+        { .uri = "/api/services",       .method = HTTP_GET,    .handler = h_services_list },
+        { .uri = "/api/services/*",     .method = HTTP_POST,   .handler = h_services_post },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         err = httpd_register_uri_handler(srv, &uris[i]);

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "config.h"
+#include "config_internal.h"
 
 static config_action_validator_t s_validator;
 
@@ -36,6 +37,72 @@ bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b)
     *g = (v >> 8) & 0xff;
     *b = v & 0xff;
     return true;
+}
+
+/* ---------------------------------------------------------------- page buttons (pure mapping to LED colours) */
+
+static const uint8_t k_default_btn_color[CONFIG_BUTTON_COUNT][3] = {
+    { 0xFF, 0xFF, 0xFF },   /* page 0: white  */
+    { 0xFF, 0x00, 0x00 },   /* page 1: red    */
+    { 0x00, 0xC8, 0x00 },   /* page 2: green  */
+    { 0x00, 0x64, 0xFF },   /* page 3: blue   */
+    { 0xFF, 0xC8, 0x00 },   /* page 4: yellow */
+    { 0xC8, 0x00, 0xFF },   /* page 5: purple */
+    { 0x00, 0xC8, 0xC8 },   /* page 6: cyan   */
+    { 0xFF, 0x64, 0x00 },   /* page 7: orange */
+};
+
+bool config_default_button_color(int page_index, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    if (page_index < 0 || page_index >= CONFIG_BUTTON_COUNT) {
+        return false;
+    }
+    *r = k_default_btn_color[page_index][0];
+    *g = k_default_btn_color[page_index][1];
+    *b = k_default_btn_color[page_index][2];
+    return true;
+}
+
+static uint8_t dim_channel(uint8_t c)
+{
+    uint8_t d = (uint8_t)(c * CONFIG_BUTTON_DIM_PERCENT / 100);
+    uint8_t floor_v = c < CONFIG_BUTTON_DIM_MIN ? c : CONFIG_BUTTON_DIM_MIN;   /* a lit channel never vanishes */
+    return d > floor_v ? d : floor_v;
+}
+
+void config_button_dim(uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    *r = dim_channel(*r);
+    *g = dim_channel(*g);
+    *b = dim_channel(*b);
+}
+
+void config_page_button_leds(int page_count, int active_page, const config_rgb_opt_t page_color[CONFIG_BUTTON_COUNT],
+                             const config_rgb_opt_t overlay[CONFIG_BUTTON_COUNT], uint8_t out[CONFIG_BUTTON_COUNT][3])
+{
+    for (int i = 0; i < CONFIG_BUTTON_COUNT; i++) {
+        uint8_t r = 0, g = 0, b = 0;
+        if (i < page_count) {
+            if (page_color && page_color[i].has) {
+                r = page_color[i].r;
+                g = page_color[i].g;
+                b = page_color[i].b;
+            } else {
+                config_default_button_color(i, &r, &g, &b);
+            }
+            if (i != active_page) {
+                config_button_dim(&r, &g, &b);
+            }
+        }
+        if (overlay && overlay[i].has) {   /* a script override wins over everything, also on a button without a page */
+            r = overlay[i].r;
+            g = overlay[i].g;
+            b = overlay[i].b;
+        }
+        out[i][0] = r;
+        out[i][1] = g;
+        out[i][2] = b;
+    }
 }
 
 bool config_icon_name_valid(const char *name)
@@ -81,13 +148,55 @@ bool config_label_pos_parse(const char *s, uint8_t *out)
     return false;
 }
 
-static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
+bool config_bar_parse(const char *s, uint8_t *out)
+{
+    static const char *const names[] = { "none", "horizontal", "vertical" };
+    for (uint8_t i = 0; i < 3; i++) {
+        if (s && strcmp(s, names[i]) == 0) {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool config_repeat_parse(const char *s, bool *once)
+{
+    if (s && strcmp(s, "step") == 0) {
+        *once = false;
+        return true;
+    }
+    if (s && strcmp(s, "once") == 0) {
+        *once = true;
+        return true;
+    }
+    return false;
+}
+
+int config_knob_repeat_count(int delta, bool once)
+{
+    if (delta == 0) {
+        return 0;
+    }
+    if (once) {
+        return 1;
+    }
+    int n = delta < 0 ? -delta : delta;   /* delta is a small signed byte in practice; INT_MIN is clamped below anyway */
+    return (n < 0 || n > CONFIG_KNOB_REPEAT_MAX) ? CONFIG_KNOB_REPEAT_MAX : n;
+}
+
+static esp_err_t validate_action_opt_ex(const cJSON *a, const char *what, bool dial, char *err, size_t err_len)
 {
     if (!a) {
         return ESP_OK;
     }
     if (!cJSON_IsObject(a)) {
         SET_ERR("%s: action must be an object", what);
+        return ESP_ERR_INVALID_ARG;
+    }
+    const cJSON *t = cJSON_GetObjectItem(a, "type");
+    if (!dial && cJSON_IsString(t) && !strcmp(t->valuestring, "service_dial")) {   /* a dial config is no executable action */
+        SET_ERR("%s: service_dial is only allowed as knobs[].dial", what);
         return ESP_ERR_INVALID_ARG;
     }
     if (s_validator) {
@@ -98,6 +207,11 @@ static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err
         }
     }
     return ESP_OK;
+}
+
+static esp_err_t validate_action_opt(const cJSON *a, const char *what, char *err, size_t err_len)
+{
+    return validate_action_opt_ex(a, what, false, err, err_len);
 }
 
 static bool int_in(const cJSON *n, int lo, int hi, int *out)
@@ -126,6 +240,18 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
     if (hi && !int_in(hi, 0, CONFIG_HISTORY_MAX, &tmp)) {
         SET_ERR("history must be 0..%d", CONFIG_HISTORY_MAX);
         return ESP_ERR_INVALID_ARG;
+    }
+    const cJSON *hp = cJSON_GetObjectItem(root, "haptic");
+    if (hp) {
+        const cJSON *en = cJSON_GetObjectItem(hp, "enabled");
+        const cJSON *st = cJSON_GetObjectItem(hp, "strength");
+        bool st_ok = !st || (cJSON_IsString(st) && (strcmp(st->valuestring, "short") == 0 ||
+                                                    strcmp(st->valuestring, "medium") == 0 ||
+                                                    strcmp(st->valuestring, "long") == 0));
+        if (!cJSON_IsObject(hp) || (en && !cJSON_IsBool(en)) || !st_ok) {
+            SET_ERR("haptic must be {enabled: bool, strength: short|medium|long}");
+            return ESP_ERR_INVALID_ARG;
+        }
     }
     const cJSON *mq = cJSON_GetObjectItem(root, "mqtt");
     if (mq) {
@@ -193,6 +319,14 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 return ESP_ERR_INVALID_ARG;
             }
         }
+        const cJSON *bcol = cJSON_GetObjectItem(page, "button_color");
+        if (bcol) {
+            uint8_t r, g, b;
+            if (!cJSON_IsString(bcol) || !config_parse_color(bcol->valuestring, &r, &g, &b)) {
+                SET_ERR("pages[%d].button_color must be \"#RRGGBB\"", pi);
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
         seen = 0;
         const cJSON *knobs = cJSON_GetObjectItem(page, "knobs");
         if (knobs && !cJSON_IsArray(knobs)) {
@@ -207,6 +341,60 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 return ESP_ERR_INVALID_ARG;
             }
             seen |= 1u << idx;
+            /* side screen fields: same rules/limits as key labels; the 60x90 slot only exists for knob ids 1..6 */
+            static const char *const dfields[] = { "label", "icon", "bg", "label_color", "label_size", "label_pos", "bar" };
+            bool has_disp = false;
+            for (size_t i = 0; i < sizeof(dfields) / sizeof(dfields[0]); i++) {
+                has_disp = has_disp || cJSON_GetObjectItem(k, dfields[i]);
+            }
+            if (has_disp) {
+                uint8_t r, g, b, t8;
+                const cJSON *label = cJSON_GetObjectItem(k, "label");
+                const cJSON *icon = cJSON_GetObjectItem(k, "icon");
+                const cJSON *bg = cJSON_GetObjectItem(k, "bg");
+                const cJSON *lcol = cJSON_GetObjectItem(k, "label_color");
+                const cJSON *lsize = cJSON_GetObjectItem(k, "label_size");
+                const cJSON *lpos = cJSON_GetObjectItem(k, "label_pos");
+                const cJSON *bar = cJSON_GetObjectItem(k, "bar");
+                if (idx < 1) {
+                    SET_ERR("%s[index %d]: side screen fields need a knob index 1..6", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if ((lcol && (!cJSON_IsString(lcol) || !config_parse_color(lcol->valuestring, &r, &g, &b))) ||
+                    (lsize && (!cJSON_IsString(lsize) || !config_label_size_parse(lsize->valuestring, &t8))) ||
+                    (lpos && (!cJSON_IsString(lpos) || !config_label_pos_parse(lpos->valuestring, &t8))) ||
+                    (bar && (!cJSON_IsString(bar) || !config_bar_parse(bar->valuestring, &t8)))) {
+                    SET_ERR("%s[index %d]: bad label_color (#RRGGBB) / label_size (small|medium|large) / label_pos (top|center|bottom) / bar (none|horizontal|vertical)", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if ((bg && (!cJSON_IsString(bg) || !config_parse_color(bg->valuestring, &r, &g, &b))) ||
+                    (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_name_valid(icon->valuestring)))) ||
+                    (label && (!cJSON_IsString(label) || strlen(label->valuestring) > 47))) {
+                    SET_ERR("%s[index %d]: bad bg/icon/label", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+            }
+            const cJSON *rep = cJSON_GetObjectItem(k, "repeat");
+            bool once_;
+            if (rep && (!cJSON_IsString(rep) || !config_repeat_parse(rep->valuestring, &once_))) {
+                SET_ERR("%s[index %d]: bad repeat (step|once)", what, idx);
+                return ESP_ERR_INVALID_ARG;
+            }
+            const cJSON *dial = cJSON_GetObjectItem(k, "dial");
+            if (dial) {
+                const cJSON *dt = cJSON_GetObjectItem(dial, "type");
+                if (idx < 1) {
+                    SET_ERR("%s[index %d]: dial needs a knob index 1..6", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (!cJSON_IsObject(dial) || !cJSON_IsString(dt) || strcmp(dt->valuestring, "service_dial") != 0) {
+                    SET_ERR("%s[index %d]: dial must be an object with type \"service_dial\"", what, idx);
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (validate_action_opt_ex(dial, what, true, err, err_len) != ESP_OK) {
+                    return ESP_ERR_INVALID_ARG;
+                }
+            }
             static const char *const acts[] = { "cw", "ccw", "press" };
             for (size_t i = 0; i < 3; i++) {
                 if (validate_action_opt(cJSON_GetObjectItem(k, acts[i]), what, err, err_len) != ESP_OK) {
@@ -215,6 +403,7 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
             }
         }
         seen = 0;
+        /* legacy: buttons[] is still accepted (backward compatible) but its action/colour are no longer used */
         const cJSON *btns = cJSON_GetObjectItem(page, "buttons");
         if (btns && !cJSON_IsArray(btns)) {
             SET_ERR("pages[%d].buttons must be an array", pi);
@@ -325,4 +514,151 @@ bool config_stamp_saved(cJSON *j, const cJSON *old, time_t now)
         cJSON_AddNumberToObject(j, SAVED_AT, (double)now);
     }
     return false;
+}
+
+/* ---------------------------------------------------------------- side-screen overlay / merge (pure) */
+
+/* strlcpy() without depending on libc having it (the host tests build with older glibc) */
+static void copy_str(char *dst, const char *src, size_t n)
+{
+    size_t l = strlen(src);
+    l = l < n - 1 ? l : n - 1;
+    memcpy(dst, src, l);
+    dst[l] = 0;
+}
+
+bool config_knob_id_valid(int knob_id)
+{
+    return knob_id >= 1 && knob_id <= CONFIG_KNOB_SLOTS;
+}
+
+bool config_overlay_page_valid(int page)
+{
+    return page >= 0 && page < CONFIG_MAX_PAGES;
+}
+
+bool config_knob_value_valid(double value, double vmin, double vmax)
+{
+    return value == value && vmax > vmin && vmax - vmin <= 1e300;   /* NaN / empty or inverted range / overflowing span */
+}
+
+bool config_knob_label_valid(const config_knob_label_ov_t *ov)
+{
+    return ov && !(ov->label && strlen(ov->label) > 47) && !(ov->icon && ov->icon[0] && !config_icon_name_valid(ov->icon));
+}
+
+void config_knob_overlay_set_label(knob_overlay_t *o, const config_knob_label_ov_t *ov)
+{
+    if (ov->label) {
+        o->has_label = true;
+        copy_str(o->label, ov->label, sizeof(o->label));
+    }
+    if (ov->icon) {
+        o->has_icon = true;
+        copy_str(o->icon, ov->icon, sizeof(o->icon));
+    }
+    if (ov->has_fg) {
+        o->has_fg = true;
+        memcpy(o->fg, ov->fg, 3);
+    }
+    if (ov->has_bg) {
+        o->has_bg = true;
+        memcpy(o->bg, ov->bg, 3);
+    }
+}
+
+void config_knob_overlay_set_value(knob_overlay_t *o, double value, double vmin, double vmax)
+{
+    o->has_value = true;
+    o->value = value;
+    o->vmin = vmin;
+    o->vmax = vmax;
+}
+
+void config_knob_overlay_show(knob_overlay_t *o, const char *label, bool has_value, double value, double vmin, double vmax)
+{
+    memset(o, 0, sizeof(*o));
+    o->has_label = true;
+    copy_str(o->label, label ? label : "", sizeof(o->label));
+    if (has_value) {
+        config_knob_overlay_set_value(o, value, vmin, vmax);
+    }
+}
+
+void config_knob_disp_init(config_knob_disp_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->label_r = out->label_g = out->label_b = 0xff;
+    out->label_size = CONFIG_LABEL_SMALL;
+    out->label_pos = CONFIG_LABEL_CENTER;
+    out->bar = CONFIG_BAR_HORIZONTAL;
+}
+
+void config_knob_from_json(const cJSON *k, config_knob_disp_t *out)
+{
+    static const char *const fields[] = { "label", "icon", "bg", "label_color", "label_size", "label_pos", "bar" };
+    for (size_t i = 0; k && i < sizeof(fields) / sizeof(fields[0]); i++) {
+        out->present = out->present || cJSON_GetObjectItem(k, fields[i]);
+    }
+    if (!out->present) {
+        return;
+    }
+    uint8_t r = 0, g = 0, b = 0;
+    const cJSON *bg = cJSON_GetObjectItem(k, "bg");
+    if (cJSON_IsString(bg)) {
+        config_parse_color(bg->valuestring, &r, &g, &b);
+    }
+    out->bg565 = config_rgb565(r, g, b);
+    const cJSON *ic = cJSON_GetObjectItem(k, "icon");
+    if (cJSON_IsString(ic)) {
+        copy_str(out->icon, ic->valuestring, sizeof(out->icon));
+    }
+    const cJSON *lb = cJSON_GetObjectItem(k, "label");
+    if (cJSON_IsString(lb)) {
+        copy_str(out->label, lb->valuestring, sizeof(out->label));
+    }
+    const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
+    if (cJSON_IsString(lc)) {
+        config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
+    }
+    const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
+    if (cJSON_IsString(ls)) {
+        config_label_size_parse(ls->valuestring, &out->label_size);
+    }
+    const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
+    if (cJSON_IsString(lp)) {
+        config_label_pos_parse(lp->valuestring, &out->label_pos);
+    }
+    const cJSON *br = cJSON_GetObjectItem(k, "bar");
+    if (cJSON_IsString(br)) {
+        config_bar_parse(br->valuestring, &out->bar);
+    }
+}
+
+void config_knob_apply_overlay(const knob_overlay_t *ov, config_knob_disp_t *out)
+{
+    if (!ov || !(ov->has_label || ov->has_icon || ov->has_fg || ov->has_bg || ov->has_value)) {
+        return;
+    }
+    out->present = true;
+    if (ov->has_label) {
+        copy_str(out->label, ov->label, sizeof(out->label));
+    }
+    if (ov->has_icon) {
+        copy_str(out->icon, ov->icon, sizeof(out->icon));
+    }
+    if (ov->has_fg) {
+        out->label_r = ov->fg[0];
+        out->label_g = ov->fg[1];
+        out->label_b = ov->fg[2];
+    }
+    if (ov->has_bg) {
+        out->bg565 = config_rgb565(ov->bg[0], ov->bg[1], ov->bg[2]);
+    }
+    if (ov->has_value) {
+        out->has_value = true;
+        out->value = ov->value;
+        out->vmin = ov->vmin;
+        out->vmax = ov->vmax;
+    }
 }

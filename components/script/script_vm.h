@@ -63,9 +63,10 @@ void script_vm_extend_deadline(uint32_t ms);
 /** Feed program output (print) into the host log, one line at a time. */
 void script_vm_write(const char *buf, size_t len);
 
-/** Registers the `ld` and `net` modules (script_mods.c). */
+/** Registers the `ld`, `net` and `spotify` modules (script_mods.c). */
 extern const struct bntvmodule be_native_module_ld;
 extern const struct bntvmodule be_native_module_net;
+extern const struct bntvmodule be_native_module_spotify;
 extern struct bntvmodule be_native_module_json_front, be_native_module_json_stock;
 void script_mods_init(void);
 /** Nesting depth of a JSON text ([ and { outside strings); stops counting once it exceeds `max`. */

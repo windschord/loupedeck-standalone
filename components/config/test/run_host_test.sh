@@ -23,13 +23,15 @@ if [ -n "$cj" ]; then
 else
     cjflags="-I/usr/include/cjson"; cjobj=""; cjlib="-lcjson"
 fi
+# Every path is quoted as ONE argument (the checkout / output / cJSON directories may contain blanks); $flags holds only our own
+# blank-free option words.
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/../../script/include" -I"$here/../../storage/include" $cjflags \
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/../../script/include" -I"$here/../../storage/include" "$cjflags" \
    "$here/test_config.c" "$here/../config_validate.c" "$here/../../storage/storage_fs.c" \
    "$here/../../storage/test/storage_stubs.c" $cjobj $cjlib -o "$out/test_config"
 "$out/test_config"
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../../script" -I"$here/../../script/include" -I"$here/../../storage/include" $cjflags \
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../../script" -I"$here/../../script/include" -I"$here/../../storage/include" "$cjflags" \
    "$here/test_script_data.c" "$here/../../storage/storage_fs.c" \
    "$here/../../storage/test/storage_stubs.c" -o "$out/test_script_data"
 "$out/test_script_data"

@@ -1,0 +1,99 @@
+/*
+ * Pure logic of what the Spotify service shows on the device (no ESP-IDF headers; unit tested on the host): automatic key icons
+ * of the control ops, now-playing captions, the generated track list page (layout, paging, track JSON), request URLs / bodies of
+ * the list and the now-playing poll schedule (interval, back-off, Retry-After). See docs/SPOTIFY.md.
+ */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "spotify_core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------- key icons */
+
+typedef enum { SPOTIFY_ICON_PLAIN = 0, SPOTIFY_ICON_ON, SPOTIFY_ICON_DIM } spotify_icon_state_t;
+typedef struct {
+    const char *symbol;                 /* SVC_SYM_* (static storage) */
+    spotify_icon_state_t state;         /* ON = highlighted (green), DIM = switched off, PLAIN = the key's own colour */
+    char caption[8];                    /* tiny text under the symbol ("1" for repeat-one), usually empty */
+} spotify_icon_t;
+
+/** Icon of the Spotify control op `op` given the last known player state (np may be NULL / !np_valid when unknown). false for ops
+ *  without an icon (the key keeps its label). play_pause shows pause while playing and play otherwise; shuffle / repeat are ON when
+ *  active and DIM when off. */
+bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out);
+/** The op's face depends on the player state (the poll must run while such a key is displayed). */
+bool spotify_op_needs_state(const char *op);
+/** caption: "none" | "title" | "artist" (anything else = none). */
+void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which, char *out, size_t cap);
+
+/* ---------------------------------------------------------------- track list page */
+
+#define SPOTIFY_TL_PER_PAGE 11          /* keys 0..10 are tracks, key 11 is "back" */
+#define SPOTIFY_TL_BACK_KEY 11
+
+typedef struct {
+    char uri[SPOTIFY_URI_MAX];
+    char title[48];
+    char artist[48];
+    char art[SVC_IMG_URL_MAX];          /* "" = no cover */
+} spotify_track_t;
+
+typedef enum { SPOTIFY_KEY_BLANK = 0, SPOTIFY_KEY_TRACK, SPOTIFY_KEY_BACK } spotify_key_role_t;
+/** Role of a key of the generated page; for a track *track_idx is its index in the page's track array (0 .. n_on_page-1). */
+spotify_key_role_t spotify_tl_key_role(int key, int n_on_page, int *track_idx);
+int spotify_tl_pages(int total);                        /* >= 1 */
+int spotify_tl_wrap(int page, int delta, int pages);    /* page + delta, wrapped around into 0 .. pages-1 */
+int spotify_tl_offset(int page);                        /* index of the first track of a page */
+void spotify_tl_page_text(int page, int pages, char *out, size_t cap);   /* "2/5" (1-based) */
+
+typedef enum { SPOTIFY_CTX_NONE = 0, SPOTIFY_CTX_PLAYLIST, SPOTIFY_CTX_ALBUM } spotify_ctx_kind_t;
+/** Kind and bare ID of a normalised context URI (spotify:playlist:ID / spotify:album:ID); NONE for anything a list cannot be built from. */
+spotify_ctx_kind_t spotify_context_kind(const char *uri, char *id, size_t cap);
+/** variant 0: GET /playlists/{id}/tracks, 1: GET /playlists/{id}/items (the newer name; its entries carry "item" instead of "track").
+ *  Albums ignore the variant. The response is trimmed with `fields` where the endpoint supports it. false: does not fit. */
+bool spotify_tracks_url(spotify_ctx_kind_t kind, const char *id, int offset, int limit, int variant, char *out, size_t cap);
+bool spotify_album_art_url(const char *id, char *out, size_t cap);   /* GET /albums/{id}?fields=images(url,width) */
+/** Parse a tracks page. album: simplified track objects (no cover; the caller fills `art` from the album); otherwise playlist entries
+ *  ({"track"|"item": {...}}; removed / local entries are skipped). *total = the list's size when present, else -1.
+ *  Returns the number of tracks stored (<= max), -1 for bad JSON. */
+int spotify_parse_tracklist(const char *json, bool album, spotify_track_t *out, int max, int *total);
+/** {"images":[...]} of an album -> cover URL (smallest >= SPOTIFY_ART_MIN_PX). */
+bool spotify_parse_album_art(const char *json, char *url, size_t cap);
+/** {"context_uri":"...","offset":{"uri":"..."}} (malloc'd, NULL on failure). */
+char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
+
+/* ---------------------------------------------------------------- now-playing poll schedule (times: monotonic ms) */
+
+#define SPOTIFY_POLL_MS 5000            /* normal interval while something displayed needs the state */
+#define SPOTIFY_POLL_KICK_MS 700        /* after a command: Spotify answers with the old state for a moment */
+#define SPOTIFY_POLL_MAX_MS 60000       /* back-off ceiling after failures */
+#define SPOTIFY_RETRY_AFTER_MAX_S 300
+typedef struct {
+    int64_t last_ms;                    /* last poll (0 = never) */
+    int64_t force_ms;                   /* 0 = none; else poll at the first opportunity at/after this time */
+    int64_t backoff_until_ms;           /* 429: nothing before this time */
+    int fails;                          /* consecutive failures */
+    uint32_t kick_seq;                  /* counts spotify_poll_kick() calls */
+    uint32_t seen_seq;                  /* kick_seq when the running poll began */
+    bool begun;                         /* spotify_poll_begin() without spotify_poll_done() yet */
+} spotify_poll_t;
+/** A poll starts now: a kick that arrives while it runs is not satisfied by it (the poll may have asked before the command took
+ *  effect) and survives spotify_poll_done(). */
+void spotify_poll_begin(spotify_poll_t *p);
+/** Should a poll run now? needed: some displayed element depends on the state. */
+bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed);
+/** Record a finished poll. retry_after_s > 0 (HTTP 429) delays the next poll at least that long (capped). */
+void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_after_s);
+/** A command was sent: poll again after delay_ms (earlier forces stay). */
+void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms);
+/** Milliseconds until the next poll may run (0 = now), for the poller's sleep. needed false: a long sleep. */
+int spotify_poll_wait_ms(const spotify_poll_t *p, int64_t now_ms, bool needed);
+
+#ifdef __cplusplus
+}
+#endif
