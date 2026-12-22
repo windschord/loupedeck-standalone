@@ -54,6 +54,7 @@ static void defer_flush(void)
 
 void script_vm_set_host(const script_host_t *h) { s_host = h; }
 const script_host_t *script_vm_host(void) { return s_host; }
+/* REQ-0015: time budget for script handlers */
 void script_vm_set_budget(uint32_t ms) { s_budget_ms = ms ? ms : 3000; }
 bool script_vm_is_open(void) { return s_vm != NULL; }
 

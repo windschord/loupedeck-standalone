@@ -109,6 +109,7 @@ static bool int_in(const cJSON *n, int lo, int hi, int *out)
     return true;
 }
 
+/* REQ-0005: validate config.json before saving or loading */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
 {
     if (!cJSON_IsObject(root)) {
@@ -236,6 +237,7 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
 
 /* ---------------------------------------------------------------- JSON nesting guard */
 
+/* REQ-0011: limit on JSON bracket nesting */
 bool config_json_depth_ok(const char *s, size_t len, int max_depth)
 {
     if (!s) {

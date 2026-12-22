@@ -3,6 +3,7 @@
 #include <strings.h>
 #include "webui_util.h"
 
+/* REQ-0011: idle and total time limits on receiving a body */
 webui_read_result_t webui_read_full(webui_recv_fn recv, webui_now_ms_fn now, void *ctx, char *buf, size_t total,
                                     size_t chunk_max, unsigned max_timeouts, uint32_t deadline_ms,
                                     webui_sink_fn sink, void *sink_ctx)
@@ -56,6 +57,7 @@ bool webui_origin_matches_host(const char *origin, const char *host)
     return auth[0] && strcasecmp(auth, host) == 0;
 }
 
+/* REQ-0010: check the X-LD-Request header and Origin */
 bool webui_csrf_ok(const char *ld_header, const char *origin, const char *host)
 {
     if (!ld_header || strcmp(ld_header, "1") != 0) {

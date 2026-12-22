@@ -96,6 +96,7 @@ static void test_pkt_header(void)
     }
 }
 
+/* REQ-0002 */
 /* ---- ld_pkt_parse ---- */
 static void test_pkt_parse(void)
 {
@@ -184,6 +185,7 @@ static void test_touch(void)
     CHECK(ld_pkt_parse(tr, sizeof tr, &p) && p.data_len == 5 && !ld_decode_touch(&p, &x, &y, &id));
 }
 
+/* REQ-0002 */
 /* ---- RX reassembly ---- */
 static void test_rx_basic(void)
 {

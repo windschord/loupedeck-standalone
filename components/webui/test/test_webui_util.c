@@ -64,6 +64,7 @@ static bool test_sink(void *ctx, const char *d, size_t len)
     return k->fail_at < 0 || k->sink_calls != k->fail_at;
 }
 
+/* REQ-0011 */
 static void test_read(void)
 {
     {   static const int sc[] = { 10 };
@@ -127,6 +128,7 @@ static void test_overdelivery(void)
     CHECK(webui_read_full(evil_recv, NULL, NULL, buf, 8, 8, 3, 0, NULL, NULL) == WEBUI_READ_ERR, "recv returning more than asked is an error");
 }
 
+/* REQ-0010 */
 /* ------------------------------------------------------------------ CSRF */
 static void test_csrf(void)
 {

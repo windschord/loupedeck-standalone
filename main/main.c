@@ -50,6 +50,7 @@ static void run_action(cJSON *a)
 
 /* ------------------------------------------------------------------ event handlers (default event loop task) */
 
+/* REQ-0004: run the configured action for key / knob / button input */
 static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg; (void)base;
@@ -140,6 +141,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
+/* REQ-0012: redraw only the keys that changed */
 static void redraw_all(uint16_t *buf, bool force)
 {
     ld_info_t info;
