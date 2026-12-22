@@ -124,7 +124,7 @@ static bool csrf_ok_req(httpd_req_t *req)
     return false;
 }
 
-/* ---- authentication (docs/AUTH.md, REQ-0113 / REQ-0636..0642) ---- */
+/* ---- authentication (docs/AUTH.md) ---- */
 
 static char *hdr_dup(httpd_req_t *req, const char *name)
 {
@@ -246,8 +246,9 @@ static esp_err_t h_get_config(httpd_req_t *req)
     return r;
 }
 
-/* The page sends the time of the browser, which dates the versions in the history. The device has no clock of its own: SNTP
- * (components/pclink) sets it where the network allows it. Call it only after the auth guard. */
+/* The page sends the time of the browser, which dates the versions in the history. The device's own clock may
+ * not be set: that needs SNTP (components/pclink) or a password login (take_clock_hint()), never this header, which an API
+ * token can send as well. */
 #define CLIENT_TIME_MIN 1577836800LL    /* 2020-01-01 */
 #define CLIENT_TIME_MAX 4102444800LL    /* 2100-01-01 */
 
@@ -255,11 +256,7 @@ static time_t client_time(httpd_req_t *req)
 {
     char v[16];
     long long t = httpd_req_get_hdr_value_str(req, "X-LD-Time", v, sizeof(v)) == ESP_OK ? strtoll(v, NULL, 10) : 0;
-    if (t < CLIENT_TIME_MIN || t >= CLIENT_TIME_MAX) {      /* e.g. milliseconds: better none than a wrong one */
-        return 0;
-    }
-    auth_service_clock_hint((uint32_t)t);   /* only if the clock was never set: SNTP must win, the PC link needs it */
-    return (time_t)t;
+    return t < CLIENT_TIME_MIN || t >= CLIENT_TIME_MAX ? 0 : (time_t)t;     /* e.g. milliseconds: better none than a wrong one */
 }
 
 /* After a save or restore that worked: "history" is false if the previous version could not be kept, "changed" if there was
@@ -352,7 +349,6 @@ static esp_err_t h_restore_history(httpd_req_t *req)
 static esp_err_t h_state(httpd_req_t *req)
 {
     AUTH_GUARD(req);
-    client_time(req);
     cJSON *j = cJSON_CreateObject();
     char ip[16];
     netif_eth_get_ip(ip, sizeof(ip));
@@ -777,7 +773,7 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }
-    /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (REQ-0109) */
+    /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -921,6 +917,7 @@ static esp_err_t h_script_log(httpd_req_t *req)
     return send_cjson(req, script_log_json(since));
 }
 
+/* REQ-0009: REST API */
 /*
  * ---- PC agent link: /api/pc ----
  *   GET    /api/pc            status (never contains the token)

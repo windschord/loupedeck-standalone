@@ -130,7 +130,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
         crashlog_input("button", e->id, e->pressed);
-        /* Physical password reset (REQ-0642): the reset button is swallowed during its 60 s window and while a reset is in progress. */
+        /* Physical password reset (docs/AUTH.md): the reset button is swallowed during its 60 s window and while a reset is in progress. */
         if (auth_service_button(e->id, e->pressed)) {
             break;
         }
@@ -424,7 +424,7 @@ static void draw_auth_overlay(uint16_t *buf, uint16_t *img)
         overlay_key(buf, 5, "PRESS ROUND", bg, CONFIG_LABEL_SMALL);
         overlay_key(buf, 6, "BUTTON AT", bg, CONFIG_LABEL_SMALL);
         overlay_key(buf, 7, "RIGHT END", bg, CONFIG_LABEL_SMALL);
-    } else if (!v.done_recent) {   /* no password yet: the one-time owner-verification code (REQ-0636) */
+    } else if (!v.done_recent) {   /* no password yet: the one-time owner-verification code (docs/AUTH.md) */
         const uint16_t bg = 0x001F;   /* blue */
         overlay_key(buf, 4, v.creds_lost ? "CREDENTIALS LOST" : "SETUP CODE", bg, CONFIG_LABEL_SMALL);
         overlay_key(buf, 5, v.setup_code, bg, CONFIG_LABEL_MEDIUM);

@@ -29,6 +29,7 @@
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "mdns.h"
+#include "nvs.h"
 #include "netif_eth.h"
 #include "pl_core.h"
 #include "pl_crypto.h"
@@ -409,8 +410,48 @@ static void on_response(void *ctx, const pl_msg_t *m)
 
 /* ------------------------------------------------------------------ pairing record */
 
+/* The internal flash of a device that ran an older firmware still holds the pairing of that time, and it is copied again when a
+ * blank card is inserted (components/config/flash_migrate.c). Once the user has unpaired, that copy must not come back. This is
+ * written to the flash once in the life of the device. */
+#define NVS_NS       "pclink"
+#define NVS_OLD_GONE "old_gone"
+
+static bool old_pairing_gone(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, NVS_OLD_GONE, &v);
+        nvs_close(h);
+    }
+    return v != 0;
+}
+
+static void set_old_pairing_gone(void)
+{
+    nvs_handle_t h;
+    if (old_pairing_gone()) {
+        return;
+    }
+    esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_u8(h, NVS_OLD_GONE, 1);
+        e = e == ESP_OK ? nvs_commit(h) : e;
+        nvs_close(h);
+    }
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "unpair not recorded: %s", esp_err_to_name(e));
+    }
+}
+
 static void load_pairing(void)
 {
+    config_storage_info_t si;
+    config_storage_info(&si);
+    if ((si.migrated || si.migrate_failed) && old_pairing_gone()) {
+        pl_tokfile_delete(PCLINK_TOKEN_PATH);
+        return;
+    }
     pl_pairing_t p;
     int r = pl_tokfile_load(PCLINK_TOKEN_PATH, &p);
     LOCK(s_lock);
@@ -1237,6 +1278,7 @@ esp_err_t pclink_unpair(void)
         s_error[0] = 0;
     }
     UNLOCK(s_lock);
+    set_old_pairing_gone();
     esp_err_t r = pl_tokfile_delete(PCLINK_TOKEN_PATH) == 0 ? ESP_OK : ESP_FAIL;
     UNLOCK(s_pair_lock);
     kick();
