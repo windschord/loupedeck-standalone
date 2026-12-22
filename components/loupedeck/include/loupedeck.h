@@ -43,6 +43,7 @@ typedef enum {
 typedef struct {
     uint8_t id;      /* hardware id */
     bool pressed;
+    bool remote;     /* from the REST API, not from the device: must not reach the physical password reset */
 } ld_button_evt_t;
 
 typedef struct {

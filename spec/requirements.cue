@@ -10,7 +10,7 @@ stories: [
 	{id: "US-004", as_a: "Loupedeck Live の所有者", i_want: "キーのラベル・アイコン・背景色（日本語を含む）を好みに合わせて表示したい", so_that: "各キーの役割をひと目で判別できる", status: "draft"},
 	{id: "US-005", as_a: "上級ユーザー", i_want: "組み込みスクリプトで操作や HTTP 結果に応じた処理とキー表示更新を書きたい", so_that: "設定だけでは表せない動作を実現できる", status: "draft"},
 	{id: "US-006", as_a: "Loupedeck Live の所有者", i_want: "誤った設定やスクリプトの暴走があっても機器が使い続けられ、設定を失いたくない", so_that: "設置後に手を触れず安定して運用できる", status: "draft"},
-	{id: "US-007", as_a: "LAN 管理者", i_want: "LAN 内の他サイトの悪意あるページや過大な入力から機器を守りたい", so_that: "認証なしの LAN 機器でも意図しない操作や停止を受けない", status: "draft"},
+	{id: "US-007", as_a: "LAN 管理者", i_want: "LAN 内の他サイトの悪意あるページや過大な入力から機器を守りたい", so_that: "意図しない操作や停止を受けない", status: "draft"},
 	{id: "US-008", as_a: "開発者", i_want: "ビルド・ホストテストの品質基準を CI で維持したい", so_that: "実機を使わずに回帰を検出できる", status: "draft"},
 ]
 
@@ -163,7 +163,7 @@ requirements: [
 	{
 		id:         "REQ-0009"
 		title:      "REST API による設定・状態の操作"
-		statement:  "システムは REST API（/api/config, /api/config/history, /api/crashes, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない"
+		statement:  "システムは REST API（/api/config, /api/config/history, /api/crashes, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/press, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない"
 		type:       "functional"
 		status:     "active"
 		priority:   "must"
@@ -353,17 +353,24 @@ requirements: [
 		]
 	},
 	{
-		id:        "REQ-0020"
-		title:     "Web UI の認証"
-		statement: "システムは Web UI と REST API へのアクセスに認証を要求しなければならない"
-		type:      "functional"
-		status:    "draft"
-		priority:  "should"
-		stories:   ["US-007"]
+		id: "REQ-0020"
+		title: "Web UI と REST API の認証"
+		statement: "システムは Web UI と REST API の利用に、パスワードでのログインか API トークンによる認証を要求しなければならない。認証なしで受け付けるのは、ログイン画面の表示（GET /）、動作確認（GET /api/health）、認証状態の取得（GET /api/auth/status）、ログイン、ログアウト、パスワードが未設定の間の初回設定、REQ-0034 の設定で認証をオフにした API だけとしなければならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-007"]
+		depends_on: ["REQ-0009"]
 		rationale: {
-			why:    "現状は認証なしで、スクリプト内のトークンが LAN 内の誰からも読めるため"
-			source: "README.md REST API 節（認証 #14）・ロードマップ"
+			why: "スクリプト内のトークンや設定を LAN 内の誰からも読まれず、変えられないようにするため"
+			source: "Issue #14、2026-12-23 の所有者の決定（Web 画面は必須、API は既定で必須とし設定でオフにできる）"
+			decided_at: "2026-12-23"
 		}
+		verification: [
+			{kind: "test", ref: "components/auth/test/test_auth_ops.c::test_operation_policy"},
+			{kind: "review", ref: "scripts/check_auth_guards.sh が、公開する3つ以外の全ての Web ハンドラに認証の検査があることを CI で確認する"},
+			{kind: "manual", ref: "実機で、ログアウトしたブラウザで / を開くとログイン画面だけが出ることと、認証なしの curl で GET /api/config、GET /api/state、POST /api/press が 401 になることを確認する", method: "device"},
+		]
 	},
 	{
 		id:        "REQ-0021"
@@ -477,19 +484,19 @@ requirements: [
 	{
 		id: "REQ-0027"
 		title: "内蔵フラッシュへ書き込まない"
-		statement: "システムは動作中に、スクリプトのセーフモードの印と落ちた理由の要点（どちらも NVS）以外を内蔵フラッシュに書き込んではならない"
+		statement: "システムは動作中に、スクリプトのセーフモードの印、落ちた理由の要点、状態の確認とボタン操作の認証をオフにする設定（いずれも NVS）以外を内蔵フラッシュに書き込んではならない"
 		type: "constraint"
 		status: "active"
 		priority: "must"
 		stories: ["US-006"]
 		depends_on: ["REQ-0016"]
 		rationale: {
-			why: "書き込みによる内蔵フラッシュの劣化を避けるため。この2つは SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない"
+			why: "書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印と落ちた理由は SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない。認証の設定は、カードの差し替えや設定の復元で変わらないように NVS に置き、利用者が変えた時にしか書かない"
 			source: "Issue #29、2026-12-22 の所有者の決定"
 			decided_at: "2026-12-22"
 		}
 		verification: [
-			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印と crashlog.c の要点だけであることをコードで確認する"},
+			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印、crashlog.c の要点、auth_service.c の認証の設定だけであることをコードで確認する"},
 		]
 	},
 	{
@@ -609,6 +616,48 @@ requirements: [
 		verification: [
 			{kind: "test", ref: "components/config/test/test_config.c::test_saved_at"},
 			{kind: "manual", ref: "実機で設定を変えて保存し、保存ボタンの隣の日時が変わること、画面を開き直しても電源を入れ直しても同じ日時が出ること、history を 0 にしても出ること、何も変えずに保存すると「変更がないので、書き込みませんでした」と出て日時が変わらないこと、時刻を送らずに保存する（X-LD-Time のない PUT）と「記録なし」になることを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0034"
+		title: "状態の確認とボタン操作の認証をオフにする設定"
+		statement: "システムは、状態の確認（GET /api/state）とボタン操作（POST /api/press）の認証をオフにする設定を持ち、初期状態とパスワードを初期化した後は認証を要求しなければならない。オフの間も、Web UI と他の全ての API には認証を要求しなければならない。設定の変更は、パスワードでログインした利用者だけに許さなければならない。認証なしで応答する時、システムは REQ-0010 の検査を続け、Host が IP アドレスでも .local の名前でもない要求を断り、Loupedeck のシリアル番号と設定の内容を含み得る文言を応答に含めてはならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-003", "US-007"]
+		depends_on: ["REQ-0010", "REQ-0020", "REQ-0035"]
+		rationale: {
+			why: "LAN 内の簡単な道具からトークンなしで状態を見てボタンを押せるようにしつつ、設定やパスワードは守るため。Host を限るのは、外部のサイトが自分のドメイン名をこの機器の IP アドレスに向け、利用者のブラウザから操作する攻撃を防ぐため"
+			source: "2026-12-23 の所有者の決定（オフで外すのは状態の確認とボタン操作だけで、設定やパスワードの変更には認証を残す）"
+			decided_at: "2026-12-23"
+			tradeoff: "オフの間は、同じ LAN の誰でも割り当て済みのボタンを押せる。PC へのキー入力や家電の操作を割り当てていれば、それも実行される"
+		}
+		verification: [
+			{kind: "test", ref: "components/auth/test/test_auth_ops.c::test_operation_policy"},
+			{kind: "test", ref: "components/webui/test/test_webui_util.c::test_host_is_local"},
+			{kind: "review", ref: "scripts/check_auth_guards.sh が、認証をオフにできるハンドラを h_state と h_press だけに限ることを CI で確認する"},
+			{kind: "manual", ref: "実機で、アカウントタブの設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0035"
+		title: "ボタン操作の API"
+		statement: "POST /api/press でキーか丸ボタンの番号を受けた時、システムは本体でそのキーか丸ボタンを押した時と同じ割り当てを実行しなければならない。実行する内容を呼び出し側に指定させてはならない。この操作を、本体の物理操作によるパスワードの初期化に使わせてはならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-003"]
+		depends_on: ["REQ-0004", "REQ-0009"]
+		rationale: {
+			why: "既存の POST /api/actions/test は任意の HTTP リクエストや PC へのキー入力を呼び出し側が指定できるので、認証をオフにする対象にできないため。割り当て済みのボタンを押すだけの操作を分けて用意する"
+			source: "2026-12-23 の所有者の決定（認証をオフにした時に使えるのは状態の確認とボタン操作）"
+			decided_at: "2026-12-23"
+			tradeoff: "ダイヤルの回転と押し込みは対象外"
+		}
+		verification: [
+			{kind: "review", ref: "components/webui/webui.c の h_press が番号だけを受け取り、丸ボタンのイベントに remote を付け、main/main.c が remote のイベントを auth_service_button に渡さないことをコードで確認する"},
+			{kind: "manual", ref: "実機で、POST /api/press の key と button で、割り当てたアクションの実行とページの切り替えが起きることを確認する。起動から60秒以内に button 7 を送り続けても、パスワードの初期化が始まらないことを確認する", method: "device"},
 		]
 	},
 ]

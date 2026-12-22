@@ -382,9 +382,10 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | メソッド | パス | 内容 |
 |---|---|---|
 | GET | `/` | Web UI (単一HTML埋め込み。認証不要) |
-| GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via}` |
+| GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via,api_auth_required}` |
 | POST | `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout` | 初回パスワード設定 (未設定の間だけ。ボディ `{"password","code"}`、`code` は本体画面の 6 桁) / ログイン `{"password"}` / ログアウト (セッション Cookie) |
 | POST | `/api/auth/password` | `{"current","new"}`。要ログイン (トークン不可)。全セッション破棄 |
+| PUT | `/api/auth/settings` | `{"api_auth_required":bool}`。`false` で `GET /api/state` と `POST /api/press` だけ認証なしで使えるようにする (既定は `true`)。要ログイン (トークン不可) |
 | GET / POST / DELETE | `/api/auth/tokens`, `/api/auth/tokens/{id}` | API トークンの一覧 / 発行 `{"name"}` (トークンは応答に 1 回だけ) / 無効化。要ログイン (トークン不可) |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`、以前のフラッシュの設定をまだ引き継げていない時は 409)。保存後に画面を再描画。保存の応答は `{"ok":true,"history":true,"changed":true,"saved_at":1766366000}` で、内容が同じで書き込まなかった時は `changed` が `false`、カードの空きが足りず前の設定を履歴に残せなかった時は `history` が `false` |
 | POST | `/api/config/validate` | 設定 JSON の検証だけ (`PUT` の予行。保存しない)。`{"ok":true}` または 400 `{"error"}` |
@@ -396,7 +397,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/backup/secrets/import` | `{"secrets":{...},"passphrase":"...","dry_run":bool}`。連携情報の検査 / 復元。サービスごとの結果 `results[]` を返す。パスフレーズ違い・改ざんは 400 |
 | GET | `/api/crashes` | 落ちた記録の要点。直近 4 件、新しい順 |
 | GET | `/api/crashes/{id}` | 記録の全文 (text/plain)。カードになければ NVS の要点だけを返す。どちらにもなければ 404 |
-| GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage` (下記) |
+| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note` を含まない |
 | GET | `/api/icons` | アイコン一覧 `[{name,size}]` (`size` が 16200 ならキー用、10800 なら横画面用。Web UI のキー用アイコン選択は 16200 のものだけを出す) |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは RGB565 LE の生データで、**16200 バイト** (90x90 キー用) か **10800 バイト** (60x90 横画面用)。用途はサイズで決まる) / 削除 |
 | GET | `/api/pc` | PC エージェントとの接続状態 (`state`, `paired`, 相手の名前とアドレス, ペアリングの進み具合など。トークンは返さない) |
@@ -409,6 +410,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行。RAM だけに持ち、再起動で消える) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
+| POST | `/api/press` | `{"key":0〜14}` か `{"button":0〜7}`。本体でそのキー・丸ボタンを押した時と同じ動作 (今のページの割り当てとスクリプトのフック) を実行する。`{"ok":true}` は受け付けたことだけを示し、動作の結果は返さない |
 | GET | `/api/services` | サービスのスキーマ (op・モード・パラメータ) と状態 `status:{linked, client_id_set, client_id, auth_pending, last_error}` (トークン類は返さない) |
 | POST | `/api/services/<id>/client` | `{"client_id":"..."}` を NVS に保存 (変更すると連携解除) |
 | POST | `/api/services/<id>/auth/start` | 認可 URL `{"url":"..."}` を返す |
@@ -417,10 +419,12 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。要ログイン (トークン不可)。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録・PC エージェントとのペアリングが全て消える。NVS にあるもの (パスワードと API トークン、外部サービスの連携、落ちた記録の要点) は残る |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
-**認証 (#14, #21)**: `/` ・`/api/health`・`/api/auth/status`・ログイン系以外は**すべて認証必須** (読み取りの GET も)。ブラウザは Web UI でパスワードログイン (初回は設定画面で、Loupedeck の画面に出る 6 桁のコードが必要。パスワードは 12 文字以上、半角英数字と記号のみ)、スクリプトや PC アプリは「アカウント」タブで名前付きトークンを発行して `Authorization: Bearer <token>` で呼ぶ。仕様・保存形式・パスワードを忘れたときの物理リセット手順は [docs/AUTH.md](docs/AUTH.md)。通信は当面 HTTP (LAN 内前提) なので、盗聴され得ることには変わりない。スクリプトに書いた外部サービスのトークンは、API にログインできる人だけが読める。
+**認証 (#14, #21)**: `/` ・`/api/health`・`/api/auth/status`・ログイン系以外は**すべて認証必須** (読み取りの GET も)。状態の確認 (`GET /api/state`) とボタン操作 (`POST /api/press`) の 2 つだけは、「アカウント」タブの「API の認証」でオフにできる (既定は必須)。ブラウザは Web UI でパスワードログイン (初回は設定画面で、Loupedeck の画面に出る 6 桁のコードが必要。パスワードは 12 文字以上、半角英数字と記号のみ)、スクリプトや PC アプリは「アカウント」タブで名前付きトークンを発行して `Authorization: Bearer <token>` で呼ぶ。仕様・保存形式・パスワードを忘れたときの物理リセット手順は [docs/AUTH.md](docs/AUTH.md)。通信は当面 HTTP (LAN 内前提) なので、盗聴され得ることには変わりない。スクリプトに書いた外部サービスのトークンは、API にログインできる人だけが読める。
 
 ```sh
 curl -H 'Authorization: Bearer ldt_...' http://loupedeck-standalone.local/api/config
+# 「API の認証」をオフにした時 (トークンなし。X-LD-Request は必要)
+curl -X POST -H 'X-LD-Request: 1' -d '{"key":0}' http://loupedeck-standalone.local/api/press
 ```
 
 ### 状態変更リクエストの CSRF 対策 (必須ヘッダ)

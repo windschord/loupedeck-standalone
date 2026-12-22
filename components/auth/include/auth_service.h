@@ -38,6 +38,11 @@ int auth_service_token_list(auth_token_info_t *out, int max);
 auth_err_t auth_service_token_create(const char *name, size_t len, char token[AUTH_TOKEN_STR_LEN + 1], uint32_t *id);
 auth_err_t auth_service_token_revoke(uint32_t id);
 
+/** "The state / button press API needs no credentials" (AUTH_POLICY_OPERATION, REQ-0034). Off by default; kept in NVS next to the
+ *  credentials. A password reset turns it off. AUTH_E_STATE unless a password is set, AUTH_E_IO if it could not be saved. */
+bool auth_service_ops_open(void);
+auth_err_t auth_service_set_ops_open(bool open);
+
 /** Let a browser set the wall clock once (the device has no RTC/SNTP); only values after 2024-01-01 are taken. */
 void auth_service_clock_hint(uint32_t unix_s);
 uint32_t auth_service_wallclock(void);

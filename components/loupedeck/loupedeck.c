@@ -157,7 +157,7 @@ static void on_frame(const uint8_t *payload, size_t len, void *arg)
     }
     switch (p.cmd) {
     case LD_CMD_BUTTON_PRESS: {
-        ld_button_evt_t ev;
+        ld_button_evt_t ev = { 0 };
         if (ld_decode_button(&p, &ev.id, &ev.pressed)) {
             post_event(LD_EVT_BUTTON, &ev, sizeof(ev));
         }

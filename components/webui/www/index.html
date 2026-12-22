@@ -198,6 +198,9 @@
  <div id="newTok"><b>新しいトークン（この画面を閉じると二度と表示されません）</b><br><code id="newTokVal"></code> <button id="tokCopy">コピー</button></div>
  <table class="tok"><thead><tr><th>名前</th><th>作成</th><th>最終使用</th><th></th></tr></thead><tbody id="tokList"></tbody></table>
  <p class="hint">最終使用は再起動で消えます（再び使われると更新）。本体の時計は、最初にブラウザから操作した時刻に合わせます。</p>
+ <h3>API の認証</h3>
+ <div class="bk"><label class="inl"><input type="checkbox" id="apiAuth" checked disabled> 状態の確認とボタン操作にも認証を必須にする</label> <span id="apiAuthMsg"></span>
+ <p class="hint">外すと、同じ LAN の誰でも、ログインもトークンもなしで <code>GET /api/state</code>（状態の確認）と <code>POST /api/press</code>（割り当て済みのキー・丸ボタンを押す）を使えます。この画面のログインと、設定・スクリプト・パスワードなど他の API の認証は、外しても必須のままです。</p></div>
 </section>
 <section id="mainSp" style="display:none;padding:12px;max-width:760px">
  <h3 style="margin-top:0">外部サービスとの連携</h3>
@@ -801,7 +804,7 @@ function scrOption(n){const o=document.createElement('option');o.value=n;o.textC
 function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
  $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainAcc').style.display=t==='acc'?'':'none';$('mainSp').style.display=t==='sp'?'':'none';$('mainBk').style.display=t==='bk'?'':'none';
- if(t==='acc')loadAccount();if(t==='sp')spLoad();
+ if(t==='acc'){loadAccount();loadApiAuth();}if(t==='sp')spLoad();
  if(t==='scr'){loadScripts();loadCrashes();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
 $('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabAcc').onclick=()=>showTab('acc');$('tabSp').onclick=()=>showTab('sp');$('tabBk').onclick=()=>showTab('bk');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
@@ -864,7 +867,7 @@ window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.r
 async function pollLog(){if(locked)return;try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
-async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);
+async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');if(!s.authenticated){checkAuth();return;}/* the API may be open without a login, this page is not */const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);
  const st=s.storage||{};if(st.degraded)msg('SDカードの設定を使えないため、初期設定で動いています ('+(st.note||'')+')'+(st.config_invalid_kept?'。元の設定は SD カードに残っています。保存すると config.json.bad への退避を試し、だめなら上書きします (上書きできない時は理由を表示します)':''),1);else if(st.migrated&&!window.told){window.told=1;msg('内蔵フラッシュの設定をSDカードに写しました'+(st.note?' ('+st.note+')':''),!!st.note);}else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json を読み込めなかったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':' (旧ファイルは退避できず、保存で上書きしました)'),1);}}catch(e){$('state').textContent='offline';}}
 /* ---- authentication: setup / login / logout / password / tokens (docs/AUTH.md) ---- */
 let locked=true, authMode='', appStarted=false;
@@ -974,6 +977,13 @@ async function loadAccount(){try{const l=await api('/api/auth/tokens');const b=$
   td.appendChild(bt);tr.appendChild(td);b.appendChild(tr);});
  if(!l.length){const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=4;td.textContent='トークンはありません';tr.appendChild(td);b.appendChild(tr);}}
  catch(e){$('tokMsg').className='err';$('tokMsg').textContent=e.message;}}
+async function loadApiAuth(){try{const st=await api('/api/auth/status');$('apiAuth').checked=st.api_auth_required;$('apiAuth').disabled=false;}
+ catch(e){$('apiAuth').disabled=true;$('apiAuthMsg').className='err';$('apiAuthMsg').textContent=e.message;}}
+$('apiAuth').onchange=async()=>{const c=$('apiAuth'),m=$('apiAuthMsg'),on=c.checked;m.textContent='';
+ if(!on&&!confirm('同じ LAN の誰でも、認証なしで状態を見て、割り当て済みのキーと丸ボタンを押せるようになります。オフにしますか？')){c.checked=true;return;}
+ c.disabled=true;let err='';
+ try{await api('/api/auth/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_auth_required:on})});}catch(e){err=e.message;}
+ await loadApiAuth();if(!c.disabled){m.className=err?'err':'ok';m.textContent=err||'保存しました';}};
 $('tokCreate').onclick=async()=>{const n=$('tokName').value.trim();const m=$('tokMsg');m.className='err';m.textContent='';
  if(!n){m.textContent='名前を入力してください';return;}
  try{const r=await api('/api/auth/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,now:Math.floor(Date.now()/1000)})});

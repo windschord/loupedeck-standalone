@@ -131,7 +131,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         const ld_button_evt_t *e = data;
         crashlog_input("button", e->id, e->pressed);
         /* Physical password reset (docs/AUTH.md): the reset button is swallowed during its 60 s window and while a reset is in progress. */
-        if (auth_service_button(e->id, e->pressed)) {
+        if (!e->remote && auth_service_button(e->id, e->pressed)) {
             break;
         }
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
@@ -140,7 +140,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
          * continues). */
         cJSON *act = NULL;
         bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
-        if (e->pressed) {
+        if (e->pressed && !e->remote) {
             haptic_press();
         }
         if (e->pressed && !dial) {

@@ -150,9 +150,18 @@ static bool is_mutating(httpd_req_t *req)
     return req->method != HTTP_GET && req->method != HTTP_HEAD;
 }
 
+static bool host_is_local(httpd_req_t *req)
+{
+    char host[128];
+    return httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK && webui_host_is_local(host);
+}
+
 /* Decide; on denial the response is already sent and false is returned. */
 static bool require_auth(httpd_req_t *req, auth_policy_t policy, auth_who_t *who)
 {
+    if (policy == AUTH_POLICY_OPERATION && !host_is_local(req)) {
+        policy = AUTH_POLICY_PROTECTED;     /* never without credentials: see webui_host_is_local() */
+    }
     char *cookie = hdr_dup(req, "Cookie");
     char *authz = hdr_dup(req, "Authorization");
     bool mut = is_mutating(req);
@@ -194,6 +203,9 @@ static bool require_auth(httpd_req_t *req, auth_policy_t policy, auth_who_t *who
 }
 /* Every state-changing handler and every protected read starts with this (it includes the CSRF rule). */
 #define AUTH_GUARD(req) do { if (!require_auth((req), AUTH_POLICY_PROTECTED, NULL)) { return ESP_OK; } } while (0)
+/* REQ-0020 / REQ-0034: only for the handlers listed in scripts/check_auth_guards.sh. The owner may have turned the
+ * authentication off for them: `who` (auth_who_t *) then says AUTH_VIA_NONE, and nothing private may be in the answer. */
+#define AUTH_GUARD_OPERATION(req, who) do { if (!require_auth((req), AUTH_POLICY_OPERATION, (who))) { return ESP_OK; } } while (0)
 #define AUTH_GUARD_POLICY(req, pol) do { if (!require_auth((req), (pol), NULL)) { return ESP_OK; } } while (0)
 
 /* Read the whole body (<= max) into a malloc'd NUL-terminated buffer. *res (optional) tells why it failed. */
@@ -348,8 +360,12 @@ static esp_err_t h_restore_history(httpd_req_t *req)
 /* REQ-0001: report the connection state via GET /api/state */
 static esp_err_t h_state(httpd_req_t *req)
 {
-    AUTH_GUARD(req);
+    auth_who_t who;
+    AUTH_GUARD_OPERATION(req, &who);
+    no_store(req);
+    const bool known = who.via != AUTH_VIA_NONE;    /* false: answered without credentials (REQ-0034) */
     cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "authenticated", known);
     char ip[16];
     netif_eth_get_ip(ip, sizeof(ip));
     cJSON_AddStringToObject(j, "ip", ip);
@@ -366,7 +382,9 @@ static esp_err_t h_state(httpd_req_t *req)
     if (c && ld_get_info(&info) == ESP_OK) {
         cJSON_AddStringToObject(d, "model", info.model);
         cJSON_AddBoolToObject(d, "side_screens", ld_has_side_screens());
-        cJSON_AddStringToObject(d, "serial", info.serial);
+        if (known) {
+            cJSON_AddStringToObject(d, "serial", info.serial);
+        }
         cJSON_AddStringToObject(d, "firmware", info.version);
     }
     config_storage_info_t si;
@@ -378,7 +396,9 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddBoolToObject(st, "config_bad_saved", si.bad_saved); /* config.json.bad on the card holds the invalid file */
     cJSON_AddBoolToObject(st, "config_invalid_kept", si.invalid_kept); /* the invalid file is still config.json */
     cJSON_AddBoolToObject(st, "migrated", si.migrated); /* settings copied from the internal flash at this boot */
-    cJSON_AddStringToObject(st, "note", si.note);
+    if (known) {
+        cJSON_AddStringToObject(st, "note", si.note);   /* free text: may quote the settings */
+    }
     char *t = cJSON_PrintUnformatted(j);
     esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
     free(t);
@@ -737,6 +757,59 @@ static esp_err_t h_test_action(httpd_req_t *req)
     }
     if (r != ESP_OK) {
         return send_error(req, "502 Bad Gateway", serr[0] ? serr : esp_err_to_name(r));
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t post_ld_event(int32_t id, const void *e, size_t n)
+{
+    return esp_event_post(LD_EVENT, id, e, n, pdMS_TO_TICKS(200));
+}
+
+/* REQ-0035: POST /api/press   body: {"key":0..14} or {"button":0..7}
+ * Same as a tap on that key / round button of the device: whatever the active page (and the script) has assigned to it runs.
+ * Unlike /api/actions/test the caller cannot say what to run, so this may be open without credentials. A round button pressed
+ * here never counts for the physical password reset (ld_button_evt_t.remote). 200 = queued, not finished. */
+static esp_err_t h_press(httpd_req_t *req)
+{
+    AUTH_GUARD_OPERATION(req, NULL);
+    webui_read_result_t rr;
+    char *body = read_body(req, 128, NULL, &rr);
+    if (!body) {
+        return body_failed(req, rr, "body {\"key\":0} or {\"button\":0} required");
+    }
+    cJSON *j = config_json_parse_limited(body, NULL, 0);
+    free(body);
+    const cJSON *key = j ? cJSON_GetObjectItem(j, "key") : NULL;
+    const cJSON *button = j ? cJSON_GetObjectItem(j, "button") : NULL;
+    const cJSON *v = key ? key : button;
+    const int max = key ? CONFIG_MAX_KEY_INDEX : CONFIG_BUTTON_COUNT - 1;
+    const bool ok = v && !(key && button) && cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble <= max &&
+                    v->valuedouble == (double)v->valueint;
+    const int idx = ok ? v->valueint : 0;
+    const bool is_key = key != NULL;
+    cJSON_Delete(j);
+    if (!ok) {
+        return send_error(req, "400 Bad Request", "need either key (0..14) or button (0..7)");
+    }
+    esp_err_t r;
+    if (is_key) {
+        ld_touch_evt_t e = { .phase = LD_TOUCH_START, .screen = LD_SCREEN_CENTER, .key = (int8_t)idx };
+        r = post_ld_event(LD_EVT_TOUCH, &e, sizeof(e));
+        if (r == ESP_OK) {
+            e.phase = LD_TOUCH_END;
+            r = post_ld_event(LD_EVT_TOUCH, &e, sizeof(e));
+        }
+    } else {
+        ld_button_evt_t e = { .id = (uint8_t)(LD_ID_BUTTON_FIRST + idx), .pressed = true, .remote = true };
+        r = post_ld_event(LD_EVT_BUTTON, &e, sizeof(e));
+        if (r == ESP_OK) {
+            e.pressed = false;
+            r = post_ld_event(LD_EVT_BUTTON, &e, sizeof(e));
+        }
+    }
+    if (r != ESP_OK) {
+        return send_error(req, "503 Service Unavailable", "busy, retry later");
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -1180,7 +1253,33 @@ static esp_err_t h_auth_status(httpd_req_t *req)
     cJSON_AddStringToObject(j, "state", k == AUTH_SET ? "set" : (k == AUTH_UNSET ? "unset" : "corrupt"));
     cJSON_AddBoolToObject(j, "authenticated", d == AUTH_ALLOW);
     cJSON_AddStringToObject(j, "via", d != AUTH_ALLOW ? "none" : (who.via == AUTH_VIA_TOKEN ? "token" : "session"));
+    cJSON_AddBoolToObject(j, "api_auth_required", !auth_service_ops_open());
     return send_cjson(req, j);
+}
+
+/* REQ-0034: PUT /api/auth/settings   {"api_auth_required":bool}   (password session only, like the tokens: a leaked token must
+ * not be able to open the API) */
+static esp_err_t h_auth_settings(httpd_req_t *req)
+{
+    AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
+    no_store(req);
+    auth_json_t a;
+    if (!auth_json_read(req, &a)) {
+        return ESP_OK;
+    }
+    const cJSON *v = cJSON_GetObjectItem(a.j, "api_auth_required");
+    const bool valid = cJSON_IsBool(v), required = cJSON_IsTrue(v);
+    auth_json_free(&a);
+    if (!valid) {
+        return send_error(req, "400 Bad Request", "api_auth_required (true or false) required");
+    }
+    const auth_err_t e = auth_service_set_ops_open(!required);
+    if (e != AUTH_OK) {
+        return e == AUTH_E_STATE ? send_error(req, "409 Conflict", "no password is set")
+               : required ? send_error(req, "503 Service Unavailable", "認証は必須に戻りましたが、保存できませんでした。再起動するとオフに戻るので、もう一度お試しください")
+                          : send_error(req, "503 Service Unavailable", "設定を保存できませんでした");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
 static esp_err_t h_auth_setup(httpd_req_t *req)
@@ -1745,6 +1844,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/auth/tokens",    .method = HTTP_GET,    .handler = h_auth_tokens_list },
         { .uri = "/api/auth/tokens",    .method = HTTP_POST,   .handler = h_auth_tokens_create },
         { .uri = "/api/auth/tokens/*",  .method = HTTP_DELETE, .handler = h_auth_tokens_delete },
+        { .uri = "/api/auth/settings",  .method = HTTP_PUT,    .handler = h_auth_settings },
         { .uri = "/api/config",         .method = HTTP_GET,    .handler = h_get_config },
         { .uri = "/api/config",         .method = HTTP_PUT,    .handler = h_put_config },
         { .uri = "/api/config/history",   .method = HTTP_GET,  .handler = h_list_history },
@@ -1765,6 +1865,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/fonts/label.ttf", .method = HTTP_POST,   .handler = h_post_font },
         { .uri = "/api/fonts/label.ttf", .method = HTTP_DELETE, .handler = h_delete_font },
         { .uri = "/api/actions/test",   .method = HTTP_POST,   .handler = h_test_action },
+        { .uri = "/api/press",          .method = HTTP_POST,   .handler = h_press },
         { .uri = "/api/storage/format", .method = HTTP_POST,   .handler = h_storage_format },
         { .uri = "/api/pc",             .method = HTTP_GET,    .handler = h_pc_status },
         { .uri = "/api/pc",             .method = HTTP_DELETE, .handler = h_pc_unpair },

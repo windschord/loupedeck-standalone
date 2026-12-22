@@ -31,6 +31,9 @@ static bool s_creds_lost;     /* nvs_flash_erase() ran at boot: the credential r
  * One blob per commit: NVS keeps the old value until the new one is written, so a power cut leaves one complete record. */
 #define NVS_NS  "auth"
 #define NVS_KEY "rec"
+/* u8, only present while the state / button press API is open (REQ-0034). Not part of the record: a firmware without this
+ * setting would take a record with an unknown line for a corrupt one. */
+#define NVS_KEY_OPS "ops_open"
 
 static int nvs_rd(void *ctx, char *buf, size_t cap, size_t *n)
 {
@@ -80,6 +83,36 @@ static void nvs_er(void *ctx)
         nvs_commit(h);
         nvs_close(h);
     }
+}
+
+static bool ops_open_read(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, NVS_KEY_OPS, &v) != ESP_OK) {
+            v = 0;      /* missing or unreadable: credentials are needed */
+        }
+        nvs_close(h);
+    }
+    return v == 1;
+}
+
+static bool ops_open_write(bool open)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = open ? nvs_set_u8(h, NVS_KEY_OPS, 1) : nvs_erase_key(h, NVS_KEY_OPS);
+    if (e == ESP_ERR_NVS_NOT_FOUND) {
+        e = ESP_OK;     /* nothing to erase */
+    }
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
 }
 
 static const auth_backend_t s_nvs = { .read = nvs_rd, .write = nvs_wr, .erase = nvs_er, .ctx = NULL };
@@ -133,6 +166,9 @@ static void do_reset(void)
         ESP_LOGE(TAG, "reset: could not save; the password is cleared in RAM only");
     }
     memcpy(&s_auth, cand, sizeof(s_auth));   /* cleared in RAM regardless: the owner is physically present */
+    if (!ops_open_write(false)) {
+        ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again at the next boot)");
+    }
     s_creds_lost = false;
     unlock();
     free(cand);
@@ -192,6 +228,14 @@ esp_err_t auth_service_init(bool nvs_was_erased)
         ESP_LOGE(TAG, "credential record is corrupt: all protected endpoints are refused until the physical reset");
     } else {
         auth_setup_code_ensure(&s_auth);   /* only generates while no password is set */
+        if (ops_open_read()) {
+            if (s_auth.kind == AUTH_SET) {
+                s_auth.ops_open = true;
+                ESP_LOGW(TAG, "the state / button press API needs no login (setting)");
+            } else {
+                ops_open_write(false);     /* left over from a password that is gone */
+            }
+        }
         ESP_LOGI(TAG, "%s", s_auth.kind == AUTH_SET ? "password is set" : "no password set: setup page is shown");
     }
     auth_reset_init(&s_reset, now_ms());
@@ -252,6 +296,7 @@ static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bo
     neu->bo_global = s_auth.bo_global;
     memcpy(neu->trusted_ip, s_auth.trusted_ip, sizeof(neu->trusted_ip));
     neu->trusted_next = s_auth.trusted_next;
+    neu->ops_open = s_auth.ops_open;
     e = commit_locked(neu);            /* sessions are not copied: every session is dropped */
     if (e == AUTH_OK) {
         s_creds_lost = false;
@@ -433,6 +478,39 @@ auth_err_t auth_service_token_revoke(uint32_t id)
     }
     unlock();
     free(cand);
+    return e;
+}
+
+/* ---- API without credentials (REQ-0034) ---- */
+
+bool auth_service_ops_open(void)
+{
+    lock();
+    bool open = s_auth.ops_open && s_auth.kind == AUTH_SET;
+    unlock();
+    return open;
+}
+
+auth_err_t auth_service_set_ops_open(bool open)
+{
+    lock();
+    auth_err_t e = AUTH_OK;
+    if (s_auth.kind != AUTH_SET) {
+        e = AUTH_E_STATE;
+    } else if (!open || !s_auth.ops_open) {     /* closing again retries a failed save; NVS writes nothing if there is nothing to erase */
+        if (!open) {
+            s_auth.ops_open = false;    /* takes effect even if it cannot be saved */
+        }
+        if (!ops_open_write(open)) {
+            e = AUTH_E_IO;
+        } else {
+            s_auth.ops_open = open;
+        }
+    }
+    unlock();
+    if (e == AUTH_OK) {
+        ESP_LOGW(TAG, "the state / button press API %s", open ? "needs no login" : "needs a login or token");
+    }
     return e;
 }
 

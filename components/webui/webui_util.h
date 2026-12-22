@@ -49,6 +49,12 @@ webui_read_result_t webui_read_full(webui_recv_fn recv, webui_now_ms_fn now, voi
 bool webui_csrf_ok(const char *ld_header, const char *origin, const char *host);
 /** Origin ("http://host:port") designates the same authority as the Host header value. */
 bool webui_origin_matches_host(const char *origin, const char *host);
+/**
+ * The Host header (optional ":port") is an IP address or a name in ".local". Without credentials the check above does not stop
+ * a web page whose own DNS name was pointed at this device (DNS rebinding: Origin == Host), so requests that are answered
+ * without credentials must be addressed to a name that no outsider can register (REQ-0034).
+ */
+bool webui_host_is_local(const char *host);
 
 #ifdef __cplusplus
 }
