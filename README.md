@@ -15,7 +15,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 
 * ボード: Waveshare **ESP32-P4-ETH** (内蔵EMAC + IP101 PHY, 16MB flash, PSRAM) を想定
 * Loupedeck Live を USB-A ホストポートに接続
-* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。回路図で確認すること (TODO: 未確認)。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
+* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。手元の実機では、給電ハブなどを挟まず USB-A に直結して Loupedeck Live が動くことを確認した (2026-12-23、確認用PR #68 の版。電圧は未測定)。別のボードでは回路図で確認すること。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
 * USB ホストが P4 の High-Speed / Full-Speed どちらの OTG に結線されているか未確認 (VERIFY)。Loupedeck Live は FS デバイスのはず。
 * Ethernet のピン (Kconfig `Loupedeck-Standalone Ethernet`、`idf.py menuconfig`):
 
@@ -386,7 +386,7 @@ GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは�
 * スクリプト (Berry): ビルドとホストの煙テスト (スタブ `ld`/`net`) のみ。実機での動作、PSRAM 使用量、`net.http` の実通信、協調停止/強制停止・セーフモード (RTC_NOINIT + NVS)・`esp_restart` フォールバック・スタックガード (32KB で十分か、RISC-V での実使用量) は**ホストでのみ検証** (実機未検証)。
 * ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
 * 堅牢化 (`fix/hardening`) の実機未検証項目: USB 切断/`CDC_ACM_HOST_ERROR`/ack 連続失敗時の自動再接続、遅延 ack の誤マッチ防止、`/api/actions/test` のワーカー待ち、`.bad` 退避、TTF アップロード時のパーサ検証 (PSRAM/スタック消費) はホストでは検証できず、実機で確認が必要。
-* 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS) と VBUS、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
+* 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS)、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
 
 ## ロードマップ
 
