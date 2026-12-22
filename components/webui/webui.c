@@ -182,7 +182,7 @@ static time_t client_time(httpd_req_t *req)
         return 0;
     }
     time_t off = time(NULL) - (time_t)t;
-    if (off < -2 || off > 2) {      /* also dates the script log, crash reports and files on the card */
+    if (off < -2 || off > 2) {      /* also dates crash reports and files on the card */
         const struct timeval tv = { .tv_sec = (time_t)t };
         settimeofday(&tv, NULL);
     }
