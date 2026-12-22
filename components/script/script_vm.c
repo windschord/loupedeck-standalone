@@ -189,6 +189,11 @@ static void obs_hook(bvm *vm, int event, ...)
     if (event != BE_OBS_VM_HEARTBEAT || !s_deadline || !s_host) {
         return;
     }
+    if (s_host->at) {
+        char src[24];
+        int line = script_vm_caller(src, sizeof(src));
+        s_host->at(src, line);
+    }
     int32_t over = (int32_t)(s_host->now_ms() - s_deadline);
     if (over <= 0) {
         return;

@@ -137,6 +137,7 @@ static uint32_t h_now(void)
 
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+    NULL,
 };
 
 static void reset(void)

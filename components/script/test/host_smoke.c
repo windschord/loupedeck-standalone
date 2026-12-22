@@ -73,8 +73,12 @@ static uint32_t h_now(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
+static int g_at;
+static void h_at(const char *src, int line) { g_at = src[0] ? line : g_at; }
+
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+    h_at,
 };
 
 static void expect(const char *what, int cond)
@@ -163,7 +167,9 @@ int main(void)
                        "def spin2() while true try while true end except .. end end end\n";   /* swallows timeout_error: see host_hardening.c */
     script_vm_run("l.be", loop, strlen(loop), err, sizeof(err));
     uint32_t t0 = h_now();
+    g_at = 0;
     int r = script_vm_call("spin", NULL, 0, err, sizeof(err));
+    expect("a running script reports its line without a native call", g_at == 1);
     uint32_t dt = h_now() - t0;
     expect("infinite loop aborted by budget", r == -1 && strstr(err, "timeout_error") && dt < 2000);
     printf("      (aborted after %u ms)\n", dt);

@@ -94,23 +94,27 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
 }
 
 /* An ordinary function. The registers of a task that is not running are at the top of its stack; one that runs on the other
- * core is suspended for that moment (and resumed: it may hold a lock that the restart needs). */
+ * core first has to stop. So it is suspended for that moment, and resumed: it may hold a lock that the restart needs. */
 void crash_snapshot(crash_ctx_t *c, struct tskTaskControlBlock *task)
 {
-    bool suspended = false;
     c->panic_valid = 0;
+    if (task == xTaskGetCurrentTaskHandle()) {
+        return;
+    }
+    const bool suspended = eTaskGetState(task) != eSuspended;
+    if (suspended) {
+        vTaskSuspend(task);     /* also if it does not run now: the other core could pick it up meanwhile */
+    }
     for (int core = 0; core < portNUM_PROCESSORS; core++) {
-        if (core != xPortGetCoreID() && xTaskGetCurrentTaskHandleForCore(core) == task) {
-            vTaskSuspend(task);
-            suspended = true;
-            for (int i = 0; i < 200 && xTaskGetCurrentTaskHandleForCore(core) == task; i++) {
-                esp_rom_delay_us(10);
-            }
-            if (xTaskGetCurrentTaskHandleForCore(core) == task) {   /* interrupts are off there: no saved registers */
-                vTaskResume(task);
-                return;
-            }
+        for (int i = 0; i < 200 && xTaskGetCurrentTaskHandleForCore(core) == task; i++) {
             c->s.core = (uint8_t)core;
+            esp_rom_delay_us(10);
+        }
+        if (xTaskGetCurrentTaskHandleForCore(core) == task) {   /* interrupts are off there: no saved registers */
+            if (suspended) {
+                vTaskResume(task);
+            }
+            return;
         }
     }
     TaskSnapshot_t snap;

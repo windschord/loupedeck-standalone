@@ -51,6 +51,7 @@ typedef struct {
     int (*read_script)(const char *name, char **buf, size_t *len);
     void (*set_tick)(int ms);
     uint32_t (*now_ms)(void);
+    void (*at)(const char *src, int line);     /* now and then while a script runs: where it is (line 0: unknown); may be NULL */
 } script_host_t;
 
 #ifdef __cplusplus

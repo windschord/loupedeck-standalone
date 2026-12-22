@@ -51,7 +51,7 @@ typedef struct {
     char task[16];
     char handler[32];           /* script handler that was running, "" = none */
     char native[24];            /* ld.x / net.x call in progress, "" = none */
-    char source[24];            /* script file and line of that call */
+    char source[24];            /* the last known place in the script: of that call, or updated while it runs */
     uint16_t line;
     int16_t page;
     uint32_t script_hash;       /* FNV-1a of main.be */
@@ -89,7 +89,8 @@ void crashlog_boot(void);
 void crashlog_start(void);
 
 void crashlog_handler(const char *name);                            /* NULL: no script code is running */
-void crashlog_native(const char *name, const char *src, int line);  /* NULL: the call has returned */
+/* name NULL: no native call (any more); src NULL: the place in the script stays the last known one */
+void crashlog_native(const char *name, const char *src, int line);
 void crashlog_script(uint32_t hash, uint32_t vm_heap);
 void crashlog_page(int page);
 void crashlog_input(const char *what, int id, int value);

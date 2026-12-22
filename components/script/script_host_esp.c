@@ -15,6 +15,7 @@
 #include "loupedeck.h"
 #include "script.h"
 #include "script_priv.h"
+#include "crashlog.h"
 
 /* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
 #define NATIVE(name, expr) ({ script_native_enter(name); __typeof__(expr) _r = (expr); script_native_leave(); _r; })
@@ -350,8 +351,11 @@ static int h_read_script(const char *name, char **buf, size_t *len)
 static void h_set_tick(int ms) { script_set_tick_ms(ms); }
 static uint32_t h_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
+/* REQ-0030: a crash outside of native calls */
+static void h_at(const char *src, int line) { crashlog_native(NULL, line ? src : NULL, line); }
+
 const script_host_t SCRIPT_ESP_HOST = {
     .label = h_label, .bg = h_bg, .redraw = h_redraw, .button_color = h_button_color, .vibrate = h_vibrate,
     .page_index = h_page_index, .page_name = h_page_name, .brightness = h_brightness, .log = h_log,
-    .http = h_http, .mqtt = h_mqtt, .wol = h_wol, .read_script = h_read_script, .set_tick = h_set_tick, .now_ms = h_now,
+    .http = h_http, .mqtt = h_mqtt, .wol = h_wol, .read_script = h_read_script, .set_tick = h_set_tick, .now_ms = h_now, .at = h_at,
 };

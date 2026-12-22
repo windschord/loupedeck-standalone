@@ -262,6 +262,12 @@ esp_err_t config_storage_format(void)
     ESP_LOGW(TAG, "deleting %s on request", STORAGE_DATA_DIR);
     storage_lock();
     esp_err_t err = set_taken_over();   /* first: a power failure from here on must not bring back the data in the flash */
+    if (err != ESP_OK) {                /* card full? */
+        storage_clear_dir(CONFIG_FONT_DIR, NULL);
+        storage_clear_dir(CONFIG_ICON_DIR, NULL);
+        storage_clear_dir(CONFIG_SCRIPT_DIR, NULL);
+        err = set_taken_over();
+    }
     if (err != ESP_OK) {
         storage_unlock();
         note("deleting the stored data failed", NULL);
@@ -294,8 +300,8 @@ static esp_err_t keep_old_before_save(char *err, size_t err_len)
         return ESP_ERR_INVALID_STATE;
     }
     if (s_save_mode == SAVE_KEEP_OLD) {
-        esp_err_t r = storage_interrupted(CONFIG_FILE_PATH) ? ESP_OK    /* empty: nothing to keep */
-                                                            : storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
+        storage_recover_dir(STORAGE_DATA_DIR);      /* the version to keep may still wait in config.json.tmp */
+        esp_err_t r = storage_interrupted(CONFIG_FILE_PATH) ? ESP_FAIL : storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
         if (r != ESP_OK && r != ESP_ERR_NOT_FOUND) {
             storage_io_failed("keeping the old config.json");
             SET_ERR("the existing config.json cannot be read, so it is not overwritten; restart the device to try again");

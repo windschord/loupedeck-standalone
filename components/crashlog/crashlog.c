@@ -348,7 +348,7 @@ static void sample_cb(void *arg)
     (void)arg;
     crash_summary_t *s = &crash_rtc.s;
     s->uptime_s = (uint32_t)(esp_timer_get_time() / 1000000);
-    if (s->uptime_s == CRASH_LOOP_S) {
+    if (s->uptime_s >= CRASH_LOOP_S) {
         s_loop.check = ~LOOP_CHECK;     /* this run is a normal one: the same crash later is a new incident */
     }
     time_t now = time(NULL);
@@ -381,7 +381,7 @@ void crashlog_handler(const char *name)
 {
     if (crash_collect) {
         crash_str(crash_rtc.s.handler, name, sizeof(crash_rtc.s.handler));
-        crashlog_native(NULL, NULL, 0);
+        crashlog_native(NULL, "", 0);
     }
 }
 
@@ -389,8 +389,10 @@ void crashlog_native(const char *name, const char *src, int line)
 {
     if (crash_collect) {
         crash_summary_t *s = &crash_rtc.s;
-        s->line = line > 0 && line <= UINT16_MAX ? (uint16_t)line : 0;
-        crash_str(s->source, src, sizeof(s->source));
+        if (src) {      /* else keep it: the last known place in this handler */
+            s->line = line > 0 && line <= UINT16_MAX ? (uint16_t)line : 0;
+            crash_str(s->source, src, sizeof(s->source));
+        }
         crash_str(s->native, name, sizeof(s->native));
     }
 }

@@ -346,7 +346,7 @@ void script_native_enter(const char *name)
     s_native_depth++;
     char src[24];
     int line = script_vm_caller(src, sizeof(src));
-    crashlog_native(name, src, line);
+    crashlog_native(name, line ? src : NULL, line);
 }
 
 void script_native_leave(void)
@@ -575,7 +575,7 @@ static void do_reload(bool autoload_allowed)
     refresh_handlers();
     exec_end();
     if (!script_vm_is_open()) {
-        vm_lost("handler lookup");
+        vm_lost("handler lookup", "the VM was discarded");
         return;
     }
     if (s_has & H_PAGE) {
