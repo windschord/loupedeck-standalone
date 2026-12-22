@@ -20,7 +20,7 @@ extern "C" {
  * All LVGL use is serialised by one internal mutex, and it is initialised lazily on first call.
  * Call from a normal task with a >= 8KB stack (the UI task); never from the USB callback context.
  *
- * If CONFIG_FONT_PATH (/data/fonts/label.ttf) exists it is used through LVGL tiny_ttf (the whole file
+ * If CONFIG_FONT_PATH exists it is used through LVGL tiny_ttf (the whole file
  * is held in PSRAM), otherwise the built-in Montserrat 14/20/28 (ASCII only) is used.
  */
 esp_err_t render_key(const config_key_t *k, uint16_t *out);
@@ -38,11 +38,11 @@ esp_err_t render_font_probe(const char *path, const char **why);
 /** Signature of everything that influences the rendered image (key fields + render generation). */
 uint32_t render_key_sig(const config_key_t *k);
 
-/** Icons or the label font changed on flash: forget cached fonts and change every signature. */
+/** Icons or the label font changed on the card: forget cached fonts and change every signature. */
 void render_invalidate(void);
 
 typedef enum {
-    RENDER_FONT_NONE,     /* no label.ttf on flash: built-in fonts */
+    RENDER_FONT_NONE,     /* no label.ttf on the card: built-in fonts */
     RENDER_FONT_PENDING,  /* file changed, not adopted yet (next redraw) */
     RENDER_FONT_LOADED,   /* label.ttf in use */
     RENDER_FONT_FAILED,   /* label.ttf present but unusable; built-in fonts used, retried on next invalidate */

@@ -195,7 +195,7 @@ static int m_millis(bvm *vm)
     be_return(vm);
 }
 
-/* ld.include("name") : load /data/scripts/name.be into this VM (name without extension).
+/* ld.include("name") : load SCRIPT_DIR/name.be into this VM (name without extension).
  * This is a native -> Berry re-entry (a new vm_exec on the C stack), so nesting is capped (SCRIPT_MAX_REENTRY). */
 static int m_include(bvm *vm)
 {

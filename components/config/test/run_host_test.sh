@@ -19,6 +19,6 @@ else
     cjflags="-I/usr/include/cjson"; cjobj=""; cjlib="-lcjson"
 fi
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/../../script/include" $cjflags \
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/../../script/include" -I"$here/../../storage/include" $cjflags \
    "$here/test_config.c" "$here/../config_validate.c" $cjobj $cjlib -o "$out/test_config"
 "$out/test_config"

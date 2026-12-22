@@ -1,5 +1,5 @@
 /*
- * Persistent configuration (LittleFS /data/config.json) + icon store.
+ * Persistent configuration (config.json on the SD card, see storage.h) + icon store.
  *
  * config.json schema:
  * {
@@ -23,15 +23,16 @@
 #include "esp_err.h"
 #include "esp_event.h"
 #include "cJSON.h"
+#include "storage.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define CONFIG_MOUNT_POINT   "/data"
-#define CONFIG_FILE_PATH     CONFIG_MOUNT_POINT "/config.json"
-#define CONFIG_ICON_DIR      CONFIG_MOUNT_POINT "/icons"
-#define CONFIG_FONT_DIR      CONFIG_MOUNT_POINT "/fonts"
+#define CONFIG_FILE_PATH     STORAGE_DATA_DIR "/config.json"
+#define CONFIG_ICON_DIR      STORAGE_DATA_DIR "/icons"
+#define CONFIG_FONT_DIR      STORAGE_DATA_DIR "/fonts"
+#define CONFIG_SCRIPT_DIR    STORAGE_DATA_DIR "/scripts"
 #define CONFIG_FONT_PATH     CONFIG_FONT_DIR "/label.ttf"
 #define CONFIG_FONT_MAX_BYTES (3 * 1024 * 1024)
 #define CONFIG_MAX_BYTES     (32 * 1024)
@@ -67,26 +68,25 @@ typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_k
 typedef esp_err_t (*config_action_validator_t)(const cJSON *action, char *err, size_t err_len);
 void config_set_action_validator(config_action_validator_t fn);
 
-/** State of the flash storage, exposed via GET /api/state. */
+/** State of the stored settings, exposed via GET /api/state. */
 typedef struct {
-    bool mounted;             /* LittleFS is mounted; false = running on in-RAM defaults, nothing is persisted */
-    bool blank_formatted;     /* the partition was blank (first boot) and has been formatted */
+    bool degraded;            /* running on in-RAM defaults that are not on the card (until the next save) */
+    bool migrated;            /* this boot copied the settings of an older firmware from the internal flash to the card */
     bool config_recovered;    /* config.json was invalid: defaults were installed */
     bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
     char note[96];            /* last problem, human readable ("" if none) */
 } config_storage_info_t;
 
 /**
- * Mount LittleFS, create icon dir, load (or create default) config. Posts CONFIG_EVT_RELOADED.
- * The partition is NEVER formatted implicitly unless it is completely blank (virgin flash): a failed mount
- * is retried once and then the device runs with the defaults in RAM (see config_storage_info()); use
- * config_storage_format() (POST /api/storage/format) to wipe it explicitly. An invalid config.json is
- * renamed to config.json.bad before the defaults are written. Returns ESP_OK also in the degraded mode.
+ * Load (or create the default) config from the card, which storage_mount() has mounted. Posts CONFIG_EVT_RELOADED. If the
+ * card has no config.json, the data of an older firmware is first copied from the internal flash. An invalid config.json
+ * is renamed to config.json.bad before the defaults are written; one that cannot be read is left alone and the defaults
+ * are used in RAM only (config_storage_info().degraded).
  */
 esp_err_t config_init(void);
 /** Snapshot of the storage state. */
 void config_storage_info(config_storage_info_t *out);
-/** Erase the whole LittleFS partition (config, icons, fonts, scripts), re-mount and install the default config. */
+/** Delete all our data on the card (config, icons, font, scripts) and install the default config. Other files stay. */
 esp_err_t config_storage_format(void);
 
 /** Validate a parsed config document. err receives a human readable reason. */
@@ -121,7 +121,7 @@ bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g,
 
 /*
  * Runtime overlays (used by the script engine). They sit ON TOP of the loaded config, are never written to
- * flash and are dropped on reboot / config_overlay_clear(). config_get_key(), config_get_button_color() and
+ * the card and are dropped on reboot / config_overlay_clear(). config_get_key(), config_get_button_color() and
  * config_brightness() return the overlaid values, so the normal render signature path picks changes up.
  * Key overlays are per page index (page < 0 = active page); button colours and brightness are global.
  * A config save (PUT /api/config) keeps the overlays.

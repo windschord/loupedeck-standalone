@@ -84,7 +84,7 @@ requirements:
         ref: components/config/test/test_config.c::config_validate
   - id: REQ-0006
     title: 壊れた設定の退避
-    statement: 設定の読込に失敗した時、システムは旧ファイルを /data/config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない
+    statement: 設定の読込に失敗した時、システムは旧ファイルを同じフォルダの config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない
     type: functional
     status: active
     priority: must
@@ -94,7 +94,7 @@ requirements:
       - REQ-0005
     rationale:
       why: バックアップなしの上書きで利用者の設定が失われた不具合を再発させないため
-      source: README.md 「フラッシュの扱い」節
+      source: README.md 「保存先と config.json の保護」節
     verification:
       - kind: manual
         ref: 実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する
@@ -103,13 +103,14 @@ requirements:
     title: LittleFS マウント失敗時の非破壊動作
     statement: LittleFS のマウントに失敗した時、システムは自動フォーマットせず1回再試行し、なお失敗なら初期設定を RAM 上だけで使って起動を続けなければならない（パーティションが全て 0xFF の初回起動だけは自動フォーマットする）
     type: functional
-    status: active
+    status: superseded
     priority: must
     stories:
       - US-006
     rationale:
+      retired_why: 保存先を SD カードに変え、カードをマウントできない時は起動しないことにしたため（2026-12-22 の所有者の決定）
       why: 一時的なマウント失敗で設定・アイコン・スクリプトが全消去されることを避けるため
-      source: README.md 「フラッシュの扱い」節
+      source: README.md 「保存先と config.json の保護」節
     verification:
       - kind: manual
         ref: 実機でマウント失敗を再現し、storage.degraded と非フォーマットを確認する
@@ -217,7 +218,7 @@ requirements:
         ref: components/render/test/test_ttf_check.c::render_ttf_check
   - id: REQ-0014
     title: Berry スクリプトの実行
-    statement: システムは /data/scripts/main.be を専用タスクで実行し、on_button / on_knob / on_touch / on_tick 等のハンドラと ld / net モジュールを提供しなければならない
+    statement: システムは SD カードの loupedeck/scripts/main.be を専用タスクで実行し、on_button / on_knob / on_touch / on_tick 等のハンドラと ld / net モジュールを提供しなければならない
     type: functional
     status: active
     priority: should
@@ -270,7 +271,7 @@ requirements:
         method: device
   - id: REQ-0017
     title: スクリプトのファイル・OS アクセス遮断
-    statement: システムはスクリプトからのファイル・OS・sys・共有ライブラリ・バイトコード読み書きを無効にし、ファイルは ld.include（/data/scripts 配下）だけに限らなければならない
+    statement: システムはスクリプトからのファイル・OS・sys・共有ライブラリ・バイトコード読み書きを無効にし、ファイルは ld.include（SD カードの loupedeck/scripts 配下）だけに限らなければならない
     type: constraint
     status: active
     priority: must
@@ -345,6 +346,8 @@ requirements:
     type: functional
     status: active
     priority: must
+    supersedes:
+      - REQ-0007
     stories:
       - US-006
     rationale:
@@ -376,6 +379,84 @@ requirements:
       - kind: manual
         ref: 実機で SD カードなし・exFAT のカード・FAT32 のカードの3通りで起動し、キーの表示を確認する
         method: device
+  - id: REQ-0024
+    title: 保存中の電源断で設定を失わない
+    statement: 設定・アイコン・フォント・スクリプトの保存中に電源が切れた時、システムは次の起動で、保存前または保存後のどちらかの完全なファイルを使わなければならない
+    type: quality
+    status: active
+    priority: must
+    stories:
+      - US-006
+    depends_on:
+      - REQ-0022
+    rationale:
+      why: FAT はファイルの上書き改名ができず、置き換えの途中で電源が切れるとファイルが無くなるため
+      source: 'Issue #29 決定事項「途中で壊れない書き方」、ESP-IDF v5.4.1 の components/fatfs/vfs/vfs_fat.c'
+      decided_at: "2026-12-22"
+    verification:
+      - kind: test
+        ref: components/storage/test/test_storage.c::test_power_cut
+      - kind: manual
+        ref: 実機で設定の保存中に電源を抜くことを10回繰り返し、毎回起動して設定が残ることを確認する
+        method: device
+  - id: REQ-0025
+    title: SD カードの抜けの検知
+    statement: SD カードへの書き込みに失敗し、カードが応答しない時、システムは要求元にエラーを返した後に再起動し、REQ-0023 の表示を出さなければならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-006
+    depends_on:
+      - REQ-0022
+      - REQ-0023
+    rationale:
+      why: このボードにはカード検出の配線がなく、書き込みエラーで判断するため
+      source: 'Issue #29、2026-12-21 の所有者の決定'
+      decided_at: "2026-12-21"
+      tradeoff: 次に書き込むまで抜けたことに気づかない
+    verification:
+      - kind: manual
+        ref: 実機で動作中に SD カードを抜いて Web UI から保存し、エラーの後にキーへ挿入のお願いが出ることを確認する
+        method: device
+  - id: REQ-0026
+    title: 内蔵フラッシュの設定の引き継ぎ
+    statement: SD カードに config.json がなく、内蔵フラッシュに以前のファームウェアの config.json がある時、システムは設定・アイコン・フォント・スクリプトを SD カードに写してから使わなければならない。内蔵フラッシュの内容は変更してはならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-003
+      - US-006
+    depends_on:
+      - REQ-0022
+    rationale:
+      why: 更新で利用者の設定が消えたように見えることを避けるため
+      source: 'Issue #29'
+      decided_at: "2026-12-22"
+    verification:
+      - kind: test
+        ref: components/storage/test/test_storage.c::test_copy_remove
+      - kind: manual
+        ref: 以前のファームウェアで設定した実機を更新し、空の SD カードを挿して起動し、設定・アイコン・フォント・スクリプトが同じであることを確認する
+        method: device
+  - id: REQ-0027
+    title: 内蔵フラッシュへ書き込まない
+    statement: システムは動作中に、スクリプトのセーフモードの印（NVS）以外を内蔵フラッシュに書き込んではならない
+    type: constraint
+    status: active
+    priority: must
+    stories:
+      - US-006
+    depends_on:
+      - REQ-0016
+    rationale:
+      why: 書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印は SD カードが不調でも残る必要があり、書く回数も少ない
+      source: 'Issue #29、2026-12-22 の所有者の決定'
+      decided_at: "2026-12-22"
+    verification:
+      - kind: review
+        ref: components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印だけであることをコードで確認する
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者

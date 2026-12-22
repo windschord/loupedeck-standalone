@@ -2,15 +2,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "freertos/task.h"
-#include "esp_littlefs.h"
-#include "esp_partition.h"
 #include "config.h"
+#include "flash_migrate.h"
+#include "storage.h"
 
 static const char *TAG = "config";
 
@@ -50,47 +51,39 @@ static cJSON *make_default(void)
     return cJSON_Parse(def);
 }
 
-static esp_err_t save_text_atomic(const char *text)
+static esp_err_t save_text(const char *text)
 {
-    const char *tmp = CONFIG_FILE_PATH ".tmp";
-    FILE *f = fopen(tmp, "w");
-    if (!f) {
-        ESP_LOGE(TAG, "open %s failed", tmp);
-        return ESP_FAIL;
+    esp_err_t err = storage_write_file(CONFIG_FILE_PATH, text, strlen(text));
+    if (err != ESP_OK) {
+        storage_io_failed("saving config.json");
     }
-    size_t n = strlen(text);
-    bool ok = fwrite(text, 1, n, f) == n;
-    ok = (fflush(f) == 0) && ok;
-    ok = (fsync(fileno(f)) == 0) && ok;
-    ok = (fclose(f) == 0) && ok;
-    if (!ok) {
-        unlink(tmp);
-        return ESP_FAIL;
-    }
-    if (rename(tmp, CONFIG_FILE_PATH) != 0) {
-        unlink(tmp);
-        return ESP_FAIL;
-    }
-    return ESP_OK;
+    return err;
 }
 
-typedef enum { LOAD_MISSING, LOAD_INVALID, LOAD_OK } load_result_t;
+typedef enum { LOAD_MISSING, LOAD_UNREADABLE, LOAD_INVALID, LOAD_OK } load_result_t;
 
 static load_result_t load_file(cJSON **out, char *why, size_t why_len)
 {
     *out = NULL;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
-        return LOAD_MISSING;
+        snprintf(why, why_len, "%s", strerror(errno));
+        return errno == ENOENT ? LOAD_MISSING : LOAD_UNREADABLE;
     }
     char *buf = malloc(CONFIG_MAX_BYTES + 2);
     if (!buf) {
         fclose(f);
         snprintf(why, why_len, "out of memory");
-        return LOAD_INVALID;
+        return LOAD_UNREADABLE;
     }
     size_t n = fread(buf, 1, CONFIG_MAX_BYTES + 1, f);
+    bool read_error = ferror(f) != 0;
     fclose(f);
+    if (read_error) {
+        free(buf);
+        snprintf(why, why_len, "read error");
+        return LOAD_UNREADABLE;
+    }
     buf[n] = 0;
     load_result_t r = LOAD_INVALID;
     if (n > CONFIG_MAX_BYTES) {
@@ -120,68 +113,44 @@ static void swap_in(cJSON *root)
     esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100));
 }
 
-static const char *const PART_LABEL = "littlefs";
-
-static esp_err_t mount_fs(void)
-{
-    esp_vfs_littlefs_conf_t conf = {
-        .base_path = CONFIG_MOUNT_POINT,
-        .partition_label = PART_LABEL,
-        .format_if_mount_failed = false, /* never wipe user data because of a (possibly transient) mount failure */
-        .dont_mount = false,
-    };
-    return esp_vfs_littlefs_register(&conf);
-}
-
-/* REQ-0007: auto-format only an all-0xFF (first boot) partition */
-/* True if the first two erase blocks are all 0xFF: a never-written partition (first boot). */
-static bool partition_is_blank(void)
-{
-    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, PART_LABEL);
-    if (!p) {
-        return false;
-    }
-    uint8_t buf[256];
-    for (size_t off = 0; off < 8192 && off < p->size; off += sizeof(buf)) {
-        if (esp_partition_read(p, off, buf, sizeof(buf)) != ESP_OK) {
-            return false;
-        }
-        for (size_t i = 0; i < sizeof(buf); i++) {
-            if (buf[i] != 0xff) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 static void note(const char *what, const char *detail)
 {
     snprintf(s_info.note, sizeof(s_info.note), "%s%s%s", what, detail && detail[0] ? ": " : "", detail ? detail : "");
 }
 
-/* Install the default config (RAM always; flash best effort). */
-static esp_err_t install_default(void)
+/* Install the default config in RAM and, if `persist`, on the card. */
+static esp_err_t install_default(bool persist)
 {
     cJSON *root = make_default();
     if (!root) {
         return ESP_ERR_NO_MEM;
     }
-    if (s_info.mounted) {
+    s_info.degraded = !persist;
+    if (persist) {
         char *t = cJSON_PrintUnformatted(root);
-        if (t) {
-            if (save_text_atomic(t) != ESP_OK) {
-                ESP_LOGW(TAG, "could not persist default config");
-                note("could not persist default config", NULL);
-            }
-            free(t);
+        if (!t || save_text(t) != ESP_OK) {
+            ESP_LOGW(TAG, "could not persist default config");
+            s_info.degraded = true;
+            note("could not persist default config", NULL);
         }
+        free(t);
     }
     swap_in(root);
     return ESP_OK;
 }
 
-/* REQ-0006: move a broken config to .bad / REQ-0007: retry a failed mount without formatting */
+static void make_dirs(void)
+{
+    static const char *const dirs[] = { STORAGE_DATA_DIR, CONFIG_ICON_DIR, CONFIG_FONT_DIR, CONFIG_SCRIPT_DIR };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (mkdir(dirs[i], 0755) != 0 && errno != EEXIST) {
+            storage_io_failed(dirs[i]);
+        }
+        storage_recover_dir(dirs[i]);
+    }
+}
+
+/* REQ-0006: move a broken config to .bad / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
 esp_err_t config_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
@@ -189,46 +158,47 @@ esp_err_t config_init(void)
         return ESP_ERR_NO_MEM;
     }
     memset(&s_info, 0, sizeof(s_info));
-    esp_err_t err = mount_fs();
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "littlefs mount: %s; retrying once", esp_err_to_name(err));
-        vTaskDelay(pdMS_TO_TICKS(300));
-        err = mount_fs();
-    }
-    if (err != ESP_OK && partition_is_blank()) {
-        ESP_LOGI(TAG, "partition is blank (first boot): formatting");
-        if (esp_littlefs_format(PART_LABEL) == ESP_OK && (err = mount_fs()) == ESP_OK) {
-            s_info.blank_formatted = true;
-        }
-    }
-    if (err != ESP_OK) {
-        /* Do NOT format: the data may be recoverable (transient fault, newer layout, ...). Run on RAM defaults. */
-        ESP_LOGE(TAG, "littlefs unavailable (%s): running with default config in RAM, nothing is persisted. "
-                      "POST /api/storage/format to wipe and re-create the filesystem.", esp_err_to_name(err));
-        note("flash storage unavailable", esp_err_to_name(err));
-        return install_default();
-    }
-    s_info.mounted = true;
-    mkdir(CONFIG_ICON_DIR, 0755);
-    mkdir(CONFIG_FONT_DIR, 0755);
+    make_dirs();
 
     cJSON *root = NULL;
     char why[96] = "";
     load_result_t lr = load_file(&root, why, sizeof(why));
-    if (lr == LOAD_OK) {
+    if (lr == LOAD_MISSING) {
+        esp_err_t err = flash_migrate_to_card(&s_info.migrated);
+        if (err != ESP_OK) {
+            /* Without a config.json on the card the copy is tried again at the next boot. */
+            s_info.migrated = false;
+            ESP_LOGE(TAG, "copying the settings from the flash failed: running with default config in RAM");
+            storage_io_failed("copying the settings from the flash");
+            note("settings in the internal flash could not be copied to the SD card", esp_err_to_name(err));
+            return install_default(false);
+        }
+        if (s_info.migrated) {
+            lr = load_file(&root, why, sizeof(why));
+        }
+    }
+    switch (lr) {
+    case LOAD_OK:
         swap_in(root);
         return ESP_OK;
-    }
-    if (lr == LOAD_INVALID) {
+    case LOAD_UNREADABLE:
+        /* The file may be fine (I/O error, no memory): do not replace it. */
+        ESP_LOGE(TAG, "config.json could not be read (%s): running with default config in RAM", why);
+        note("config.json could not be read", why);
+        storage_io_failed("reading config.json");
+        return install_default(false);
+    case LOAD_INVALID:
         s_info.config_recovered = true;
-        s_info.bad_saved = rename(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == 0; /* replaces an older .bad: keep the last one */
+        s_info.bad_saved = storage_move(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
         ESP_LOGW(TAG, "stored config invalid (%s); kept as %s (%s), using default", why, CONFIG_BAD_PATH,
                  s_info.bad_saved ? "saved" : "RENAME FAILED");
         note("config.json invalid", why);
-    } else {
+        break;
+    default:
         ESP_LOGI(TAG, "no stored config; creating default");
+        break;
     }
-    return install_default();
+    return install_default(true);
 }
 
 void config_storage_info(config_storage_info_t *out)
@@ -238,23 +208,20 @@ void config_storage_info(config_storage_info_t *out)
 
 esp_err_t config_storage_format(void)
 {
-    ESP_LOGW(TAG, "formatting flash storage on request");
-    esp_err_t err = esp_littlefs_format(PART_LABEL);
+    ESP_LOGW(TAG, "deleting %s on request", STORAGE_DATA_DIR);
+    storage_lock();
+    esp_err_t err = storage_remove_tree(STORAGE_DATA_DIR);
     if (err != ESP_OK) {
-        note("format failed", esp_err_to_name(err));
+        storage_io_failed(STORAGE_DATA_DIR);
+        storage_unlock();
+        note("deleting the stored data failed", NULL);
         return err;
     }
-    if (!esp_littlefs_mounted(PART_LABEL) && (err = mount_fs()) != ESP_OK) {
-        s_info.mounted = false;
-        note("mount after format failed", esp_err_to_name(err));
-        return err;
-    }
-    s_info.mounted = true;
-    s_info.config_recovered = s_info.bad_saved = false;
-    s_info.note[0] = 0;
-    mkdir(CONFIG_ICON_DIR, 0755);
-    mkdir(CONFIG_FONT_DIR, 0755);
-    return install_default();
+    make_dirs();
+    memset(&s_info, 0, sizeof(s_info));
+    err = install_default(true);    /* writes config.json: old data in the flash is not copied again */
+    storage_unlock();
+    return err;
 }
 
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
@@ -272,13 +239,14 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
         cJSON_Delete(j);
         return ESP_ERR_NO_MEM;
     }
-    esp_err_t r = save_text_atomic(t);
+    esp_err_t r = save_text(t);
     free(t);
     if (r != ESP_OK) {
-        SET_ERR("saving to flash failed%s", s_info.mounted ? "" : " (storage not mounted: POST /api/storage/format)");
+        SET_ERR("saving to the SD card failed");
         cJSON_Delete(j);
         return r;
     }
+    s_info.degraded = false;
     swap_in(j);
     return ESP_OK;
 }
@@ -338,7 +306,7 @@ esp_err_t config_set_active_page(int idx)
     }
     xSemaphoreGive(s_lock);
     if (r == ESP_OK) {
-        /* Runtime only: not persisted, to avoid flash wear on every page flip. */
+        /* Runtime only: not persisted. */
         esp_event_post(CONFIG_EVENT, CONFIG_EVT_PAGE_CHANGED, &idx, sizeof(idx), pdMS_TO_TICKS(100));
     }
     return r;

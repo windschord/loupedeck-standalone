@@ -47,7 +47,7 @@ typedef struct {
     int (*http)(const script_http_req_t *req, script_http_res_t *res);
     int (*mqtt)(const char *topic, const char *payload, int qos, bool retain);
     int (*wol)(const char *mac, const char *broadcast);
-    /* Read /data/scripts/<name>.be (name without extension) into a malloc'd NUL-terminated buffer. */
+    /* Read SCRIPT_DIR/<name>.be (name without extension) into a malloc'd NUL-terminated buffer. */
     int (*read_script)(const char *name, char **buf, size_t *len);
     void (*set_tick)(int ms);
     uint32_t (*now_ms)(void);
