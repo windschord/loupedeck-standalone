@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "freertos/FreeRTOS.h"
@@ -81,7 +82,13 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
     *out = NULL;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
-        return LOAD_MISSING;
+        if (errno == ENOENT) {
+            return LOAD_MISSING;
+        }
+        /* REQ-0006: the file may exist but be unreadable right now (I/O error, ...). Treat it as invalid so it is
+         * moved aside (or kept) instead of being overwritten by the defaults. */
+        snprintf(why, why_len, "open failed: %s", strerror(errno));
+        return LOAD_INVALID;
     }
     char *buf = malloc(CONFIG_MAX_BYTES + 2);
     if (!buf) {
@@ -133,7 +140,7 @@ static esp_err_t mount_fs(void)
     return esp_vfs_littlefs_register(&conf);
 }
 
-/* REQ-0007: auto-format only an all-0xFF (first boot) partition */
+/* REQ-0007: auto-format only a never-written partition (first two erase blocks all 0xFF, first boot) */
 /* True if the first two erase blocks are all 0xFF: a never-written partition (first boot). */
 static bool partition_is_blank(void)
 {
@@ -160,14 +167,14 @@ static void note(const char *what, const char *detail)
     snprintf(s_info.note, sizeof(s_info.note), "%s%s%s", what, detail && detail[0] ? ": " : "", detail ? detail : "");
 }
 
-/* Install the default config (RAM always; flash best effort). */
-static esp_err_t install_default(void)
+/* Install the default config (RAM always; flash best effort when `persist`). */
+static esp_err_t install_default(bool persist)
 {
     cJSON *root = make_default();
     if (!root) {
         return ESP_ERR_NO_MEM;
     }
-    if (s_info.mounted) {
+    if (persist && s_info.mounted) {
         char *t = cJSON_PrintUnformatted(root);
         if (t) {
             if (save_text_atomic(t) != ESP_OK) {
@@ -206,7 +213,7 @@ esp_err_t config_init(void)
         ESP_LOGE(TAG, "littlefs unavailable (%s): running with default config in RAM, nothing is persisted. "
                       "POST /api/storage/format to wipe and re-create the filesystem.", esp_err_to_name(err));
         note("flash storage unavailable", esp_err_to_name(err));
-        return install_default();
+        return install_default(false);
     }
     s_info.mounted = true;
     mkdir(CONFIG_ICON_DIR, 0755);
@@ -225,10 +232,18 @@ esp_err_t config_init(void)
         ESP_LOGW(TAG, "stored config invalid (%s); kept as %s (%s), using default", why, CONFIG_BAD_PATH,
                  s_info.bad_saved ? "saved" : "RENAME FAILED");
         note("config.json invalid", why);
+        if (!s_info.bad_saved) {
+            /* REQ-0006: the invalid file could not be moved aside, so writing the defaults would destroy it.
+             * Run on RAM defaults and keep config.json as it is; the next save from the Web UI retries the rename
+             * and, if that fails again, replaces it. */
+            note("config.json invalid, .bad rename failed, not saved", why);
+            s_info.invalid_kept = true;
+            return install_default(false);
+        }
     } else {
         ESP_LOGI(TAG, "no stored config; creating default");
     }
-    return install_default();
+    return install_default(true);
 }
 
 void config_storage_info(config_storage_info_t *out)
@@ -244,17 +259,19 @@ esp_err_t config_storage_format(void)
         note("format failed", esp_err_to_name(err));
         return err;
     }
+    /* the formatted partition no longer holds the invalid config.json or its .bad copy */
+    s_info.config_recovered = s_info.bad_saved = false;
+    s_info.invalid_kept = false;
     if (!esp_littlefs_mounted(PART_LABEL) && (err = mount_fs()) != ESP_OK) {
         s_info.mounted = false;
         note("mount after format failed", esp_err_to_name(err));
         return err;
     }
     s_info.mounted = true;
-    s_info.config_recovered = s_info.bad_saved = false;
     s_info.note[0] = 0;
     mkdir(CONFIG_ICON_DIR, 0755);
     mkdir(CONFIG_FONT_DIR, 0755);
-    return install_default();
+    return install_default(true);
 }
 
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
@@ -272,12 +289,30 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
         cJSON_Delete(j);
         return ESP_ERR_NO_MEM;
     }
+    bool overwrite_invalid = false;
+    if (s_info.invalid_kept && s_info.mounted) {
+        /* REQ-0006: the invalid config.json could not be moved aside at boot. Try again before replacing it;
+         * if it still fails, the save goes ahead and overwrites it (the Web UI warns about this beforehand). */
+        if (rename(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == 0) {
+            s_info.bad_saved = true;
+            s_info.invalid_kept = false; /* gone from config.json whether or not the save below succeeds */
+            note("config.json invalid", "moved to .bad on save");
+            ESP_LOGW(TAG, "invalid config.json moved to %s before saving", CONFIG_BAD_PATH);
+        } else {
+            overwrite_invalid = true;
+            ESP_LOGW(TAG, "invalid config.json still not moved aside; overwriting it");
+        }
+    }
     esp_err_t r = save_text_atomic(t);
     free(t);
     if (r != ESP_OK) {
         SET_ERR("saving to flash failed%s", s_info.mounted ? "" : " (storage not mounted: POST /api/storage/format)");
         cJSON_Delete(j);
         return r;
+    }
+    if (overwrite_invalid) {
+        s_info.invalid_kept = false; /* the invalid file is replaced: never rename the new config.json */
+        note("invalid config.json overwritten by save", ".bad rename failed");
     }
     swap_in(j);
     return ESP_OK;

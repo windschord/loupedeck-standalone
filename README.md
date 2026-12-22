@@ -99,7 +99,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 ```
 
 * `brightness`: 0..10。`active_page` は起動時のページ (ページ切替は実行時のみでフラッシュには書かない)。
-* キー `index`: 0..11 (Live、行優先 4x3)。キーは**タップ(タッチ開始)**で `action` を実行。
+* キー `index`: 0..14 (機種によらず同じ範囲で検証する。Live が使うのは 0..11 で行優先 4x3、Live S は 0..14)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
 * ボタン `index`: 0..7 (下の丸ボタン)。`color` で LED 色。
@@ -307,9 +307,11 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 ### フラッシュの扱い (config.json の保護)
 
 * 設定が不正 (パース/検証失敗) の場合、旧ファイルを **`/data/config.json.bad`** に退避 (最新の 1 つだけ保持) してから初期設定を書く。以前はバックアップなしで上書きしていた。`GET /api/state` の `storage.config_recovered` / `storage.config_bad_saved` で分かる (Web UI にも警告を出す)。`.bad` は `GET` API では取得できないので、必要なら `POST /api/storage/format` の前に別手段 (シリアル/イメージ吸い出し) で回収する。
-* LittleFS のマウントは **自動フォーマットしない** (`format_if_mount_failed=false`)。一時的な失敗でも全消去されないよう 1 回リトライし、それでも失敗した場合は初期設定を **RAM 上だけ**で使って起動を続ける (何も保存されない。`/api/state` の `storage.mounted=false`, `storage.degraded=true`, `storage.note` に理由)。パーティションが完全に未書き込み (全 0xFF、初回起動) の場合だけ自動でフォーマットする。復旧するには `POST /api/storage/format` を明示的に呼ぶ。
+* LittleFS のマウントは **自動フォーマットしない** (`format_if_mount_failed=false`)。一時的な失敗でも全消去されないよう 1 回リトライし、それでも失敗した場合は初期設定を **RAM 上だけ**で使って起動を続ける (何も保存されない。`/api/state` の `storage.mounted=false`, `storage.degraded=true`, `storage.note` に理由)。パーティションの先頭 2 消去ブロックがすべて 0xFF (未書き込み、初回起動) の場合だけ自動でフォーマットする。復旧するには `POST /api/storage/format` を明示的に呼ぶ。
 
-`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"blank_formatted":false,"note":""}`
+`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"blank_formatted":false,"note":""}`
+
+不正な `config.json` を `.bad` に退避できなかったときは、初期設定を RAM 上だけで使い、`config.json` はそのまま残す (`config_invalid_kept=true`。Web UI に警告を出す)。Web UI から保存すると退避をもう一度試し、成功すれば `config_bad_saved=true`、それでも失敗したら警告どおり上書きして `config_invalid_kept=false` になる (`note` に残る)。
 
 ## C API (`components/loupedeck`)
 
@@ -324,6 +326,45 @@ ld_vibrate(0x01);
 ```
 
 プロトコル層のホストテスト: `gcc -Icomponents/loupedeck/include components/loupedeck/test/test_proto.c components/loupedeck/ld_proto.c -o /tmp/t && /tmp/t`
+
+## リリース
+
+release-please が Conventional Commits からリリース用PR（ブランチ `release-please--branches--main`）を作り、そのPRをマージするとタグと GitHub Release が作られる。トークンは GITHUB_TOKEN を使うので、合鍵の管理はいらない。
+
+初回だけ、次の2つを設定する。
+
+- Settings > Actions > General > Workflow permissions で「Allow GitHub Actions to create and approve pull requests」を有効にする。
+- main のルールセットの必須チェックに `human-review-gate` を足す（通常のPRではスキップされて成功扱いになり、止まるのはリリース用PRだけ）。足さないと、CI を動かし忘れたままリリース用PRをマージできてしまう。必須チェックを足すと、そのチェックがまだ付いていない既存のPRはマージ待ちのままになるので、閉じて開き直すか `main` を取り込んでチェックを付ける。
+
+GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは、CI は承認待ちとして作られ、自動では動かない。リリース用PRの画面で、書き込み権限のある人が「Approve workflows to run」を押すと動く。Actions 画面の「Run workflow」（workflow_dispatch）で付いたチェックは必須チェックとして数えられないので、その代わりにはならない。マージする直前に、次の手順で CI を動かす。
+
+1. `main` の先頭のコミットで release-please の実行が成功して終わっていることを確かめる。次の1つ目の出力が `completed success <2つ目の出力>` ならよい。先頭と違うコミットが出たら（push 直後でまだ一覧に出ていない）、数秒待って取り直す。`success` でなければ、原因を見てから進める（失敗した実行のあとでは、直近のコミットがリリース用PRに反映されていない）。
+
+   ```bash
+   gh api "repos/windschord/loupedeck-standalone/actions/workflows/release-please.yml/runs?branch=main&event=push&per_page=1" \
+     --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.head_sha)"'
+   gh api repos/windschord/loupedeck-standalone/commits/main --jq .sha
+   ```
+
+   release-please の実行中にリリース用PRを操作すると、release-please がリリース用PRを作り直したり、取り込みを上書きしたりする。PRが二重になったら、古い方は閉じたままにして、新しい方で2からやり直す。
+2. リリース用PRが `main` に追いついているかを見る。遅れていれば `gh pr update-branch <番号>`（REST なら `gh api -X PUT repos/windschord/loupedeck-standalone/pulls/<番号>/update-branch`）で取り込む（人の操作なので、これで CI が動く）。確認記録だけのマージ（`docs:`）では release-please がリリース用PRを更新しないことがあるので、このときも取り込む。
+3. 追いついていて CI がまだ動いていなければ、人がリリース用PRの画面で「Approve workflows to run」を押す（承認待ちの実行がまとめて動く）。
+4. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れ、1からやり直す。通ったのにマージ欄が必須チェックを待ったままなら、承認で動かしたチェックが必須チェックに数えられていない。そのときは下の「承認で動かしたチェックが数えられないとき」に切り替える。
+5. マージの直前に、リリース用PRがまだ `main` に追いついていることを確かめる（遅れていれば1から）。release-please がリリース用PRを更新した場合も、新しいコミットのCIはまた承認待ちになるので1からやり直す。
+6. リリース用PRのマージは人が行う。3の承認も人が画面で行う。Claude が1・2・4・5を代行したときは、結果を伝えて承認やマージを待つ。
+
+承認で動かしたチェックが必須チェックに数えられるかは、まだ確かめていない（公式文書に書かれていない）。最初の実際のリリース用PRで、手順4のときにマージ欄を見て確かめる。確かめられるのは、3の承認だけで CI を動かした回に限る（2で取り込んだ回は人の操作で動いているので、確かめたことにならない）。結果が出たら、この段落を書き換える。
+
+### 承認で動かしたチェックが数えられないとき
+
+リリース用PRを下書きで作らせ、人が「Ready for review」を押したときに CI を動かす。ワークフロー（build・quality-gates・release-please）は、すでに `ready_for_review` でも動くようにしてある。
+
+- `release-please-config.json` に `"draft-pull-request": true` を足して `main` に入れる。以後、新しく作られるリリース用PRは下書きになる。すでに開いているリリース用PRは下書きにならないので、「Convert to draft」で下書きに戻してから次に進む。
+- 手順3の代わりに、リリース用PRの画面で「Ready for review」を押す（人の操作なので、これで CI が動く）。
+- Ready for review のあとで release-please がリリース用PRを更新したら、そのコミットのCIは動いていない。リリース用PRを下書きに戻して（「Convert to draft」）、もう一度「Ready for review」を押す。
+- どちらの方法も使えないときは、リリース用PRを閉じて開き直しても CI が動く（`gh pr close <番号> && gh pr reopen <番号>`）。
+
+`ready_for_review` で動くようにしたので、通常のPRも下書きから Ready for review にすると、同じコミットで CI がもう一度走る（結果は変わらない）。
 
 ## ステータス / 未検証事項
 

@@ -91,7 +91,7 @@ requirements: [
 	{
 		id:        "REQ-0005"
 		title:     "設定の検証"
-		statement: "システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..11・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない"
+		statement: "システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（機種によらず同じ範囲で検証する。Live が使うのは 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない"
 		type:      "functional"
 		status:    "active"
 		priority:  "must"
@@ -107,14 +107,14 @@ requirements: [
 	{
 		id:         "REQ-0006"
 		title:      "壊れた設定の退避"
-		statement:  "設定の読込に失敗した時、システムは旧ファイルを /data/config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない"
+		statement:  "設定の読込に失敗した時、システムは旧ファイルを /data/config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない。退避できなかった時は旧ファイルを config.json のまま残して初期設定を RAM 上だけで使い、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に退避を再試行し、それでも失敗したら警告のうえ上書きしてよい）"
 		type:       "functional"
 		status:     "active"
 		priority:   "must"
 		stories:    ["US-006"]
 		depends_on: ["REQ-0005"]
 		rationale: {
-			why:    "バックアップなしの上書きで利用者の設定が失われた不具合を再発させないため"
+			why:    "バックアップなしの上書きで利用者の設定が失われた不具合を再発させないため（退避できないときの保存による上書きは、Web UI で警告したうえで認める。2026-12-22 tsk の決定）"
 			source: "README.md 「フラッシュの扱い」節"
 		}
 		verification: [{
@@ -126,7 +126,7 @@ requirements: [
 	{
 		id:        "REQ-0007"
 		title:     "LittleFS マウント失敗時の非破壊動作"
-		statement: "LittleFS のマウントに失敗した時、システムは自動フォーマットせず1回再試行し、なお失敗なら初期設定を RAM 上だけで使って起動を続けなければならない（パーティションが全て 0xFF の初回起動だけは自動フォーマットする）"
+		statement: "LittleFS のマウントに失敗した時、システムは自動フォーマットせず1回再試行し、なお失敗なら初期設定を RAM 上だけで使って起動を続けなければならない（パーティション先頭の2消去ブロックがすべて 0xFF の初回起動だけは自動フォーマットする。LittleFS の管理情報はこの2ブロックにある）"
 		type:      "functional"
 		status:    "active"
 		priority:  "must"
