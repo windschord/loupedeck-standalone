@@ -4,6 +4,7 @@
  * Wiring:  Loupedeck (USB) -> ld_* events -> actions (worker task) + script (Berry task)
  *          config/webui   -> CONFIG_EVENT  -> ui task (redraw)
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -19,31 +20,87 @@
 #include "actions.h"
 #include "render.h"
 #include "script.h"
+#include "pclink.h"
+#include "services.h"
+#include "spotify.h"
 #include "webui.h"
 #include "storage.h"
 #include "crashlog.h"
 #include "sd_wait.h"
+#include "auth_service.h"
 
 static const char *TAG = "main";
 
 #define UI_REDRAW (1u << 0)
 #define UI_MQTT   (1u << 1)
 #define UI_FORCE  (1u << 2)   /* redraw every key even if unchanged (reconnect / icon or font change) */
+#define UI_AUTH   (1u << 3)   /* password-reset progress overlay changed (components/auth) */
 
 #define SD_MOUNT_TRIES 3
 
 #define MAX_KEYS 15
 static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
 static bool s_sig_valid[MAX_KEYS];
+static uint32_t s_side_sig[LD_KNOB_ID_LAST + 1];   /* side screens, indexed by knob id 1..6; ui task only */
+static bool s_side_valid[LD_KNOB_ID_LAST + 1];
 static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
+/* What the device was last told (ui task only): brightness and button colours are sent only when they change, since a
+ * knob tick on a side screen redraws on every step. Forgotten on reconnect (UI_FORCE) and when a send fails. */
+static int s_sent_brightness = -1;
+static bool s_sent_btn_valid[LD_NUM_BUTTONS];
+static uint8_t s_sent_btn[LD_NUM_BUTTONS][3];
 
 static TaskHandle_t s_ui_task;
+static TaskHandle_t s_haptic_task;
+
+/* ld_vibrate() takes the USB tx mutex (up to 3 s while a frame upload holds it), which must not stall the event loop
+ * task: the pattern is handed to a small task instead. A newer press overwrites a pending, not yet sent pattern. */
+static void haptic_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t pattern = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &pattern, portMAX_DELAY);
+        if (pattern) {
+            ld_vibrate((uint8_t)pattern);
+        }
+    }
+}
+
+/* Feedback for a physical press (called on the press only, never on release or knob rotation). */
+static void haptic_press(void)
+{
+    int pattern = config_haptic_pattern();
+    if (pattern > 0 && s_haptic_task) {
+        xTaskNotify(s_haptic_task, (uint32_t)pattern, eSetValueWithOverwrite);
+    }
+}
 
 static void ui_notify(uint32_t bits)
 {
     if (s_ui_task) {
         xTaskNotify(s_ui_task, bits, eSetBits);
     }
+}
+
+/* The 8 round buttons are page selectors: button i switches to page i (runtime only, like the "page" action), if that
+ * page exists. NULL (nothing to do) otherwise, or when that page is already active. */
+static cJSON *page_button_action(int button)
+{
+    if (button >= config_page_count()) {
+        ESP_LOGI(TAG, "button %d: no page %d", button, button);
+        return NULL;
+    }
+    if (button == config_active_page()) {
+        ESP_LOGD(TAG, "button %d: page already active", button);
+        return NULL;
+    }
+    cJSON *a = cJSON_CreateObject();
+    if (a) {
+        cJSON_AddStringToObject(a, "type", "page");
+        cJSON_AddNumberToObject(a, "page", button);
+    }
+    return a;
 }
 
 static void run_action(cJSON *a)
@@ -62,23 +119,33 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     switch (id) {
     case LD_EVT_CONNECTED:
         crashlog_input("usb", 0, 1);
+        auth_service_ld_connected(true);   /* (re)opens the 60 s window for the physical password reset */
         ui_notify(UI_REDRAW | UI_FORCE);
         break;
     case LD_EVT_DISCONNECTED:
         ESP_LOGW(TAG, "Loupedeck disconnected");
         crashlog_input("usb", 0, 0);
+        auth_service_ld_connected(false);
         break;
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
         crashlog_input("button", e->id, e->pressed);
+        /* Physical password reset (docs/AUTH.md): the reset button is swallowed during its 60 s window and while a reset is in progress. */
+        if (!e->remote && auth_service_button(e->id, e->pressed)) {
+            break;
+        }
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
         /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
          * hook is queued (the script task may switch the page right after and, on the other core, before this thread
          * continues). */
         cJSON *act = NULL;
-        if (e->pressed) {
+        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
+        if (e->pressed && !e->remote) {
+            haptic_press();
+        }
+        if (e->pressed && !dial) {
             if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
-                act = config_dup_button_action(-1, e->id - LD_ID_BUTTON_FIRST);
+                act = page_button_action(e->id - LD_ID_BUTTON_FIRST);
             } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
                 act = config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS);
             }
@@ -94,13 +161,13 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     case LD_EVT_KNOB: {
         const ld_knob_evt_t *e = data;
         crashlog_input("knob", e->id, e->delta);
-        int n = e->delta < 0 ? -e->delta : e->delta;
-        if (n > 4) {
-            n = 4;
-        }
-        cJSON *acts[4];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
-        for (int i = 0; i < n; i++) {
-            acts[i] = config_dup_knob_action(-1, e->id, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW);
+        bool paged = services_vpage_rotate(e->delta);   /* a generated page (Spotify track list) takes the rotation to turn its pages */
+        /* cw/ccw run once per detent step by default (knob "repeat": "step"), or once per event ("once"); capped */
+        cJSON *acts[CONFIG_KNOB_REPEAT_MAX];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
+        /* repeat count and actions come from one config snapshot (a page switch / config replace can't mix them) */
+        int n = 0;
+        if (!paged && !services_dial_rotate(e->id, e->delta)) {   /* a service dial (knob "dial") takes the rotation itself */
+            n = config_dup_knob_turn(-1, e->id, e->delta, e->delta > 0 ? CONFIG_KNOB_CW : CONFIG_KNOB_CCW, acts, CONFIG_KNOB_REPEAT_MAX);
         }
         script_on_knob(e->id, e->delta);
         for (int i = 0; i < n; i++) {
@@ -113,7 +180,12 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         if (e->phase != LD_TOUCH_MOVE) {
             crashlog_input("touch", e->key, e->phase);
         }
-        cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0) ? config_dup_key_action(-1, e->key) : NULL;
+        /* a generated page of keys (Spotify track list) consumes the touch: the configured key underneath must not fire */
+        bool consumed = e->phase == LD_TOUCH_START && e->key >= 0 && services_vpage_touch(e->key);
+        cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0 && !consumed) ? config_dup_key_action(-1, e->key) : NULL;
+        if (e->phase == LD_TOUCH_START && e->key >= 0 && !e->remote) {
+            haptic_press();   /* key taps only; touches outside the key grid are not presses */
+        }
         script_on_touch(e->key, e->phase);
         run_action(act);
         break;
@@ -143,43 +215,100 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
         s_notified_page = idx;
         strlcpy(s_notified_name, name, sizeof(s_notified_name));
     }
+    if (id == CONFIG_EVT_RELOADED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
+        services_vpage_close();   /* a generated page (track list) belongs to the page it was opened on */
+    }
+    if (id == CONFIG_EVT_RELOADED || id == CONFIG_EVT_OVERLAY_CLEARED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
+        services_dial_config_changed();   /* rebind dials / redraw their side screens (the service task does the work) */
+    }
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);
 }
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    (void)arg; (void)base; (void)id; (void)data;
+    (void)arg; (void)base; (void)data;
+    if (id == IP_EVENT_ETH_LOST_IP) {
+        services_set_network_ready(false);
+        return;
+    }
+    services_set_network_ready(true);   /* services / Spotify / cover art stay off the network until now */
+    spotify_network_ready();
     ui_notify(UI_MQTT);
+    services_dial_config_changed();   /* a dial bound before the network was up shows a connect error: rebind now that we have an IP */
 }
 
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
+static uint16_t *pc_scratch;   /* ui task only */
+
 /* REQ-0012: redraw only the keys that changed */
-static void redraw_all(uint16_t *buf, bool force)
+static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
 {
     ld_info_t info;
     if (ld_get_info(&info) != ESP_OK) {
         return;
     }
-    ld_set_brightness((uint8_t)config_brightness());
-    for (uint8_t i = 0; i < LD_NUM_BUTTONS; i++) {
-        uint8_t r = 0, g = 0, b = 0;
-        config_get_button_color(-1, i, &r, &g, &b); /* unset -> off */
-        ld_set_button_color(i, r, g, b);
+    if (force) {
+        s_sent_brightness = -1;
+        memset(s_sent_btn_valid, 0, sizeof(s_sent_btn_valid));
+    }
+    int bright = config_brightness();
+    if (bright != s_sent_brightness) {
+        s_sent_brightness = ld_set_brightness((uint8_t)bright) == ESP_OK ? bright : -1;
+    }
+    uint8_t leds[CONFIG_BUTTON_COUNT][3];
+    config_get_button_leds(leds);   /* page colours (active page full, others dimmed, no page = off) + script overlays */
+    for (uint8_t i = 0; i < LD_NUM_BUTTONS && i < CONFIG_BUTTON_COUNT; i++) {
+        const uint8_t *c = leds[i];
+        if (s_sent_btn_valid[i] && !memcmp(s_sent_btn[i], c, 3)) {
+            continue;
+        }
+        s_sent_btn_valid[i] = ld_set_button_color(i, c[0], c[1], c[2]) == ESP_OK;
+        memcpy(s_sent_btn[i], c, 3);
     }
     int nkeys = info.key_cols * info.key_rows;
     if (nkeys > MAX_KEYS) {
         nkeys = MAX_KEYS;
     }
     int drawn = 0;
+    const bool vpage = services_vpage_active();   /* a service page (Spotify track list) replaces the keys of the config page */
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
-        config_get_key(-1, i, &k);
-        uint32_t sig = render_key_sig(&k);
+        svc_face_t f = { 0 };
+        bool has_face = false;
+        if (vpage) {
+            memset(&k, 0, sizeof(k));
+            k.label_r = k.label_g = k.label_b = 0xFF;
+            k.label_size = CONFIG_LABEL_SMALL;
+            k.label_pos = CONFIG_LABEL_CENTER;
+            has_face = services_vpage_key(i, img, &f);
+            k.present = has_face;   /* no face = a blank (black) key */
+        } else {
+            config_get_key(-1, i, &k);
+            pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
+            if (k.present) {
+                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon) */
+                cJSON *act = config_dup_key_action(-1, i);
+                has_face = act && services_key_face(act, !k.label[0] && !k.icon[0], img, &f);
+                cJSON_Delete(act);
+            }
+        }
+        render_face_t rf = { 0 };
+        if (has_face) {
+            rf.image = f.has_image ? img : NULL;
+            rf.symbol = f.symbol;
+            rf.has_fg = f.has_fg;
+            memcpy(rf.fg, f.fg, sizeof(rf.fg));
+            rf.has_bg = f.has_bg;
+            rf.bg565 = f.bg565;
+            rf.caption = f.caption[0] ? f.caption : NULL;
+            rf.sig = f.sig;
+        }
+        uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
         if (!force && s_sig_valid[i] && s_sig[i] == sig) {
             continue; /* unchanged: skip LVGL render and USB transfer */
         }
-        if (render_key(&k, buf) != ESP_OK) {
+        if ((has_face ? render_key_face(&k, &rf, buf) : render_key(&k, buf)) != ESP_OK) {
             ESP_LOGW(TAG, "render key %d failed", i);
             continue;
         }
@@ -193,6 +322,32 @@ static void redraw_all(uint16_t *buf, bool force)
         s_sig_valid[i] = true;
         drawn++;
     }
+    if (ld_has_side_screens()) {
+        /* side screens next to the knobs (60x90, id 1..6): same signature scheme; the active page's config + overlays */
+        for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
+            config_knob_disp_t d;
+            config_get_knob_display(-1, id, &d);
+            pclink_apply_side(id, &d, pc_scratch);
+            uint32_t sig = render_side_sig(&d);
+            if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
+                continue;
+            }
+            if (render_side(&d, buf) != ESP_OK) {
+                ESP_LOGW(TAG, "render side %d failed", id);
+                continue;
+            }
+            s_side_valid[id] = false;
+            if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
+                ESP_LOGW(TAG, "draw side %d failed", id);
+                memset(s_sig_valid, 0, sizeof(s_sig_valid));
+                memset(s_side_valid, 0, sizeof(s_side_valid));
+                return;
+            }
+            s_side_sig[id] = sig;
+            s_side_valid[id] = true;
+            drawn++;
+        }
+    }
     if (drawn == 0 && !s_draw_pending) {
         return;
     }
@@ -203,13 +358,102 @@ static void redraw_all(uint16_t *buf, bool force)
     }
 }
 
+/* ---- auth overlay: 4 keys of the middle row show the password-reset progress, or the one-time setup code while no
+ * password is set (ASCII only: no custom font needed) ---- */
+static bool s_auth_overlay;   /* ui task only */
+
+static void auth_ui_notify(void)
+{
+    ui_notify(UI_AUTH);
+}
+
+static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg565, uint8_t size)
+{
+    config_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.present = true;
+    k.bg565 = bg565;
+    strlcpy(k.label, label, sizeof(k.label));
+    k.label_r = k.label_g = k.label_b = 255;
+    k.label_size = size;
+    k.label_pos = CONFIG_LABEL_CENTER;
+    if (render_key(&k, buf) == ESP_OK) {
+        ld_draw_key_ex((uint8_t)idx, buf, false);
+    }
+}
+
+static void draw_auth_overlay(uint16_t *buf, uint16_t *img)
+{
+    ld_info_t info;
+    if (ld_get_info(&info) != ESP_OK) {
+        return;
+    }
+    auth_reset_view_t v;
+    auth_service_reset_view(&v);
+    bool show = v.state == AUTH_RST_HOLDING || v.state == AUTH_RST_CONFIRM || v.done_recent || v.setup_active || v.setup_locked;
+    if (!show) {
+        if (s_auth_overlay) {   /* overlay just ended: restore the configured keys */
+            s_auth_overlay = false;
+            redraw_all(buf, img, true);
+        }
+        return;
+    }
+    if (info.key_cols * info.key_rows < 8) {
+        return;
+    }
+    s_auth_overlay = true;
+    char l[48];
+    if (v.state == AUTH_RST_HOLDING) {
+        const uint16_t bg = 0xFC00;   /* orange */
+        overlay_key(buf, 4, "RESET PW", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "KEEP HOLDING", bg, CONFIG_LABEL_SMALL);
+        snprintf(l, sizeof(l), "%u / %u s", (unsigned)(v.held_ms / 1000), (unsigned)(AUTH_RESET_HOLD_MS / 1000));
+        overlay_key(buf, 6, l, bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "RELEASE=CANCEL", bg, CONFIG_LABEL_SMALL);
+    } else if (v.state == AUTH_RST_CONFIRM) {
+        const uint16_t bg = 0xC000;   /* red */
+        overlay_key(buf, 4, "RESET PW?", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "PRESS BTN 8", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "TO CONFIRM", bg, CONFIG_LABEL_SMALL);
+        snprintf(l, sizeof(l), "%u s LEFT", (unsigned)((v.confirm_left_ms + 999) / 1000));
+        overlay_key(buf, 7, l, bg, CONFIG_LABEL_SMALL);
+    } else if (v.setup_locked) {   /* too many wrong codes since boot: only the physical button reopens setup */
+        const uint16_t bg = 0xC000;   /* red */
+        overlay_key(buf, 4, "SETUP LOCKED", bg, CONFIG_LABEL_SMALL);
+        /* ASCII only: the on-device font has no Japanese glyphs (the Web UI says 右端の丸ボタンを押す) */
+        overlay_key(buf, 5, "PRESS ROUND", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "BUTTON AT", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "RIGHT END", bg, CONFIG_LABEL_SMALL);
+    } else if (!v.done_recent) {   /* no password yet: the one-time owner-verification code (docs/AUTH.md) */
+        const uint16_t bg = 0x001F;   /* blue */
+        overlay_key(buf, 4, v.creds_lost ? "CREDENTIALS LOST" : "SETUP CODE", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, v.setup_code, bg, CONFIG_LABEL_MEDIUM);
+        overlay_key(buf, 6, "ENTER IT IN", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "THE WEB UI", bg, CONFIG_LABEL_SMALL);
+    } else {
+        const uint16_t bg = 0x0400;   /* green */
+        overlay_key(buf, 4, "PASSWORD", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 5, "CLEARED", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 6, "SET A NEW ONE", bg, CONFIG_LABEL_SMALL);
+        overlay_key(buf, 7, "IN THE WEB UI", bg, CONFIG_LABEL_SMALL);
+    }
+    ld_refresh();
+}
+
 static void ui_task(void *arg)
 {
     (void)arg;
     uint16_t *buf = heap_caps_malloc(RENDER_KEY_PIXELS * sizeof(uint16_t), MALLOC_CAP_8BIT);
-    if (!buf) {
-        ESP_LOGE(TAG, "no memory for key buffer");
+    uint16_t *img = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* cover art of one key at a time */
+    if (!buf || !img) {
+        ESP_LOGE(TAG, "no memory for key buffers");
         vTaskDelete(NULL);
+    }
+    /* PC agent overlay image, copied per render. Optional: without it only the PC overlay IMAGES are off (pclink_apply_* get NULL
+     * and never copy one; labels / colours still apply), the UI task must keep running for the setup code / reset screens. */
+    pc_scratch = heap_caps_malloc(PCLINK_IMG_BYTES_MAX, MALLOC_CAP_8BIT);
+    if (!pc_scratch) {
+        ESP_LOGW(TAG, "no memory for the PC overlay image buffer: PC images disabled");
     }
     for (;;) {
         uint32_t bits = 0;
@@ -220,7 +464,10 @@ static void ui_task(void *arg)
             actions_mqtt_set_uri(uri);
         }
         if (bits & UI_REDRAW) {
-            redraw_all(buf, bits & UI_FORCE);
+            redraw_all(buf, img, bits & UI_FORCE);
+        }
+        if (bits & (UI_REDRAW | UI_AUTH)) {
+            draw_auth_overlay(buf, img);
         }
     }
 }
@@ -228,13 +475,20 @@ static void ui_task(void *arg)
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
+    bool nvs_was_erased = false;   /* the credential record lives in NVS: an erase is not silent (auth_service_init) */
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "nvs_flash_init: %s: erasing NVS (stored password and API tokens, if any, are lost)", esp_err_to_name(err));
+        nvs_was_erased = true;
         ESP_ERROR_CHECK(nvs_flash_erase());
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
     crashlog_boot();    /* first: how did the previous run end? */
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    /* Start the lwIP tcpip thread before anything can open a socket: once Spotify is linked, services_init()/the dial task
+     * may refresh a token or fetch a list right away, and an lwIP call before esp_netif_init() asserts ("Invalid mbox").
+     * netif_eth_start() calls it again later, which is a no-op once it is initialized. */
+    ESP_ERROR_CHECK(esp_netif_init());
 
     /* REQ-0022: nothing else starts without the card */
     esp_err_t sd_err = ESP_OK;
@@ -262,18 +516,52 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "script_init: %s (continuing without scripting)", esp_err_to_name(err));
     }
+    /* The "service" / "service_dial" types (and the services' schemas) must exist before config_init() validates the stored
+     * config. Optional like scripting: without them such actions fail validation / do nothing, the rest keeps working. */
+    bool have_services = false, have_spotify = false;
+    err = services_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "services_init: %s (continuing without services)", esp_err_to_name(err));
+    } else {
+        have_services = true;
+        if ((err = spotify_init()) != ESP_OK) {
+            ESP_LOGE(TAG, "spotify_init: %s (continuing without Spotify)", esp_err_to_name(err));
+        } else {
+            have_spotify = true;
+        }
+    }
     config_set_action_validator(actions_validate);
     if (xTaskCreate(ui_task, "ui", 12288, NULL, 4, &s_ui_task) != pdPASS) {
         ESP_LOGE(TAG, "ui task");
         return;
     }
+    if (xTaskCreate(haptic_task, "haptic", 3072, NULL, 4, &s_haptic_task) != pdPASS) {
+        ESP_LOGE(TAG, "haptic task (continuing without press feedback)");
+    }
     ESP_ERROR_CHECK(esp_event_handler_register(CONFIG_EVENT, ESP_EVENT_ANY_ID, on_config_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, ESP_EVENT_ANY_ID, on_ld_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, on_ip_event, NULL));
 
+    config_skip_old_pairing(pclink_old_pairing_gone());
     err = config_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
+    } else {
+        /* Tasks that read the config at once (dial task, image fetcher, Spotify worker) only start after config_init(): they
+         * would take the config mutex before it exists. */
+        if (have_services && (err = services_start()) != ESP_OK) {
+            ESP_LOGE(TAG, "services_start: %s", esp_err_to_name(err));
+        }
+        if (have_spotify && (err = spotify_start()) != ESP_OK) {
+            ESP_LOGE(TAG, "spotify_start: %s", esp_err_to_name(err));
+        }
+    }
+    ESP_ERROR_CHECK(auth_service_init(nvs_was_erased));   /* loads the credential record from NVS (nvs_flash_init() ran above) */
+    auth_service_set_ui_notify(auth_ui_notify);
+    err = pclink_init();   /* after config_init(): the pairing record lives on the card, next to the config */
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "pclink: %s (continuing without the PC agent link)", esp_err_to_name(err));
     }
     if (script_available()) {
         script_data_load();     /* before the Web UI, which can start scripts */

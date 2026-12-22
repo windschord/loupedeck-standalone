@@ -1,5 +1,6 @@
 #include "sd_wait.h"
 #include <stdbool.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_event.h"
@@ -37,6 +38,14 @@ static bool draw(storage_state_t state, uint16_t *buf, bool *lit)
         sd_message_render_key(state, i, info.key_cols, info.key_rows, buf);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             return false;
+        }
+    }
+    if (ld_has_side_screens()) {    /* they may still show the dials from before the restart */
+        memset(buf, 0, LD_SIDE_PIXELS * sizeof(uint16_t));
+        for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
+            if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
+                return false;
+            }
         }
     }
     return ld_refresh() == ESP_OK;

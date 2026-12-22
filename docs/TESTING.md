@@ -6,7 +6,7 @@
 
 | ゲート | 内容 |
 |---|---|
-| ファームウェアビルド | ESP-IDF v5.4.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, config, actions, render, webui, script) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
+| ファームウェアビルド | ESP-IDF v6.0.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, storage, config, crashlog, actions, render, webui, script, auth, pclink, services, spotify, backup) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
 | 警告 grep (安全網) | ビルドログに自前ソースパスの `warning:` があれば失敗 |
 | ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 92%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
 | 依存ロック artifact | CI が解決した `dependencies.lock` を artifact `dependencies-lock` として保存 |
@@ -19,14 +19,19 @@ ESP-IDF は既定で `-Wno-error=unused-function` / `-Wno-error=unused-variable`
 
 ### 依存の固定 (再現性)
 
-managed component は全て `idf_component.yml` で CI が解決した版に `~x.y.z` (パッチ範囲) で固定している (2026-12-17 時点):
+managed component は全て `idf_component.yml` で CI が解決した版に `~x.y.z` (パッチ範囲) で固定している (2026-12-18 時点、ESP-IDF v6.0.1 の CI で解決):
 
 | 依存 | 固定 |
 |---|---|
-| espressif/mdns | ~1.16.0 (解決: 1.16.0) |
+| espressif/cjson | ~1.7.19 (解決: 1.7.19~2) — IDF v6 で組み込み `json` が削除されたため追加 |
+| espressif/mqtt | ~1.2.0 (解決: 1.2.0) — IDF v6 でレジストリへ移動 |
+| espressif/usb | ~1.7.0 (解決: 1.7.0) — IDF v6 でレジストリへ移動 |
+| espressif/ip101 | ~1.0.0 (解決: 1.0.0) — IDF v6 で PHY ドライバが esp-eth-drivers へ移動 |
+| espressif/mdns | ~1.16.0 (解決: 1.16.1) |
 | espressif/usb_host_cdc_acm | ~2.4.1 (解決: 2.4.1) |
 | joltwallet/littlefs | ~1.23.4 (解決: 1.23.4) |
 | lvgl/lvgl | ~9.2.2 (解決: 9.2.2) |
+| espressif/esp_jpeg | ~1.3.0 (解決: CI の dependencies-lock で確認) — ジャケットの JPEG デコード (`esp_jpeg_decode()` / `esp_jpeg_get_image_info()` は 1.3.0 以降) |
 
 `dependencies.lock` は `.gitignore` のままにしている。開発サンドボックスからコンポーネントレジストリに到達できず、ロックを生成・検証できないため。代わりに (1) 上記の `~` 固定で解決範囲を狭め、(2) CI が実際に解決したロックを artifact `dependencies-lock` に保存する。更新するときは CI の artifact で版を確認して `idf_component.yml` と本表を同時に更新する。
 
@@ -36,17 +41,23 @@ managed component は全て `idf_component.yml` で CI が解決した版に `~x
 components/loupedeck/test/run_host_test.sh      # プロトコルテスト
 components/script/test/run_host_test.sh         # Berry スモークテスト
 gcc -Icomponents/render/include components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/t && /tmp/t   # TTF 検証
-scripts/host_tests_hardening.sh                 # config / web UI 堅牢化テスト
-scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (pip install gcovr)
+components/render/test/run_host_test.sh          # ラベルの純粋ヘルパ (render_text.c: 描画できない文字の除去、単語幅判定)
+components/backup/test/run_host_test.sh        # 設定バックアップ (base64、連携情報の封筒、AES-256-GCM の既知解、改ざん検出)。docs/BACKUP.md
+components/pclink/test/run_host_test.sh         # PC エージェントとの接続 (暗号、WebSocket、プロトコル、ペアリング記録)
+scripts/host_tests_hardening.sh                 # storage / crashlog / config / web UI / auth / services / spotify / render / backup の各テスト
+scripts/host_coverage.sh [出力先]               # カバレッジ付きの一式 + gcovr (pip install gcovr)。storage と crashlog は含まない
 ```
 
 ## 2. 既存テストの内容
 
 | テスト | 対象 | 内容 |
 |---|---|---|
-| `components/loupedeck/test/test_proto.c` | `ld_proto.c` | 表駆動の境界・異常系 (約 900 チェック、`NDEBUG` でも有効な CHECK マクロ): WS プレフィックス (payload 0/1/125/126/127/128/255/256/4000/64KiB+/32bit)、`ld_pkt_header` の長さ飽和、`ld_pkt_parse` (len<3、内側 len が 0〜2 / 短い / 長い)、button/knob (符号付き delta)/touch (start・move・end の 4 コマンド、0/65535 の端)、tick (ignore)、受信: ゼロ長フレーム、NULL コールバック、先頭ゴミ、ペイロード内/フレーム間の 0x82、最大長 255 の受信 (連続 2 フレーム)、1..N バイトの全チャンク分割と混在ストリームの全バイト位置での 2 分割 |
+| `components/loupedeck/test/test_proto.c` | `ld_proto.c` | 表駆動の境界・異常系 (約 1000 チェック、`NDEBUG` でも有効な CHECK マクロ): ダイヤル横画面の座標 (`ld_side_slot` 全 ID と範囲外)・バー長 (`ld_bar_fill` の丸め/クランプ/NaN/逆順範囲)・値の整形 (`ld_format_value`)、 WS プレフィックス (payload 0/1/125/126/127/128/255/256/4000/64KiB+/32bit)、`ld_pkt_header` の長さ飽和、`ld_pkt_parse` (len<3、内側 len が 0〜2 / 短い / 長い)、button/knob (符号付き delta)/touch (start・move・end の 4 コマンド、0/65535 の端)、tick (ignore)、受信: ゼロ長フレーム、NULL コールバック、先頭ゴミ、ペイロード内/フレーム間の 0x82、最大長 255 の受信 (連続 2 フレーム)、1..N バイトの全チャンク分割と混在ストリームの全バイト位置での 2 分割 |
 | `components/script/test/host_smoke.c` | `script_vm.c`, `script_mods.c`, `script_data.c` | Berry VM をホストでビルドし ld/net モジュールをスタブ化。ロード、tick、`on_knob`/`on_button` 呼び出し、http+json+label/bg/redraw、mqtt/button/page/brightness/wol、混在引数、未定義関数、構文/実行時エラー、不正な色、無限ループの時間予算による中断と VM 再利用、file/os の遮断、README の例、`ld.save`/`ld.load` の往復・上限・エラーと `script-data.json` の形 |
 | `components/script/test/host_hardening.c` | `script_vm.c`, `script_mods.c`, `script_alloc.c`, `script_logbuf.c`, `script_safe.c` | 悪性/壊れたスクリプトを実 Berry VM + 実アロケータ (上限・スタックガード) で実行。**firmware と同じ 32KB の pthread スタック** (ガードページ付き、使用量の最大値を測定) と、ASan+UBSan (リーク検出込み) の両方。内容: `ld.include` の自己/相互再帰、`tostring` の自己/相互再帰、深くネストしたデータの `str`/`json.dump`/`==`、深い `json.load` 入力 (45 段/10 万段/32 段境界)、上限までのメモリ増加 (list/文字列倍々/map) と回復、ld/net 全関数の引数不足・型違い (古いスタック値がホストに届かないこと)、**`try/except` で握り潰す無限ループ (spin2) の強制停止** (通常/`ld.include` 内/`tostring` 内/読み込み中、停止後のヒープ解放)、`deinit` のある VM の破棄、コンパイラの深いネスト、5000 バイトの引数。加えてアロケータ (上限・失敗した realloc)、ログリング (再起動後の `since` > head)、セーフモード状態遷移の単体テスト |
+| `components/auth/test/test_auth.c` (約 400 チェック) | `auth_core.c`, `auth_store.c`, `auth_reset.c` | 認証 (REQ-0113, 0636〜0642)。暗号バックエンドはホスト用 (`auth_crypto_host.c`) で、SHA-256 / PBKDF2 (RFC 7914 他と 100,000 回の値) を既知ベクタで確認。パスワード規則 (11/12/128/129 文字、スペース・非 ASCII・制御文字、複雑さ無検査)、設定・検証・物理リセット (トークン保持)、レコードの直列化と 25 種超の壊れた入力 (チェックサム、重複 ID、反復回数の範囲、名前の UTF-8 など。対象は無変更)、平文が含まれないこと、セッション (期限・最長寿命・ログアウト・LRU 追い出し・パスワード変更で全破棄)、トークン (発行・最終使用・無効化・満杯)、バックオフ (指数・上限・IP 別/全体・リセット・忘却、攻撃者が失敗を続けてもログイン済み IP は待たされない・信頼 IP 表の上限と物理リセットでの消去)、Cookie/Bearer の解析、リクエスト判定の全組み合わせ (未設定/設定済み/Bearer+Cookie の CSRF/session 限定/破損=fail closed)、保存 (tmp 作成失敗・rename 失敗でも旧ファイル無傷、破損・空・巨大ファイルは fail closed)、物理リセット状態機械 (60 秒窓・10 秒長押し・15 秒確認・取り消し・再接続)、セットアップコード (6 桁、欠落/誤り、5 回で入れ替え、累計 20 回で閉鎖・物理ボタン相当の解除・リセットで解除、設定後・リセット後の再生成、レコードに出ない)、PBKDF2 の起動時自己テスト関数 (ホスト実装に対して)、NVS 相当のバックエンドの保存と再読込 (書き込み失敗で旧レコード維持、破損・読み取りエラーは fail closed、バッファ不足は 0、最大サイズのレコードが収まる)。**「フォーマットで認証情報が消えない」はホストテストでは検証していない** (ソース検査と実機手順、下記) |
+| `components/auth/test/test_auth_ops.c` | `auth_core.c` | 認証をオフにできる API の判定 (REQ-0020, REQ-0034)。オン・オフそれぞれで、セッション・トークン・間違ったトークン・期限切れの Cookie・資格情報なしの組み合わせと CSRF、他の区分が変わらないこと、パスワード未設定と破損では閉じること、パスワードの初期化で必須に戻ること。Host の判定は `test_webui_util.c` |
+| `components/backup/test/test_backup.c` (約 120 チェック) + `components/webui/test/test_backup_ui.js` | `backup_core.c`、`www/index.html` のバックアップ関数 | 設定バックアップ (docs/BACKUP.md)。base64 (RFC 4648 ベクタ、末尾ビット・パディング位置・URL 文字の拒否)、パスフレーズ規則、連携情報 JSON の検査、AES-256-GCM のホスト用参照実装 (`aead_host.c`) を Python `cryptography` の既知解と照合、**別実装 (hashlib + AESGCM) が作った暗号化ファイルの復号**、salt / iv / ct / tag / iter の 1 文字改変は必ず拒否、不正な封筒 15 種、正しく認証されたが中身が不正な暗号文、往復と毎回異なる salt / iv。JS 側はファイルの全体検査 (形式・version・スクリプト/アイコンの名前とサイズ・重複・連携情報の形) と base64 / ファイル名 / パスフレーズ規則。実機の PSA AES-GCM と PBKDF2 の所要時間は未検証 |
 | `components/render/test/test_ttf_check.c` | `render_ttf.c` (`render_ttf_check`) | 最小の有効な TrueType (cmap format 4、loca 短形式) と、拒否ケースごとの細工ブロブ: sfnt ディレクトリ/テーブル範囲、CFF/OTTO、maxp numGlyphs、head indexToLocFormat、loca の長さ/単調性/glyf 超過、hhea/hmtx、cmap の encoding record・サブテーブル範囲・format 0/4/6/12 の内部カウントと glyphIdArray 到達範囲・グリフ ID 範囲。ASan+UBSan 付きでも実行して確認 (CI は `-Wall -Wextra -Werror`)。アップロード経路は `render_font_probe` がこれを呼ぶ (旧 `webui_ttf_check` は重複のため削除) |
 
 `script_task.c` (FreeRTOS キュー/タスク/NVS/esp_timer) を FreeRTOS POSIX port でテストすることはしていない: port には IDF の FreeRTOS ソース一式と config/actions/loupedeck/NVS/esp_timer のスタブが必要で、証明できることに対してコストが大きい。代わりに停止ロジックの本体 (予算超過 → `timeout_error` → 握り潰されたら強制停止して VM 破棄) を `script_vm.c` に置き、ホストで直接テストしている。`script_task.c` は `SCRIPT_VM_ABORTED` を受けて再読込/セーフモードにするだけの制御フローで、ファームウェアビルド (`-Werror`) と実機確認で担保する。
@@ -63,19 +74,21 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 | components/script/script_vm.c | 239 / 263 | 90% | 117 / 175 | 66% |
 | **合計 (計測対象 = ゲートの対象)** | **764 / 812** | **94.1%** | **390 / 507** | **76.9%** |
 
-行カバレッジの下限ゲートは 92% (上表の合計 94.1% から余裕を見た値。ゲートは上表の 6 ファイル全てを集計する `scripts/host_coverage.sh` の gcovr フィルタ (`components/loupedeck/` と `components/script/`、テスト除く) と一致)。
+`components/auth/` (auth_core.c / auth_store.c / auth_reset.c、行 97%) もゲートの集計対象に追加した (`auth_service.c` と `auth_crypto_esp.c` は ESP-IDF / FreeRTOS / mbedTLS 依存でホストに載せず、ファームウェアビルドと実機で担保)。
+
+行カバレッジの下限ゲートは 92% (上表の合計 94.1% から余裕を見た値。集計の対象は `scripts/host_coverage.sh` の gcovr フィルタが決め、上表の 6 ファイルを測った時より広い)。
 
 注意:
 
-- この数値は「ホストでビルドできる 6 ファイル」のみの値。ファームウェア全体 (約 4,500 行) から見ると計測対象は一部で、下表のモジュールは 0% (計測外) である。
+- 上表は 2026-12-17 時点の 6 ファイルのみの値。ファームウェア全体 (約 4,500 行) から見ると計測対象は一部で、下表のモジュールは 0% (計測外) である。
 - 未カバーの主な箇所: `ld_proto.c` は到達不能な防御分岐 1 行 (`ld_rx_feed` の `c == 0`) のみ。`script_vm.c` の include/ロード失敗や例外経路、`script_mods.c` の引数検証エラー分岐。`script_mods.c` の分岐率が低いのは引数検証の異常系が未テストなため。
-- Berry 本体 (vendored) は計測対象外。
+- Berry 本体 (vendored) は計測対象外。`config_validate.c` (横画面オーバーレイの引数検証・設定とオーバーレイの合成・`config_internal.h`) は 2026-12-18 からゲートの対象 (`script_store.c` は `script_name_valid` のためだけに取り込んでいるので集計から除外)。この時点の合計は 95.8% (1223/1276 行)。
 
 ## 4. 自動テストが無いモジュール
 
 | モジュール | 規模 | 内容 | ホストでのテスト方法の案 |
 |---|---|---|---|
-| `components/config` (config.c) | 707 行 | JSON 設定の検証/保存/読込、色・アイコン・ラベル位置のパース、ページ/キー参照 | 最優先。cJSON をホストでビルドし `config_validate` / `config_parse_color` / `config_label_*` を表駆動テスト。LittleFS 部分 (`save_text_atomic`, `load_file`) は tmpdir への薄い抽象化で差し替え |
+| `components/config` (config.c) | - | 設定の保存/読込、オーバーレイ、ページ/キー参照 (検証とパースは `config_validate.c` に分離してテスト済み) | ファイル操作は `storage_fs.c` 経由なので、cJSON と FreeRTOS のスタブを足せば tmpdir でテストできる |
 | `components/actions` (actions.c, act_http/mqtt/wol/page/script) | 約 460 行 | アクション種別のディスパッチ | 各 act_* をスタブ (esp_http_client, mqtt, socket) に差し替えて、設定 JSON から呼び出し引数を検証。WoL のマジックパケット生成は純粋関数として単体テスト可能 |
 | `components/render` (render.c) | 233 行 | LVGL v9 でキーラベル描画 | LVGL をホスト (ヘッドレス ARGB バッファ) でビルドし、ゴールデン画像と比較 |
 | `components/webui` (webui.c, www/index.html) | 509 行 | HTTP API と UI | ハンドラの JSON 入出力を esp_http_server スタブ越しにテスト。フロントは別途 JS の lint/ブラウザテスト |
@@ -89,7 +102,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 
 ## 5. 今後の推奨 (優先順)
 
-1. `config` のホストテスト (最大かつ純粋なロジック、バグの影響が大きい)。
+1. `config.c` の保存経路のホストテスト (純粋な部分は `config_validate.c` でテスト済み)。
 2. `script_mods` の引数検証異常系 (`host_hardening.c` で追加済み、`ld_proto` の異常系は追加済み、カバレッジ閾値ゲートは導入済み。向上したら `LD_COV_MIN_LINE` を引き上げる)。
 3. `render` のゴールデン画像テスト、`actions` のスタブテスト。
 
@@ -99,11 +112,23 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 
 | テスト | 対象 | 内容 |
 |---|---|---|
-| `components/config/test/test_config.c` | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置パーサ、`config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited`、保存した日時 (`saved_at`) の付け方 |
+| `components/config/test/test_config.c` | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置/バーのパーサ、ダイヤル横画面 (ノブ項目の label/icon/bg/label_color/label_size/label_pos/bar、47/48 バイト、ノブ 0 は不可) を含む `config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited`、保存した日時 (`saved_at`) の付け方。**ページボタン**: `button_color` の検証 (正常・大文字・`red`/`#fff`/`#` なし/数値/null・2 ページ目の不正値、旧 `buttons[]` が引き続き受理されること) と、純関数 `config_page_button_leds()` (ページ 1 つのみ、アクティブ全輝度・他は 25% 減光 (最低値保持)・ページ無しは消灯、`button_color` 省略時の既定パレット、9 ページ以上 (ボタンは 0..7 のみ)、ちょうど 8 ページ、スクリプトのオーバーレイ優先、黒で消灯、解除で復帰、ページ 0 件) |
 | `components/config/test/test_script_data.c` | `script_datafile.c`, `script_data.c` | `script-data.json` がない・壊れている・読めない時の起動、`.bad` への写し、読めないファイルを上書きしないこと、メモリ不足を破損と取り違えないこと、書き込みタスクがない時に保存を断ること、値が変わった時だけ書くこと、失敗後のやり直し、全消去で値が戻らないことと、消せなかったファイルを上書きしないこと |
 | `components/crashlog/test/test_crash.c` | `crash_report.c` | どの再起動を記録するか、壊れた RTC メモリでも安全なこと、報告に必要な項目が全て入ること、最大の報告が収まること、直前の操作とログの順序、同じ場所で落ち続ける時に記録を増やさない判定 |
 | `components/config/test/test_history.c` | `config_history.c` | 世代の追加・番号・並び順・日時、上限を超えた分と上限を下げた時の削除、履歴でないファイルを消さないこと、番号の上限、最新の世代と同じ内容は増やさないこと |
 | `components/storage/test/test_storage.c` | `storage_fs.c`, `sd_message.c` | FatFs と同じく同期するまでファイルの大きさが 0 のままになるラッパーで、ファイルの置き換えとその復旧を途中のどこで止めても、最後の復旧後に旧版か新版の完全なファイルが残ること。空きが足りない時とカードが途中で壊れた時に旧版か新版が残ること。コピーとフォルダ削除の失敗。SD カードなし/読めない時のキー画像: どのキーに文字が出るか (4x3 と 5x3)、バッファ外に書かないこと、文字を置けないグリッド |
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
+| `components/services/test/test_svc_core.c` (約 380 チェック) | `svc_core.c` | レジストリ (登録/重複/満杯/定義検査)、パラメータ・アクション・ダイヤル設定の検証表 (未知キー、範囲、enum、URI/URI リスト、モードの重複・個数)、`/api/services` 用の JSON 生成、ダイヤル状態機械 (DELTA の合成と間引き、SELECT のデバウンスと輪、押し込みでの確定とモード送り、32bit 時刻の折り返し)、UTF-8 の切り詰めとラベル、OAuth/PKCE ヘルパ (RFC 7636 付録 B、base64url、認可 URL/フォーム、貼り付け入力の解析) |
+| `components/services/test/test_svc_img_core.c` (約 50 チェック) | `svc_img_core.c` | ジャケット URL の検査 (https のみ、長さ、空白・引用符)、JPEG デコード縮小率の選択、中央切り出し + 箱型縮小 (一様色、平均、拡大、横長 / 縦長、1 画素幅の細長い画像)、キャッシュキーと LRU (空き優先、カウンタの折り返し) |
+| `components/spotify/test/test_spotify_view_core.c` (約 130 チェック) | `spotify_view_core.c` | コントロールキーのアイコン選択と状態の色、キャプション、曲リストのレイアウト・ページ送り、トラック一覧 JSON、URL と `offset.uri` の本文、ポーリングの間隔 / 失敗時の延長 / `Retry-After` / 操作後の追加ポーリング |
+| `components/spotify/test/test_spotify_core.c` (約 180 チェック) | `spotify_core.c` | URI / URL の正規化 (各形式・クエリ・地域・旧形式・不正 ID)、op / モードのスキーマ表の整合、音量・リピート・シークの計算、リクエスト本文、`GET /me/player` / プレイリスト / デバイスの JSON 解析 (null、エピソード、UTF-8 切り詰め)、デバイス検索。`host_coverage.sh` の対象にも含まれる |
 
-未テスト (実機/ESP-IDF が必要): `crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`config.c` の保存経路 (`.bad` 退避、読めない時の RAM 運用、全消去)、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `svc_img.c` (JPEG デコードと PSRAM キャッシュ) / `spotify.c` (ポーリングタスク、曲リストの通信) / `render.c` の `render_key_face` (シンボル + ジャケット + キャプションの LVGL 描画) (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`config.c` の保存経路 (`.bad` 退避、読めない時の RAM 運用、既定に戻す、全消去)、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+
+## 7. 認証: ホストテストで検証できないこと
+
+* **全 Web ハンドラに認証ガードがある**: CI の `scripts/check_auth_guards.sh` が `components/webui/webui.c` の `h_*` ハンドラ (公開の `h_index` / `h_health` / `h_auth_status` を除く) の先頭に `AUTH_GUARD` / `AUTH_GUARD_POLICY` があることを検査する (`/api/pc*` など後から足した経路の付け忘れ防止)。認証をオフにできる `AUTH_GUARD_OPERATION` を使えるのは `h_state` と `h_press` だけであることも検査する。
+* **フォーマットで認証情報が消えない (REQ-0109 / 0638)**: CI の `scripts/check_auth_storage.sh` (`host-tests` ジョブ) が、`components/config` と `h_storage_format` が NVS の API・`"auth"` 名前空間を参照しないこと、NVS の消去 API が `main/main.c` と `components/auth` 以外に無いことをソース検査する。実機の手順: パスワード設定と API トークン発行 → `POST /api/storage/format` (`{"confirm":"FORMAT"}`) → 再起動 → 旧パスワードでログインでき、トークンが有効で、未認証の `POST /api/auth/setup` が 409。
+* **実機の PBKDF2 (mbedTLS) と乱数**: 起動時自己テスト (`auth_crypto_selftest()`、失敗すると AUTH_CORRUPT) に任せる。起動ログに `PBKDF2 self-test FAILED` / `RNG seeding failed` が出ないこと。乱数の統計検査は未実施 (docs/AUTH.md §6)。
+* **NVS 消去フォールバック**: NVS を壊した状態 (パーティションを空き無しにする、または NVS バージョン不一致) で起動すると、ログに `CREDENTIALS LOST` が出てセットアップコード画面の見出しが `CREDENTIALS LOST` になること。
+* **セットアップ閉鎖**: 誤ったコードで `POST /api/auth/setup` を 20 回 (待ち時間を挟みながら) → 423 と画面の `SETUP LOCKED`。右端の丸ボタンを押すと新しいコードが表示され、設定できること。

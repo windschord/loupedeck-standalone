@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include "esp_err.h"
 #include "esp_event.h"
+#include "ld_proto.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,7 @@ typedef enum {
 typedef struct {
     uint8_t id;      /* hardware id */
     bool pressed;
+    bool remote;     /* from the REST API, not from the device: must not reach the physical password reset */
 } ld_button_evt_t;
 
 typedef struct {
@@ -58,6 +60,7 @@ typedef struct {
     uint8_t screen;    /* ld_screen_t */
     int8_t key;        /* key index, -1 if not on the key grid */
     uint16_t x, y;     /* absolute screen coordinates */
+    bool remote;       /* from the REST API, not from the device: no vibration */
 } ld_touch_evt_t;
 
 typedef struct {
@@ -95,6 +98,16 @@ esp_err_t ld_refresh(void);
 /** Draw a 90x90 RGB565 LE buffer onto key `index` (row-major, 0..11 on Live) and refresh. */
 esp_err_t ld_draw_key(uint8_t index, const uint16_t *rgb565_90x90);
 esp_err_t ld_draw_key_ex(uint8_t index, const uint16_t *rgb565_90x90, bool refresh);
+
+/** true if the connected device has the left/right 60px side screens (Live, Razer Stream Controller; not Live S). */
+bool ld_has_side_screens(void);
+/**
+ * Draw a 60x90 RGB565 LE buffer (LD_SIDE_PIXELS, row-major) onto the side screen next to knob `knob_id` (hw id 1..6:
+ * 1 TL, 2 CL, 3 BL = left column top to bottom, 4 TR, 5 CR, 6 BR = right column) and optionally refresh.
+ * ESP_ERR_INVALID_ARG for another id or a device without side screens, ESP_ERR_INVALID_STATE when not connected.
+ */
+esp_err_t ld_draw_side_ex(uint8_t knob_id, const uint16_t *rgb565_60x90, bool refresh);
+esp_err_t ld_draw_side(uint8_t knob_id, const uint16_t *rgb565_60x90);
 
 #ifdef __cplusplus
 }

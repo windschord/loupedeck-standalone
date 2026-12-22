@@ -8,44 +8,33 @@ menu "Loupedeck-Standalone Ethernet"
         int "EMAC SMI MDC GPIO"
         default 31
         help
-            Waveshare ESP32-P4-ETH default (same as ESP32-P4-Function-EV-Board).
-            TODO: verify against the board schematic / Waveshare wiki.
+            Waveshare ESP32-P4-ETH. Matches the working sibling project (quad-ipkvm) on the same board.
 
     config LDP_ETH_MDIO_GPIO
         int "EMAC SMI MDIO GPIO"
         default 52
         help
-            TODO: verify against the board schematic.
+            Waveshare ESP32-P4-ETH. Matches quad-ipkvm.
 
     config LDP_ETH_PHY_RST_GPIO
         int "PHY reset GPIO (-1 = none)"
         default 51
         help
-            TODO: verify against the board schematic.
+            Waveshare ESP32-P4-ETH. Matches quad-ipkvm.
 
     config LDP_ETH_PHY_ADDR
-        int "PHY SMI address"
-        default 1
+        int "PHY SMI address (-1 = auto detect)"
+        default -1
         help
-            IP101GRI strap dependent. TODO: verify (0 or 1).
-
-    choice LDP_ETH_RMII_CLK
-        prompt "RMII reference clock"
-        default LDP_ETH_RMII_CLK_OUT
-        help
-            Whether the ESP32-P4 generates the 50 MHz REF_CLK for the PHY (output) or
-            the PHY / an oscillator provides it (input). TODO: verify against schematic.
-
-        config LDP_ETH_RMII_CLK_OUT
-            bool "ESP32-P4 outputs 50MHz (EMAC_CLK_OUT)"
-        config LDP_ETH_RMII_CLK_IN
-            bool "External 50MHz input (EMAC_CLK_EXT_IN)"
-    endchoice
+            -1 (ESP_ETH_PHY_ADDR_AUTO) scans the SMI bus, as quad-ipkvm does on the same board.
 
     config LDP_ETH_RMII_CLK_GPIO
-        int "RMII REF_CLK GPIO"
+        int "RMII REF_CLK input GPIO"
         default 50
         help
-            P4 Function-EV-Board uses GPIO50 (clock out). TODO: verify for Waveshare ESP32-P4-ETH.
+            The PHY drives the 50 MHz REF_CLK and the ESP32-P4 takes it as an input on GPIO50
+            (EMAC_CLK_EXT_IN), as on the Waveshare ESP32-P4-ETH (same as quad-ipkvm).
+            The P4 output mode (EMAC_CLK_OUT) is not offered: on IDF v6 it needs a loopback input GPIO
+            and an output GPIO of 23/39, and GPIO50 cannot be an output.
 
 endmenu

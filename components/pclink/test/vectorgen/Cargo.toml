@@ -1,0 +1,18 @@
+# Generates components/pclink/test/fixtures/vectors.txt with pc-agent's own ldp-protocol crate, so the firmware's
+# C implementation is tested against the reference implementation (interop), not only against itself.
+#
+#   cd components/pclink/test/vectorgen && cargo run --quiet > ../fixtures/vectors.txt
+#
+# The path below resolves once PR #36 (feat/pc-agent, pc-agent/) is in the tree; until then check out
+# origin/feat/pc-agent next to this checkout and point `path` at its pc-agent/crates/ldp-protocol.
+[package]
+name = "ldp-vectorgen"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ldp-protocol = { path = "../../../../pc-agent/crates/ldp-protocol" }
+serde_json = "1"

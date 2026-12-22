@@ -129,6 +129,7 @@ static esp_timer_handle_t s_sup;
 static volatile uint32_t s_has;               /* H_* bits: which on_* handlers the loaded script defines */
 static volatile int s_tick_ms = CONFIG_LDP_SCRIPT_TICK_MS;
 static volatile bool s_dirty;
+static volatile bool s_clear_pending;         /* overlays were cleared but CONFIG_EVT_OVERLAY_CLEARED was not delivered: re-post only the event */
 static volatile uint32_t s_run_start_ms;      /* 0 = idle */
 static volatile int s_native_depth;
 static bool s_loading_main;
@@ -433,6 +434,12 @@ static void vm_lost(const char *what, const char *err)
  * once the request is out; otherwise it stays set and the task loop retries shortly. */
 static void flush_dirty(void)
 {
+    if (s_clear_pending) {   /* never re-clears: that would wipe overlays the script has set since */
+        if (config_overlay_notify_cleared() == ESP_OK) {
+            s_clear_pending = false;
+            s_dirty = false;   /* the CLEARED event redraws everything too */
+        }
+    }
     if (s_dirty) {
         s_dirty = false;
         if (config_request_redraw() != ESP_OK) {
@@ -504,7 +511,7 @@ static void do_reload(bool autoload_allowed)
     s_reload_err[0] = 0;
     s_native_depth = 0;
     if (config_overlay_clear() != ESP_OK) {
-        s_dirty = true;   /* overlays are gone but the redraw request was not delivered: retry */
+        s_clear_pending = true;   /* overlays are gone but the event was not delivered: flush_dirty() re-posts just the event */
     }
     script_set_tick_ms(CONFIG_LDP_SCRIPT_TICK_MS);
     script_data_new_vm();       /* before main.be is read: if it is deleted from here on, ld.save() is refused again */
@@ -522,6 +529,45 @@ static void do_reload(bool autoload_allowed)
     char *src = NULL;
     size_t len = 0;
     esp_err_t rd = script_store_read(SCRIPT_MAIN, &src, &len);
+#ifdef CONFIG_LDP_TEST_DEFAULTS
+    {
+        extern const char test_main_be_start[] asm("_binary_main_be_start");
+        extern const char test_main_be_end[] asm("_binary_main_be_end");
+        size_t tlen = (size_t)(test_main_be_end - test_main_be_start);
+        while (tlen > 0 && test_main_be_start[tlen - 1] == '\0') {
+            tlen--;   /* EMBED_TXTFILES appends a NUL */
+        }
+        /* test build: seed the hardware-test script once, then load it as usual. Not over a script whose last save failed
+         * half-way: that one is still in main.be.tmp. */
+        bool seed = rd == ESP_ERR_NOT_FOUND && !storage_interrupted(SCRIPT_DIR "/" SCRIPT_MAIN);
+        bool update = false;
+        if (rd == ESP_OK && (len != tlen || memcmp(src, test_main_be_start, tlen) != 0)) {
+            /* An older copy of our own test script (same header line) is refreshed; any other main.be is the user's. */
+            size_t hlen = 0;
+            while (hlen < tlen && test_main_be_start[hlen] != '\n') {
+                hlen++;
+            }
+            if (hlen < tlen) {
+                hlen++;   /* include the '\n' */
+            }
+            update = hlen > 0 && len >= hlen && memcmp(src, test_main_be_start, hlen) == 0;
+        }
+        if (seed || update) {
+            if (script_store_write(SCRIPT_MAIN, test_main_be_start, tlen) == ESP_OK) {
+                ESP_LOGI(TAG, "%s hardware-test script %s/%s (LDP_TEST_DEFAULTS)", seed ? "seeded" : "updated",
+                         SCRIPT_DIR, SCRIPT_MAIN);
+                if (update) {
+                    free(src);
+                    src = NULL;
+                    len = 0;
+                }
+                rd = script_store_read(SCRIPT_MAIN, &src, &len);
+            } else {
+                ESP_LOGW(TAG, "could not %s hardware-test script", seed ? "seed" : "update");
+            }
+        }
+    }
+#endif
     if (rd == ESP_ERR_NOT_FOUND) {   /* no file: a deliberate "no script" */
         script_log("no %s/%s (script engine idle)", SCRIPT_DIR, SCRIPT_MAIN);
         return;
@@ -733,7 +779,7 @@ static void script_task(void *arg)
     (void)arg;
     /* Berry recurses in C for some operations; the allocator refuses memory when this task's stack is nearly used up
      * (see script_alloc.h), so that becomes a Berry memory_error instead of a stack overflow. */
-    script_alloc_set_stack_guard(pxTaskGetStackStart(NULL), SCRIPT_STACK_RESERVE);
+    script_alloc_set_stack_guard(xTaskGetStackStart(NULL), SCRIPT_STACK_RESERVE);
     uint32_t next_tick = now_ms() + (uint32_t)(s_tick_ms ? s_tick_ms : 1000);
     for (;;) {
         TickType_t wait = portMAX_DELAY;
@@ -742,7 +788,7 @@ static void script_task(void *arg)
             int32_t rem = (int32_t)(next_tick - now_ms());
             wait = rem <= 0 ? 0 : pdMS_TO_TICKS((uint32_t)rem) + 1;
         }
-        if (s_dirty && wait > pdMS_TO_TICKS(200)) {
+        if ((s_dirty || s_clear_pending) && wait > pdMS_TO_TICKS(200)) {
             wait = pdMS_TO_TICKS(200);   /* a redraw request that did not go out: try again soon */
         }
         ev_t ev;

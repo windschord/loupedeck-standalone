@@ -14,6 +14,7 @@
 #include "config_history.h"
 #include "flash_migrate.h"
 #include "storage.h"
+#include "config_internal.h"
 
 static const char *TAG = "config";
 
@@ -24,6 +25,7 @@ ESP_EVENT_DEFINE_BASE(CONFIG_EVENT);
 static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static int s_active_page;
+static uint32_t s_cfg_gen;                   /* bumped (under s_lock) together with every config swap; read with config_generation() */
 static config_storage_info_t s_info;
 
 /* Why the running config is not the one on the card, i.e. what the next save would destroy. */
@@ -43,6 +45,10 @@ typedef struct {
     uint8_t r, g, b;
     char label[48];
 } key_overlay_t;
+/* side screens: per page and knob id (1..6); knob_overlay_t is in config_internal.h */
+#define KNOB_SLOTS CONFIG_KNOB_SLOTS
+static knob_overlay_t *s_nov;                /* [CONFIG_MAX_PAGES][KNOB_SLOTS], allocated lazily */
+#define NOV(p, k) (s_nov[(p) * KNOB_SLOTS + ((k) - 1)])
 static key_overlay_t *s_kov;                 /* [CONFIG_MAX_PAGES][CONFIG_MAX_KEY_INDEX + 1], allocated lazily */
 static bool s_btn_has[8];
 static uint8_t s_btn_rgb[8][3];
@@ -54,13 +60,28 @@ static int s_bright_ov = -1;
 
 static cJSON *make_default(void)
 {
+#ifdef CONFIG_LDP_TEST_DEFAULTS
+    static const char def[] =
+        "{\"brightness\":6,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Test\",\"keys\":["
+        "{\"index\":0,\"bg\":\"#303030\",\"label\":\"K0\",\"label_size\":\"medium\"},{\"index\":1,\"bg\":\"#303030\",\"label\":\"K1\",\"label_size\":\"medium\"},{\"index\":2,\"bg\":\"#303030\",\"label\":\"K2\",\"label_size\":\"medium\"},{\"index\":3,\"bg\":\"#303030\",\"label\":\"K3\",\"label_size\":\"medium\"},{\"index\":4,\"bg\":\"#303030\",\"label\":\"K4\",\"label_size\":\"medium\"},{\"index\":5,\"bg\":\"#303030\",\"label\":\"K5\",\"label_size\":\"medium\"},{\"index\":6,\"bg\":\"#303030\",\"label\":\"K6\",\"label_size\":\"medium\"},{\"index\":7,\"bg\":\"#303030\",\"label\":\"K7\",\"label_size\":\"medium\"},{\"index\":8,\"bg\":\"#303030\",\"label\":\"K8\",\"label_size\":\"medium\"},{\"index\":9,\"bg\":\"#303030\",\"label\":\"K9\",\"label_size\":\"medium\"},{\"index\":10,\"bg\":\"#303030\",\"label\":\"K10\",\"label_size\":\"medium\"},{\"index\":11,\"bg\":\"#303030\",\"label\":\"K11\",\"label_size\":\"medium\"}],\"button_color\":\"#00A0FF\",\"knobs\":["
+        "{\"index\":1,\"label\":\"N1\",\"bg\":\"#802020\",\"bar\":\"horizontal\"},{\"index\":2,\"label\":\"N2\",\"bg\":\"#206020\",\"bar\":\"horizontal\"},{\"index\":3,\"label\":\"N3\",\"bg\":\"#202080\",\"bar\":\"horizontal\"},{\"index\":4,\"label\":\"N4\",\"bg\":\"#806020\",\"bar\":\"horizontal\"},{\"index\":5,\"label\":\"N5\",\"bg\":\"#602080\",\"bar\":\"horizontal\"},{\"index\":6,\"label\":\"N6\",\"bg\":\"#207070\",\"bar\":\"horizontal\"}"
+        "]},"
+        "{\"name\":\"Test2\",\"button_color\":\"#FF8000\",\"keys\":["
+        "{\"index\":0,\"bg\":\"#602000\",\"label\":\"P2-K0\",\"label_size\":\"medium\"},"
+        "{\"index\":1,\"bg\":\"#602000\",\"label\":\"P2-K1\",\"label_size\":\"medium\"},"
+        "{\"index\":2,\"bg\":\"#206020\",\"label\":\"P2-K2\",\"label_size\":\"medium\"},"
+        "{\"index\":3,\"bg\":\"#206020\",\"label\":\"P2-K3\",\"label_size\":\"medium\"}],"
+        "\"knobs\":[{\"index\":1,\"label\":\"P2-N1\",\"bg\":\"#602000\",\"bar\":\"horizontal\"}]}]}"
+        ;
+#else
     static const char def[] =
         "{\"brightness\":6,\"history\":10,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\","
         "\"keys\":[{\"index\":0,\"bg\":\"#0050A0\",\"label\":\"Page 2\",\"action\":{\"type\":\"page\",\"page\":1}},"
         "{\"index\":1,\"bg\":\"#A03000\",\"label\":\"HTTP\",\"action\":{\"type\":\"http\",\"method\":\"GET\",\"url\":\"http://example.com/\"}}],"
-        "\"knobs\":[],\"buttons\":[{\"index\":0,\"color\":\"#FF0000\"}]},"
+        "\"knobs\":[]},"
         "{\"name\":\"Second\",\"keys\":[{\"index\":0,\"bg\":\"#00A050\",\"label\":\"Back\",\"action\":{\"type\":\"page\",\"page\":0}}],"
-        "\"knobs\":[],\"buttons\":[]}]}";
+        "\"knobs\":[]}]}";
+#endif
     return cJSON_Parse(def);
 }
 
@@ -120,11 +141,20 @@ static void swap_in(cJSON *root)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     cJSON *old = s_root;
     s_root = root;
+    __atomic_add_fetch(&s_cfg_gen, 1, __ATOMIC_ACQ_REL);   /* same critical section as the swap: a reader that sees the old value saw (or will re-check against) the old config */
     const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
     s_active_page = cJSON_IsNumber(ap) ? (int)ap->valuedouble : 0;
     xSemaphoreGive(s_lock);
     cJSON_Delete(old);
-    esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100));
+    if (esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100)) != ESP_OK) {
+        /* not fatal: consumers that cache config-derived state compare config_generation() (the dial task does at every wake) */
+        ESP_LOGW(TAG, "config reload event not posted (event queue full)");
+    }
+}
+
+uint32_t config_generation(void)
+{
+    return __atomic_load_n(&s_cfg_gen, __ATOMIC_ACQUIRE);
 }
 
 static void note(const char *what, const char *detail)
@@ -183,6 +213,13 @@ static void make_dirs(void)
     unlink(CONFIG_FONT_UPLOAD_PATH);    /* an upload that was interrupted */
 }
 
+static bool s_skip_old_pairing;
+
+void config_skip_old_pairing(bool skip)
+{
+    s_skip_old_pairing = skip;
+}
+
 /* REQ-0006: move a broken config to .bad / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
 esp_err_t config_init(void)
 {
@@ -201,7 +238,7 @@ esp_err_t config_init(void)
     if (before != ESP_OK) {
         int skipped = 0;
         /* if it is not known whether that was done already, neither copy old data nor give up on it */
-        esp_err_t err = before == ESP_FAIL ? ESP_FAIL : flash_migrate_to_card(&s_info.migrated, &skipped);
+        esp_err_t err = before == ESP_FAIL ? ESP_FAIL : flash_migrate_to_card(&s_info.migrated, &skipped, !s_skip_old_pairing);
         if (err != ESP_OK) {
             /* Tried again at the next boot. A save would end that (the card then has a config.json), so it is refused. */
             s_info.migrated = false;
@@ -260,8 +297,11 @@ void config_storage_info(config_storage_info_t *out)
     *out = s_info;
 }
 
-esp_err_t config_storage_format(void)
+esp_err_t config_storage_format(bool *erased)
 {
+    if (erased) {
+        *erased = false;
+    }
     ESP_LOGW(TAG, "deleting %s on request", STORAGE_DATA_DIR);
     storage_lock();
     esp_err_t err = set_taken_over();   /* first: a power failure from here on must not bring back the data in the flash */
@@ -275,6 +315,9 @@ esp_err_t config_storage_format(void)
         storage_unlock();
         note("deleting the stored data failed", NULL);
         return err;
+    }
+    if (erased) {
+        *erased = true;
     }
     err = storage_clear_dir(STORAGE_DATA_DIR, TAKEN_OVER_NAME);
     if (err != ESP_OK) {
@@ -460,6 +503,18 @@ char *config_history_text(uint32_t id)
     return buf;
 }
 
+/* Keep today's limit: a version or a default with a smaller one would delete the history that is being browsed. */
+static void keep_history_limit(cJSON *j)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cJSON *keep = cJSON_Duplicate(cJSON_GetObjectItem(s_root, "history"), true);
+    xSemaphoreGive(s_lock);
+    cJSON_DeleteItemFromObject(j, "history");
+    if (keep) {
+        cJSON_AddItemToObject(j, "history", keep);
+    }
+}
+
 /* REQ-0029: go back to a previous version */
 esp_err_t config_history_restore(uint32_t id, time_t now, char *err, size_t err_len)
 {
@@ -473,14 +528,7 @@ esp_err_t config_history_restore(uint32_t id, time_t now, char *err, size_t err_
     if (!j) {
         return ESP_ERR_INVALID_ARG;
     }
-    /* Keep today's limit: a version with a smaller one would delete the history that is being browsed. */
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    cJSON *keep = cJSON_Duplicate(cJSON_GetObjectItem(s_root, "history"), true);
-    xSemaphoreGive(s_lock);
-    cJSON_DeleteItemFromObject(j, "history");
-    if (keep) {
-        cJSON_AddItemToObject(j, "history", keep);
-    }
+    keep_history_limit(j);
     return set_from_json(j, now, err, err_len);
 }
 
@@ -490,6 +538,18 @@ time_t config_saved_at(void)
     time_t t = config_saved_at_of(s_root);
     xSemaphoreGive(s_lock);
     return t;
+}
+
+/* Same path as PUT /api/config: a failed save is reported and leaves the current config untouched, unlike install_default(). */
+esp_err_t config_reset_to_default(time_t now, char *err, size_t err_len)
+{
+    cJSON *j = make_default();
+    if (!j) {
+        SET_ERR("out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    keep_history_limit(j);
+    return set_from_json(j, now, err, err_len);
 }
 
 char *config_to_text(void)
@@ -582,6 +642,21 @@ int config_brightness(void)
     return v;
 }
 
+int config_haptic_pattern(void)
+{
+    int pattern = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *h = cJSON_GetObjectItem(s_root, "haptic");
+    /* default on: only an explicit "enabled": false turns it off */
+    if (!cJSON_IsFalse(cJSON_GetObjectItem(h, "enabled"))) {
+        const cJSON *st = cJSON_GetObjectItem(h, "strength");
+        const char *s = cJSON_IsString(st) ? st->valuestring : "short";
+        pattern = strcmp(s, "long") == 0 ? 15 : strcmp(s, "medium") == 0 ? 10 : 1;
+    }
+    xSemaphoreGive(s_lock);
+    return pattern;
+}
+
 void config_mqtt_uri(char *out, size_t len)
 {
     out[0] = 0;
@@ -651,6 +726,21 @@ bool config_get_key(int page, int key_index, config_key_t *out)
     return out->present;
 }
 
+bool config_get_knob_display(int page, int knob_id, config_knob_disp_t *out)
+{
+    config_knob_disp_init(out);
+    if (!config_knob_id_valid(knob_id)) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int rp = page < 0 ? s_active_page : page;
+    const knob_overlay_t *ov = (s_nov && config_overlay_page_valid(rp)) ? &NOV(rp, knob_id) : NULL;
+    config_knob_from_json(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), out);
+    config_knob_apply_overlay(ov, out);
+    xSemaphoreGive(s_lock);
+    return out->present;
+}
+
 static cJSON *dup_item(const cJSON *it)
 {
     return (it && cJSON_IsObject(it)) ? cJSON_Duplicate(it, true) : NULL;
@@ -673,31 +763,90 @@ cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which)
     return a;
 }
 
-cJSON *config_dup_button_action(int page, int button_index)
+bool config_knob_has_dial(int page, int knob_id, int *page_out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    cJSON *a = dup_item(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "action"));
-    xSemaphoreGive(s_lock);
-    return a;
-}
-
-bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g, uint8_t *b)
-{
-    bool ok = false;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (button_index >= 0 && button_index < 8 && s_btn_has[button_index]) {
-        *r = s_btn_rgb[button_index][0];
-        *g = s_btn_rgb[button_index][1];
-        *b = s_btn_rgb[button_index][2];
-        ok = true;
-    } else {
-        const cJSON *c = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "color");
-        if (cJSON_IsString(c)) {
-            ok = config_parse_color(c->valuestring, r, g, b);
-        }
+    bool has = cJSON_IsObject(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "dial"));
+    if (page_out) {
+        *page_out = page < 0 ? s_active_page : page;
     }
     xSemaphoreGive(s_lock);
-    return ok;
+    return has;
+}
+
+cJSON *config_dup_knob_dial(int page, int knob_id)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cJSON *d = dup_item(cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "dial"));
+    xSemaphoreGive(s_lock);
+    return d;
+}
+
+bool config_knob_repeat_once(int page, int knob_id)
+{
+    bool once = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *r = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), "repeat");
+    if (cJSON_IsString(r)) {
+        config_repeat_parse(r->valuestring, &once);
+    }
+    xSemaphoreGive(s_lock);
+    return once;
+}
+
+int config_dup_knob_turn(int page, int knob_id, int delta, config_knob_act_t which, cJSON **acts, int max)
+{
+    static const char *const names[] = { "cw", "ccw", "press" };
+    if (!acts || max <= 0) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *k = find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id);
+    bool once = false;
+    const cJSON *r = cJSON_GetObjectItem(k, "repeat");
+    if (cJSON_IsString(r)) {
+        config_repeat_parse(r->valuestring, &once);
+    }
+    int n = config_knob_repeat_count(delta, once);
+    if (n > max) {
+        n = max;
+    }
+    const cJSON *a = cJSON_GetObjectItem(k, names[which]);
+    for (int i = 0; i < n; i++) {
+        acts[i] = dup_item(a);
+    }
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
+void config_get_button_leds(uint8_t out[CONFIG_BUTTON_COUNT][3])
+{
+    config_rgb_opt_t pc[CONFIG_BUTTON_COUNT] = { 0 }, ov[CONFIG_BUTTON_COUNT] = { 0 };
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const cJSON *pages = s_root ? cJSON_GetObjectItem(s_root, "pages") : NULL;
+    int n = cJSON_GetArraySize(pages);
+    for (int i = 0; i < CONFIG_BUTTON_COUNT && i < n; i++) {
+        const cJSON *c = cJSON_GetObjectItem(cJSON_GetArrayItem(pages, i), "button_color");
+        if (cJSON_IsString(c)) {
+            pc[i].has = config_parse_color(c->valuestring, &pc[i].r, &pc[i].g, &pc[i].b);
+        }
+        if (s_btn_has[i]) {
+            ov[i].has = true;
+            ov[i].r = s_btn_rgb[i][0];
+            ov[i].g = s_btn_rgb[i][1];
+            ov[i].b = s_btn_rgb[i][2];
+        }
+    }
+    for (int i = n; i < CONFIG_BUTTON_COUNT; i++) {   /* overlays also apply to buttons without a page */
+        if (s_btn_has[i]) {
+            ov[i].has = true;
+            ov[i].r = s_btn_rgb[i][0];
+            ov[i].g = s_btn_rgb[i][1];
+            ov[i].b = s_btn_rgb[i][2];
+        }
+    }
+    config_page_button_leds(n, s_active_page, pc, ov, out);
+    xSemaphoreGive(s_lock);
 }
 
 /* ---------------------------------------------------------------- runtime overlays */
@@ -745,6 +894,76 @@ esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, u
     return o ? ESP_OK : ESP_ERR_INVALID_ARG;
 }
 
+static knob_overlay_t *knob_slot(int page, int knob_id)  /* s_lock held */
+{
+    if (page < 0) {
+        page = s_active_page;
+    }
+    if (!config_overlay_page_valid(page) || !config_knob_id_valid(knob_id)) {
+        return NULL;
+    }
+    if (!s_nov) {
+        s_nov = calloc(CONFIG_MAX_PAGES * KNOB_SLOTS, sizeof(knob_overlay_t));
+        if (!s_nov) {
+            return NULL;
+        }
+    }
+    return &NOV(page, knob_id);
+}
+
+esp_err_t config_overlay_knob_label(int page, int knob_id, const config_knob_label_ov_t *ov)
+{
+    if (!config_knob_label_valid(ov)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        config_knob_overlay_set_label(o, ov);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_value(int page, int knob_id, double value, double vmin, double vmax)
+{
+    if (!config_knob_value_valid(value, vmin, vmax)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        config_knob_overlay_set_value(o, value, vmin, vmax);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_show(int page, int knob_id, const char *label, bool has_value, double value, double vmin, double vmax)
+{
+    if ((label && strlen(label) > 47) || (has_value && !config_knob_value_valid(value, vmin, vmax))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        config_knob_overlay_show(o, label, has_value, value, vmin, vmax);
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_knob_reset(int page, int knob_id)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    knob_overlay_t *o = knob_slot(page, knob_id);
+    if (o) {
+        memset(o, 0, sizeof(*o));
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (button_index < 0 || button_index >= 8) {
@@ -770,16 +989,24 @@ esp_err_t config_overlay_brightness(int level)
     return ESP_OK;
 }
 
+esp_err_t config_overlay_notify_cleared(void)
+{
+    return esp_event_post(CONFIG_EVENT, CONFIG_EVT_OVERLAY_CLEARED, NULL, 0, 0);
+}
+
 esp_err_t config_overlay_clear(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_kov) {
         memset(s_kov, 0, CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1) * sizeof(key_overlay_t));
     }
+    if (s_nov) {
+        memset(s_nov, 0, CONFIG_MAX_PAGES * KNOB_SLOTS * sizeof(knob_overlay_t));
+    }
     memset(s_btn_has, 0, sizeof(s_btn_has));
     s_bright_ov = -1;
     xSemaphoreGive(s_lock);
-    return config_request_redraw();
+    return config_overlay_notify_cleared();
 }
 
 esp_err_t config_request_redraw(void)

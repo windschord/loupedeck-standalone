@@ -2,7 +2,7 @@
 
 > 非公式プロジェクト。Loupedeck は Logitech の商標です。
 
-Loupedeck Live (USB) を **ESP32-P4** に接続し、ネットワーク越しに使える**完全スタンドアロン**のデバイスにする ESP-IDF (v5.4+) ファームウェア。
+Loupedeck Live (USB) を **ESP32-P4** に接続し、ネットワーク越しに使える**完全スタンドアロン**のデバイスにする ESP-IDF (v6.0+) ファームウェア。
 PC もデスクトップソフトも不要。キー/ノブ/ボタンの操作を HTTP / MQTT / Wake-on-LAN 等のアクションに変換し、設定は Web UI で編集する。
 
 ```
@@ -15,7 +15,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 
 * ボード: Waveshare **ESP32-P4-ETH** (内蔵EMAC + IP101 PHY, 16MB flash, PSRAM) を想定
 * Loupedeck Live を USB-A ホストポートに接続
-* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。回路図で確認すること (TODO: 未確認)。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
+* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。手元の実機では、給電ハブなどを挟まず USB-A に直結して Loupedeck Live が動くことを確認した (2026-12-23、確認用PR #68 の版)。別のボードでは回路図で確認すること。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
 * USB ホストが P4 の High-Speed / Full-Speed どちらの OTG に結線されているか未確認 (VERIFY)。Loupedeck Live は FS デバイスのはず。
 * Ethernet のピン (Kconfig `Loupedeck-Standalone Ethernet`、`idf.py menuconfig`):
 
@@ -23,10 +23,12 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
   |---|---|
   | MDC / MDIO | GPIO31 / GPIO52 |
   | PHY RST | GPIO51 |
-  | PHY アドレス | 1 |
-  | RMII REF_CLK | GPIO50 (P4が出力) |
+  | PHY アドレス | 自動検出 (-1) |
+  | RMII REF_CLK | GPIO50 (PHY が出力、P4 は入力 = `EMAC_CLK_EXT_IN`) |
+  | TX_EN / TXD0 / TXD1 | GPIO49 / GPIO34 / GPIO35 |
+  | CRS_DV / RXD0 / RXD1 | GPIO28 / GPIO29 / GPIO30 |
 
-  これは ESP32-P4-Function-EV-Board の値で、Waveshare ボードの回路図/Wiki との照合は**未実施 (TODO)**。リンクが上がらない場合はまずここを疑う。
+  同じ Waveshare ESP32-P4-ETH 上で動作実績のある兄弟プロジェクト (quad-ipkvm) の値と一致させている (回路図との照合は未実施)。リンクが上がらない場合はまずここを疑う。
 * **SD カード (必須)**: 本体の TF カードスロットに FAT32 のカードを挿す。カードがないと起動せず、キー上に「SDカードを挿してください」と表示し、挿すと自動で再起動する。FAT 以外のカード (exFAT、未フォーマット) では「SDカードを読めません FAT32でフォーマットしてください」と表示する。接触不良などで中身を読み取れない時は、カードが無事かもしれないのでフォーマットは勧めず「挿してください」のほうを出す。ファームウェアがカードをフォーマットすることはない。64GB 以上のカードは出荷時 exFAT が多い。パーティション表は MBR (市販のカードの標準) に限る。GUID (GPT) のカードは中身が FAT32 でもフォーマットを求める表示になる。ピン (Kconfig `Loupedeck-Standalone SD card`):
 
   | 項目 | 既定値 |
@@ -37,24 +39,32 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
   | I/O 電源 | 内蔵 LDO チャネル 4 (3.3V) |
 
   [Waveshare の回路図](https://files.waveshare.com/wiki/ESP32-P4-ETH/ESP32-P4-ETH-datasheet.pdf)で確認した値。カード検出ピンは配線されていない。実機でのマウントは**未確認**。
-* チップリビジョン: ESP-IDF 5.4.x は P4 のリビジョン v1.x 向け。v3.x チップ (量産品) は ESP-IDF 5.5 以降が必要 (VERIFY)。
+* チップリビジョン: ESP32-P4 rev v3.x のみ対応 (rev v1.x は非対応、2026-12-18 決定)。実機の Waveshare ESP32-P4-ETH は rev v3.2。ESP-IDF 6.0.1 の既定の最小リビジョン (`CONFIG_ESP32P4_REV_MIN_301`) をそのまま使い、`CONFIG_ESP32P4_SELECTS_REV_LESS_V3` / `REV_MIN_100` は設定しない。
+* `CONFIG_LDP_TEST_DEFAULTS` (既定は無効。実機確認用のブランチだけ `sdkconfig.defaults` で有効にする): 初期値に実機確認用のデータを入れる。キー12個 (K0〜K11、ノブとは連動しない) とノブ6個、下部ボタン8個のテスト用 config.json と、SD カードに `loupedeck/scripts/main.be` が無いときに書き込まれるテストスクリプト (既存の `main.be` がこのテストスクリプトの旧版、つまり先頭のヘッダコメント行が同じで内容が異なる場合は、起動時に最新版へ上書きする。ヘッダが違うユーザー自身のスクリプトには触れない)。
+  * キーに触れると緑になり、タッチ回数を表示する。
+  * ノブは回すと値を一番近いキーに表示し、押すと 0 に戻る。
+  * 下部ボタンは押すと LED の色が変わり、短く振動する。
+  * すべてのイベントはスクリプトログ (`GET /api/scripts/log`) に出力される。
+  * カードに config.json / main.be がある場合は効かない (全消去 `POST /api/storage/format` の後は適用される)。
 
 ## ビルド / 書き込み
 
 ```sh
 git clone --recurse-submodules <repo>   # Berry は git submodule (既存クローンは: git submodule update --init --recursive)
-. $IDF_PATH/export.sh          # ESP-IDF v5.4.1 以上
+. $IDF_PATH/export.sh          # ESP-IDF v6.0.1 以上
 idf.py set-target esp32p4
 idf.py build                   # 初回は managed components をレジストリから取得
 idf.py -p /dev/ttyUSBx flash monitor
 ```
 
-managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwallet/littlefs`, `espressif/mdns`, `lvgl/lvgl` (^9.2, 9.2.2 でビルド確認)。
+managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `espressif/usb`, `espressif/ip101`, `espressif/usb_host_cdc_acm`, `espressif/mdns`, `espressif/esp_jpeg`, `joltwallet/littlefs`, `lvgl/lvgl`。版の固定は次の節。
 パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
 
 起動後、DHCP で IP を取得し、`http://loupedeck-standalone.local/` (mDNS) で Web UI にアクセスできる。
 
 > **ホスト名について**: mDNS / DHCP のホスト名は `idf.py menuconfig` → `Loupedeck-Standalone Ethernet` → `LDP_HOSTNAME` (既定 `loupedeck-standalone`) で決まる。カスタムのホスト名を使う場合や、古い `sdkconfig` (旧名称 `loupedeck-p4` など) を引き継いでビルドする場合は、**ビルド・書き込みの前に** `LDP_HOSTNAME` を確認/変更すること。`sdkconfig` に保存済みの値が優先されるため、既定値を変えても反映されず、上記 URL で接続できないことがある (その場合は `idf.py menuconfig` で直すか `sdkconfig` を削除して `idf.py set-target esp32p4` からやり直す)。
+
+> **既存の `sdkconfig` について**: `sdkconfig.defaults` の値は、すでに `sdkconfig` に保存されている設定を上書きしない (ESP-IDF の仕様)。ESP-IDF や `sdkconfig.defaults` を更新した後に古い `sdkconfig` を使い回すと、新しい既定値が反映されないことがある。既存の `sdkconfig` があるチェックアウトでは、**ビルドの前に** `sdkconfig` を削除してから `idf.py set-target esp32p4` を実行すること (`LDP_HOSTNAME` などの手元の設定は `idf.py menuconfig` で入れ直す)。
 
 ## 構成
 
@@ -66,12 +76,19 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、電源断に耐えるファイルの置き換え、カードがない時のキー表示 |
 | `components/config/` | `config.json` の読込・検証・保存、内蔵フラッシュからの引き継ぎ |
 | `components/crashlog/` | 落ちた理由の記録: RTC メモリに手がかりを置き、次の起動で NVS と SD カードに残す |
-| `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
+| `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`, `pc`) とワーカータスク |
+| `components/auth/` | Web UI / API の認証 (パスワード、セッション、API トークン、物理リセット)。詳細は [`docs/AUTH.md`](docs/AUTH.md) |
+| `components/pclink/` | PC エージェントとの接続: ペアリング、`pc` アクションの送信、エージェントからの表示の上書き (RAM のみ) |
+| `components/services/` | 外部サービス連携の共通基盤: サービスレジストリ、`service` アクション、ノブの**ダイヤルモード**、共通の OAuth2 PKCE (トークンは NVS)、`/api/services`。詳細は [`docs/SERVICES.md`](docs/SERVICES.md) |
+| `components/spotify/` | Spotify サービス (再生操作、プレイリスト/デバイス/音量/シークのダイヤル、再生中のジャケット・アイコン表示のキー・曲リストのページ)。詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md) |
+| `components/backup/` | 設定のバックアップ/復元のうち本体側で行う部分: 連携情報 (Client ID・refresh token) の暗号化 (PBKDF2-HMAC-SHA256 + AES-256-GCM、PSA Crypto) と封筒の解析。詳細は [`docs/BACKUP.md`](docs/BACKUP.md) |
 | `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
-| `components/script/` | スクリプト実行: 専用タスク、`ld`/`net` モジュール、`script` アクション、スクリプト保存 |
-| `components/render/` | 90x90 RGB565 キー画像の合成 (背景色 + アイコン + LVGL v9 によるラベル) |
+| `components/script/` | スクリプト実行: 専用タスク、`ld`/`net`/`spotify` モジュール、`script` アクション、スクリプト保存 |
+| `components/render/` | 90x90 RGB565 キー画像・60x90 のダイヤル横画面の合成 (背景色 + アイコン + LVGL v9 によるラベル/値バー) |
 | `components/webui/` | REST API と埋め込み Web エディタ |
 | `docs/PROTOCOL.md` | プロトコルの調査結果 (上流 foxxyz/loupedeck の行番号つき) |
+| `docs/SERVICES.md` | サービスレジストリ、ダイヤルモード、認証モジュール、サービスの追加手順 |
+| `docs/SPOTIFY.md` | Spotify 操作の設計・セットアップ・設定例・トラブルシューティング |
 
 スレッド方針: USB の受信コールバックは**ブロックしない** (イベントを `esp_event_post(..., 0)` するだけ)。アクションは専用ワーカータスク、描画は UI タスクで実行する。
 
@@ -81,6 +98,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 {
   "brightness": 6,
   "history": 10,
+  "haptic": { "enabled": true, "strength": "short" },
   "active_page": 0,
   "saved_at": 1766366000,
   "mqtt": { "uri": "mqtt://192.168.1.10:1883" },
@@ -94,25 +112,49 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
     "knobs": [
       { "index": 2, "cw":  { "type": "http", "method": "POST", "url": "http://host/vol/up" },
                     "ccw": { "type": "http", "method": "POST", "url": "http://host/vol/down" },
-                    "press": { "type": "page", "delta": 1 } }
+                    "press": { "type": "page", "delta": 1 },
+                    "label": "Vol", "bg": "#102030", "label_color": "#FFFFFF", "bar": "horizontal" },
+      { "index": 4, "label": "Bass", "icon": "bass.rgb565", "label_size": "small", "label_pos": "bottom" }
     ],
-    "buttons": [ { "index": 0, "color": "#FF0000", "action": { "type": "wol", "mac": "aa:bb:cc:dd:ee:ff" } } ]
+    "button_color": "#00A0FF"
   }]
 }
 ```
 
 * `brightness`: 0..10。`history`: 残す設定の世代数 0..100 (既定 10)。`active_page` は起動時のページ (ページ切替は実行時のみで保存しない)。
-* `saved_at`: この設定を保存した日時 (UNIX 秒)。保存した時に機器が書くので、PUT で送っても、手で書き換えても、次の保存で置き換わる。Web UI の保存ボタンの隣に「最後に保存: 2026/12/22 14:05:30」のように表示し、分からない時は「記録なし」と表示する。機器に時計がないため、保存を押したブラウザの時計の時刻を使う。内容が変わらない保存では書き込まず、日時も変わらない。
+* `saved_at`: この設定を保存した日時 (UNIX 秒)。保存した時に機器が書くので、PUT で送っても、手で書き換えても、次の保存で置き換わる。Web UI の保存ボタンの隣に「最後に保存: 2026/12/22 14:05:30」のように表示し、分からない時は「記録なし」と表示する。保存を押したブラウザの時計の時刻 (`X-LD-Time` ヘッダ) を使う。内容が変わらない保存では書き込まず、日時も変わらない。
+* `haptic`: 押したときの振動 (省略可。**既定はオン**: `haptic` キー自体が無い場合や `enabled` を省略した場合もオン、`enabled: false` を明示したときだけオフ)。オンのとき、キーのタップ (タッチ開始)・ノブの押し込み・下のボタンを**押した瞬間**に振動する (離したとき・ノブの回転では鳴らない。キー外のタッチも対象外)。`strength` は `short`/`medium`/`long` (= `ld.vibrate` のパターン 1/10/15、既定 `short`)。保存後、次の操作からすぐ反映される。Web UI の「押したときの振動」チェックボックスと「強さ」で設定できる。
 * キー `index`: 0..14 (機種によらず同じ範囲で検証する。Live が使うのは 0..11 で行優先 4x3、Live S は 0..14)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
-* ボタン `index`: 0..7 (下の丸ボタン)。`color` で LED 色。
+  * `repeat` (省略可): `"step"` (既定) = 1 回の回転イベントが複数コマ (`|delta|` > 1) のとき `cw`/`ccw` を**コマ数だけ繰り返し実行**する / `"once"` = イベントごとに 1 回だけ実行する。暴走防止のため 1 イベントあたり最大 10 回。`press` には影響しない。Berry の `on_knob(id, delta)` には常に実際の `delta` が渡る。
+* `dial` (省略可、ノブ 1〜6): サービスの**ダイヤルモード**。`{"type":"service_dial","service":"spotify","modes":[{"mode":"volume","step":2},{"mode":"track"},{"mode":"playlist"}]}`。**押し込み = 次のモード、回す = 現在のモードの操作**になり (モードは実行時のみ保持)、そのノブの `cw`/`ccw`/`press` は使われない。側画面にモード名と値が出る。詳細は [`docs/SERVICES.md`](docs/SERVICES.md)。
+* **Web UI のダイヤル編集**: キーのグリッドの左右に、実機と同じ並びで細い枠 (60x90) が 3 つずつ出る (左: TL/CL/BL = 1〜3、右: TR/CR/BR = 4〜6)。枠には設定したラベル・背景色・アイコンが表示され、クリックで選択 (黄枠) すると右のパネルがダイヤル編集に切り替わる。ダイヤル横の画面の項目 (ラベル/文字色/サイズ/位置/背景色/アイコン (60x90, 画像から変換してアップロード可)/バー)、回転の実行回数 (`repeat`)、`cw` (右回し)・`ccw` (左回し)・`press` (押し込み) の action JSON を編集でき、各 action は「テスト実行」(`POST /api/actions/test`) で試せる。「ダイヤルに反映」で設定に入れ、「ダイヤル削除」でそのエントリを消す。どちらも「保存」を押すまで保存されない。Live S (横画面なし) では表示の項目を隠し、アクションだけ編集できる (`GET /api/state` の `loupedeck.side_screens` で判定。未接続のときは表示の項目も出す)。
+* **Web UI のアクション入力フォーム** (キーの action、ダイヤルの `cw` / `ccw` / `press` で共通): 「種類」(なし / http / mqtt / wol / page / script / サービス) を選ぶと種類ごとの入力欄が出る。
+  * `http`: method (GET/POST/PUT/PATCH/DELETE/HEAD)、URL (`http://` か `https://`)、body、headers (名前/値の行を追加・削除)、`timeout_ms` (最大 10000)。
+  * `mqtt`: topic (必須)、payload、qos (0〜2)、retain。 `wol`: MAC アドレス (`aa:bb:cc:dd:ee:ff`)、broadcast (省略可、IPv4)。
+  * `page`: 「ページを指定」(既存ページから選択) か「前後に移動」(+1 / -1)。 `script`: `fn` (関数名)、`args` (最大 8 個。文字列 / 数値 / 真偽 / null / JSON)。
+  * 「詳細 (JSON)」にチェックすると生の JSON を直接編集できる。フォームと JSON は相互に変換され、フォームに無いキー (将来の項目など) は消えずに保持される。JSON が不正、またはフォームで扱えない形式 (未知の `type` など) のときはエラーを出して JSON 表示のままになる。
+  * 入力はファームウェアの検証と同じ規則で画面上でも検査する (必須項目・範囲・MAC 形式・URL スキーム)。最終的な判定は本体側で、保存時のエラーは従来どおり表示される。各「テスト実行」ボタンは組み立てた action をそのまま `POST /api/actions/test` に送る。
+  * フォームの変換関数は `www/index.html` 内の純粋関数で、`components/webui/test/test_action_form.js` (Node) でテストできる (`scripts/host_tests_hardening.sh` から実行。node が無ければスキップ)。
+* **ダイヤル横の画面** (Loupedeck Live / Razer Stream Controller。Live S には無い): メイン画面 (480x270) の左端 `x=0..59` と右端 `x=420..479` の列を、ノブ 1 つにつき **60x90** の枠 3 つに分けて使う。左列は上から ノブ 1 (TL)・2 (CL)・3 (BL)、右列は 4 (TR)・5 (CR)・6 (BR)。ノブのエントリに次の項目を足すだけで表示される (すべて省略可。**全部省略した枠は黒のまま**で、既存の設定はそのまま使える)。
+  * `label` (UTF-8, 47 バイトまで), `icon` (`name.rgb565`), `bg` (`#RRGGBB`), `label_color` (文字色 `#RRGGBB`, 既定 `#FFFFFF`), `label_size` (`small`/`medium`/`large`, 既定は幅 60px に合わせて `small`), `label_pos` (`top`/`center`/`bottom`, 既定 `center`)。キーと同じ検証・上限。
+  * `icon` は **60x90 の RGB565 LE 生データ (10800 バイト)**。キー用 (16200 バイト) と同じアイコン置き場・同じ名前規則で、`POST /api/icons/{name}` はどちらのサイズも受け付ける。**ファイルサイズで用途を判別**し、サイズの合わないファイルは無視する (キー用アイコンを横画面に指定しても出ない)。
+  * `bar`: 値を表示するときの形 (`none` = 数字だけ / `horizontal` = 下に横バー (既定) / `vertical` = 右端に縦バー)。値そのものは Berry の `ld.knob_value()` で渡す (設定ファイルには書かない)。
+  * ページを切り替えると、ダイヤル横の表示もそのページの内容に切り替わる。再描画は変化した枠だけ (キーと同じ署名方式)。
+* **下の丸ボタン (8 個) はページ切替専用**: ボタン `i` (0..7) を押すと、ページ `i` (0 始まり) が存在すればそのページへ切り替える (`page` アクションと同じ実行時の切替で、保存しない)。ページが無いボタンを押しても何もしない (ログのみ)。9 ページ目以降には丸ボタンでは行けない (キーの `page` アクションで切り替える)。
+  * LED: ページが存在するボタンはそのページの色で点灯する。**アクティブなページのボタンは全輝度、それ以外は 25% に減光** (各チャンネル。点灯チャンネルは暗い色でも消えないよう最低 16 を保つ)。ページが無いボタンは**消灯** (`#000000`)。ページ切替・設定保存・スクリプト再読込・Loupedeck 再接続のたびに更新される。
+  * ページの `button_color` (`#RRGGBB`, 省略可): そのページのボタンの色。省略時はページ番号ごとの固定パレット: 0=白 `#FFFFFF`, 1=赤 `#FF0000`, 2=緑 `#00C800`, 3=青 `#0064FF`, 4=黄 `#FFC800`, 5=紫 `#C800FF`, 6=シアン `#00C8C8`, 7=橙 `#FF6400`。Web UI のページ設定で色を選べる (8 個のボタンのプレビュー付き)。
+  * 旧 `buttons[]` (`index`/`color`/`action`) は後方互換のため検証には通るが、**アクションも色も無視される**。Web UI では編集できない。
+  * スクリプトの `ld.button_color(id, "#RRGGBB")` は実行時オーバーレイとして上に重なる (ページの有無に関係なくその色になる)。`on_button` イベントは従来どおりスクリプトにも届く。
 * アクション `type`:
   * `http`: `{method, url, body?, headers?{}, timeout_ms?}` (https は証明書バンドルで検証)
   * `mqtt`: `{topic, payload?, qos?, retain?}` (ブローカーは `mqtt.uri`)
   * `wol`: `{mac, broadcast?}` (UDP 9)
   * `page`: `{page: <index|name>}` または `{delta: +1|-1}`
+  * `pc`: ペアリングした PC エージェントへの操作。`{cmd:"hotkey", keys:[…]}` / `{cmd:"text", text}` / `{cmd:"launch", open}` / `{cmd:"media", action}` / `{cmd:"run", id}`。`target?` は相手の名前
   * `script`: `{fn, args?[]}` グローバル関数 `fn` を Berry で呼ぶ (下記「スクリプト」)
+  * `service`: `{service, op, ...op のパラメータ}` 外部サービスの操作 (例 `{"type":"service","service":"spotify","op":"play_pause"}`)。op とパラメータはサービスのスキーマで検証される (`GET /api/services`)。下記「Spotify」/ [`docs/SERVICES.md`](docs/SERVICES.md)
 
 ## スクリプト (Berry)
 
@@ -123,7 +165,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 
 * Berry VM は**専用タスク `script` だけ**が触る。USB/イベントループ側は `xQueueSend(…, 0)` でイベントを積むだけでブロックしない (キュー満杯時は破棄しログに警告)。スクリプト側に該当ハンドラが無いイベントは積みもしない。
 * VM のヒープは **PSRAM のみ** (`script_alloc.c`: 内部 RAM へのフォールバックなし) で、上限付きカウントアロケータ経由。上限は menuconfig `LDP_SCRIPT_HEAP_MAX_KB` (既定 2048KB)。超えると Berry が `memory_error` を投げる (スクリプトが `var` でグローバルに溜め込んだ分は reload まで解放されない)。上限の手前に GC 用の余裕 (上限/32) を残す。
-* ファイル/OS/`sys`/共有ライブラリ/バイトコード読み書きは**無効** (`berry_conf.h`)。ファイルは `ld.include("name")` (= `loupedeck/scripts/name.be`) だけ。使えるモジュール: `string json math time global gc introspect strict` と `ld` `net` (`import` 不要でグローバルとしても見える)。
+* ファイル/OS/`sys`/共有ライブラリ/バイトコード読み書きは**無効** (`berry_conf.h`)。ファイルは `ld.include("name")` (= `loupedeck/scripts/name.be`) だけ。使えるモジュール: `string json math time global gc introspect strict` と `ld` `net` `spotify` (`import` 不要でグローバルとしても見える)。
 * **暴走対策 (協調停止。タスクの kill はしない)**:
   1. VM のハートビート (約 16k 命令ごと、命令の境界でのみ実行) が実時間を見て、1 ハンドラあたり `LDP_SCRIPT_BUDGET_MS` (既定 3000ms) を超えると `timeout_error` を投げる (`net.http` 等の待ち時間は数えない)。期限を過ぎている間は**ハートビートのたびに**再度投げる。
   2. `try/except` で握り潰して回り続けても、期限から 500ms 後には VM が最上位の保護呼び出しへ `longjmp` で強制的に戻り、**VM を破棄**する (スクリプトの状態は失われ、`main.be` を自動で再読込。2 回連続、または `main.be` の読み込み中に起きた場合は再読込せずセーフモードへ)。ネイティブ関数の途中では止まらない (命令境界のみ) ので、ロック保持中に止まることはない。
@@ -132,8 +174,9 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 * **スタック/再帰対策**: `script` タスクのスタックは 32KB 以上 (menuconfig `LDP_SCRIPT_TASK_STACK`, 既定/下限 32768)。Berry は `tostring`/JSON/比較などで C 再帰するため、(a) `ld.include` のネストは 4 段まで (`include_error`)、(b) アロケータがタスクスタックの残りを見張り、残り 8KB を切ると確保に失敗させて Berry の `memory_error` に変換する (巨大にネストしたデータの `str()`、`tostring()` の自己再帰など。再帰の各段で確保が起きることを利用)。確保を伴わない再帰 (ネストしたリストの `==` / `!=`) は、Berry の `be_assert` (`berry_conf.h` で `BE_DEBUG=1` にして有効化) に仕込んだスタック検査で同じ `memory_error` にする。`json.dump` は事前に値の木を走査して **ネスト 32 段超 (循環を含む)・走査 8192 値超・list/map 以外のインスタンス (ユーザー定義 `tostring` がダンプ中に走るため) を `value_error` で拒否**する、(c) Berry の値スタックは `BE_STACK_TOTAL_MAX`、構文解析は `BE_MAX_PARSER_DEPTH`=25 で制限。`json.load` も文字列を事前走査して **ネスト 32 段超を `value_error` で拒否**する (HTTP 応答など外部入力の保護。Berry 本体側の修正も取り込み済み)。
 * **セーフモード**: 前回の起動が **panic / ウォッチドッグ (`esp_reset_reason`) でスクリプト実行中に落ちた**場合、または上記の強制停止が繰り返された場合、`main.be` は自動では読み込まれない (RTC_NOINIT の実行中フラグ + NVS に永続化)。Web UI/API は先に起動するので、`main.be` を直すか消して `POST /api/scripts/reload` (ユーザー操作の reload はセーフモードを解除して実行する。再び落ちれば次の起動で再度セーフモード) するか、`POST /api/scripts/safe_mode/clear` で解除する。状態は `GET /api/scripts/log` の `safe_mode` で見える。起動順は Web UI → `ld_init()` → スクリプト読み込み。NVS への保存に失敗した場合 (監視タイマーによる再起動の直前など) は RTC メモリのマーカーが再起動後の起動をセーフモードにする (電源断では消える)。`safe_mode/clear` は NVS に保存できなかったら 500 を返し、セーフモードのまま残る。
 * **ヒープ破棄時のデストラクタ**: VM の破棄 (reload/強制停止) では、スクリプトが定義した `deinit` は**呼ばない** (呼ぶと、そこで無限ループ/例外されたときにファームが止まるため)。
-* `net.http` は `script` タスク上で同期実行。`timeout_ms` (既定 5s, 最大 15s) は**リクエスト全体**の期限 (DNS・接続・TLS・送信・ヘッダ・本文を含む)。ESP-IDF の `esp_http_client_read()` は内部で recv を繰り返すため、1 バイトずつ少しずつ送るサーバーだと 1 回の呼び出しが期限を超えて続く。そのためリクエストは使い捨ての補助タスク (`script_http`, スタック 12KB) で実行し、`script` タスクは期限で待つのをやめて `status 0` + `"error":"timeout"` を返す (補助タスクは小さな読み取り単位ごとに中止フラグを見て自分で終了し、接続と確保した領域を解放する。期限後に残るのは最大 1 回の読み取り (64 バイト分の recv。ブロック中の recv は IDF 5.4.1 にソケットを取得する API が無く中断できないので、その recv の自身のタイムアウトまで生きる) だけ。同時に存在する補助タスクは 2 つまでで、超えると `net.http` は即座に `"error":"busy"` を返す。期限を過ぎてから完了した結果は成功として返さず `timeout` にする)。ホスト環境では実行できず、ファームウェアのビルドでのみ検証している。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで (超過分は切り捨て、エラーではない)。接続/ヘッダ/本文受信の失敗・Content-Length に満たない切断・期限切れ・メモリ不足は `status == 0` と `"error"` で返る (404 などの正常な応答は通常どおり `status` で返る)。
+* `net.http` は `script` タスク上で同期実行。`timeout_ms` (既定 5s, 最大 15s) は**リクエスト全体**の期限 (DNS・接続・TLS・送信・ヘッダ・本文を含む)。ESP-IDF の `esp_http_client_read()` は内部で recv を繰り返すため、1 バイトずつ少しずつ送るサーバーだと 1 回の呼び出しが期限を超えて続く。そのためリクエストは使い捨ての補助タスク (`script_http`, スタック 12KB) で実行し、`script` タスクは期限で待つのをやめて `status 0` + `"error":"timeout"` を返す (補助タスクは小さな読み取り単位ごとに中止フラグを見て自分で終了し、接続と確保した領域を解放する。期限後に残るのは最大 1 回の読み取り (64 バイト分の recv。ブロック中の recv は IDF 6.0.1 には `esp_http_client_get_socket()` があるが現状は使っておらず中断しないので、その recv の自身のタイムアウトまで生きる) だけ。同時に存在する補助タスクは 2 つまでで、超えると `net.http` は即座に `"error":"busy"` を返す。期限を過ぎてから完了した結果は成功として返さず `timeout` にする)。ホスト環境では実行できず、ファームウェアのビルドでのみ検証している。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで (超過分は切り捨て、エラーではない)。接続/ヘッダ/本文受信の失敗・Content-Length に満たない切断・期限切れ・メモリ不足は `status == 0` と `"error"` で返る (404 などの正常な応答は通常どおり `status` で返る)。
 * **ラベル/背景色/ボタン色/明るさの上書きはオーバーレイ**: 設定 (`config.json`) の上に実行時だけ重ね、**保存しない**。再起動、`reload` (オーバーレイ全消去) で消える。Web UI で設定を保存しても維持される。キーの上書きはページ番号ごと (省略時は呼んだ時点のアクティブページ)、ボタン色と明るさは全ページ共通。設定にないキーにも表示できる。
+* **ダイヤル横の画面の上書き** (`ld.knob_label` / `ld.knob_value`) もキーと同じオーバーレイで、**保存しない** (残したい値は `ld.save` で残し、`main.be` で表示し直す)。ページ番号ごとに持つので、ページを切り替えるとそのページの上書きが表示される。
 * `ld.label` 等で変更すると、**ハンドラ終了時に 1 回**自動で再描画を要求する (描画は既存の署名方式: 変化したキーだけ)。`ld.redraw()` はその場で要求する。要求がイベントキュー満杯で届かなかった場合は「再描画待ち」を保持し、`script` タスクが約 200ms ごとに再試行する。
 * 設定済みのアクション (`http` 等) とスクリプトのイベントは**両方**実行される (スクリプトは設定アクションを抑止しない)。
 
@@ -145,6 +188,8 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 |---|---|
 | `ld.label(key, text [, page])` | キーのラベルを上書き (UTF-8, 47 バイト)。`text` は文字列/数値/bool、`nil`/`""` で空表示 |
 | `ld.bg(key, "#RRGGBB" [, page])` | キーの背景色を上書き |
+| `ld.knob_label(knob, text [, opts])` | ダイヤル横の画面 (ノブ `knob` = 1..6) のラベルを上書き。`opts` は map: `fg` / `bg` (`"#RRGGBB"`), `icon` (`"name.rgb565"`, `""` で解除), `page` (ページ番号、省略時はアクティブページ)。`opts` に未知のキーを書くと `value_error`。`text`: `nil` は**ラベルを変更しない** (設定のラベルのまま色やアイコンだけ変えられる)、`""` で空表示。47 バイトを超える `text` は反映せず `false` を返す (`ld.label` のように切り詰めない)。値表示中のラベルは 1 行 (長いと `...` で省略)・最大 medium で描く |
+| `ld.knob_value(knob, value, min, max [, page])` | ダイヤル横の画面に値 (数字 + `bar` の形のバー) を表示。`value` は整数/実数で、`min`〜`max` の範囲に収めてバーの長さを決める (範囲外は端に張り付く)。`max > min` でなければ `false`。整数値は `42`、小数は `0.5` のように表示。数字が枠に収まらない桁数のときは small、それでも収まらなければ `12.3k` / `1.2M` のような短縮表記にする (`|値| >= 1e9` は `--`)。**値の表示を消すにはスクリプトの `reload` (オーバーレイ全消去) が必要** (設定の保存・再読込では消えない) |
 | `ld.redraw([key])` | 再描画を要求 (変化したキーのみ描画される) |
 | `ld.button_color(id, "#RRGGBB")` | 丸ボタン (0..7) の LED 色 |
 | `ld.vibrate(pattern)` | バイブ (`1` 短, `10` 中, `15` 長) |
@@ -156,6 +201,14 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | `ld.include("name")` | `loupedeck/scripts/name.be` を読み込んで実行 |
 | `ld.save(name, value)` | 値を残す。再起動しても `reload` しても消えない。`value` は bool/数値/文字列/list/map (`json.dump` できるもの)、`nil` で削除 |
 | `ld.load(name [, default])` | `ld.save` した値。無ければ `default` (省略時は `nil`) |
+
+`spotify` (詳細は [`docs/SPOTIFY.md`](docs/SPOTIFY.md))
+
+| 関数 | 説明 |
+|---|---|
+| `spotify.now_playing()` | `{"title","artist","device","is_playing","shuffle","repeat" [,"volume"]}`。アクティブなデバイスが無い/失敗は `nil` |
+| `spotify.cmd(op [, int\|string])` | `service` アクション (Spotify) と同じ `op` を同期実行。第 2 引数は音量/step (整数) または URI・デバイス名 (文字列)。`bool` |
+| `spotify.error()` | 直近の失敗理由 |
 
 `net` (ネットワーク)
 
@@ -246,6 +299,23 @@ paint()
 
 キー 0 の押下 (タッチ) にも同じ処理を割り当てたいときは `{"type":"script","fn":"toggle"}` をキーのアクションに設定し、`def toggle() ... end` を定義する。
 
+### 例 3: ダイヤル横の画面に音量バー
+
+```berry
+# ノブ CR (id 5, 右列の真ん中) の横の画面に「Vol」と値+バーを出す。設定側で "knobs":[{"index":5,"bar":"horizontal"}] 等を指定しても良い
+var vol = 30
+ld.knob_label(5, 'Vol', {'fg': '#FFFFFF', 'bg': '#102030'})
+ld.knob_value(5, vol, 0, 100)
+
+def on_knob(id, delta)
+  if id != 5 return end
+  vol += delta * 2
+  if vol < 0 vol = 0 end
+  if vol > 100 vol = 100 end
+  ld.knob_value(5, vol, 0, 100)   # ハンドラ終了時に 1 回だけ再描画される
+end
+```
+
 ### Berry の生成物 (ビルド)
 
 Berry は定数テーブル (`be_const_strtab*.h`, `be_fixed_*.h`) を `tools/coc` (純 Python) で生成する必要がある。このリポジトリは**ビルド時生成**を採用: `components/berry/CMakeLists.txt` が `berry/src` をビルドディレクトリへコピーし、IDF の Python で `coc` を実行してからコンパイルする (Berry のソースや `berry_conf.h` が変われば自動再生成)。生成物をコミットしないので submodule は無改変のまま。ホスト側 (CI) も同じ手順を `components/script/test/run_host_test.sh` で再現する。submodule が無いと CMake が明示的なエラーを出す。Berry のバージョン更新は submodule を進めるだけ (その際は `berry_conf.h` の新しい設定項目と `components/script/test/run_host_test.sh` を確認。`script_vm.c` は GC フラグ値 (`GC_ALLOC`) など Berry 内部に依存している)。
@@ -260,6 +330,29 @@ components/script/test/run_host_test.sh   # Berry をホストでビルドして
                                           #                  firmware と同じ 32KB の pthread スタックで実行し、スタック使用量の最大値も検査。
                                           #                  通常ビルドと ASan+UBSan (リークも検出) の両方で実行 (ASAN=0 で後者を省略)
 ```
+
+## 外部サービス連携 (Spotify)
+
+外部サービスは**サービスレジストリ**に登録して扱う (`{"type":"service","service":"spotify","op":"..."}` アクションと、ノブの**ダイヤルモード**)。Web UI は `GET /api/services` のスキーマから入力欄を作るので、サービスを足しても UI の変更は不要。認可 (OAuth2 PKCE、Client Secret 不要) は Web UI の「連携」タブで行い、トークンは NVS に保存され、`config.json` にも API にも出ない。
+
+Spotify は Web API で、再生・一時停止・次/前・音量・シャッフル・リピート・曲/プレイリストの再生・デバイス切替を PC なしで操作する。**Premium が必要**で、この機器自体は音を出さず、アカウントの Spotify デバイスを操作する。リダイレクト先 `http://127.0.0.1:8888/callback` は開けないので、**ブラウザのアドレスバーの URL を貼り付けて**連携する。Berry からは `spotify.now_playing()` で再生中の曲名などを取得できる。さらに、キーに**再生中のジャケット** (`op: now_playing`)、再生/一時停止・シャッフル等の**アイコン** (ラベルを書かなければ自動)、**曲リストのページ** (`op: track_list_page`: 11 曲のジャケット + 曲名、ノブでページ送り、押した曲をそのリストの中で再生) を出せる。設定例と仕組みは [`docs/SPOTIFY.md`](docs/SPOTIFY.md)。
+
+```json
+{ "index": 5, "dial": { "type": "service_dial", "service": "spotify",
+    "modes": [ {"mode":"volume","step":2}, {"mode":"track"}, {"mode":"playlist"}, {"mode":"device"}, {"mode":"seek","seconds":10} ] } }
+```
+
+(ノブを押すたびに 音量 → 曲送り → プレイリスト → デバイス → シーク と切り替わり、回すと現在のモードを操作する。)
+
+レジストリの設計・サービスの追加手順は [`docs/SERVICES.md`](docs/SERVICES.md)。Spotify のセットアップ、ダイヤルモード、設定例、Berry の例、トラブルシューティングは [`docs/SPOTIFY.md`](docs/SPOTIFY.md)。
+
+## バックアップ / 復元 / 既定に戻す
+
+Web UI の「バックアップ」タブで、キー設定・全スクリプト・全アイコンを 1 つの JSON ファイルに保存 (「バックアップ」)・復元 (「読み込み」) できる。「既定に戻す」はキー設定だけをファームウェアの初期設定に戻す (確認あり。戻す前の設定は履歴に残る)。ラベル用フォント、ログインパスワード、セッション、API トークンは含まれない (ほかに入らないものは docs/BACKUP.md)。
+
+* 連携情報 (Client ID・refresh token。登録済みの全サービス) は**選んだときだけ**含める。含める場合は「パスフレーズで暗号化」(推奨、PBKDF2-HMAC-SHA256 10 万回 + AES-256-GCM。**本体で**暗号化する: Web UI は HTTP 配信でブラウザの `crypto.subtle` が使えないため) か、警告付きで平文かを選ぶ。含めなければ、復元後に「連携」タブで再認可する。
+* 復元は先に全体を検査 (ファイルの形式・名前・サイズ、キー設定の検証、連携情報の復号) し、1 つでも不正なら何も書き込まない。通れば確認ダイアログ (削除されるスクリプト・アイコン名を表示) のあと、アイコン→スクリプト→連携情報→キー設定の順に書き込み、最後にファイルに無い本体のスクリプト・アイコンを削除して、結果を項目ごとに表示する。**読み込みはファイルの内容での置き換え**で、スクリプトとアイコンは元に戻せない (前のキー設定は履歴に残る)。ファイルに連携情報が無ければ本体の連携情報は変更せず、フォントも変更しない。テスト用ファームはバックアップに `main.be` が無いと再読込時に作り直す (docs/BACKUP.md)。
+* 形式、暗号化の仕様、セキュリティ上の注意は [`docs/BACKUP.md`](docs/BACKUP.md)。
 
 ## ラベル描画と日本語フォント
 
@@ -281,23 +374,35 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 * **メモリ**: TTF ファイル全体を PSRAM に読み込んで保持する (tiny_ttf はデータポインタを直接参照する)。さらにグリフキャッシュが 3 サイズ分 PSRAM に確保される。フル版の Noto Sans JP (数MB) は上限 (3MB) を超えるので、使う文字のサブセットを作ること (数十〜数百KB が目安)。アップロードには SD カードにファイルの 3 倍＋64KB の空きが必要 (途中で失敗しても今のフォントを失わないように、写しを作ってから置き換えるため)。
 * **対応フォーマット**: TrueType アウトライン (`glyf`+`loca`) の `.ttf` のみ。OpenType-CFF (`OTTO` / `CFF ` / `CFF2`) は拒否される。cmap は Unicode サブテーブル (format 0/4/6/12) が必要。カーニングは無効化している。
 * **アップロード時の検証** (サイズ 1KB〜3MB → `render_ttf_check` → 描画と同じローダ (LVGL tiny_ttf) での試行パース。通らなければ 400): stb_truetype が参照するオフセット (sfnt テーブルディレクトリ、cmap の全エンコードレコードと選択サブテーブルの内部カウント・glyphIdArray の到達範囲・参照グリフ ID < numGlyphs、maxp、head の indexToLocFormat、loca の長さ・単調性・glyf 長以内、hhea/hmtx の長さ) がすべて範囲内かを確認し、不正なら拒否する。
-* **残存リスク**: 検証は `glyf` 内の個々のグリフデータ (輪郭点数・フラグ・座標) までは解析しない。stb_truetype は悪意あるフォントを想定した設計ではないため、描画時の範囲外読み出しを完全には防げない。**信頼できるフォントだけをアップロードすること** (Web UI/API は認証なしの LAN 内利用前提)。
+* **残存リスク**: 検証は `glyf` 内の個々のグリフデータ (輪郭点数・フラグ・座標) までは解析しない。stb_truetype は悪意あるフォントを想定した設計ではないため、描画時の範囲外読み出しを完全には防げない。**信頼できるフォントだけをアップロードすること** (Web UI/API は LAN 内利用前提)。
 * フォントのアップロード/削除後は自動で全キーを再描画する。
 
 ## REST API
 
 | メソッド | パス | 内容 |
 |---|---|---|
-| GET | `/` | Web UI (単一HTML埋め込み) |
+| GET | `/` | Web UI (単一HTML埋め込み。認証不要) |
+| GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via,api_auth_required}` |
+| POST | `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout` | 初回パスワード設定 (未設定の間だけ。ボディ `{"password","code"}`、`code` は本体画面の 6 桁) / ログイン `{"password"}` / ログアウト (セッション Cookie) |
+| POST | `/api/auth/password` | `{"current","new"}`。要ログイン (トークン不可)。全セッション破棄 |
+| PUT | `/api/auth/settings` | `{"api_auth_required":bool}`。`false` で `GET /api/state` と `POST /api/press` だけ認証なしで使えるようにする (既定は `true`)。要ログイン (トークン不可) |
+| GET / POST / DELETE | `/api/auth/tokens`, `/api/auth/tokens/{id}` | API トークンの一覧 / 発行 `{"name"}` (トークンは応答に 1 回だけ) / 無効化。要ログイン (トークン不可) |
+| GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`、以前のフラッシュの設定をまだ引き継げていない時は 409)。保存後に画面を再描画。保存の応答は `{"ok":true,"history":true,"changed":true,"saved_at":1766366000}` で、内容が同じで書き込まなかった時は `changed` が `false`、カードの空きが足りず前の設定を履歴に残せなかった時は `history` が `false` |
+| POST | `/api/config/validate` | 設定 JSON の検証だけ (`PUT` の予行。保存しない)。`{"ok":true}` または 400 `{"error"}` |
+| POST | `/api/config/reset` | ボディ `{"confirm":"RESET"}` 必須。キー設定を初期設定に戻す。戻す前の設定は履歴に残り、`history` の値は変わらない。応答と 409 は `PUT /api/config` と同じ (アイコン・スクリプト・フォント・連携・パスワードは変わらない) |
 | GET | `/api/config/history` | 以前の設定の一覧 (新しい順)。`[{"id":12,"time":1766366000}]`。`time` は保存日時 (UNIX 秒、不明なら 0) |
 | GET | `/api/config/history/{id}` | その世代の設定 |
 | POST | `/api/config/history/{id}/restore` | その世代の設定に戻す。戻す前の設定は履歴に残る。`history` の値は変わらない |
+| POST | `/api/backup/secrets` | 連携情報のバックアップ用。`{"encrypt":false}` または `{"encrypt":true,"passphrase":"..."}` (8〜128 バイト)。平文、または PBKDF2-HMAC-SHA256 + AES-256-GCM の封筒を返す (`docs/BACKUP.md`) |
+| POST | `/api/backup/secrets/import` | `{"secrets":{...},"passphrase":"...","dry_run":bool}`。連携情報の検査 / 復元。サービスごとの結果 `results[]` を返す。パスフレーズ違い・改ざんは 400 |
 | GET | `/api/crashes` | 落ちた記録の要点。直近 4 件、新しい順 |
 | GET | `/api/crashes/{id}` | 記録の全文 (text/plain)。カードになければ NVS の要点だけを返す。どちらにもなければ 404 |
-| GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画。保存の応答は `{"ok":true,"history":true,"changed":true,"saved_at":1766366000}` で、内容が同じで書き込まなかった時は `changed` が `false`、カードの空きが足りず前の設定を履歴に残せなかった時は `history` が `false` |
-| GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage` (下記) |
-| GET | `/api/icons` | アイコン一覧 |
-| GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは **16200バイト** の RGB565 LE 90x90 生データ) / 削除 |
+| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note` を含まない |
+| GET | `/api/icons` | アイコン一覧 `[{name,size}]` (`size` が 16200 ならキー用、10800 なら横画面用。Web UI のキー用アイコン選択は 16200 のものだけを出す) |
+| GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは RGB565 LE の生データで、**16200 バイト** (90x90 キー用) か **10800 バイト** (60x90 横画面用)。用途はサイズで決まる) / 削除 |
+| GET | `/api/pc` | PC エージェントとの接続状態 (`state`, `paired`, 相手の名前とアドレス, ペアリングの進み具合など。トークンは返さない) |
+| GET | `/api/pc/discover` | LAN 内の PC エージェントを mDNS で探す |
+| POST / DELETE | `/api/pc/pair` / `/api/pc` | ペアリング開始 `{"code","host"?,"port"?,"agent_id"?}` (202。結果は `GET /api/pc`、ペアリング済みなら 409) / 解除。要ログイン (トークン不可) |
 | GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
 | GET | `/api/scripts` | スクリプト一覧 `[{name,size}]` |
 | GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |
@@ -305,14 +410,26 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行。RAM だけに持ち、再起動で消える) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
-| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録が全て消える (落ちた記録の要点は NVS に残る) |
+| POST | `/api/press` | `{"key":0〜14}` か `{"button":0〜7}`。本体でそのキー・丸ボタンを押した時と同じ動作 (今のページの割り当てとスクリプトのフック) を実行する。`{"ok":true}` は受け付けたことだけを示し、動作の結果は返さない |
+| GET | `/api/services` | サービスのスキーマ (op・モード・パラメータ) と状態 `status:{linked, client_id_set, client_id, auth_pending, last_error}` (トークン類は返さない) |
+| POST | `/api/services/<id>/client` | `{"client_id":"..."}` を NVS に保存 (変更すると連携解除) |
+| POST | `/api/services/<id>/auth/start` | 認可 URL `{"url":"..."}` を返す |
+| POST | `/api/services/<id>/auth/finish` | `{"input":"<貼り付けた URL または code>"}` でトークン交換 (最大 14 秒待つ) |
+| POST | `/api/services/<id>/unlink` | 連携解除 (refresh token を消す) |
+| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。要ログイン (トークン不可)。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録・PC エージェントとのペアリングが全て消える。NVS にあるもの (パスワードと API トークン、外部サービスの連携、落ちた記録の要点) は残る |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
-**認証は未実装**: 信頼できる LAN 内でのみ使うこと。特に **スクリプト (`GET /api/scripts/{name}.be`) は認証なしで読める**ため、例のように Home Assistant の長期アクセストークンを `main.be` に書くと、API に到達できる誰でもそれを読める。認証 (#14) が入るまでは、LAN 内の全員に渡してよい権限のトークンだけを使い、https の接続先にすること。
+**認証 (#14, #21)**: `/` ・`/api/health`・`/api/auth/status`・ログイン系以外は**すべて認証必須** (読み取りの GET も)。状態の確認 (`GET /api/state`) とボタン操作 (`POST /api/press`) の 2 つだけは、「アカウント」タブの「API の認証」でオフにできる (既定は必須)。ブラウザは Web UI でパスワードログイン (初回は設定画面で、Loupedeck の画面に出る 6 桁のコードが必要。パスワードは 12 文字以上、半角英数字と記号のみ)、スクリプトや PC アプリは「アカウント」タブで名前付きトークンを発行して `Authorization: Bearer <token>` で呼ぶ。仕様・保存形式・パスワードを忘れたときの物理リセット手順は [docs/AUTH.md](docs/AUTH.md)。通信は当面 HTTP (LAN 内前提) なので、盗聴され得ることには変わりない。スクリプトに書いた外部サービスのトークンは、API にログインできる人だけが読める。
+
+```sh
+curl -H 'Authorization: Bearer ldt_...' http://loupedeck-standalone.local/api/config
+# 「API の認証」をオフにした時 (トークンなし。X-LD-Request は必要)
+curl -X POST -H 'X-LD-Request: 1' -d '{"key":0}' http://loupedeck-standalone.local/api/press
+```
 
 ### 状態変更リクエストの CSRF 対策 (必須ヘッダ)
 
-`POST` / `PUT` / `DELETE` は全て **カスタムヘッダ `X-LD-Request: 1`** が必須で、無いと `403 Forbidden` を返す。ブラウザは別オリジンのページからこのヘッダを付けるには CORS プリフライトが必要で、本機は CORS を許可しないため、LAN 内の他サイトの悪意あるページからの `text/plain` 等の単純リクエストによる操作 (アクションの実行、スクリプト/アイコン/フォントの書き換え、`scripts/reload`) を防げる。さらに `Origin` ヘッダがある場合は `Host` と一致 (ホスト名[:ポート]) しなければ 403 にする (`Origin: null` も拒否)。`Origin` が無い (curl など) 場合はヘッダのみ検査する。Web UI は全リクエストにヘッダを付けて送る。`GET` は変更を伴わないので対象外。
+`POST` / `PUT` / `DELETE` は、**ブラウザ (Cookie) からの要求では カスタムヘッダ `X-LD-Request: 1`** が必須で、無いと `403 Forbidden` を返す (**Bearer トークンの要求は Cookie が付かない限り免除**。下の curl の例は Cookie 認証/ヘッダ付きの場合)。ブラウザは別オリジンのページからこのヘッダを付けるには CORS プリフライトが必要で、本機は CORS を許可しないため、LAN 内の他サイトの悪意あるページからの `text/plain` 等の単純リクエストによる操作 (アクションの実行、スクリプト/アイコン/フォントの書き換え、`scripts/reload`) を防げる。さらに `Origin` ヘッダがある場合は `Host` と一致 (ホスト名[:ポート]) しなければ 403 にする (`Origin: null` も拒否)。`Origin` が無い (curl など) 場合はヘッダのみ検査する。Web UI は全リクエストにヘッダを付けて送る。`GET` は変更を伴わないので対象外。
 
 ```sh
 curl -X PUT   -H 'X-LD-Request: 1' -H 'Content-Type: application/json' --data-binary @config.json http://loupedeck-standalone.local/api/config
@@ -320,7 +437,7 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"action":{"type":"http","url":"http:
 curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedeck-standalone.local/api/storage/format
 ```
 
-これは認証ではない。LAN 内の任意のホスト (curl 等) は引き続き全 API を使える。
+CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操作は必ずこの検査を通る)。
 
 ### リクエストの制限
 
@@ -330,7 +447,11 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 
 ### 保存先と config.json の保護
 
-利用者のデータは全て SD カードの `loupedeck/` フォルダに置く。内蔵フラッシュの劣化を避けるため、動作中にフラッシュへ書くのは**スクリプトのセーフモードの印と、落ちた理由の要点 (どちらも NVS) だけ**で、それも落ちた時と解除した時に限る。
+設定・アイコン・スクリプトなどのデータは全て SD カードの `loupedeck/` フォルダに置く。内蔵フラッシュ (NVS) に置くのは次のものだけで、どれも書くのはまれなので、フラッシュの劣化は避けられる。
+
+* スクリプトのセーフモードの印と、落ちた理由の要点 (落ちた時と解除した時だけ書く)
+* PC エージェントとのペアリングを解除した印 (最初の解除か全消去の時に 1 回だけ書く)。別のカードを挿した時に、以前のファームウェアのペアリングが戻らないようにする
+* パスワードと API トークンの記録 ([docs/AUTH.md](docs/AUTH.md))、外部サービスの Client ID と refresh token ([docs/SERVICES.md](docs/SERVICES.md))。抜けるカードに置くと他の機器で読めてしまうことと、全消去でパスワードまで消えないようにするため
 
 | SD カードのパス | 中身 |
 |---|---|
@@ -341,15 +462,16 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 | `loupedeck/scripts/*.be` | スクリプト |
 | `loupedeck/script-data.json` | スクリプトが `ld.save` した値 (1 行に 1 つ) |
 | `loupedeck/crash/NNNNNN/` | 落ちた時の記録 (`report.txt`) とその時のスクリプト。直近 20 件 |
+| `loupedeck/pclink.tok` | PC エージェントとのペアリングの記録 (接続用のトークンを含む。カードを人に渡す前に、`DELETE /api/pc` で解除するか全消去する) |
 | `loupedeck/flash-taken-over.txt` | 内蔵フラッシュからの引き継ぎが済んだ印 (消すと、`config.json` がない時に古い設定が戻る) |
 
 * **電源断**: `X.tmp` に書き切ってから、同じ内容で `X` を上書きし、`X.tmp` を消す。途中で電源が切れた場合は、次の起動で書き切れている `X.tmp` から `X` を作り直す (書き切れていなければ捨てる)。FAT の改名は途中で電源が切れると 2 つの名前が同じ中身を指すため、使わない。
-* **設定の履歴**: 設定を変えて保存するたびに、前の設定が 1 世代残る。Web UI の「設定の履歴」から戻せる。`history` を超えた古い世代は、次に保存した時に消える (0 にすると全て消える)。機器に時計がないため、日時はブラウザが `X-LD-Time` ヘッダ (UNIX 秒) で送ったものを使う (機器の時計もこれで合わせる)。カード上のファイルの日時は UTC で書くため、PC で開くと日本時間より 9 時間前に見え、PC で編集した `config.json` は履歴に 9 時間後の日時で並ぶ (順番は番号で決まるので変わらない)。
-* **以前のファームウェアからの引き継ぎ**: 初めて使うカードで `config.json` がなく、内蔵フラッシュ (LittleFS) に以前の設定がある場合は、設定・アイコン・フォント・スクリプトをカードに写してから起動する。フラッシュ側は読むだけで変えない。カードに既にある同じ名前のファイルは上書きしない。写せなかった場合は初期設定を RAM 上だけで使い (`main.be` は自動で動かさない)、次の起動でやり直す。それまで設定の保存は 409 で断る (引き継ぎを諦めるなら全消去する)。引き継ぎはカードごとに 1 回だけなので、後で古い内容が戻ることはない。FAT は大文字と小文字を区別しないため、`Lib.be` と `lib.be` のように大文字・小文字だけが違うファイルは片方だけ写す。登録する時も、大文字・小文字だけが違う名前が既にあれば 409 で断る。
+* **設定の履歴**: 設定を変えて保存するたびに、前の設定が 1 世代残る。Web UI の「設定の履歴」から戻せる。`history` を超えた古い世代は、次に保存した時に消える (0 にすると全て消える)。日時はブラウザが `X-LD-Time` ヘッダ (UNIX 秒) で送ったものを使う。機器には電池付きの時計がなく、起動後に SNTP で合わせる。SNTP で合う前に Web UI にログインした時は、そのブラウザの時刻で合わせる (合った後は変えない)。カード上のファイルの日時は UTC で書くため、PC で開くと日本時間より 9 時間前に見え、PC で編集した `config.json` は履歴に 9 時間後の日時で並ぶ (順番は番号で決まるので変わらない)。
+* **以前のファームウェアからの引き継ぎ**: 初めて使うカードで `config.json` がなく、内蔵フラッシュ (LittleFS) に以前の設定がある場合は、設定・アイコン・フォント・スクリプト・PC エージェントとのペアリング (一度でも解除か全消去をした機器では写さない) をカードに写してから起動する。フラッシュ側は読むだけで変えない。カードに既にある同じ名前のファイルは上書きしない。写せなかった場合は初期設定を RAM 上だけで使い (`main.be` は自動で動かさない)、次の起動でやり直す。それまで設定の保存は 409 で断る (引き継ぎを諦めるなら全消去する)。引き継ぎはカードごとに 1 回だけなので、後で古い内容が戻ることはない。FAT は大文字と小文字を区別しないため、`Lib.be` と `lib.be` のように大文字・小文字だけが違うファイルは片方だけ写す。登録する時も、大文字・小文字だけが違う名前が既にあれば 409 で断る。
 * **スクリプトのデータ**: `script-data.json` は、形が崩れていれば `script-data.json.bad` に写してから空で始め、読み取れなければ (メモリ不足も含む) 上書きしないように、次の起動か全消去まで `ld.save` を `io_error` で断る。PC で編集する時は 1 行に 1 つの形を保つ。
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
 * **設定が不正** (パース/検証失敗) の場合、旧ファイルを `config.json.bad` に退避 (最新の 1 つだけ保持) してから初期設定を書く。退避できない場合と、読み取りエラーの場合はファイルを変えず、初期設定を RAM 上だけで使う (`config_invalid_kept=true`。Web UI に警告を出す)。Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
-* **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルは残る。
+* **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルと NVS は残る。パスワードでログインしたセッションだけが行える。
 
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
@@ -366,7 +488,7 @@ panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で
 riscv32-esp-elf-addr2line -pfiaC -e loupedeck-standalone.elf 0x4000beef   # mepc、ra、[stack] の 0x4 で始まる値
 ```
 
-制約: 電源を抜くと、まだ保存していない手がかりは消える。カードの劣化を避けるため、スクリプトのログはカードに書かない。残るのは落ちた時の記録に入る直前の 16 行だけで、落ちなかったエラーは再起動すると消える。日時は、起動後に Web UI を一度開くとブラウザから設定される (それまでは「不明」)。記録にはスクリプトの print の内容、スクリプト全文の写し、落ちた時のメモリの一部がそのまま入る。パスワードやトークンが含まれることがあるので、人に渡す前に中身を確認する。同じ場所で起動のたびに落ち続ける時は、最初の 1 件だけを記録して回数を数える (フラッシュの劣化を避けるため)。起動の途中 (カードを読む前) に落ちた時は、要点だけを NVS に残す。
+制約: 電源を抜くと、まだ保存していない手がかりは消える。カードの劣化を避けるため、スクリプトのログはカードに書かない。残るのは落ちた時の記録に入る直前の 16 行だけで、落ちなかったエラーは再起動すると消える。日時は、起動後に SNTP で時計が合うか、Web UI にログインするまでは「不明」になる。記録にはスクリプトの print の内容、スクリプト全文の写し、落ちた時のメモリの一部がそのまま入る。パスワードやトークンが含まれることがあるので、人に渡す前に中身を確認する。同じ場所で起動のたびに落ち続ける時は、最初の 1 件だけを記録して回数を数える (フラッシュの劣化を避けるため)。起動の途中 (カードを読む前) に落ちた時は、要点だけを NVS に残す。
 
 ## C API (`components/loupedeck`)
 
@@ -376,6 +498,7 @@ ld_set_brightness(0..10);
 ld_set_button_color(button_index, r, g, b);
 ld_draw_rect(x, y, w, h, rgb565_le_buf);    // 絶対座標 (480x270)
 ld_draw_key(index, rgb565_90x90);
+ld_draw_side(knob_id /*1..6*/, rgb565_60x90);  // ダイヤル横の画面 (Live のみ。位置は ld_side_slot())
 ld_vibrate(0x01);
 // イベント: LD_EVENT / LD_EVT_{CONNECTED,DISCONNECTED,BUTTON,KNOB,TOUCH}
 ```
@@ -427,12 +550,13 @@ GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは�
 
 * **実機未検証**。プロトコルは上流ソースとテストベクタから実装 (`docs/PROTOCOL.md`)。ソース中の `// VERIFY:` を参照。
 * スクリプト (Berry): ビルドとホストの煙テスト (スタブ `ld`/`net`) のみ。実機での動作、PSRAM 使用量、`net.http` の実通信、協調停止/強制停止・セーフモード (RTC_NOINIT + NVS)・`esp_restart` フォールバック・スタックガード (32KB で十分か、RISC-V での実使用量) は**ホストでのみ検証** (実機未検証)。
+* ダイヤル横の画面 (#31): 座標計算 (`ld_side_slot`)・バー長/値の整形・設定検証・`ld.knob_*` の引数検証はホストテスト済み。**左右 60px の列が実機で指定位置 (x=0 / x=420) に出ること、ノブ ID と画面位置の対応 (1..3 が左列の上から、4..6 が右列の上から)、60x90 アイコンとバー/数字の見た目・可読性、複数 FRAMEBUFF 後の単一 DRAW での反映は実機未検証** (`hw-verify`、REQ-0028)。
 * ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
 * 堅牢化 (`fix/hardening`) の実機未検証項目: USB 切断/`CDC_ACM_HOST_ERROR`/ack 連続失敗時の自動再接続、遅延 ack の誤マッチ防止、`/api/actions/test` のワーカー待ち、`.bad` 退避、TTF アップロード時のパーサ検証 (PSRAM/スタック消費) はホストでは検証できず、実機で確認が必要。
-* 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS) と VBUS、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
+* 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS)、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
 
 ## ロードマップ
 
 * ~~Phase 3: LVGL でキーのラベル描画~~ (実装済み。実機未検証)
 * ~~Phase 4: 組み込みスクリプト (Berry)~~ (実装済み。実機未検証)
-* OTA (パーティションは余白あり)、Web UI 認証、複数アクション/マクロ、Live S 向けグリッド編集、ノブ画面
+* OTA (パーティションは余白あり)、複数アクション/マクロ、Live S 向けグリッド編集

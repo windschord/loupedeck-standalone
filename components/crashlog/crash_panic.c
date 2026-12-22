@@ -1,7 +1,7 @@
 /*
  * Runs inside the panic handler: no locks, no heap, no logging. Copies what the next boot needs into RTC memory and hands
- * over to ESP-IDF (console output, restart). If this code faults itself, the nested panic skips it. Like ESP-IDF's own
- * handler it is in RAM and touches flash (strings) only after everything else is saved: the flash may be what is broken.
+ * over to ESP-IDF (console output, restart). If this code faults itself, the nested panic skips it. It is in RAM and uses
+ * flash (FreeRTOS functions, strings) only after registers and stack are saved: the flash may be what is broken.
  */
 #include <string.h>
 #include "esp_attr.h"
@@ -9,8 +9,8 @@
 #include "esp_private/panic_internal.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/freertos_debug.h"
 #include "freertos/idf_additions.h"
-#include "esp_private/freertos_debug.h"
 #include "esp_rom_sys.h"
 #include "riscv/rvruntime-frames.h"
 #include "crash_priv.h"
