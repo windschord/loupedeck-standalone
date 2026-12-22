@@ -27,7 +27,7 @@ typedef enum {
 } webui_read_result_t;
 
 /**
- * Read exactly `total` bytes. Consecutive recv timeouts are limited to `max_timeouts` (the counter resets
+ * Read exactly `total` bytes. The `max_timeouts`-th consecutive recv timeout ends the read (the counter resets
  * on progress) and the whole read must finish within `deadline_ms` (checked after every recv), so one slow
  * or silent client cannot occupy the single httpd worker forever. `sink` (optional) receives each chunk
  * (e.g. to stream to flash); when sink is NULL the data is stored at buf + got. Chunks are at most chunk_max

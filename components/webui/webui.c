@@ -206,6 +206,7 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddBoolToObject(st, "degraded", !si.mounted); /* true: running on RAM defaults, nothing persists */
     cJSON_AddBoolToObject(st, "config_recovered", si.config_recovered);
     cJSON_AddBoolToObject(st, "config_bad_saved", si.bad_saved); /* /data/config.json.bad holds the invalid file */
+    cJSON_AddBoolToObject(st, "config_invalid_kept", si.invalid_kept); /* the invalid file is still config.json */
     cJSON_AddBoolToObject(st, "blank_formatted", si.blank_formatted);
     cJSON_AddStringToObject(st, "note", si.note);
     char *t = cJSON_PrintUnformatted(j);
