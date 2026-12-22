@@ -556,6 +556,30 @@ requirements:
     verification:
       - kind: review
         ref: components/script で、スクリプトのログを SD カードに書く処理がないことを確認する
+  - id: REQ-0032
+    title: スクリプトのデータの保存
+    statement: スクリプトが ld.save(名前, 値) を呼んで値が変わった時、システムは2秒以内ごとにまとめて SD カードの loupedeck/script-data.json に保存し、再起動とスクリプトの再読込の後も ld.load(名前) で返さなければならない。値が変わらない時は書き込んではならない。小数は有効6桁に丸めてよい。全ての名前と値の合計が 32KB を超える保存は、例外で断らなければならない。起動時にファイルを読み取れなかった時は、元のファイルを上書きしないように保存を例外で断らなければならない。全消去の後は、動いていたスクリプトが古い値を書き戻せないように、スクリプトを読み込み直すまで保存を例外で断らなければならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-006
+    depends_on:
+      - REQ-0014
+      - REQ-0024
+    rationale:
+      why: カウンターや選んだ項目を、電源を入れ直しても続けて使えるようにするため。アクティブページとスクリプトが変えた表示は、カードの寿命を延ばすため自動では保存しない
+      source: 'Issue #29 の 2026-12-17 の決定（スクリプトの保存データ）と、2026-12-22 の所有者の決定（自動保存をやめ、設定は保存ボタンを押した時だけ書く）'
+      decided_at: "2026-12-22"
+      tradeoff: 電源を切る直前の約2秒の変更は失われる。再起動すると active_page と設定どおりの表示から始まる
+    verification:
+      - kind: test
+        ref: components/script/test/host_smoke.c::test_saved_data
+      - kind: test
+        ref: components/config/test/test_script_data.c::main
+      - kind: manual
+        ref: 実機で押すたびに数を増やして ld.save するスクリプトを動かし、3秒待って電源を入れ直しても続きの数から始まることを確認する
+        method: device
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者
