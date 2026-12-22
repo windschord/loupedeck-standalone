@@ -21,7 +21,6 @@ static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static int s_active_page;
 static config_storage_info_t s_info;
-static bool s_invalid_kept; /* REQ-0006: an invalid config.json is still in place (its .bad rename failed) */
 
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
 
@@ -238,7 +237,7 @@ esp_err_t config_init(void)
              * Run on RAM defaults and keep config.json as it is; the next save from the Web UI retries the rename
              * and, if that fails again, replaces it. */
             note("config.json invalid, .bad rename failed, not saved", why);
-            s_invalid_kept = true;
+            s_info.invalid_kept = true;
             return install_default(false);
         }
     } else {
@@ -267,7 +266,7 @@ esp_err_t config_storage_format(void)
     }
     s_info.mounted = true;
     s_info.config_recovered = s_info.bad_saved = false;
-    s_invalid_kept = false;
+    s_info.invalid_kept = false;
     s_info.note[0] = 0;
     mkdir(CONFIG_ICON_DIR, 0755);
     mkdir(CONFIG_FONT_DIR, 0755);
@@ -290,13 +289,18 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
         return ESP_ERR_NO_MEM;
     }
     bool overwrite_invalid = false;
-    if (s_invalid_kept && s_info.mounted) {
+    if (s_info.invalid_kept && s_info.mounted) {
         /* REQ-0006: the invalid config.json could not be moved aside at boot. Try again before replacing it;
          * if it still fails, the save goes ahead and overwrites it (the Web UI warns about this beforehand). */
-        s_info.bad_saved = rename(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == 0;
-        overwrite_invalid = !s_info.bad_saved;
-        ESP_LOGW(TAG, "invalid config.json %s before saving",
-                 s_info.bad_saved ? "moved to " CONFIG_BAD_PATH : "still not moved aside; overwriting it");
+        if (rename(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == 0) {
+            s_info.bad_saved = true;
+            s_info.invalid_kept = false; /* gone from config.json whether or not the save below succeeds */
+            note("config.json invalid", "moved to .bad on save");
+            ESP_LOGW(TAG, "invalid config.json moved to %s before saving", CONFIG_BAD_PATH);
+        } else {
+            overwrite_invalid = true;
+            ESP_LOGW(TAG, "invalid config.json still not moved aside; overwriting it");
+        }
     }
     esp_err_t r = save_text_atomic(t);
     free(t);
@@ -305,11 +309,9 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
         cJSON_Delete(j);
         return r;
     }
-    if (s_invalid_kept && s_info.mounted) {
-        s_invalid_kept = false; /* the invalid file is now in .bad or replaced: never rename the new config.json */
-        if (overwrite_invalid) {
-            note("invalid config.json overwritten by save", ".bad rename failed");
-        }
+    if (overwrite_invalid) {
+        s_info.invalid_kept = false; /* the invalid file is replaced: never rename the new config.json */
+        note("invalid config.json overwritten by save", ".bad rename failed");
     }
     swap_in(j);
     return ESP_OK;

@@ -73,6 +73,8 @@ typedef struct {
     bool blank_formatted;     /* the partition was blank (first boot) and has been formatted */
     bool config_recovered;    /* config.json was invalid: defaults were installed */
     bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
+    bool invalid_kept;        /* ... the .bad rename failed and the invalid file is still config.json (next save retries
+                               * the rename, then overwrites it) */
     char note[96];            /* last problem, human readable ("" if none) */
 } config_storage_info_t;
 
