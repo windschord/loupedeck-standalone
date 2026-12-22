@@ -82,6 +82,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
   "brightness": 6,
   "history": 10,
   "active_page": 0,
+  "saved_at": 1766366000,
   "mqtt": { "uri": "mqtt://192.168.1.10:1883" },
   "pages": [{
     "name": "Home",
@@ -101,6 +102,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 ```
 
 * `brightness`: 0..10。`history`: 残す設定の世代数 0..100 (既定 10)。`active_page` は起動時のページ (ページ切替は実行時のみで保存しない)。
+* `saved_at`: この設定を保存した日時 (UNIX 秒)。保存した時に機器が書くので、PUT で送っても、手で書き換えても、次の保存で置き換わる。Web UI の保存ボタンの隣に「最後に保存: 2026/12/22 14:05:30」のように表示し、分からない時は「記録なし」と表示する。機器に時計がないため、保存を押したブラウザの時計の時刻を使う。内容が変わらない保存では書き込まず、日時も変わらない。
 * キー `index`: 0..14 (機種によらず同じ範囲で検証する。Live が使うのは 0..11 で行優先 4x3、Live S は 0..14)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
@@ -292,8 +294,8 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/config/history/{id}/restore` | その世代の設定に戻す。戻す前の設定は履歴に残る。`history` の値は変わらない |
 | GET | `/api/crashes` | 落ちた記録の要点。直近 4 件、新しい順 |
 | GET | `/api/crashes/{id}` | 記録の全文 (text/plain)。カードになければ NVS の要点だけを返す。どちらにもなければ 404 |
-| GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画。保存の応答は `{"ok":true,"history":true}` で、カードの空きが足りず前の設定を履歴に残せなかった時は `history` が `false` |
-| GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ, `storage` (下記) |
+| GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画。保存の応答は `{"ok":true,"history":true,"changed":true,"saved_at":1766366000}` で、内容が同じで書き込まなかった時は `changed` が `false`、カードの空きが足りず前の設定を履歴に残せなかった時は `history` が `false` |
+| GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage` (下記) |
 | GET | `/api/icons` | アイコン一覧 |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは **16200バイト** の RGB565 LE 90x90 生データ) / 削除 |
 | GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
