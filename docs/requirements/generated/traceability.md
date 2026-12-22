@@ -9,7 +9,7 @@
 | US-001 | REQ-0002 | システムは Loupedeck の 0x82 フレームを任意のチャンク分割で再構成し、ボタン・ノブ・タッチのイベントに変換しなければならない | test:components/loupedeck/test/test_proto.c::ld_rx_feed / ld_pkt_parse |
 | US-001 | REQ-0003 | USB の切断・CDC_ACM_HOST_ERROR・ack の連続失敗が起きた時、システムは接続を閉じて自動的に再接続しなければならない | manual:実機で Loupedeck を抜き差しし、再接続後にキー表示が復帰することを確認する |
 | US-001 | REQ-0008 | システムは Ethernet で DHCP により IP を取得し、mDNS ホスト名 loupedeck-standalone.local で Web UI を提供しなければならない | manual:実機を LAN に接続し http://loupedeck-standalone.local/ の表示を確認する |
-| US-001 | REQ-0021 | システムは USB-A ホストポートの VBUS に 5V を供給し、Loupedeck Live を駆動できなければならない | **未定義** |
+| US-001 | REQ-0021 | システムは USB-A ホストポートの VBUS に 5V を供給し、Loupedeck Live を駆動できなければならない | manual:実機で給電ハブなどを挟まず本体の USB-A ポートに Loupedeck Live を直結し、起動してキー表示と操作が動くことを確認する |
 | US-002 | REQ-0002 | システムは Loupedeck の 0x82 フレームを任意のチャンク分割で再構成し、ボタン・ノブ・タッチのイベントに変換しなければならない | test:components/loupedeck/test/test_proto.c::ld_rx_feed / ld_pkt_parse |
 | US-002 | REQ-0004 | キーのタップ・ノブの回転と押し込み・丸ボタンの押下を検出した時、システムは設定されたアクション（http / mqtt / wol / page / script）を実行しなければならない | manual:実機でキー操作を行い、HTTP / MQTT / WoL / page の各アクションの外部への効果を確認する |
 | US-003 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（機種によらず同じ範囲で検証する。Live が使うのは 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
@@ -58,4 +58,4 @@
 
 ## カバレッジ
 
-- 検証手段が定義された有効要求: 33/33（100%）
+- 検証手段が定義された有効要求: 34/34（100%）
