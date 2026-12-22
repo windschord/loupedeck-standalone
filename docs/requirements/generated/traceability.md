@@ -21,7 +21,7 @@
 | US-005 | REQ-0015 | スクリプトのハンドラが時間予算（既定3000ms）を超えた時、システムは timeout_error を投げ、握り潰して回り続ける場合は VM を強制停止して破棄しなければならない。VM のヒープは上限（既定2048KB）で制限しなければならない | test:components/script/test/host_hardening.c::main |
 | US-006 | REQ-0003 | USB の切断・CDC_ACM_HOST_ERROR・ack の連続失敗が起きた時、システムは接続を閉じて自動的に再接続しなければならない | manual:実機で Loupedeck を抜き差しし、再接続後にキー表示が復帰することを確認する |
 | US-006 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..11・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
-| US-006 | REQ-0006 | 設定の読込に失敗した時、システムは旧ファイルを /data/config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない | manual:実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する |
+| US-006 | REQ-0006 | 設定の読込に失敗した時、システムは旧ファイルを /data/config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない。退避できなかった時は旧ファイルを config.json のまま残して初期設定を RAM 上だけで使い、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に退避を再試行し、それでも失敗したら警告のうえ上書きしてよい） | manual:実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する |
 | US-006 | REQ-0007 | LittleFS のマウントに失敗した時、システムは自動フォーマットせず1回再試行し、なお失敗なら初期設定を RAM 上だけで使って起動を続けなければならない（パーティションが全て 0xFF の初回起動だけは自動フォーマットする） | manual:実機でマウント失敗を再現し、storage.degraded と非フォーマットを確認する |
 | US-006 | REQ-0011 | JSON ボディの括弧ネストが16段を超えた時、システムは 400 を返さなければならない。ボディ受信が無通信10秒を3回連続、または全体30秒（フォントは120秒）を超えた時は 408 を返して接続を閉じなければならない | test:components/config/test/test_config.c::config_json_parse_limited, test:components/webui/test/test_webui_util.c::test_read |
 | US-006 | REQ-0015 | スクリプトのハンドラが時間予算（既定3000ms）を超えた時、システムは timeout_error を投げ、握り潰して回り続ける場合は VM を強制停止して破棄しなければならない。VM のヒープは上限（既定2048KB）で制限しなければならない | test:components/script/test/host_hardening.c::main |

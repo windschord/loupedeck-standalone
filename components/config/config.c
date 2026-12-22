@@ -259,14 +259,15 @@ esp_err_t config_storage_format(void)
         note("format failed", esp_err_to_name(err));
         return err;
     }
+    /* the formatted partition no longer holds the invalid config.json or its .bad copy */
+    s_info.config_recovered = s_info.bad_saved = false;
+    s_info.invalid_kept = false;
     if (!esp_littlefs_mounted(PART_LABEL) && (err = mount_fs()) != ESP_OK) {
         s_info.mounted = false;
         note("mount after format failed", esp_err_to_name(err));
         return err;
     }
     s_info.mounted = true;
-    s_info.config_recovered = s_info.bad_saved = false;
-    s_info.invalid_kept = false;
     s_info.note[0] = 0;
     mkdir(CONFIG_ICON_DIR, 0755);
     mkdir(CONFIG_FONT_DIR, 0755);
