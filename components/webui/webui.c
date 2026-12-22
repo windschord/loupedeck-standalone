@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -17,6 +18,7 @@
 #include "netif_eth.h"
 #include "esp_event.h"
 #include "storage.h"
+#include "crashlog.h"
 #include "render.h"
 #include "script.h"
 #include "webui.h"
@@ -71,6 +73,15 @@ static esp_err_t send_timeout(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Connection", "close");
     return send_error(req, "408 Request Timeout", "request body not received in time");
+}
+
+static esp_err_t send_cjson(httpd_req_t *req, cJSON *j)
+{
+    char *t = cJSON_PrintUnformatted(j);
+    esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
+    free(t);
+    cJSON_Delete(j);
+    return r;
 }
 
 /* Body failure response: 408 on a stalled client, otherwise 400 with msg. */
@@ -159,6 +170,33 @@ static esp_err_t h_get_config(httpd_req_t *req)
     return r;
 }
 
+/* The device has no clock: the page sends the time of the browser, which dates the versions in the history. */
+#define CLIENT_TIME_MIN 1577836800LL    /* 2020-01-01 */
+#define CLIENT_TIME_MAX 4102444800LL    /* 2100-01-01 */
+
+static time_t client_time(httpd_req_t *req)
+{
+    char v[16];
+    long long t = httpd_req_get_hdr_value_str(req, "X-LD-Time", v, sizeof(v)) == ESP_OK ? strtoll(v, NULL, 10) : 0;
+    if (t < CLIENT_TIME_MIN || t >= CLIENT_TIME_MAX) {      /* e.g. milliseconds: better none than a wrong one */
+        return 0;
+    }
+    time_t off = time(NULL) - (time_t)t;
+    if (off < -2 || off > 2) {      /* also dates crash reports and files on the card */
+        const struct timeval tv = { .tv_sec = (time_t)t };
+        settimeofday(&tv, NULL);
+    }
+    return (time_t)t;
+}
+
+/* After a save or restore that worked: "history" is false if the previous version could not be kept. */
+static esp_err_t send_saved(httpd_req_t *req)
+{
+    config_storage_info_t si;
+    config_storage_info(&si);
+    return send_json(req, "200 OK", si.history_failed ? "{\"ok\":true,\"history\":false}" : "{\"ok\":true,\"history\":true}");
+}
+
 static esp_err_t h_put_config(httpd_req_t *req)
 {
     CSRF_GUARD(req);
@@ -168,7 +206,7 @@ static esp_err_t h_put_config(httpd_req_t *req)
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
     char err[256] = "";
-    esp_err_t r = config_set_from_text(body, err, sizeof(err));
+    esp_err_t r = config_set_from_text(body, client_time(req), err, sizeof(err));
     free(body);
     if (r == ESP_ERR_INVALID_ARG) {
         return send_error(req, "400 Bad Request", err);
@@ -176,12 +214,65 @@ static esp_err_t h_put_config(httpd_req_t *req)
     if (r != ESP_OK) {
         return send_error(req, r == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error", err[0] ? err : "save failed");
     }
-    return send_json(req, "200 OK", "{\"ok\":true}");
+    return send_saved(req);
+}
+
+/* GET /api/config/history : [{"id","time"}], newest first; time = unix seconds, 0 = unknown */
+static esp_err_t h_list_history(httpd_req_t *req)
+{
+    config_version_t *v = calloc(CONFIG_HISTORY_MAX, sizeof(*v));
+    if (!v) {
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    int n = config_history_list(v, CONFIG_HISTORY_MAX);
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "id", v[i].id);
+        cJSON_AddNumberToObject(o, "time", (double)v[i].time);
+        cJSON_AddItemToArray(arr, o);
+    }
+    free(v);
+    return send_cjson(req, arr);
+}
+
+/* "/api/config/history/<id><suffix>" -> id, 0 if it is something else */
+static uint32_t history_id(httpd_req_t *req, const char *suffix)
+{
+    const char *p = req->uri + strlen("/api/config/history/");
+    char *end;
+    unsigned long id = strtoul(p, &end, 10);
+    return end != p && *p != '-' && id <= UINT32_MAX && strcmp(end, suffix) == 0 ? (uint32_t)id : 0;
+}
+
+static esp_err_t h_get_history(httpd_req_t *req)
+{
+    char *t = config_history_text(history_id(req, ""));
+    if (!t) {
+        return send_error(req, "404 Not Found", "no such version");
+    }
+    esp_err_t r = send_json(req, "200 OK", t);
+    free(t);
+    return r;
+}
+
+/* POST /api/config/history/<id>/restore */
+static esp_err_t h_restore_history(httpd_req_t *req)
+{
+    CSRF_GUARD(req);
+    char err[256] = "";
+    esp_err_t r = config_history_restore(history_id(req, "/restore"), client_time(req), err, sizeof(err));
+    if (r != ESP_OK) {
+        return send_error(req, r == ESP_ERR_NOT_FOUND ? "404 Not Found" : r == ESP_ERR_INVALID_ARG ? "400 Bad Request"
+                               : r == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error", err[0] ? err : "restore failed");
+    }
+    return send_saved(req);
 }
 
 /* REQ-0001: report the connection state via GET /api/state */
 static esp_err_t h_state(httpd_req_t *req)
 {
+    client_time(req);
     cJSON *j = cJSON_CreateObject();
     char ip[16];
     netif_eth_get_ip(ip, sizeof(ip));
@@ -214,6 +305,62 @@ static esp_err_t h_state(httpd_req_t *req)
     esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
     free(t);
     cJSON_Delete(j);
+    return r;
+}
+
+/* GET /api/crashes : the last crashes, newest first (from NVS, so also without their report on the card) */
+static esp_err_t h_list_crashes(httpd_req_t *req)
+{
+    crash_summary_t c[CRASH_SLOTS];
+    int n = crashlog_list(c);
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < n; i++) {
+        char hex[17];
+        for (int b = 0; b < 8; b++) {
+            snprintf(hex + b * 2, 3, "%02x", c[i].elf_sha[b]);
+        }
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "id", c[i].id);
+        cJSON_AddNumberToObject(o, "folder", c[i].folder);
+        cJSON_AddStringToObject(o, "kind", crash_kind_name(c[i].kind));
+        cJSON_AddNumberToObject(o, "repeats", c[i].repeats);
+        cJSON_AddNumberToObject(o, "time", (double)c[i].time);
+        cJSON_AddNumberToObject(o, "uptime_s", c[i].uptime_s);
+        cJSON_AddStringToObject(o, "detail", c[i].detail);
+        cJSON_AddStringToObject(o, "task", c[i].task);
+        cJSON_AddStringToObject(o, "handler", c[i].handler);
+        cJSON_AddStringToObject(o, "native", c[i].native);
+        cJSON_AddStringToObject(o, "source", c[i].source);
+        cJSON_AddNumberToObject(o, "line", c[i].line);
+        cJSON_AddNumberToObject(o, "pc", c[i].pc);
+        cJSON_AddNumberToObject(o, "ra", c[i].ra);
+        cJSON_AddNumberToObject(o, "addr", c[i].addr);
+        cJSON_AddNumberToObject(o, "cause", c[i].cause);
+        cJSON_AddStringToObject(o, "firmware", c[i].fw);
+        cJSON_AddStringToObject(o, "elf_sha256", hex);
+        cJSON_AddItemToArray(arr, o);
+    }
+    return send_cjson(req, arr);
+}
+
+/* GET /api/crashes/<id> : report.txt from the card, or at least the summary */
+static esp_err_t h_get_crash(httpd_req_t *req)
+{
+    char *end;
+    unsigned long id = strtoul(req->uri + strlen("/api/crashes/"), &end, 10);
+    char *buf = malloc(CRASH_REPORT_BYTES);
+    if (!buf) {
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    size_t n = id > 0 && id <= CRASH_ID_MAX && *end == 0 ? crashlog_report((uint32_t)id, buf, CRASH_REPORT_BYTES) : 0;
+    esp_err_t r;
+    if (n > 0) {
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        r = httpd_resp_send(req, buf, n);
+    } else {
+        r = send_error(req, "404 Not Found", "no such report");
+    }
+    free(buf);
     return r;
 }
 
@@ -499,7 +646,7 @@ static esp_err_t h_test_action(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config, icons, fonts and scripts. */
+/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts, logs and crash reports. */
 static esp_err_t h_storage_format(httpd_req_t *req)
 {
     CSRF_GUARD(req);
@@ -539,15 +686,6 @@ static bool script_name_from_uri(httpd_req_t *req, char *name, size_t len)
         *q = 0;
     }
     return script_name_valid(name);
-}
-
-static esp_err_t send_cjson(httpd_req_t *req, cJSON *j)
-{
-    char *t = cJSON_PrintUnformatted(j);
-    esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
-    free(t);
-    cJSON_Delete(j);
-    return r;
 }
 
 /* Scripting failed to initialise (script_init): every script API answers 503, the rest of the Web UI is unaffected. */
@@ -675,7 +813,7 @@ esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 16384; /* JSON depth is capped at CONFIG_JSON_MAX_DEPTH before parsing; the font probe runs LVGL/stb_truetype here */
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 28;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
@@ -690,6 +828,11 @@ esp_err_t webui_start(void)
         { .uri = "/",                   .method = HTTP_GET,    .handler = h_index },
         { .uri = "/api/config",         .method = HTTP_GET,    .handler = h_get_config },
         { .uri = "/api/config",         .method = HTTP_PUT,    .handler = h_put_config },
+        { .uri = "/api/config/history",   .method = HTTP_GET,  .handler = h_list_history },
+        { .uri = "/api/config/history/*", .method = HTTP_GET,  .handler = h_get_history },
+        { .uri = "/api/config/history/*", .method = HTTP_POST, .handler = h_restore_history },
+        { .uri = "/api/crashes",          .method = HTTP_GET,  .handler = h_list_crashes },
+        { .uri = "/api/crashes/*",        .method = HTTP_GET,  .handler = h_get_crash },
         { .uri = "/api/state",          .method = HTTP_GET,    .handler = h_state },
         { .uri = "/api/icons",          .method = HTTP_GET,    .handler = h_list_icons },
         { .uri = "/api/icons/*",        .method = HTTP_GET,    .handler = h_get_icon },
