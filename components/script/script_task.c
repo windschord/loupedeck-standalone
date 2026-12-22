@@ -57,30 +57,6 @@ void script_log(const char *fmt, ...)
     script_log_line(b);
 }
 
-uint32_t script_log_head(void)
-{
-    portENTER_CRITICAL(&s_log_mux);
-    uint32_t n = s_lb.e ? s_lb.seq : 0;
-    portEXIT_CRITICAL(&s_log_mux);
-    return n;
-}
-
-uint32_t script_log_oldest(void)
-{
-    portENTER_CRITICAL(&s_log_mux);
-    uint32_t n = script_logbuf_first(&s_lb, 0);
-    portEXIT_CRITICAL(&s_log_mux);
-    return n;
-}
-
-bool script_log_entry(uint32_t seq, script_log_entry_t *out)
-{
-    portENTER_CRITICAL(&s_log_mux);
-    bool ok = s_lb.e && script_logbuf_get(&s_lb, seq, out);
-    portEXIT_CRITICAL(&s_log_mux);
-    return ok;
-}
-
 cJSON *script_log_json(uint32_t since)
 {
     cJSON *root = cJSON_CreateObject();
