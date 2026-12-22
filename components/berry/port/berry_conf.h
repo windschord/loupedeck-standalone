@@ -3,7 +3,7 @@
  *
  * Differences from berry/default/berry_conf.h:
  *  - NO file system / os / sys / shared-library / bytecode load+save: scripts never touch files
- *    directly. The firmware reads the .be files in /data/scripts itself and feeds the source with be_loadbuffer().
+ *    directly. The firmware reads the .be files in SCRIPT_DIR itself and feeds the source with be_loadbuffer().
  *  - VM heap goes through ld_be_malloc/free/realloc (components/script/script_alloc.c): PSRAM only, with a
  *    hard byte cap (CONFIG_LDP_SCRIPT_HEAP_MAX_KB); NULL on exhaustion makes Berry raise memory_error.
  *  - The observability hook (BE_USE_PERF_COUNTERS) is on: components/script uses the VM heartbeat to

@@ -35,32 +35,25 @@ esp_err_t script_store_write(const char *name, const char *data, size_t len)
     if (!script_name_valid(name) || len > SCRIPT_MAX_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
-    mkdir(SCRIPT_DIR, 0755);
-    char path[80], tmp[88];
+    char path[80];
     path_of(name, path, sizeof(path));
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) {
-        return ESP_FAIL;
+    if (storage_name_clash(path)) {
+        return ESP_ERR_INVALID_STATE;
     }
-    bool ok = fwrite(data, 1, len, f) == len;
-    ok = (fclose(f) == 0) && ok;
-    if (!ok || rename(tmp, path) != 0) {
-        unlink(tmp);
-        return ESP_FAIL;
+    esp_err_t err = storage_write_file(path, data, len);
+    if (err != ESP_OK) {
+        storage_io_failed("saving a script");
     }
-    return ESP_OK;
+    return err;
 }
 
-esp_err_t script_store_read(const char *name, char **buf, size_t *len)
+static esp_err_t read_locked(const char *name, char **buf, size_t *len)
 {
     if (!script_name_valid(name)) {
         return ESP_ERR_INVALID_ARG;
     }
     char path[80];
     path_of(name, path, sizeof(path));
-    /* Open once and size the buffer from the same descriptor: a concurrent PUT replaces the file by rename(), so a
-     * separate stat() could describe a different (older/shorter) file than the one fopen() then reads. */
     FILE *f = fopen(path, "rb");
     if (!f) {
         return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
@@ -93,6 +86,14 @@ esp_err_t script_store_read(const char *name, char **buf, size_t *len)
     return ESP_OK;
 }
 
+esp_err_t script_store_read(const char *name, char **buf, size_t *len)
+{
+    storage_lock();     /* a PUT may replace the file meanwhile */
+    esp_err_t err = read_locked(name, buf, len);
+    storage_unlock();
+    return err;
+}
+
 esp_err_t script_store_delete(const char *name)
 {
     if (!script_name_valid(name)) {
@@ -100,7 +101,11 @@ esp_err_t script_store_delete(const char *name)
     }
     char path[80];
     path_of(name, path, sizeof(path));
-    return unlink(path) == 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
+    esp_err_t err = storage_delete(path);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        storage_io_failed("deleting a script");
+    }
+    return err == ESP_OK ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 cJSON *script_store_list(void)

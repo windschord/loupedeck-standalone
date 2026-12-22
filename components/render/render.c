@@ -99,7 +99,20 @@ static const lv_font_t *builtin_font(int size)
     }
 }
 
-/* (Re)load /data/fonts/label.ttf if present. Caller holds s_lock and no LVGL object uses the fonts. */
+/* Up to `max` bytes of a file on the card; 0 if it cannot be opened. */
+static size_t read_file(const char *path, void *buf, size_t max)
+{
+    storage_lock();
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(buf, 1, max, f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    storage_unlock();
+    return n;
+}
+
+/* (Re)load CONFIG_FONT_PATH if present. Caller holds s_lock and no LVGL object uses the fonts. */
 static void font_failed(const char *why)
 {
     ESP_LOGW(TAG, "label.ttf not used: %s (built-in fonts; retried on next invalidate)", why);
@@ -126,11 +139,7 @@ static void load_fonts(void)
         font_failed("no PSRAM for font");
         return;
     }
-    FILE *f = fopen(CONFIG_FONT_PATH, "rb");
-    size_t n = f ? fread(s_ttf_data, 1, st.st_size, f) : 0;
-    if (f) {
-        fclose(f);
-    }
+    size_t n = read_file(CONFIG_FONT_PATH, s_ttf_data, st.st_size);
     if (n != (size_t)st.st_size) {
         free_fonts();
         font_failed("font read failed");
@@ -177,11 +186,7 @@ esp_err_t render_font_probe(const char *path, const char **why)
     if (!data) {
         return ESP_ERR_NO_MEM;
     }
-    FILE *f = fopen(path, "rb");
-    size_t n = f ? fread(data, 1, st.st_size, f) : 0;
-    if (f) {
-        fclose(f);
-    }
+    size_t n = read_file(path, data, st.st_size);
     esp_err_t err = ESP_FAIL;
     const char *bad = (n == (size_t)st.st_size) ? render_ttf_check(data, n) : NULL;
     if (bad) {
@@ -276,18 +281,12 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
     if (k->present && k->icon[0] && config_icon_name_valid(k->icon)) {
         char path[96];
         snprintf(path, sizeof(path), CONFIG_ICON_DIR "/%s", k->icon);
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            icon = heap_caps_malloc(CONFIG_ICON_BYTES, MALLOC_CAP_8BIT);
-            size_t n = icon ? fread(icon, 1, CONFIG_ICON_BYTES, f) : 0;
-            fclose(f);
-            if (n != CONFIG_ICON_BYTES) {
-                ESP_LOGW(TAG, "icon %s has %u bytes, expected %d", k->icon, (unsigned)n, CONFIG_ICON_BYTES);
-                heap_caps_free(icon);
-                icon = NULL;
-            }
-        } else {
-            ESP_LOGW(TAG, "icon %s not found", k->icon);
+        icon = heap_caps_malloc(CONFIG_ICON_BYTES, MALLOC_CAP_8BIT);
+        size_t n = icon ? read_file(path, icon, CONFIG_ICON_BYTES) : 0;
+        if (n != CONFIG_ICON_BYTES) {
+            ESP_LOGW(TAG, "icon %s: read %u of %d bytes", k->icon, (unsigned)n, CONFIG_ICON_BYTES);
+            heap_caps_free(icon);
+            icon = NULL;
         }
     }
     lv_image_dsc_t dsc = {

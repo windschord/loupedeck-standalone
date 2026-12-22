@@ -161,7 +161,7 @@ int main(void)
 
     /* 4. file access is not available */
     reset();
-    const char *io = "var f = open('/data/config.json')\n";
+    const char *io = "var f = open('/sd/loupedeck/config.json')\n";
     expect("no file io", script_vm_run("io.be", io, strlen(io), err, sizeof(err)) != 0);
     const char *os = "import os\n";
     expect("no os module", script_vm_run("os.be", os, strlen(os), err, sizeof(err)) != 0);

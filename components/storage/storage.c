@@ -1,10 +1,15 @@
 #include "storage.h"
+#include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "diskio_impl.h"        /* after esp_vfs_fat.h: needs the types of ff.h */
 #include "diskio_sdmmc.h"
@@ -19,9 +24,48 @@ static const char *TAG = "storage";
 #define SD_POWER_ON_MS  50
 #define SD_IO_MV        3300
 #define SD_MAX_FILES    8
+#define LOST_RESTART_US (1000 * 1000)
 
 static sdmmc_card_t *s_card;                /* non-NULL: mounted */
 static sd_pwr_ctrl_handle_t s_io_power;     /* on-chip LDO of the SD I/O pins; created once */
+
+static StaticSemaphore_t s_lock_buf;
+static SemaphoreHandle_t s_lock;            /* created by the first storage_mount(), before any other task uses files */
+
+void storage_lock(void) { xSemaphoreTakeRecursive(s_lock, portMAX_DELAY); }
+void storage_unlock(void) { xSemaphoreGiveRecursive(s_lock); }
+
+uint64_t storage_free_bytes(void)
+{
+    uint64_t total = 0, left = 0;
+    return esp_vfs_fat_info(STORAGE_MOUNT_POINT, &total, &left) == ESP_OK ? left : 0;
+}
+
+static void restart_cb(void *arg)
+{
+    (void)arg;
+    esp_restart();
+}
+
+/* REQ-0025: a pulled card is noticed by a failing access */
+void storage_io_failed(const char *what)
+{
+    int e = errno;
+    esp_err_t err = s_card ? sdmmc_get_status(s_card) : ESP_ERR_INVALID_STATE;
+    ESP_LOGE(TAG, "%s failed (%s); card: %s", what, strerror(e), esp_err_to_name(err));
+    if (err == ESP_OK) {
+        return;     /* the card is there (full, write protected, ...): the caller reports the error */
+    }
+    static esp_timer_handle_t s_timer;
+    storage_lock();
+    if (!s_timer) {
+        const esp_timer_create_args_t ta = { .callback = restart_cb, .name = "sd_lost" };
+        if (esp_timer_create(&ta, &s_timer) != ESP_OK || esp_timer_start_once(s_timer, LOST_RESTART_US) != ESP_OK) {
+            esp_restart();
+        }
+    }
+    storage_unlock();
+}
 
 static esp_err_t io_power_init(void)
 {
@@ -125,6 +169,9 @@ static esp_err_t mount_fat(sdmmc_card_t *card, FRESULT *res)
 /* REQ-0022: mount the SD card, never format it */
 storage_state_t storage_mount(esp_err_t *err_out)
 {
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateRecursiveMutexStatic(&s_lock_buf);
+    }
     if (s_card) {
         if (err_out) {
             *err_out = ESP_OK;

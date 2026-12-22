@@ -45,6 +45,8 @@ CONFIG_LITTLEFS_PAGE_SIZE=256
 # second time for writing (FatFs would corrupt the volume otherwise)
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_FS_LOCK=16
+# stdio buffer per open file; the default of 128 bytes means one card command per 128 bytes read
+CONFIG_FATFS_VFS_FSTAT_BLKSIZE=4096
 
 # TLS cert bundle for https:// actions
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y

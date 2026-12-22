@@ -10,12 +10,13 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "cJSON.h"
+#include "storage.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define SCRIPT_DIR        "/data/scripts"
+#define SCRIPT_DIR        STORAGE_DATA_DIR "/scripts"
 #define SCRIPT_MAIN       "main.be"
 #define SCRIPT_MAX_BYTES  (32 * 1024)
 
@@ -24,8 +25,10 @@ esp_err_t script_init(void);
 /** False when script_init() failed (or was not called): scripting is unavailable. The script_on_* hooks are then no-ops,
  *  script_start()/script_reload()/script_action_test() return ESP_ERR_INVALID_STATE and the Web UI answers 503. */
 bool script_available(void);
-/** Load /data/scripts/main.be (asynchronously). Call after config_init() (needs /data). */
+/** Load main.be from SCRIPT_DIR (asynchronously). Call after config_init(). */
 esp_err_t script_start(void);
+/** Instead of script_start(): main.be is not loaded in this boot. The reason goes to the script log. */
+void script_skip_start(const char *why);
 /** Fresh VM + overlay reset + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms);
 
@@ -54,8 +57,9 @@ esp_err_t script_action_test(const cJSON *action, uint32_t wait_ms, char *err, s
  *  A `since` newer than the newest line (the device restarted since the client last asked) restarts from the oldest line. Caller cJSON_Delete()s. */
 cJSON *script_log_json(uint32_t since);
 
-/* script file store: /data/scripts/<name>.be, name = [A-Za-z0-9_-]{1,32}.be */
+/* script file store: SCRIPT_DIR/<name>.be, name = [A-Za-z0-9_-]{1,32}.be */
 bool script_name_valid(const char *name);
+/* ESP_ERR_INVALID_STATE: a script exists whose name differs only in upper/lower case (FAT cannot hold both) */
 esp_err_t script_store_write(const char *name, const char *data, size_t len);
 esp_err_t script_store_read(const char *name, char **buf, size_t *len);   /* malloc'd, NUL-terminated */
 esp_err_t script_store_delete(const char *name);

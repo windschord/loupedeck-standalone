@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +16,7 @@
 #include "loupedeck.h"
 #include "netif_eth.h"
 #include "esp_event.h"
-#include "esp_littlefs.h"
+#include "storage.h"
 #include "render.h"
 #include "script.h"
 #include "webui.h"
@@ -166,14 +167,14 @@ static esp_err_t h_put_config(httpd_req_t *req)
     if (!body) {
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
-    char err[128] = "";
+    char err[256] = "";
     esp_err_t r = config_set_from_text(body, err, sizeof(err));
     free(body);
     if (r == ESP_ERR_INVALID_ARG) {
         return send_error(req, "400 Bad Request", err);
     }
     if (r != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", err[0] ? err : "save failed");
+        return send_error(req, r == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error", err[0] ? err : "save failed");
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -202,12 +203,12 @@ static esp_err_t h_state(httpd_req_t *req)
     config_storage_info_t si;
     config_storage_info(&si);
     cJSON *st = cJSON_AddObjectToObject(j, "storage");
-    cJSON_AddBoolToObject(st, "mounted", si.mounted);
-    cJSON_AddBoolToObject(st, "degraded", !si.mounted); /* true: running on RAM defaults, nothing persists */
+    cJSON_AddBoolToObject(st, "mounted", true);         /* there is no Web UI without a card */
+    cJSON_AddBoolToObject(st, "degraded", si.degraded); /* true: running on RAM defaults that are not on the card */
     cJSON_AddBoolToObject(st, "config_recovered", si.config_recovered);
-    cJSON_AddBoolToObject(st, "config_bad_saved", si.bad_saved); /* /data/config.json.bad holds the invalid file */
+    cJSON_AddBoolToObject(st, "config_bad_saved", si.bad_saved); /* config.json.bad on the card holds the invalid file */
     cJSON_AddBoolToObject(st, "config_invalid_kept", si.invalid_kept); /* the invalid file is still config.json */
-    cJSON_AddBoolToObject(st, "blank_formatted", si.blank_formatted);
+    cJSON_AddBoolToObject(st, "migrated", si.migrated); /* settings copied from the internal flash at this boot */
     cJSON_AddStringToObject(st, "note", si.note);
     char *t = cJSON_PrintUnformatted(j);
     esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
@@ -268,15 +269,20 @@ static bool icon_path_from_uri(httpd_req_t *req, char *path, size_t len, char *n
     return true;
 }
 
+#define NAME_CLASH "a file exists whose name differs only in upper/lower case"
+
 static esp_err_t h_post_icon(httpd_req_t *req)
 {
     CSRF_GUARD(req);
-    char path[96], tmp[104];
+    char path[96];
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
     }
     if (req->content_len != CONFIG_ICON_BYTES) {
         return send_error(req, "400 Bad Request", "body must be exactly 16200 bytes (90x90 RGB565 LE)");
+    }
+    if (storage_name_clash(path)) {
+        return send_error(req, "409 Conflict", NAME_CLASH);
     }
     size_t n = 0;
     webui_read_result_t rr;
@@ -285,16 +291,11 @@ static esp_err_t h_post_icon(httpd_req_t *req)
         free(buf);
         return body_failed(req, rr, "could not read body");
     }
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    bool ok = f && fwrite(buf, 1, n, f) == n;
-    if (f) {
-        ok = (fclose(f) == 0) && ok;
-    }
+    esp_err_t err = storage_write_file(path, buf, n);
     free(buf);
-    if (!ok || rename(tmp, path) != 0) {
-        unlink(tmp);
-        return send_error(req, "500 Internal Server Error", "write failed");
+    if (err != ESP_OK) {
+        storage_io_failed("saving an icon");
+        return send_error(req, "500 Internal Server Error", "writing to the SD card failed");
     }
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
@@ -306,25 +307,36 @@ static esp_err_t h_get_icon(httpd_req_t *req)
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
     }
+    char *buf = malloc(CONFIG_ICON_BYTES);
+    if (!buf) {
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    storage_lock();     /* not while sending: a slow client would block the key display */
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        return send_error(req, "404 Not Found", "no such icon");
+    bool found = f != NULL;
+    size_t n = found ? fread(buf, 1, CONFIG_ICON_BYTES, f) : 0;
+    if (found) {
+        fclose(f);
     }
-    httpd_resp_set_type(req, "application/octet-stream");
-    char chunk[1024];
-    size_t n;
-    esp_err_t r = ESP_OK;
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
-        r = httpd_resp_send_chunk(req, chunk, n);
-        if (r != ESP_OK) {
-            break;
-        }
+    storage_unlock();
+    esp_err_t r;
+    if (!found) {
+        r = send_error(req, "404 Not Found", "no such icon");
+    } else {
+        httpd_resp_set_type(req, "application/octet-stream");
+        r = httpd_resp_send(req, buf, n);
     }
-    fclose(f);
-    if (r == ESP_OK) {
-        r = httpd_resp_send_chunk(req, NULL, 0);
-    }
+    free(buf);
     return r;
+}
+
+static bool delete_file(const char *path)
+{
+    esp_err_t err = storage_delete(path);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        storage_io_failed("deleting a file");
+    }
+    return err == ESP_OK;
 }
 
 static esp_err_t h_delete_icon(httpd_req_t *req)
@@ -334,7 +346,7 @@ static esp_err_t h_delete_icon(httpd_req_t *req)
     if (!icon_path_from_uri(req, path, sizeof(path), NULL, 0)) {
         return send_error(req, "400 Bad Request", "invalid icon name");
     }
-    if (unlink(path) != 0) {
+    if (!delete_file(path)) {
         return send_error(req, "404 Not Found", "no such icon");
     }
     request_redraw();
@@ -348,7 +360,7 @@ static bool font_sink(void *ctx, const char *data, size_t len)
     return fwrite(data, 1, len, (FILE *)ctx) == len;
 }
 
-/* Keep this much LittleFS free after a font upload so config saves (tmp file + rename) still fit. */
+/* Keep this much of the card free after a font upload so config saves still fit. */
 #define FONT_FREE_RESERVE (64 * 1024)
 
 static esp_err_t h_post_font(httpd_req_t *req)
@@ -358,16 +370,16 @@ static esp_err_t h_post_font(httpd_req_t *req)
     if (total < 1024 || total > CONFIG_FONT_MAX_BYTES) {
         return send_error(req, "400 Bad Request", "body must be a TTF file of 1KB..3MB");
     }
-    size_t fs_total = 0, fs_used = 0;
-    if (esp_littlefs_info("littlefs", &fs_total, &fs_used) == ESP_OK && fs_used <= fs_total &&
-        total + FONT_FREE_RESERVE > fs_total - fs_used) { /* old font is only freed after the rename */
-        return send_error(req, "507 Insufficient Storage", "not enough free flash (64KB must stay free for settings)");
+    uint64_t left = storage_free_bytes();
+    if (left && 3 * total + FONT_FREE_RESERVE > left) { /* upload, storage_copy_file()'s temporary file and the font */
+        return send_error(req, "507 Insufficient Storage", "not enough space on the SD card (64KB must stay free for settings)");
     }
-    mkdir(CONFIG_FONT_DIR, 0755);
-    const char *tmp = CONFIG_FONT_PATH ".tmp";
+    /* Not STORAGE_TMP_SUFFIX: a file that makes the parser crash must not be installed at the next boot. */
+    const char *tmp = CONFIG_FONT_UPLOAD_PATH;
     FILE *f = fopen(tmp, "wb");
     if (!f) {
-        return send_error(req, "500 Internal Server Error", "cannot open file");
+        storage_io_failed("saving the font");
+        return send_error(req, "500 Internal Server Error", "writing to the SD card failed");
     }
     char *chunk = malloc(2048);
     webui_read_result_t rr = WEBUI_READ_ERR;
@@ -375,14 +387,18 @@ static esp_err_t h_post_font(httpd_req_t *req)
         rr = webui_read_full(recv_cb, now_cb, req, chunk, total, 2048, BODY_MAX_TIMEOUTS, FONT_DEADLINE_MS, font_sink, f);
     }
     free(chunk);
-    bool ok = (fclose(f) == 0) && rr == WEBUI_READ_OK;
+    const bool write_failed = ferror(f) != 0;       /* in font_sink() */
+    bool ok = storage_finish(f, rr == WEBUI_READ_OK);
+    if (write_failed || (!ok && rr == WEBUI_READ_OK)) {
+        storage_io_failed("saving the font");
+    }
     if (rr == WEBUI_READ_TIMEOUT) {
         unlink(tmp);
         return send_timeout(req);
     }
     if (!ok) {
         unlink(tmp);
-        return send_error(req, "500 Internal Server Error", "upload failed (connection lost or flash full?)");
+        return send_error(req, "500 Internal Server Error", "upload failed (connection lost or SD card full?)");
     }
     /* Bounds-check every table stb_truetype will index (render_ttf_check), then let the real parser
      * (LVGL tiny_ttf / stb_truetype) try the file once. */
@@ -391,9 +407,11 @@ static esp_err_t h_post_font(httpd_req_t *req)
         unlink(tmp);
         return send_error(req, "400 Bad Request", why && why[0] ? why : "font rejected by the TrueType parser (unsupported or corrupt)");
     }
-    if (rename(tmp, CONFIG_FONT_PATH) != 0) {
-        unlink(tmp);
-        return send_error(req, "500 Internal Server Error", "write failed (flash full?)");
+    const esp_err_t saved = storage_copy_file(tmp, CONFIG_FONT_PATH);
+    unlink(tmp);
+    if (saved != ESP_OK) {
+        storage_io_failed("saving the font");
+        return send_error(req, "500 Internal Server Error", "writing to the SD card failed");
     }
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
@@ -402,7 +420,7 @@ static esp_err_t h_post_font(httpd_req_t *req)
 static esp_err_t h_delete_font(httpd_req_t *req)
 {
     CSRF_GUARD(req);
-    if (unlink(CONFIG_FONT_PATH) != 0) {
+    if (!delete_file(CONFIG_FONT_PATH)) {
         return send_error(req, "404 Not Found", "no font uploaded");
     }
     request_redraw();
@@ -481,7 +499,7 @@ static esp_err_t h_test_action(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- wipes config, icons, fonts and scripts. */
+/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config, icons, fonts and scripts. */
 static esp_err_t h_storage_format(httpd_req_t *req)
 {
     CSRF_GUARD(req);
@@ -579,8 +597,11 @@ static esp_err_t h_put_script(httpd_req_t *req)
     }
     esp_err_t r = script_store_write(name, body, n);
     free(body);
+    if (r == ESP_ERR_INVALID_STATE) {
+        return send_error(req, "409 Conflict", NAME_CLASH);
+    }
     if (r != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", "write failed (flash full?)");
+        return send_error(req, "500 Internal Server Error", "writing to the SD card failed (full?)");
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
