@@ -15,7 +15,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 
 * ボード: Waveshare **ESP32-P4-ETH** (内蔵EMAC + IP101 PHY, 16MB flash, PSRAM) を想定
 * Loupedeck Live を USB-A ホストポートに接続
-* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。手元の実機では、給電ハブなどを挟まず USB-A に直結して Loupedeck Live が動くことを確認した (2026-12-23、確認用PR #68 の版。電圧は未測定)。別のボードでは回路図で確認すること。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
+* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。手元の実機では、給電ハブなどを挟まず USB-A に直結して Loupedeck Live が動くことを確認した (2026-12-23、確認用PR #68 の版)。別のボードでは回路図で確認すること。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
 * USB ホストが P4 の High-Speed / Full-Speed どちらの OTG に結線されているか未確認 (VERIFY)。Loupedeck Live は FS デバイスのはず。
 * Ethernet のピン (Kconfig `Loupedeck-Standalone Ethernet`、`idf.py menuconfig`):
 
