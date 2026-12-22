@@ -1,6 +1,6 @@
 /*
- * SD card storage (SDMMC 4 bit, FAT). The card is the only place user data is written to, so that the internal flash
- * does not wear out; without a readable card the firmware does not start (see main/sd_wait.c).
+ * SD card storage (SDMMC 4 bit, FAT). The card is to be the only place user data is written to, so that the internal
+ * flash does not wear out; without a readable card the firmware does not start (see main/sd_wait.c).
  */
 #pragma once
 #include <stdbool.h>
