@@ -301,18 +301,25 @@ time_t config_saved_at_of(const cJSON *root)
     return cJSON_IsNumber(v) && v->valuedouble >= 1577836800.0 && v->valuedouble < 4102444800.0 ? (time_t)v->valuedouble : 0;
 }
 
+static void remove_saved_at(cJSON *j)
+{
+    while (cJSON_GetObjectItem(j, SAVED_AT)) {      /* a client can send it twice */
+        cJSON_DeleteItemFromObject(j, SAVED_AT);
+    }
+}
+
 bool config_stamp_saved(cJSON *j, const cJSON *old, time_t now)
 {
-    cJSON_DeleteItemFromObject(j, SAVED_AT);
+    remove_saved_at(j);
     if (old) {
         cJSON *was = cJSON_Duplicate(cJSON_GetObjectItem(old, SAVED_AT), true);
-        if (was) {
-            cJSON_AddItemToObject(j, SAVED_AT, was);
+        if (was && !cJSON_AddItemToObject(j, SAVED_AT, was)) {
+            cJSON_Delete(was);
         }
         if (cJSON_Compare(j, old, true)) {
             return true;
         }
-        cJSON_DeleteItemFromObject(j, SAVED_AT);
+        remove_saved_at(j);
     }
     if (now > 0) {
         cJSON_AddNumberToObject(j, SAVED_AT, (double)now);

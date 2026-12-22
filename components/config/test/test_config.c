@@ -343,6 +343,16 @@ static void test_saved_at(void)
     cJSON_Delete(j);
     cJSON_Delete(old);
 
+    /* sent twice */
+    old = cJSON_Parse("{\"b\":1,\"saved_at\":1766000000}");
+    j = cJSON_Parse("{\"b\":2,\"saved_at\":1700000000,\"Saved_At\":1700000001,\"saved_at\":6}");
+    CHECK(!config_stamp_saved(j, old, T1) && config_saved_at_of(j) == T1 && cJSON_GetArraySize(j) == 2, "sent several times");
+    cJSON_Delete(j);
+    j = cJSON_Parse("{\"b\":2,\"saved_at\":1700000000,\"saved_at\":1700000001}");
+    CHECK(!config_stamp_saved(j, NULL, 0) && cJSON_GetArraySize(j) == 1, "sent twice, unknown time");
+    cJSON_Delete(j);
+    cJSON_Delete(old);
+
     /* edited on a PC: never a wrong date, and never a reason to refuse the settings */
     static const char *const odd[] = { "{\"saved_at\":\"x\"}", "{\"saved_at\":-1}", "{\"saved_at\":1766366000000}", "{\"saved_at\":0}",
                                        "{\"saved_at\":null}", "[]" };
