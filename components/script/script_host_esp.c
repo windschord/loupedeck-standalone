@@ -14,6 +14,7 @@
 #include "config.h"
 #include "loupedeck.h"
 #include "script.h"
+#include "script_gate.h"
 #include "script_priv.h"
 
 /* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
@@ -330,9 +331,21 @@ out:
     return ret;
 }
 
+/* A publish belongs to the config generation of the item that issues it and is delivered only to the broker connection
+ * of that generation (actions_mqtt_publish_cfg, shared with the "mqtt" action). The item's config was replaced
+ * meanwhile: refused (its broker is gone, the new one must not receive it). The item runs for the new config before the
+ * UI task has switched the connection: the switch is applied right here, no waiting and no dependence on the event
+ * reaching the UI task. A blocked client lock (esp_mqtt_client_stop() inside actions_mqtt_apply) is the only delay. */
 static int h_mqtt(const char *topic, const char *payload, int qos, bool retain)
 {
-    return NATIVE(actions_mqtt_publish(topic, payload, qos, retain)) == ESP_OK ? 0 : -1;
+    uint32_t gen = script_item_cfg_gen();
+    if (!gen) {
+        return -1;   /* not inside an item of the script task: nothing to tie the publish to */
+    }
+    script_native_enter();
+    esp_err_t e = actions_mqtt_publish_cfg(topic, payload, qos, retain, gen);
+    script_native_leave();
+    return e == ESP_OK ? 0 : -1;
 }
 
 static int h_wol(const char *mac, const char *bc)

@@ -4,11 +4,13 @@
 #include "esp_log.h"
 #include "mqtt_client.h"
 #include "actions.h"
+#include "config.h"
 
 static const char *TAG = "act_mqtt";
 
 static esp_mqtt_client_handle_t s_client;
 static char s_uri[128];
+static uint32_t s_applied_gen;   /* config generation the current client/uri belongs to; guarded by s_lock */
 static SemaphoreHandle_t s_lock;
 
 /* Created once from actions_init() (single-threaded start-up): never lazily from two tasks at the same time. */
@@ -29,11 +31,8 @@ static bool lock(void)
     return true;
 }
 
-esp_err_t actions_mqtt_set_uri(const char *uri)
+static esp_err_t set_uri_locked(const char *uri, bool stamp, uint32_t gen)
 {
-    if (!lock()) {
-        return ESP_ERR_INVALID_STATE;
-    }
     esp_err_t err = ESP_OK;
     if (uri == NULL) {
         uri = "";
@@ -55,6 +54,33 @@ esp_err_t actions_mqtt_set_uri(const char *uri)
                 ESP_LOGI(TAG, "mqtt client -> %s (%s)", s_uri, esp_err_to_name(err));
             }
         }
+    }
+    if (stamp) {
+        s_applied_gen = gen;
+    }
+    return err;
+}
+
+esp_err_t actions_mqtt_set_uri(const char *uri)
+{
+    if (!lock()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = set_uri_locked(uri, false, 0);
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t actions_mqtt_apply(const char *uri, uint32_t gen)
+{
+    if (!lock()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* never go back: a snapshot (uri, gen) taken before a newer replacement was applied (by a publisher, see
+     * actions_mqtt_publish_cfg) must not switch the client to the older broker again */
+    esp_err_t err = ESP_OK;
+    if (s_applied_gen == 0 || (int32_t)(gen - s_applied_gen) >= 0) {
+        err = set_uri_locked(uri, true, gen);
     }
     xSemaphoreGive(s_lock);
     return err;
@@ -85,13 +111,15 @@ static esp_err_t validate(const cJSON *a, char *err, size_t n)
     return ESP_OK;
 }
 
-esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain)
+esp_err_t actions_mqtt_publish_gen(const char *topic, const char *payload, int qos, bool retain, uint32_t gen)
 {
     if (!lock()) {
         return ESP_ERR_INVALID_STATE;
     }
     esp_err_t err = ESP_ERR_INVALID_STATE;
-    if (s_client) {
+    if (gen != 0 && gen != s_applied_gen) {
+        err = ESP_ERR_INVALID_VERSION;   /* the client belongs to another config generation than the caller's */
+    } else if (s_client) {
         /* enqueue() is non-blocking: the message is stored and sent once connected. */
         int id = esp_mqtt_client_enqueue(s_client, topic, payload ? payload : "", 0, qos, retain, true);
         err = id >= 0 ? ESP_OK : ESP_FAIL;
@@ -102,14 +130,37 @@ esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, 
     return err;
 }
 
+esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain)
+{
+    return actions_mqtt_publish_gen(topic, payload, qos, retain, 0);
+}
+
+esp_err_t actions_mqtt_publish_cfg(const char *topic, const char *payload, int qos, bool retain, uint32_t gen)
+{
+    esp_err_t e = actions_mqtt_publish_gen(topic, payload, qos, retain, gen);
+    if (e != ESP_ERR_INVALID_VERSION || gen != config_generation()) {
+        return e;   /* published, failed for another reason, or the item's config was replaced (drop: never publish later) */
+    }
+    /* the item's config is current but the client was not switched yet: switch it here (idempotent under the client
+     * lock; (uri, gen) are read as a pair) instead of waiting for the UI task */
+    char uri[sizeof(s_uri)];
+    if (config_mqtt_uri_gen(uri, sizeof(uri)) == gen) {
+        actions_mqtt_apply(uri, gen);
+    }
+    return actions_mqtt_publish_gen(topic, payload, qos, retain, gen);
+}
+
 static esp_err_t execute(const cJSON *a)
 {
     const cJSON *t = cJSON_GetObjectItem(a, "topic");
     const cJSON *p = cJSON_GetObjectItem(a, "payload");
     const cJSON *q = cJSON_GetObjectItem(a, "qos");
     const cJSON *r = cJSON_GetObjectItem(a, "retain");
-    return actions_mqtt_publish(t->valuestring, cJSON_IsString(p) ? p->valuestring : "",
-                                cJSON_IsNumber(q) ? (int)q->valuedouble : 0, cJSON_IsTrue(r));
+    /* the config generation the key was pressed under (config_dup_*_action); absent = no check (Web UI test) */
+    const cJSON *g = cJSON_GetObjectItem(a, "_cfg_gen");
+    uint32_t gen = cJSON_IsNumber(g) && g->valuedouble >= 1 && g->valuedouble <= (double)UINT32_MAX ? (uint32_t)g->valuedouble : 0;
+    return actions_mqtt_publish_cfg(t->valuestring, cJSON_IsString(p) ? p->valuestring : "",
+                                    cJSON_IsNumber(q) ? (int)q->valuedouble : 0, cJSON_IsTrue(r), gen);
 }
 
 const action_type_t ACTION_TYPE_MQTT = { .type = "mqtt", .validate = validate, .execute = execute };

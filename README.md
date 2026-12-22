@@ -94,7 +94,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 * ボタン `index`: 0..7 (下の丸ボタン)。`color` で LED 色。
 * アクション `type`:
   * `http`: `{method, url, body?, headers?{}, timeout_ms?}` (https は証明書バンドルで検証)
-  * `mqtt`: `{topic, payload?, qos?, retain?}` (ブローカーは `mqtt.uri`)
+  * `mqtt`: `{topic, payload?, qos?, retain?}` (ブローカーは `mqtt.uri`)。キーを押した時点の設定のブローカーにだけ送る: 押してから送信までの間に設定が置き換わったら破棄する (新しい設定のブローカーへ旧設定のキーを送らない)
   * `wol`: `{mac, broadcast?}` (UDP 9)
   * `page`: `{page: <index|name>}` または `{delta: +1|-1}`
   * `script`: `{fn, args?[]}` グローバル関数 `fn` を Berry で呼ぶ (下記「スクリプト」)
@@ -107,6 +107,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 ### 仕組みと制約
 
 * Berry VM は**専用タスク `script` だけ**が触る。USB/イベントループ側は `xQueueSend(…, 0)` でイベントを積むだけでブロックしない (キュー満杯時は破棄しログに警告)。スクリプト側に該当ハンドラが無いイベントは積みもしない。
+* **世代の照合 (キューで待っている間に再読込・設定保存が起きたとき)**: 入力イベント (`on_button` / `on_knob` / `on_knob_press` / `on_touch`) は積んだときの**スクリプト VM の世代**だけを照合する: 「保存して再読込」や強制停止で VM が入れ替わっていたら、後継の VM に旧 VM 宛ての入力を渡さず破棄する (ログに記録)。設定の保存だけでは破棄しない。`script` アクションはキーを押した時点の VM 世代と設定世代の両方を照合する (アクションワーカーが別アクションで詰まっていても、押した後の再読込・設定保存をまたいだら実行しない)。`on_page` はページのスナップショットが設定世代に属するので、設定が置き換わったら旧イベントは破棄され、置換自身のイベントがその後のページを知らせる。設定世代は他に MQTT 発行 (`net.mqtt` と `mqtt` アクション) にだけ使う: 項目を受け付けた設定のブローカーにだけ届け、その後に設定が置き換わっていたら発行しない (入力は届くが、その中の `net.mqtt` は失敗 = `-1` を返す)。
 * VM のヒープは **PSRAM のみ** (`script_alloc.c`: 内部 RAM へのフォールバックなし) で、上限付きカウントアロケータ経由。上限は menuconfig `LDP_SCRIPT_HEAP_MAX_KB` (既定 2048KB)。超えると Berry が `memory_error` を投げる (スクリプトが `var` でグローバルに溜め込んだ分は reload まで解放されない)。上限の手前に GC 用の余裕 (上限/32) を残す。
 * ファイル/OS/`sys`/共有ライブラリ/バイトコード読み書きは**無効** (`berry_conf.h`)。ファイルは `ld.include("name")` (= `/data/scripts/name.be`) だけ。使えるモジュール: `string json math time global gc introspect strict` と `ld` `net` (`import` 不要でグローバルとしても見える)。
 * **暴走対策 (協調停止。タスクの kill はしない)**:

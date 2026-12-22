@@ -43,10 +43,18 @@ extern "C" {
 
 ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
 typedef enum {
-    CONFIG_EVT_RELOADED = 0,    /* whole config replaced (also posted once after init) */
-    CONFIG_EVT_PAGE_CHANGED,    /* data: int active page index (data == NULL: just redraw, e.g. icons changed) */
+    CONFIG_EVT_RELOADED = 0,    /* whole config replaced (also posted once after init). data: config_page_snapshot_t */
+    CONFIG_EVT_PAGE_CHANGED,    /* data: config_page_snapshot_t of the switch (data == NULL: just redraw, e.g. icons changed) */
     CONFIG_EVT_OVERLAY_CHANGED, /* a runtime overlay (script) changed: redraw changed keys */
 } config_event_id_t;
+
+/** Active page of ONE config generation, captured under the config lock at the moment of the switch / replacement.
+ *  Event consumers use it instead of re-reading the (possibly already replaced) config. */
+typedef struct {
+    uint32_t gen;               /* config generation the page belongs to (see config_generation()) */
+    int idx;
+    char name[48];
+} config_page_snapshot_t;
 
 typedef enum { CONFIG_LABEL_SMALL = 0, CONFIG_LABEL_MEDIUM, CONFIG_LABEL_LARGE } config_label_size_t;
 typedef enum { CONFIG_LABEL_TOP = 0, CONFIG_LABEL_CENTER, CONFIG_LABEL_BOTTOM } config_label_pos_t;
@@ -113,10 +121,15 @@ esp_err_t config_set_active_page_by_name(const char *name);
 int config_brightness(void);
 /** Copy MQTT uri (empty string if unset). */
 void config_mqtt_uri(char *out, size_t len);
+/** Same, and returns the config generation the uri belongs to (read under one lock). */
+uint32_t config_mqtt_uri_gen(char *out, size_t len);
+/** Config generation: incremented (never 0) every time the whole config is replaced. Lock-free read. */
+uint32_t config_generation(void);
 
 /** Lookups use the *active* page when page < 0. */
 bool config_get_key(int page, int key_index, config_key_t *out);
-/** Deep copies (caller cJSON_Delete()s). NULL if nothing configured. */
+/** Deep copies (caller cJSON_Delete()s). NULL if nothing configured. The copy carries "_cfg_gen": the config generation
+ *  it was taken from, so a consumer that runs later (script action queue) can tell the config was replaced meanwhile. */
 cJSON *config_dup_key_action(int page, int key_index);
 cJSON *config_dup_knob_action(int page, int knob_id, config_knob_act_t which);
 cJSON *config_dup_button_action(int page, int button_index);
@@ -143,6 +156,8 @@ bool config_page_name(int idx, char *out, size_t len);
 /** Active page index and its name from ONE consistent snapshot of the config (the lock is held for both), so a config
  *  replacement between two separate calls cannot pair an index with another page's name. Returns the index. */
 int config_active_page_info(char *name, size_t len);
+/** Same snapshot including the config generation. */
+void config_active_page_snapshot(config_page_snapshot_t *out);
 
 /* helpers */
 bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b);
