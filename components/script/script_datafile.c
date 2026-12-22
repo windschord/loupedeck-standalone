@@ -39,16 +39,16 @@ static bool write_pending(void)
     if (text && !ok) {
         storage_io_failed("saving script-data.json");
     }
-    storage_unlock();
-    free(text);
     if (!ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_dirty = true;
         xSemaphoreGive(s_lock);
-        if (!reported) {
-            script_log("ERROR: the values of ld.save() could not be saved (SD card full?, no memory?); trying again every %d s",
-                       (WRITE_MS + RETRY_MS) / 1000);
-        }
+    }
+    storage_unlock();
+    free(text);
+    if (!ok && !reported) {
+        script_log("ERROR: the values of ld.save() could not be saved (SD card full?, no memory?); trying again every %d s",
+                   (WRITE_MS + RETRY_MS) / 1000);
     }
     if (dirty) {
         reported = !ok;
@@ -149,7 +149,7 @@ void script_data_clear(void)
 {
     struct stat st;
     if (!s_lock || stat(DATA_PATH, &st) == 0 || errno != ENOENT || storage_interrupted(DATA_PATH)) {
-        return;     /* the deletion failed before it: go on with the values, and do not replace a file that could not be read */
+        return;     /* the file is still there: go on with the values, and do not replace a file that could not be read */
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     script_data_free(&s_data);
