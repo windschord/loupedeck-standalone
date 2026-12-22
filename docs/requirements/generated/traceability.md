@@ -12,7 +12,7 @@
 | US-001 | REQ-0021 | システムは USB-A ホストポートの VBUS に 5V を供給し、Loupedeck Live を駆動できなければならない | **未定義** |
 | US-002 | REQ-0002 | システムは Loupedeck の 0x82 フレームを任意のチャンク分割で再構成し、ボタン・ノブ・タッチのイベントに変換しなければならない | test:components/loupedeck/test/test_proto.c::ld_rx_feed / ld_pkt_parse |
 | US-002 | REQ-0004 | キーのタップ・ノブの回転と押し込み・丸ボタンの押下を検出した時、システムは設定されたアクション（http / mqtt / wol / page / script）を実行しなければならない | manual:実機でキー操作を行い、HTTP / MQTT / WoL / page の各アクションの外部への効果を確認する |
-| US-003 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（Live は 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
+| US-003 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（機種によらず同じ範囲で検証する。Live が使うのは 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
 | US-003 | REQ-0008 | システムは Ethernet で DHCP により IP を取得し、mDNS ホスト名 loupedeck-standalone.local で Web UI を提供しなければならない | manual:実機を LAN に接続し http://loupedeck-standalone.local/ の表示を確認する |
 | US-003 | REQ-0009 | システムは REST API（/api/config, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない | manual:実機で curl により各エンドポイントの応答を確認する |
 | US-004 | REQ-0012 | システムは背景色・アイコン・ラベルから 90x90 RGB565 のキー画像を合成して表示し、変化したキーだけを再描画しなければならない | acceptance:実機で設定したラベル・アイコン・背景色のキー表示を目視する |
@@ -20,7 +20,7 @@
 | US-005 | REQ-0014 | システムは /data/scripts/main.be を専用タスクで実行し、on_button / on_knob / on_touch / on_tick 等のハンドラと ld / net モジュールを提供しなければならない | test:components/script/test/host_smoke.c::main, manual:実機でスクリプトを実行し ld / net の効果を確認する |
 | US-005 | REQ-0015 | スクリプトのハンドラが時間予算（既定3000ms）を超えた時、システムは timeout_error を投げ、握り潰して回り続ける場合は VM を強制停止して破棄しなければならない。VM のヒープは上限（既定2048KB）で制限しなければならない | test:components/script/test/host_hardening.c::main |
 | US-006 | REQ-0003 | USB の切断・CDC_ACM_HOST_ERROR・ack の連続失敗が起きた時、システムは接続を閉じて自動的に再接続しなければならない | manual:実機で Loupedeck を抜き差しし、再接続後にキー表示が復帰することを確認する |
-| US-006 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（Live は 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
+| US-006 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（機種によらず同じ範囲で検証する。Live が使うのは 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
 | US-006 | REQ-0006 | 設定の読込に失敗した時、システムは旧ファイルを /data/config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない | manual:実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する |
 | US-006 | REQ-0007 | LittleFS のマウントに失敗した時、システムは自動フォーマットせず1回再試行し、なお失敗なら初期設定を RAM 上だけで使って起動を続けなければならない（パーティション先頭の2消去ブロックがすべて 0xFF の初回起動だけは自動フォーマットする。LittleFS の管理情報はこの2ブロックにある） | manual:実機でマウント失敗を再現し、storage.degraded と非フォーマットを確認する |
 | US-006 | REQ-0011 | JSON ボディの括弧ネストが16段を超えた時、システムは 400 を返さなければならない。ボディ受信が無通信10秒を3回連続、または全体30秒（フォントは120秒）を超えた時は 408 を返して接続を閉じなければならない | test:components/config/test/test_config.c::config_json_parse_limited, test:components/webui/test/test_webui_util.c::test_read |

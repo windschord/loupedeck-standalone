@@ -91,7 +91,7 @@ requirements: [
 	{
 		id:        "REQ-0005"
 		title:     "設定の検証"
-		statement: "システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（Live は 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない"
+		statement: "システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..14（機種によらず同じ範囲で検証する。Live が使うのは 0..11、Live S は 0..14）・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない"
 		type:      "functional"
 		status:    "active"
 		priority:  "must"

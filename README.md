@@ -88,7 +88,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 ```
 
 * `brightness`: 0..10。`active_page` は起動時のページ (ページ切替は実行時のみでフラッシュには書かない)。
-* キー `index`: 0..11 (Live、行優先 4x3)。キーは**タップ(タッチ開始)**で `action` を実行。
+* キー `index`: 0..14 (機種によらず同じ範囲で検証する。Live が使うのは 0..11 で行優先 4x3、Live S は 0..14)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
 * ボタン `index`: 0..7 (下の丸ボタン)。`color` で LED 色。
@@ -296,7 +296,7 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 ### フラッシュの扱い (config.json の保護)
 
 * 設定が不正 (パース/検証失敗) の場合、旧ファイルを **`/data/config.json.bad`** に退避 (最新の 1 つだけ保持) してから初期設定を書く。以前はバックアップなしで上書きしていた。`GET /api/state` の `storage.config_recovered` / `storage.config_bad_saved` で分かる (Web UI にも警告を出す)。`.bad` は `GET` API では取得できないので、必要なら `POST /api/storage/format` の前に別手段 (シリアル/イメージ吸い出し) で回収する。
-* LittleFS のマウントは **自動フォーマットしない** (`format_if_mount_failed=false`)。一時的な失敗でも全消去されないよう 1 回リトライし、それでも失敗した場合は初期設定を **RAM 上だけ**で使って起動を続ける (何も保存されない。`/api/state` の `storage.mounted=false`, `storage.degraded=true`, `storage.note` に理由)。パーティションが完全に未書き込み (全 0xFF、初回起動) の場合だけ自動でフォーマットする。復旧するには `POST /api/storage/format` を明示的に呼ぶ。
+* LittleFS のマウントは **自動フォーマットしない** (`format_if_mount_failed=false`)。一時的な失敗でも全消去されないよう 1 回リトライし、それでも失敗した場合は初期設定を **RAM 上だけ**で使って起動を続ける (何も保存されない。`/api/state` の `storage.mounted=false`, `storage.degraded=true`, `storage.note` に理由)。パーティションの先頭 2 消去ブロックがすべて 0xFF (未書き込み、初回起動) の場合だけ自動でフォーマットする。復旧するには `POST /api/storage/format` を明示的に呼ぶ。
 
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"blank_formatted":false,"note":""}`
 
