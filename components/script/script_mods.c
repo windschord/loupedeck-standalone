@@ -99,7 +99,7 @@ static void color_arg(bvm *vm, int idx, const char *use, uint8_t *r, uint8_t *g,
 
 /* ---------------------------------------------------------------- ld */
 
-/* ld.label(key, text [, page]) : overlay over the configured label (text: string/number/bool/nil) */
+/* ld.label(key, text [, page]) : non-persistent overlay over the configured label (text: string/number/bool/nil) */
 static int m_label(bvm *vm)
 {
     static const char USE[] = "ld.label(key:int, text [, page:int])";
@@ -570,7 +570,7 @@ static const char *data_name(bvm *vm, const char *use)
     return name;
 }
 
-/* REQ-0033: ld.save(name, value) : nil deletes; on the card within about 2 s */
+/* REQ-0032: ld.save(name, value) : nil deletes; on the card within about 2 s */
 static int m_save(bvm *vm)
 {
     static const char USE[] = "ld.save(name:string, value:nil|bool|int|real|string|list|map)";
@@ -605,7 +605,7 @@ static int load_build(bvm *vm)      /* runs under be_pcall in m_load */
     be_return(vm);
 }
 
-/* REQ-0033: ld.load(name [, default]) */
+/* REQ-0032: ld.load(name [, default]) */
 static int m_load(bvm *vm)
 {
     static const char USE[] = "ld.load(name:string [, default])";

@@ -77,37 +77,6 @@ esp_err_t storage_clear_dir(const char *dir, const char *keep);
 /** Delete `dir` and everything below it. ESP_OK also if it does not exist. */
 esp_err_t storage_remove_tree(const char *dir);
 
-/* ---- small files whose content changes often (storage_autosave.c) ----
- * The owner keeps the value in RAM and marks the file when it changes. One task writes all marked files every
- * STORAGE_AUTOSAVE_MS, and only if the content is really different, so that the card does not wear out faster than needed. */
-
-#define STORAGE_AUTOSAVE_MS 2000
-#define STORAGE_AUTOSAVE_RETRY 15       /* e.g. card full: do not hammer it */
-
-typedef struct storage_autosave {
-    const char *path;
-    /** The current content (malloc'd, NULL: no memory). Runs on the saver task while it holds storage_lock(), so the owner
-     *  must not take storage_lock() while it holds a lock that this function needs. */
-    char *(*text)(void);
-    /* private */
-    bool dirty;
-    char *last;                     /* what the file holds (malloc'd; may be set before storage_autosave_add()); NULL: unknown */
-    int wait;                       /* passes left until a failed write is tried again */
-    struct storage_autosave *next;
-} storage_autosave_t;
-
-/** Register a file (static storage). At boot only, before storage_autosave_start(). */
-void storage_autosave_add(storage_autosave_t *a);
-/** The content has changed. Never blocks. */
-void storage_autosave_mark(storage_autosave_t *a);
-/** Write the marked files now. False: one could not be written; it is tried again after STORAGE_AUTOSAVE_RETRY calls, the
- *  other files are not affected. */
-bool storage_autosave_run(void);
-/** The files were deleted: do not write a content again that was marked before, but any content marked from now on. */
-void storage_autosave_forget(void);
-/** Start the saver task. */
-esp_err_t storage_autosave_start(void);
-
 #ifdef __cplusplus
 }
 #endif

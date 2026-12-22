@@ -67,20 +67,6 @@ void storage_io_failed(const char *what)
     storage_unlock();
 }
 
-static void autosave_task(void *arg)
-{
-    (void)arg;
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(STORAGE_AUTOSAVE_MS));
-        storage_autosave_run();
-    }
-}
-
-esp_err_t storage_autosave_start(void)
-{
-    return xTaskCreate(autosave_task, "autosave", 6144, NULL, 1, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
-}
-
 static esp_err_t io_power_init(void)
 {
 #if CONFIG_LDP_SD_LDO_CHAN >= 0

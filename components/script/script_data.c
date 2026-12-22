@@ -25,7 +25,7 @@ static const char *find(const script_data_t *d, const char *name, const char **l
     return NULL;
 }
 
-/* REQ-0033 */
+/* REQ-0032 */
 script_data_result_t script_data_set(script_data_t *d, const char *name, const char *json)
 {
     const char *line, *next;

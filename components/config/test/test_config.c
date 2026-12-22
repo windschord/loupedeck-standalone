@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../config_state.h"
 #include "config.h"
 #include "../../script/script_store.c" /* script_name_valid() (the rest of the file only needs libc + cJSON) */
 
@@ -317,69 +316,6 @@ static void test_depth(void)
     CHECK(config_json_parse_limited("{oops", NULL, 0) == NULL, "NULL err buffer");
 }
 
-/* ------------------------------------------------------------------ state.json (REQ-0032) */
-static void test_state(void)
-{
-    config_state_t s = { .page = 3, .script = 4000000000u, .brightness = -1 }, r = { .brightness = -1 };
-    char *t = config_state_print(&s);
-    CHECK(t && config_state_parse(t, &r), "empty state '%s'", t ? t : "(null)");
-    CHECK(r.page == 3 && r.script == 4000000000u && r.brightness == -1 && !r.keys && !r.btn_has[0], "empty state read back");
-    free(t);
-
-    /* no known page (an emergency boot): the reader keeps "unknown" and starts with active_page */
-    s.page = -1;
-    t = config_state_print(&s);
-    r = (config_state_t){ .page = -1, .brightness = -1 };
-    CHECK(t && config_state_parse(t, &r) && r.page == -1 && r.script == 4000000000u, "unknown page");
-    free(t);
-
-    /* everything changed, labels that are as long as they can get in JSON */
-    s.brightness = 0;
-    s.keys = calloc(STATE_KEY_COUNT, sizeof(*s.keys));
-    CHECK(s.keys != NULL, "memory");
-    for (int i = 0; s.keys && i < STATE_KEY_COUNT; i++) {
-        s.keys[i] = (key_overlay_t){ .has_label = true, .has_bg = i % 2, .r = (uint8_t)i, .g = 0xff, .b = 1 };
-        memset(s.keys[i].label, 1 + i % 31, sizeof(s.keys[i].label) - 1);
-    }
-    snprintf(s.keys[0].label, sizeof(s.keys[0].label), "a\"\\/\n\xe6\x97\xa5");
-    s.keys[1].label[0] = 0;
-    s.keys[2].has_label = false;    /* neither: not written */
-    for (int i = 0; i < 8; i += 2) {
-        s.btn_has[i] = true;
-        s.btn_rgb[i][0] = 0xab;
-        s.btn_rgb[i][2] = (uint8_t)i;
-    }
-    t = config_state_print(&s);
-    r = (config_state_t){ .brightness = -1 };
-    CHECK(t && strlen(t) < 128 * 1024 && config_state_parse(t, &r) && r.keys, "full state (%u bytes)", t ? (unsigned)strlen(t) : 0);
-    CHECK(r.brightness == 0, "brightness 0");
-    for (int i = 0; r.keys && i < STATE_KEY_COUNT; i++) {
-        const key_overlay_t *a = &s.keys[i], *b = &r.keys[i];
-        CHECK(a->has_label == b->has_label && a->has_bg == b->has_bg && (!a->has_label || strcmp(a->label, b->label) == 0) &&
-              (!a->has_bg || (a->r == b->r && a->g == b->g && a->b == b->b)), "key %d", i);
-    }
-    for (int i = 0; i < 8; i++) {
-        CHECK(r.btn_has[i] == s.btn_has[i] && (!r.btn_has[i] || memcmp(r.btn_rgb[i], s.btn_rgb[i], 3) == 0), "button %d", i);
-    }
-    free(t);
-    free(s.keys);
-    free(r.keys);
-
-    /* edited or damaged files */
-    static const char *const bad[] = { "", "{", "[]", "5", "{\"page\":1" };
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        r = (config_state_t){ .page = 7, .brightness = -1 };
-        CHECK(!config_state_parse(bad[i], &r) && r.page == 7, "bad state '%s'", bad[i]);
-    }
-    r = (config_state_t){ .brightness = -1 };
-    CHECK(config_state_parse("{\"page\":16,\"brightness\":11,\"script\":-1,\"buttons\":[{\"index\":8,\"color\":\"#010203\"},"
-                             "{\"index\":1,\"color\":\"red\"},7],\"keys\":[{\"page\":0,\"index\":15,\"label\":\"x\"},{\"page\":-1,\"index\":0},"
-                             "{\"index\":1,\"label\":\"x\"},null,{\"page\":1,\"index\":2,\"label\":5,\"bg\":\"#12\"}]}", &r), "odd state");
-    CHECK(r.page == 0 && r.brightness == -1 && r.script == 0 && !r.btn_has[1] && r.keys && !r.keys[STATE_KEY(1, 2)].has_label &&
-          !r.keys[STATE_KEY(1, 2)].has_bg, "values out of range are skipped");
-    free(r.keys);
-}
-
 int main(void)
 {
     test_color();
@@ -388,7 +324,6 @@ int main(void)
     test_label_enums();
     test_validate();
     test_depth();
-    test_state();
     printf("test_config: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

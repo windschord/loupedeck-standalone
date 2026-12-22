@@ -14,5 +14,5 @@ cc -std=gnu99 $flags -Wall -Wextra -Werror -include "$here/test_fat.h" \
    -I"$here/../../config/test/stubs" -I"$here/../include" -c "$here/../storage_fs.c" -o "$out/storage_fs.o"
 # shellcheck disable=SC2086
 cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../../config/test/stubs" -I"$here/../include" -I"$here/.." \
-   "$here/test_storage.c" "$here/../sd_message.c" "$here/../storage_autosave.c" "$out/storage_fs.o" -o "$out/test_storage"
+   "$here/test_storage.c" "$here/../sd_message.c" "$out/storage_fs.o" -o "$out/test_storage"
 "$out/test_storage"

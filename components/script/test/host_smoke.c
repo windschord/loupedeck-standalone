@@ -103,7 +103,7 @@ static void reset(void)
     g_log[0] = 0;
 }
 
-/* REQ-0033: ld.save() / ld.load() and script-data.json */
+/* REQ-0032: ld.save() / ld.load() and script-data.json */
 static bool run(const char *src, char *err)
 {
     err[0] = 0;

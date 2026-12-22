@@ -571,43 +571,22 @@ requirements: [
 	},
 	{
 		id: "REQ-0032"
-		title: "ページと表示の復元"
-		statement: "アクティブページが切り替わった時、またはスクリプトがラベル・背景色・ボタン色・明るさを変えた時、システムは2秒以内ごとにまとめて SD カードの loupedeck/state.json に保存し、次の起動でその状態から始めなければならない。内容が前回の書き込みと同じ時は書き込んではならない。保存したページが設定にない時は設定の active_page から始め、起動時に読み込む main.be が保存時と違う内容か存在しない時は、スクリプトが変えた表示を消さなければならない"
-		type: "functional"
-		status: "active"
-		priority: "must"
-		stories: ["US-006"]
-		depends_on: ["REQ-0014", "REQ-0024"]
-		rationale: {
-			why: "電源を入れ直しても、使っていた画面から続けられるようにするため"
-			source: "Issue #29 の 2026-12-17 の決定（SD に保存するもの、1〜2秒ごとの書き込み）"
-			decided_at: "2026-12-17"
-			tradeoff: "電源を切る直前の約2秒の変更は失われる。毎秒変わる表示は2秒ごとの書き込みになり、カードの寿命を使う"
-		}
-		verification: [
-			{kind: "test", ref: "components/config/test/test_config.c::test_state"},
-			{kind: "test", ref: "components/storage/test/test_storage.c::test_autosave"},
-			{kind: "manual", ref: "実機でページを切り替え、スクリプトでラベルと色を変えて3秒待ち、電源を入れ直して同じページと表示で始まることを確認する。main.be を PC で書き換えて起動すると、変えた表示が消えることを確認する", method: "device"},
-		]
-	},
-	{
-		id: "REQ-0033"
 		title: "スクリプトのデータの保存"
-		statement: "スクリプトが ld.save(名前, 値) を呼んだ時、システムは値を2秒以内ごとにまとめて SD カードの loupedeck/script-data.json に保存し、再起動とスクリプトの再読込の後も ld.load(名前) で返さなければならない。小数は有効6桁に丸めてよい。全ての名前と値の合計が 32KB を超える保存は、例外で断らなければならない。起動時にファイルを読み取れなかった時は、元のファイルを上書きしないように保存を例外で断らなければならない"
+		statement: "スクリプトが ld.save(名前, 値) を呼んで値が変わった時、システムは2秒以内ごとにまとめて SD カードの loupedeck/script-data.json に保存し、再起動とスクリプトの再読込の後も ld.load(名前) で返さなければならない。値が変わらない時は書き込んではならない。小数は有効6桁に丸めてよい。全ての名前と値の合計が 32KB を超える保存は、例外で断らなければならない。起動時にファイルを読み取れなかった時は、元のファイルを上書きしないように保存を例外で断らなければならない"
 		type: "functional"
 		status: "active"
 		priority: "must"
 		stories: ["US-006"]
 		depends_on: ["REQ-0014", "REQ-0024"]
 		rationale: {
-			why: "カウンターや選んだ項目を、電源を入れ直しても続けて使えるようにするため"
-			source: "Issue #29 の 2026-12-17 の決定（SD に保存するもの、1〜2秒ごとの書き込み）"
-			decided_at: "2026-12-17"
-			tradeoff: "電源を切る直前の約2秒の変更は失われる"
+			why: "カウンターや選んだ項目を、電源を入れ直しても続けて使えるようにするため。アクティブページとスクリプトが変えた表示は、カードの寿命を延ばすため自動では保存しない"
+			source: "Issue #29 の 2026-12-17 の決定（スクリプトの保存データ）と、2026-12-22 の所有者の決定（自動保存をやめ、設定は保存ボタンを押した時だけ書く）"
+			decided_at: "2026-12-22"
+			tradeoff: "電源を切る直前の約2秒の変更は失われる。再起動すると active_page と設定どおりの表示から始まる"
 		}
 		verification: [
 			{kind: "test", ref: "components/script/test/host_smoke.c::test_saved_data"},
-			{kind: "test", ref: "components/storage/test/test_storage.c::test_autosave"},
+			{kind: "test", ref: "components/config/test/test_script_data.c::main"},
 			{kind: "manual", ref: "実機で押すたびに数を増やして ld.save するスクリプトを動かし、3秒待って電源を入れ直しても続きの数から始まることを確認する", method: "device"},
 		]
 	},

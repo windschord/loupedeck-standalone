@@ -306,8 +306,5 @@ void app_main(void)
             ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
         }
     }
-    if (storage_autosave_start() != ESP_OK) {
-        ESP_LOGE(TAG, "no memory for the saver task: the page and the data of the script are not saved");
-    }
     ESP_LOGI(TAG, "ready");
 }

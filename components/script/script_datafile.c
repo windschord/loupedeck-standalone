@@ -1,4 +1,4 @@
-/* The values of ld.save() in RAM and in script-data.json on the card. */
+/* The values of ld.save() in RAM and in script-data.json on the card, which is only written after a script changed one. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "script.h"
 #include "script_priv.h"
 #include "storage.h"
@@ -18,16 +19,45 @@ static StaticSemaphore_t s_lock_buf;
 static SemaphoreHandle_t s_lock;        /* NULL: not loaded yet */
 static script_data_t s_data;
 static bool s_unreadable;
+static bool s_dirty;                    /* guarded by s_lock */
 
-static char *data_text(void)
+#define WRITE_MS 2000                   /* several ld.save() in a row make one write */
+#define RETRY_MS 30000                  /* e.g. card full: do not hammer it */
+
+/* REQ-0032: write the values if one was changed. False: failed, to be tried again. */
+static bool write_pending(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    char *t = script_data_text(&s_data);
+    const bool dirty = s_dirty;
+    char *text = dirty ? script_data_text(&s_data) : NULL;
+    s_dirty = false;
     xSemaphoreGive(s_lock);
-    return t;
+    if (!dirty) {
+        return true;
+    }
+    const bool ok = text && storage_write_file(DATA_PATH, text, strlen(text)) == ESP_OK;
+    if (text && !ok) {
+        storage_io_failed("saving script-data.json");
+    }
+    free(text);
+    if (!ok) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_dirty = true;
+        xSemaphoreGive(s_lock);
+    }
+    return ok;
 }
 
-static storage_autosave_t s_file = { .path = DATA_PATH, .text = data_text };
+static void write_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(WRITE_MS));
+        if (!write_pending()) {
+            vTaskDelay(pdMS_TO_TICKS(RETRY_MS));
+        }
+    }
+}
 
 /* ESP_OK also if there is no file (*out is then NULL) */
 static esp_err_t read_file(char **out)
@@ -55,7 +85,7 @@ static esp_err_t read_file(char **out)
     return ESP_OK;
 }
 
-/* REQ-0033 */
+/* REQ-0032 */
 void script_data_load(void)
 {
     char *text;
@@ -72,8 +102,10 @@ void script_data_load(void)
         storage_io_failed("reading script-data.json");
         s_unreadable = true;    /* ld.save() is refused until the next boot: it would replace what may still be fine */
     }
-    storage_autosave_add(&s_file);
-    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);      /* last: from now on other tasks may use the data */
+    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);      /* from now on other tasks may use the data */
+    if (xTaskCreate(write_task, "script_data", 6144, NULL, 1, NULL) != pdPASS) {
+        script_log("ERROR: no memory for the writer task: ld.save() is not stored on the card");
+    }
 }
 
 script_data_result_t script_data_store(const char *name, const char *json)
@@ -83,10 +115,8 @@ script_data_result_t script_data_store(const char *name, const char *json)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     script_data_result_t r = script_data_set(&s_data, name, json);
+    s_dirty |= r == SCRIPT_DATA_OK;
     xSemaphoreGive(s_lock);
-    if (r == SCRIPT_DATA_OK) {
-        storage_autosave_mark(&s_file);
-    }
     return r;
 }
 
@@ -107,7 +137,7 @@ void script_data_clear(void)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         script_data_free(&s_data);
         s_unreadable = false;
+        s_dirty = true;     /* if the old values are just being written */
         xSemaphoreGive(s_lock);
-        storage_autosave_mark(&s_file);
     }
 }

@@ -12,7 +12,6 @@
 #include "freertos/task.h"
 #include "config.h"
 #include "config_history.h"
-#include "config_state.h"
 #include "flash_migrate.h"
 #include "storage.h"
 
@@ -20,14 +19,11 @@ static const char *TAG = "config";
 
 ESP_EVENT_DEFINE_BASE(CONFIG_EVENT);
 
-#define STATE_MAX_BYTES (128 * 1024)   /* every key changed, with the longest label: ~90 KB */
 #define TIME_PLAUSIBLE 1577836800   /* 2020-01-01: files written without a known time carry an earlier date */
 
 static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
-static config_state_t s_state = { .brightness = -1 };   /* active page and overlays; guarded by s_lock */
-static bool s_state_loaded;     /* s_state.page comes from the card: keep it when the first config is installed */
-static int s_saved_page = -1;   /* the page on the card at boot, -1: unknown */
+static int s_active_page;
 static config_storage_info_t s_info;
 
 /* Why the running config is not the one on the card, i.e. what the next save would destroy. */
@@ -41,47 +37,18 @@ static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invali
 
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
 
-/* ---------------------------------------------------------------- state.json: the active page and the overlays */
+/* ---- runtime overlays (never persisted); guarded by s_lock ---- */
+typedef struct {
+    bool has_label, has_bg;
+    uint8_t r, g, b;
+    char label[48];
+} key_overlay_t;
+static key_overlay_t *s_kov;                 /* [CONFIG_MAX_PAGES][CONFIG_MAX_KEY_INDEX + 1], allocated lazily */
+static bool s_btn_has[8];
+static uint8_t s_btn_rgb[8][3];
+static int s_bright_ov = -1;
+#define KOV(p, k) (s_kov[(p) * (CONFIG_MAX_KEY_INDEX + 1) + (k)])
 
-static char *state_text(void)
-{
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    config_state_t s = s_state;
-    if (s_info.degraded) {
-        s.page = s_saved_page;      /* the page of an emergency's default config means nothing in the real one */
-    }
-    char *t = config_state_print(&s);
-    xSemaphoreGive(s_lock);
-    return t;
-}
-
-static storage_autosave_t s_state_file = { .path = CONFIG_STATE_PATH, .text = state_text };
-
-static void state_changed(void) { storage_autosave_mark(&s_state_file); }
-
-/* REQ-0032: continue where the previous run stopped. Not being able to is no reason to bother anyone. */
-static void state_load(void)
-{
-    struct stat st;
-    if (stat(CONFIG_STATE_PATH, &st) != 0) {
-        return;
-    }
-    const size_t size = st.st_size > 0 && st.st_size <= STATE_MAX_BYTES ? (size_t)st.st_size : 0;
-    FILE *f = size ? fopen(CONFIG_STATE_PATH, "rb") : NULL;
-    char *buf = f ? calloc(1, size + 1) : NULL;
-    s_state.page = -1;
-    if (buf && fread(buf, 1, size, f) == size && config_state_parse(buf, &s_state)) {
-        s_state_loaded = true;
-        s_saved_page = s_state.page;
-        s_state_file.last = buf;    /* drawing the same again needs no write */
-    } else {
-        ESP_LOGW(TAG, "%s cannot be used: starting without it", CONFIG_STATE_PATH);
-        free(buf);
-    }
-    if (f) {
-        fclose(f);
-    }
-}
 
 /* ---------------------------------------------------------------- storage */
 
@@ -153,30 +120,11 @@ static void swap_in(cJSON *root)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     cJSON *old = s_root;
     s_root = root;
-    const bool resume = s_state_loaded && s_state.page >= 0 && s_state.page < cJSON_GetArraySize(cJSON_GetObjectItem(root, "pages"));
-    if (!resume) {
-        const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
-        s_state.page = cJSON_IsNumber(ap) ? (int)ap->valuedouble : 0;
-    }
-    s_state_loaded = false;
+    const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
+    s_active_page = cJSON_IsNumber(ap) ? (int)ap->valuedouble : 0;
     xSemaphoreGive(s_lock);
-    if (old) {
-        state_changed();
-    }
     cJSON_Delete(old);
     esp_event_post(CONFIG_EVENT, CONFIG_EVT_RELOADED, NULL, 0, pdMS_TO_TICKS(100));
-}
-
-static void clear_overlays(void)
-{
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_state.keys) {
-        memset(s_state.keys, 0, STATE_KEY_COUNT * sizeof(key_overlay_t));
-    }
-    memset(s_state.btn_has, 0, sizeof(s_state.btn_has));
-    s_state.brightness = -1;
-    xSemaphoreGive(s_lock);
-    state_changed();
 }
 
 static void note(const char *what, const char *detail)
@@ -245,8 +193,6 @@ esp_err_t config_init(void)
     memset(&s_info, 0, sizeof(s_info));
     s_save_mode = SAVE_NORMAL;
     make_dirs();
-    state_load();
-    storage_autosave_add(&s_state_file);
 
     cJSON *root = NULL;
     char why[96] = "";
@@ -334,9 +280,6 @@ esp_err_t config_storage_format(void)
     if (err != ESP_OK) {
         storage_io_failed(STORAGE_DATA_DIR);    /* go on: what could be deleted is gone, so start over in any case */
     }
-    storage_autosave_forget();
-    s_saved_page = -1;
-    clear_overlays();
     make_dirs();
     memset(&s_info, 0, sizeof(s_info));
     s_save_mode = SAVE_NORMAL;
@@ -448,9 +391,9 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
     }
     storage_lock();     /* two saves at once must not take the same history number */
     esp_err_t r = save_version(t, j, now, err, err_len);
+    storage_unlock();
     free(t);
     if (r != ESP_OK) {
-        storage_unlock();
         cJSON_Delete(j);
         return r;
     }
@@ -461,7 +404,6 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
         note("the old config.json was overwritten by the save", "it could not be copied to .bad");
     }
     swap_in(j);
-    storage_unlock();       /* only now: state_text() must see `degraded` and the page change together */
     return ESP_OK;
 }
 
@@ -555,7 +497,7 @@ static const cJSON *page_at(int page)
     const cJSON *pages = cJSON_GetObjectItem(s_root, "pages");
     int n = cJSON_GetArraySize(pages);
     if (page < 0) {
-        page = s_state.page;
+        page = s_active_page;
     }
     return (page >= 0 && page < n) ? cJSON_GetArrayItem(pages, page) : NULL;
 }
@@ -582,7 +524,7 @@ int config_page_count(void)
 
 int config_active_page(void)
 {
-    return s_state.page;
+    return s_active_page;
 }
 
 esp_err_t config_set_active_page(int idx)
@@ -590,12 +532,12 @@ esp_err_t config_set_active_page(int idx)
     esp_err_t r = ESP_ERR_INVALID_ARG;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_root && idx >= 0 && idx < cJSON_GetArraySize(cJSON_GetObjectItem(s_root, "pages"))) {
-        s_state.page = idx;
+        s_active_page = idx;
         r = ESP_OK;
     }
     xSemaphoreGive(s_lock);
     if (r == ESP_OK) {
-        state_changed();
+        /* Runtime only: not persisted. */
         esp_event_post(CONFIG_EVENT, CONFIG_EVT_PAGE_CHANGED, &idx, sizeof(idx), pdMS_TO_TICKS(100));
     }
     return r;
@@ -623,8 +565,8 @@ int config_brightness(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const cJSON *b = cJSON_GetObjectItem(s_root, "brightness");
     int v = cJSON_IsNumber(b) ? (int)b->valuedouble : 6;
-    if (s_state.brightness >= 0) {
-        v = s_state.brightness;
+    if (s_bright_ov >= 0) {
+        v = s_bright_ov;
     }
     xSemaphoreGive(s_lock);
     return v;
@@ -645,9 +587,9 @@ bool config_get_key(int page, int key_index, config_key_t *out)
 {
     memset(out, 0, sizeof(*out));
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    int rp = page < 0 ? s_state.page : page;
-    const key_overlay_t *ov = (s_state.keys && rp >= 0 && rp < CONFIG_MAX_PAGES && key_index >= 0 && key_index <= CONFIG_MAX_KEY_INDEX)
-                                  ? &s_state.keys[STATE_KEY(rp, key_index)] : NULL;
+    int rp = page < 0 ? s_active_page : page;
+    const key_overlay_t *ov = (s_kov && rp >= 0 && rp < CONFIG_MAX_PAGES && key_index >= 0 && key_index <= CONFIG_MAX_KEY_INDEX)
+                                  ? &KOV(rp, key_index) : NULL;
     const cJSON *k = find_idx(cJSON_GetObjectItem(page_at(page), "keys"), key_index);
     if (k) {
         out->present = true;
@@ -733,10 +675,10 @@ bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g,
 {
     bool ok = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (button_index >= 0 && button_index < 8 && s_state.btn_has[button_index]) {
-        *r = s_state.btn_rgb[button_index][0];
-        *g = s_state.btn_rgb[button_index][1];
-        *b = s_state.btn_rgb[button_index][2];
+    if (button_index >= 0 && button_index < 8 && s_btn_has[button_index]) {
+        *r = s_btn_rgb[button_index][0];
+        *g = s_btn_rgb[button_index][1];
+        *b = s_btn_rgb[button_index][2];
         ok = true;
     } else {
         const cJSON *c = cJSON_GetObjectItem(find_idx(cJSON_GetObjectItem(page_at(page), "buttons"), button_index), "color");
@@ -753,19 +695,18 @@ bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g,
 static key_overlay_t *overlay_slot(int page, int key_index)  /* s_lock held */
 {
     if (page < 0) {
-        page = s_state.page;
+        page = s_active_page;
     }
     if (page < 0 || page >= CONFIG_MAX_PAGES || key_index < 0 || key_index > CONFIG_MAX_KEY_INDEX) {
         return NULL;
     }
-    if (!s_state.keys) {
-        s_state.keys = calloc(STATE_KEY_COUNT, sizeof(key_overlay_t));
-        if (!s_state.keys) {
+    if (!s_kov) {
+        s_kov = calloc(CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1), sizeof(key_overlay_t));
+        if (!s_kov) {
             return NULL;
         }
     }
-    state_changed();        /* the saver waits for s_lock: it sees the change that follows */
-    return &s_state.keys[STATE_KEY(page, key_index)];
+    return &KOV(page, key_index);
 }
 
 esp_err_t config_overlay_key_label(int page, int key_index, const char *label)
@@ -800,12 +741,11 @@ esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, ui
         return ESP_ERR_INVALID_ARG;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_state.btn_has[button_index] = true;
-    s_state.btn_rgb[button_index][0] = r;
-    s_state.btn_rgb[button_index][1] = g;
-    s_state.btn_rgb[button_index][2] = b;
+    s_btn_has[button_index] = true;
+    s_btn_rgb[button_index][0] = r;
+    s_btn_rgb[button_index][1] = g;
+    s_btn_rgb[button_index][2] = b;
     xSemaphoreGive(s_lock);
-    state_changed();
     return ESP_OK;
 }
 
@@ -815,26 +755,21 @@ esp_err_t config_overlay_brightness(int level)
         return ESP_ERR_INVALID_ARG;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_state.brightness = level;
+    s_bright_ov = level;
     xSemaphoreGive(s_lock);
-    state_changed();
     return ESP_OK;
 }
 
 esp_err_t config_overlay_clear(void)
 {
-    clear_overlays();
-    return config_request_redraw();
-}
-
-/* REQ-0032: labels of a script that is gone or was changed would stay for ever */
-esp_err_t config_overlay_owner(uint32_t script)
-{
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    const bool same = s_state.script == script;
-    s_state.script = script;
+    if (s_kov) {
+        memset(s_kov, 0, CONFIG_MAX_PAGES * (CONFIG_MAX_KEY_INDEX + 1) * sizeof(key_overlay_t));
+    }
+    memset(s_btn_has, 0, sizeof(s_btn_has));
+    s_bright_ov = -1;
     xSemaphoreGive(s_lock);
-    return same ? ESP_OK : config_overlay_clear();
+    return config_request_redraw();
 }
 
 esp_err_t config_request_redraw(void)
@@ -849,7 +784,7 @@ int config_active_page_info(char *name, size_t len)
         name[0] = 0;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    idx = s_state.page;
+    idx = s_active_page;
     if (name && len) {
         const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(s_root, "pages"), idx);
         const cJSON *n = p ? cJSON_GetObjectItem(p, "name") : NULL;
