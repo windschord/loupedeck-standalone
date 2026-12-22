@@ -436,7 +436,7 @@ static void refresh_handlers(void)
     s_has = m;
 }
 
-static void do_reload(bool autoload_allowed);
+static void do_reload(bool autoload_allowed, bool boot);
 
 /* A script ignored its time budget (swallowed timeout_error) and the VM had to be thrown away. */
 static void vm_lost(const char *what, const char *err)
@@ -513,7 +513,7 @@ static void recover_vm(void)
         return;
     }
     s_recovering = true;
-    do_reload(true);
+    do_reload(true, false);
     s_recovering = false;
     if (s_vm_lost) {   /* the fresh load hung again (e.g. in on_page): give up instead of looping */
         s_vm_lost = false;
@@ -522,12 +522,20 @@ static void recover_vm(void)
     }
 }
 
-static void do_reload(bool autoload_allowed)
+static void drawn_by(uint32_t script)
+{
+    if (config_overlay_owner(script) != ESP_OK) {
+        s_dirty = true;     /* overlays of another script are gone but the redraw request was not delivered: retry */
+    }
+}
+
+/* boot: what the script had drawn when the device was switched off stays until main.be draws over it (REQ-0032) */
+static void do_reload(bool autoload_allowed, bool boot)
 {
     s_has = 0;
     s_reload_err[0] = 0;
     s_native_depth = 0;
-    if (config_overlay_clear() != ESP_OK) {
+    if (!boot && config_overlay_clear() != ESP_OK) {
         s_dirty = true;   /* overlays are gone but the redraw request was not delivered: retry */
     }
     script_set_tick_ms(CONFIG_LDP_SCRIPT_TICK_MS);
@@ -547,6 +555,7 @@ static void do_reload(bool autoload_allowed)
     esp_err_t rd = script_store_read(SCRIPT_MAIN, &src, &len);
     if (rd == ESP_ERR_NOT_FOUND) {   /* no file: a deliberate "no script" */
         script_log("no %s/%s (script engine idle)", SCRIPT_DIR, SCRIPT_MAIN);
+        drawn_by(0);
         return;
     }
     if (rd != ESP_OK) {              /* the file is there but cannot be used: that is a failure, not an idle engine */
@@ -558,6 +567,7 @@ static void do_reload(bool autoload_allowed)
     script_log("loading %s (%u bytes)", SCRIPT_MAIN, (unsigned)len);
     s_loading_main = true;
     s_main_hash = crash_fnv(src, len);
+    drawn_by(s_main_hash);
     exec_begin("(loading main.be)");
     int r = script_vm_run(SCRIPT_MAIN, src, len, s_reload_err, sizeof(s_reload_err));
     exec_end();
@@ -664,7 +674,7 @@ static void handle(const ev_t *ev)
                 s_reload_err[0] = 0;
                 strlcpy(s_reload_err, "safe mode could not be cleared; main.be not loaded", sizeof(s_reload_err));
             } else {
-                do_reload(!s_safe);
+                do_reload(!s_safe, ev->a == 0);
             }
         }
         /* the boot reload (generation 0) has no waiter: publishing it would overwrite a user reload's result */

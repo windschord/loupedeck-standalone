@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "berry.h"
+#include "script_data.h"
 #include "script_vm.h"
 
 #define H (script_vm_host())
@@ -98,7 +99,7 @@ static void color_arg(bvm *vm, int idx, const char *use, uint8_t *r, uint8_t *g,
 
 /* ---------------------------------------------------------------- ld */
 
-/* ld.label(key, text [, page]) : non-persistent overlay over the configured label (text: string/number/bool/nil) */
+/* ld.label(key, text [, page]) : overlay over the configured label (text: string/number/bool/nil) */
 static int m_label(bvm *vm)
 {
     static const char USE[] = "ld.label(key:int, text [, page:int])";
@@ -226,6 +227,9 @@ static int m_include(bvm *vm)
     be_return_nil(vm);
 }
 
+static int m_save(bvm *vm);
+static int m_load(bvm *vm);
+
 static const bntvmodobj_t ld_attrs[] = {
     be_native_module_function("label", m_label),
     be_native_module_function("bg", m_bg),
@@ -238,6 +242,8 @@ static const bntvmodobj_t ld_attrs[] = {
     be_native_module_function("tick", m_tick),
     be_native_module_function("millis", m_millis),
     be_native_module_function("include", m_include),
+    be_native_module_function("save", m_save),
+    be_native_module_function("load", m_load),
 };
 
 const bntvmodule_t be_native_module_ld = {
@@ -514,6 +520,18 @@ static int dump_check(bvm *vm, int idx, int depth, int max, int *budget)
     return res;
 }
 
+/* Raises unless the value can be dumped safely. */
+static void dump_guard(bvm *vm, int idx)
+{
+    int budget = JSON_DUMP_MAX_NODES;
+    switch (dump_check(vm, idx, 1, SCRIPT_JSON_MAX_DEPTH, &budget)) {
+    case DUMP_TOO_DEEP:     be_raise(vm, "value_error", "json.dump: nesting too deep"); break;
+    case DUMP_TOO_BIG:      be_raise(vm, "value_error", "json.dump: structure too large"); break;
+    case DUMP_UNSUPPORTED:  be_raise(vm, "value_error", "json.dump: only lists, maps and scalars can be dumped"); break;
+    default: break;
+    }
+}
+
 static int m_json_dump(bvm *vm)
 {
     check_count(vm, 1, 2, "json.dump(value [, \"format\"])");
@@ -522,14 +540,103 @@ static int m_json_dump(bvm *vm)
     if (be_top(vm) >= 2 && !(be_isnil(vm, 2) || be_isbool(vm, 2) || be_isnumber(vm, 2) || be_isstring(vm, 2))) {
         be_raise(vm, "value_error", "json.dump: the format argument must be a string or number");
     }
-    int budget = JSON_DUMP_MAX_NODES;
-    switch (dump_check(vm, 1, 1, SCRIPT_JSON_MAX_DEPTH, &budget)) {
-    case DUMP_TOO_DEEP:     be_raise(vm, "value_error", "json.dump: nesting too deep"); break;
-    case DUMP_TOO_BIG:      be_raise(vm, "value_error", "json.dump: structure too large"); break;
-    case DUMP_UNSUPPORTED:  be_raise(vm, "value_error", "json.dump: only lists, maps and scalars can be dumped"); break;
+    dump_guard(vm, 1);
+    return json_forward(vm, "dump");
+}
+
+/* ---------------------------------------------------------------- ld.save / ld.load (here because they use json) */
+
+/* Replaces the value at the top of the stack by stock json.<fn>(value). */
+static void json_apply(bvm *vm, const char *fn)
+{
+    be_stack_require(vm, 4 + BE_STACK_FREE_MIN);
+    if (!be_getmodule(vm, JSON_STOCK_NAME)) {
+        be_raise(vm, "internal_error", "json module unavailable");
+    }
+    be_getmember(vm, -1, fn);
+    be_pushvalue(vm, -3);
+    be_call(vm, 1);
+    be_pop(vm, 1);          /* value, module, result */
+    be_moveto(vm, -1, -3);
+    be_pop(vm, 2);
+}
+
+static const char *data_name(bvm *vm, const char *use)
+{
+    const char *name = to_str(vm, 1, use);
+    if (!script_data_name_ok(name)) {
+        be_raise(vm, "value_error", "ld.save / ld.load: the name must be 1..32 characters of A-Z a-z 0-9 _ . -");
+    }
+    return name;
+}
+
+/* REQ-0033: ld.save(name, value) : nil deletes; on the card within about 2 s */
+static int m_save(bvm *vm)
+{
+    static const char USE[] = "ld.save(name:string, value:nil|bool|int|real|string|list|map)";
+    check_count(vm, 2, 2, USE);
+    const char *name = data_name(vm, USE);
+    const char *json = NULL;
+    if (!be_isnil(vm, 2)) {
+        if (!(be_isbool(vm, 2) || be_isnumber(vm, 2) || be_isstring(vm, 2) || be_isinstance(vm, 2))) {
+            be_raise(vm, "type_error", USE);
+        }
+        dump_guard(vm, 2);
+        be_pushvalue(vm, 2);
+        json_apply(vm, "dump");
+        json = be_tostring(vm, -1);
+    }
+    switch (H->save(name, json)) {
+    case SCRIPT_DATA_FULL:       be_raise(vm, "value_error", "ld.save: more than 32 KB in total"); break;
+    case SCRIPT_DATA_NO_MEM:     be_raise(vm, "memory_error", "ld.save: out of memory"); break;
+    case SCRIPT_DATA_UNREADABLE: be_raise(vm, "io_error", "ld.save: the saved values could not be read when the device started"); break;
     default: break;
     }
-    return json_forward(vm, "dump");
+    be_return_nil(vm);
+}
+
+static const char *s_load_json;     /* input of load_build (script task only) */
+
+static int load_build(bvm *vm)      /* runs under be_pcall in m_load */
+{
+    be_stack_require(vm, 1 + BE_STACK_FREE_MIN);
+    be_pushstring(vm, s_load_json);
+    json_apply(vm, "load");
+    be_return(vm);
+}
+
+/* REQ-0033: ld.load(name [, default]) */
+static int m_load(bvm *vm)
+{
+    static const char USE[] = "ld.load(name:string [, default])";
+    check_count(vm, 1, 2, USE);
+    const bool has_default = be_top(vm) == 2;
+    const char *name = data_name(vm, USE);
+    char *json = H->load(name);
+    /* the file may have been edited on a PC */
+    if (json && script_json_depth(json, SCRIPT_JSON_MAX_DEPTH) <= SCRIPT_JSON_MAX_DEPTH) {
+        if (!script_vm_defer_free(json)) {      /* not known to the GC: see m_http */
+            free(json);
+            be_raise(vm, "memory_error", "ld.load: out of memory");
+        }
+        s_load_json = json;
+        be_pushntvfunction(vm, load_build);
+        int r = be_pcall(vm, 0);
+        script_vm_defer_release(json);
+        if (r != 0) {
+            be_raise(vm, "memory_error", "ld.load: out of memory");
+        }
+        if (!be_isnil(vm, -1)) {
+            be_return(vm);
+        }
+    } else {
+        free(json);
+    }
+    if (has_default) {
+        be_pushvalue(vm, 2);
+        be_return(vm);
+    }
+    be_return_nil(vm);
 }
 
 static const bntvmodobj_t json_attrs[] = {

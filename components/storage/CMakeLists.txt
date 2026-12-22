@@ -1,4 +1,4 @@
-idf_component_register(SRCS "storage.c" "storage_fs.c" "sd_message.c"
+idf_component_register(SRCS "storage.c" "storage_fs.c" "storage_autosave.c" "sd_message.c"
                        INCLUDE_DIRS "include"
                        PRIV_REQUIRES fatfs sdmmc esp_driver_sdmmc esp_driver_gpio esp_timer esp_system log)
 

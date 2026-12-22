@@ -100,7 +100,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 }
 ```
 
-* `brightness`: 0..10。`history`: 残す設定の世代数 0..100 (既定 10)。`active_page` は起動時のページ (ページ切替は実行時のみで保存しない)。
+* `brightness`: 0..10。`history`: 残す設定の世代数 0..100 (既定 10)。`active_page` は、設定を保存した直後と、前回のページが分からない時に開くページ (普段の起動では、最後に開いていたページから始まる)。
 * キー `index`: 0..14 (機種によらず同じ範囲で検証する。Live が使うのは 0..11 で行優先 4x3、Live S は 0..14)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
@@ -131,7 +131,7 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 * **セーフモード**: 前回の起動が **panic / ウォッチドッグ (`esp_reset_reason`) でスクリプト実行中に落ちた**場合、または上記の強制停止が繰り返された場合、`main.be` は自動では読み込まれない (RTC_NOINIT の実行中フラグ + NVS に永続化)。Web UI/API は先に起動するので、`main.be` を直すか消して `POST /api/scripts/reload` (ユーザー操作の reload はセーフモードを解除して実行する。再び落ちれば次の起動で再度セーフモード) するか、`POST /api/scripts/safe_mode/clear` で解除する。状態は `GET /api/scripts/log` の `safe_mode` で見える。起動順は Web UI → `ld_init()` → スクリプト読み込み。NVS への保存に失敗した場合 (監視タイマーによる再起動の直前など) は RTC メモリのマーカーが再起動後の起動をセーフモードにする (電源断では消える)。`safe_mode/clear` は NVS に保存できなかったら 500 を返し、セーフモードのまま残る。
 * **ヒープ破棄時のデストラクタ**: VM の破棄 (reload/強制停止) では、スクリプトが定義した `deinit` は**呼ばない** (呼ぶと、そこで無限ループ/例外されたときにファームが止まるため)。
 * `net.http` は `script` タスク上で同期実行。`timeout_ms` (既定 5s, 最大 15s) は**リクエスト全体**の期限 (DNS・接続・TLS・送信・ヘッダ・本文を含む)。ESP-IDF の `esp_http_client_read()` は内部で recv を繰り返すため、1 バイトずつ少しずつ送るサーバーだと 1 回の呼び出しが期限を超えて続く。そのためリクエストは使い捨ての補助タスク (`script_http`, スタック 12KB) で実行し、`script` タスクは期限で待つのをやめて `status 0` + `"error":"timeout"` を返す (補助タスクは小さな読み取り単位ごとに中止フラグを見て自分で終了し、接続と確保した領域を解放する。期限後に残るのは最大 1 回の読み取り (64 バイト分の recv。ブロック中の recv は IDF 5.4.1 にソケットを取得する API が無く中断できないので、その recv の自身のタイムアウトまで生きる) だけ。同時に存在する補助タスクは 2 つまでで、超えると `net.http` は即座に `"error":"busy"` を返す。期限を過ぎてから完了した結果は成功として返さず `timeout` にする)。ホスト環境では実行できず、ファームウェアのビルドでのみ検証している。**実行中は他のイベントが待たされる** (キューに積まれる)。アクションワーカーは経由しないのでデッドロックしない。レスポンスボディは先頭 16KB まで (超過分は切り捨て、エラーではない)。接続/ヘッダ/本文受信の失敗・Content-Length に満たない切断・期限切れ・メモリ不足は `status == 0` と `"error"` で返る (404 などの正常な応答は通常どおり `status` で返る)。
-* **ラベル/背景色/ボタン色/明るさの上書きはオーバーレイ**: 設定 (`config.json`) の上に実行時だけ重ね、**保存しない**。再起動、`reload` (オーバーレイ全消去) で消える。Web UI で設定を保存しても維持される。キーの上書きはページ番号ごと (省略時は呼んだ時点のアクティブページ)、ボタン色と明るさは全ページ共通。設定にないキーにも表示できる。
+* **ラベル/背景色/ボタン色/明るさの上書きはオーバーレイ**: 設定 (`config.json`) の上に重ね、`config.json` には書かない。アクティブページと一緒に `state.json` へ保存し (変わった時だけ、2 秒以内ごとにまとめて)、**再起動しても戻る**。`reload` (オーバーレイ全消去) と、`main.be` を変えたか消した後の起動で消える。セーフモードで起動した時は、最後の表示のまま残る。Web UI で設定を保存しても維持される。キーの上書きはページ番号ごと (省略時は呼んだ時点のアクティブページ)、ボタン色と明るさは全ページ共通。設定にないキーにも表示できる。
 * `ld.label` 等で変更すると、**ハンドラ終了時に 1 回**自動で再描画を要求する (描画は既存の署名方式: 変化したキーだけ)。`ld.redraw()` はその場で要求する。要求がイベントキュー満杯で届かなかった場合は「再描画待ち」を保持し、`script` タスクが約 200ms ごとに再試行する。
 * 設定済みのアクション (`http` 等) とスクリプトのイベントは**両方**実行される (スクリプトは設定アクションを抑止しない)。
 
@@ -146,12 +146,14 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | `ld.redraw([key])` | 再描画を要求 (変化したキーのみ描画される) |
 | `ld.button_color(id, "#RRGGBB")` | 丸ボタン (0..7) の LED 色 |
 | `ld.vibrate(pattern)` | バイブ (`1` 短, `10` 中, `15` 長) |
-| `ld.page(index_or_name)` | ページ切替 (実行時のみ) |
+| `ld.page(index_or_name)` | ページ切替 (再起動しても戻る) |
 | `ld.brightness(0..10)` | 明るさ |
 | `ld.log(msg)` / `print(...)` | ログ (`GET /api/scripts/log`) |
 | `ld.tick(ms)` | `on_tick` の周期 (0 で停止, 最小 100)。既定は menuconfig `LDP_SCRIPT_TICK_MS` (1000) |
 | `ld.millis()` | 起動からの ms |
 | `ld.include("name")` | `loupedeck/scripts/name.be` を読み込んで実行 |
+| `ld.save(name, value)` | 値を残す。再起動しても `reload` しても消えない。`value` は bool/数値/文字列/list/map (`json.dump` できるもの)、`nil` で削除 |
+| `ld.load(name [, default])` | `ld.save` した値。無ければ `default` (省略時は `nil`) |
 
 `net` (ネットワーク)
 
@@ -160,6 +162,19 @@ Web UI の「スクリプト」タブ (または `PUT /api/scripts/main.be`) で
 | `net.http(method, url [, body [, headers [, timeout_ms]]])` | `{"status": int, "body": str}`。通信失敗は `status == 0` と `"error"`。`headers` は map |
 | `net.mqtt(topic, payload [, qos [, retain]])` | 共有 MQTT クライアントへ送信 (ブローカーは設定の `mqtt.uri`) |
 | `net.wol(mac [, broadcast])` | Wake-on-LAN |
+
+`ld.save` の名前は英数字と `_` `.` `-` で 32 文字まで、全ての名前と値の合計は 32KB まで (超えると `value_error`)。カードへの書き込みは 2 秒以内ごとにまとめて行うので、直後に電源を切ると最後の変更は残らない。内容が変わらない `ld.save` は書き込まないが、毎秒変わる値を保存し続けるとカードの寿命を縮める (`ld.label` 等の表示の変更も同じ)。
+
+```berry
+var count = ld.load('count', 0)
+def on_button(id, pressed)
+  if id == 1 && pressed
+    count += 1
+    ld.save('count', count)
+    ld.label(0, count)
+  end
+end
+```
 
 引数は呼び出しごとに検証される: **個数が合わない・型が違うと `type_error`** (使い方がメッセージに入る。以前のように古いスタック値を読むことはない)、値の範囲外 (色が `#RRGGBB` でない、`qos` が 0..2 でない、整数が 32bit 外) は `value_error`。例外はログに出る。戻り値の `bool` は成功/失敗。
 
@@ -288,7 +303,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
-| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプト・ログ・落ちた記録が全て消える (落ちた記録の要点は NVS に残る) |
+| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・最後の表示・ログ・落ちた記録が全て消える (落ちた記録の要点は NVS に残る) |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
 **認証は未実装**: 信頼できる LAN 内でのみ使うこと。特に **スクリプト (`GET /api/scripts/{name}.be`) は認証なしで読める**ため、例のように Home Assistant の長期アクセストークンを `main.be` に書くと、API に到達できる誰でもそれを読める。認証 (#14) が入るまでは、LAN 内の全員に渡してよい権限のトークンだけを使い、https の接続先にすること。
@@ -322,6 +337,8 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 | `loupedeck/icons/*.rgb565` | アイコン |
 | `loupedeck/fonts/label.ttf` | ラベル用フォント |
 | `loupedeck/scripts/*.be` | スクリプト |
+| `loupedeck/state.json` | 最後に開いていたページと、スクリプトが変えた表示 |
+| `loupedeck/script-data.json` | スクリプトが `ld.save` した値 (1 行に 1 つ) |
 | `loupedeck/log/script.log` | スクリプトの print とエラー (256KB で `script.1.log` に切り替え) |
 | `loupedeck/crash/NNNNNN/` | 落ちた時の記録 (`report.txt`) とその時のスクリプト。直近 20 件 |
 | `loupedeck/flash-taken-over.txt` | 内蔵フラッシュからの引き継ぎが済んだ印 (消すと、`config.json` がない時に古い設定が戻る) |
@@ -329,6 +346,7 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 * **電源断**: `X.tmp` に書き切ってから、同じ内容で `X` を上書きし、`X.tmp` を消す。途中で電源が切れた場合は、次の起動で書き切れている `X.tmp` から `X` を作り直す (書き切れていなければ捨てる)。FAT の改名は途中で電源が切れると 2 つの名前が同じ中身を指すため、使わない。
 * **設定の履歴**: 設定を変えて保存するたびに、前の設定が 1 世代残る。Web UI の「設定の履歴」から戻せる。`history` を超えた古い世代は、次に保存した時に消える (0 にすると全て消える)。機器に時計がないため、日時はブラウザが `X-LD-Time` ヘッダ (UNIX 秒) で送ったものを使う (機器の時計もこれで合わせる)。カード上のファイルの日時は UTC で書くため、PC で開くと日本時間より 9 時間前に見え、PC で編集した `config.json` は履歴に 9 時間後の日時で並ぶ (順番は番号で決まるので変わらない)。
 * **以前のファームウェアからの引き継ぎ**: 初めて使うカードで `config.json` がなく、内蔵フラッシュ (LittleFS) に以前の設定がある場合は、設定・アイコン・フォント・スクリプトをカードに写してから起動する。フラッシュ側は読むだけで変えない。カードに既にある同じ名前のファイルは上書きしない。写せなかった場合は初期設定を RAM 上だけで使い (`main.be` は自動で動かさない)、次の起動でやり直す。それまで設定の保存は 409 で断る (引き継ぎを諦めるなら全消去する)。引き継ぎはカードごとに 1 回だけなので、後で古い内容が戻ることはない。FAT は大文字と小文字を区別しないため、`Lib.be` と `lib.be` のように大文字・小文字だけが違うファイルは片方だけ写す。登録する時も、大文字・小文字だけが違う名前が既にあれば 409 で断る。
+* **ページとスクリプトのデータ**: `state.json` は壊れていれば無視して作り直す。`script-data.json` は、形が崩れていれば `script-data.json.bad` に写してから空で始め、読み取れなければ上書きしないように、次の起動まで `ld.save` を `io_error` で断る。PC で編集する時は 1 行に 1 つの形を保つ。
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
 * **設定が不正** (パース/検証失敗) の場合、旧ファイルを `config.json.bad` に退避 (最新の 1 つだけ保持) してから初期設定を書く。退避できない場合と、読み取りエラーの場合はファイルを変えず、初期設定を RAM 上だけで使う (`config_invalid_kept=true`。Web UI に警告を出す)。Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
 * **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルは残る。

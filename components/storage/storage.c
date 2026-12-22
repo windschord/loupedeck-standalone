@@ -25,6 +25,7 @@ static const char *TAG = "storage";
 #define SD_IO_MV        3300
 #define SD_MAX_FILES    8
 #define LOST_RESTART_US (1000 * 1000)
+#define AUTOSAVE_RETRY_MS 30000     /* e.g. card full: do not hammer it */
 
 static sdmmc_card_t *s_card;                /* non-NULL: mounted */
 static sd_pwr_ctrl_handle_t s_io_power;     /* on-chip LDO of the SD I/O pins; created once */
@@ -65,6 +66,22 @@ void storage_io_failed(const char *what)
         }
     }
     storage_unlock();
+}
+
+static void autosave_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(STORAGE_AUTOSAVE_MS));
+        if (!storage_autosave_run()) {
+            vTaskDelay(pdMS_TO_TICKS(AUTOSAVE_RETRY_MS));
+        }
+    }
+}
+
+esp_err_t storage_autosave_start(void)
+{
+    return xTaskCreate(autosave_task, "autosave", 4096, NULL, 1, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 static esp_err_t io_power_init(void)

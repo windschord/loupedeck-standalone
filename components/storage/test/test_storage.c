@@ -48,6 +48,7 @@ static void test_sd_message(void)
 static int s_ops_left = -1;     /* -1: unlimited; 0: power is off, every further change fails */
 static int s_lock_depth;
 
+void storage_io_failed(const char *what) { (void)what; }
 void storage_lock(void) { s_lock_depth++; }
 void storage_unlock(void) { s_lock_depth--; }
 
@@ -288,6 +289,59 @@ static void test_copy_remove(void)
     CHECK(has("a", "three"));       /* neighbours stay */
 }
 
+/* REQ-0032, REQ-0033: files whose content changes often */
+static const char *s_value;
+static int s_texts;
+static char *value_text(void)
+{
+    s_texts++;
+    return s_value ? strdup(s_value) : NULL;
+}
+
+static void test_autosave(void)
+{
+    char path[STORAGE_PATH_MAX];
+    snprintf(path, sizeof(path), "%s", at("auto"));
+    static storage_autosave_t a, b;
+    a = (storage_autosave_t){ .path = path, .text = value_text };
+    b = (storage_autosave_t){ .path = "/nonexistent/b", .text = value_text };
+    storage_autosave_add(&b);
+    storage_autosave_add(&a);
+    s_value = "one";
+    CHECK(storage_autosave_run() && s_texts == 0 && has("auto", NULL));     /* nothing marked */
+    storage_autosave_mark(&a);
+    CHECK(storage_autosave_run() && s_texts == 1 && has("auto", "one"));
+    CHECK(storage_autosave_run() && s_texts == 1);
+    /* the same content is not written again */
+    put("auto", "edited");
+    storage_autosave_mark(&a);
+    CHECK(storage_autosave_run() && s_texts == 2 && has("auto", "edited"));
+    s_value = "two";
+    storage_autosave_mark(&a);
+    CHECK(storage_autosave_run() && has("auto", "two"));
+    /* after deleting all data: nothing old comes back, and the same content counts as new */
+    storage_autosave_mark(&a);
+    storage_autosave_forget();
+    CHECK(unlink(path) == 0 && storage_autosave_run() && has("auto", NULL));
+    storage_autosave_mark(&a);
+    CHECK(storage_autosave_run() && has("auto", "two"));
+    /* failures: tried again, and one file does not stop the others */
+    s_value = "three";
+    storage_autosave_mark(&a);
+    storage_autosave_mark(&b);
+    CHECK(!storage_autosave_run() && has("auto", "three"));
+    s_texts = 0;
+    CHECK(!storage_autosave_run() && s_texts == 1);
+    storage_autosave_forget();
+    s_value = NULL;                 /* no memory */
+    storage_autosave_mark(&a);
+    CHECK(!storage_autosave_run() && has("auto", "three"));
+    s_value = "three";
+    CHECK(storage_autosave_run() && has("auto", "three"));
+    storage_autosave_forget();
+    CHECK(unlink(path) == 0);
+}
+
 int main(void)
 {
     test_sd_message();
@@ -299,6 +353,7 @@ int main(void)
     test_replace();
     test_power_cut();
     test_copy_remove();
+    test_autosave();
     CHECK(storage_remove_tree(s_dir) == ESP_OK);
     printf("storage tests: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail ? EXIT_FAILURE : EXIT_SUCCESS;

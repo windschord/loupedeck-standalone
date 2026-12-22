@@ -25,11 +25,15 @@ esp_err_t script_init(void);
 /** False when script_init() failed (or was not called): scripting is unavailable. The script_on_* hooks are then no-ops,
  *  script_start()/script_reload()/script_action_test() return ESP_ERR_INVALID_STATE and the Web UI answers 503. */
 bool script_available(void);
+/** Read what scripts have saved with ld.save(). Call after config_init(), before script_start() / script_skip_start(). */
+void script_data_load(void);
+/** Forget it (all stored data was deleted). */
+void script_data_clear(void);
 /** Load main.be from SCRIPT_DIR (asynchronously). Call after config_init(). */
 esp_err_t script_start(void);
 /** Instead of script_start(): main.be is not loaded in this boot. The reason goes to the script log. */
 void script_skip_start(const char *why);
-/** Fresh VM + overlay reset + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */
+/** Fresh VM + overlay reset (not of the saved data) + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms);
 
 /* Event feed (non-blocking). id: round button 0..7 / knob hardware id 1..6. */

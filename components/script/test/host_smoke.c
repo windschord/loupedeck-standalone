@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "script_data.h"
 #include "script_vm.h"
 
 static char g_log[4096];
@@ -76,9 +77,14 @@ static uint32_t h_now(void)
 static int g_at;
 static void h_at(const char *src, int line) { g_at = src[0] ? line : g_at; }
 
+static script_data_t g_data;
+static int g_save_result;
+static int h_save(const char *n, const char *json) { return g_save_result ? g_save_result : (int)script_data_set(&g_data, n, json); }
+static char *h_load(const char *n) { return script_data_get(&g_data, n); }
+
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
-    h_at,
+    h_at, h_save, h_load,
 };
 
 static void expect(const char *what, int cond)
@@ -95,6 +101,84 @@ static void reset(void)
 {
     g_calls[0] = 0;
     g_log[0] = 0;
+}
+
+/* REQ-0033: ld.save() / ld.load() and script-data.json */
+static bool run(const char *src, char *err)
+{
+    err[0] = 0;
+    return script_vm_run("d.be", src, strlen(src), err, 200) == 0;
+}
+
+static void test_saved_data(void)
+{
+    char err[200];
+    script_vm_open();
+    reset();
+    expect("values of every type are saved", run(
+        "ld.save('count', 12)\nld.save('big', 9007199254740993)\nld.save('ratio', 0.25)\nld.save('on', true)\n"
+        "ld.save('text', 'a\\n\\\"b\\\" \xe6\x97\xa5\xe6\x9c\xac,')\nld.save('scene', {'name': 'night', 'keys': [1, 2, [3]]})\n"
+        "ld.save('gone', 1)\nld.save('gone', nil)\nld.save('never', nil)\n", err));
+    char *text = script_data_text(&g_data);
+    script_data_t copy = { 0 };
+    expect("the file is one JSON value per line", text && strstr(text, "{\n\"count\":12,\n\"big\":9007199254740993,\n") == text
+           && strstr(text, "]}\n}\n") && !strstr(text, "gone"));
+    expect("the file can be read back", script_data_parse(&copy, text) && copy.len == g_data.len
+           && memcmp(copy.lines, g_data.lines, copy.len) == 0);
+    script_data_free(&g_data);
+    g_data = copy;                  /* the restart */
+    free(text);
+    script_vm_open();
+    expect("values are there after a restart", run(
+        "assert(ld.load('count') == 12)\nassert(ld.load('big') == 9007199254740993)\nassert(ld.load('ratio') == 0.25)\n"
+        "assert(ld.load('on') == true)\nassert(ld.load('text') == 'a\\n\\\"b\\\" \xe6\x97\xa5\xe6\x9c\xac,')\n"
+        "var s = ld.load('scene')\nassert(s['name'] == 'night' && s['keys'][2][0] == 3)\n"
+        "assert(ld.load('gone') == nil)\nassert(ld.load('gone', 5) == 5)\nassert(ld.load('count', 5) == 12)\n", err));
+
+    /* an unchanged value needs no write; a changed one stays in its place */
+    expect("same value", script_data_set(&g_data, "count", "12") == SCRIPT_DATA_SAME
+           && script_data_set(&g_data, "nothing", NULL) == SCRIPT_DATA_SAME);
+    expect("changed value", script_data_set(&g_data, "count", "120") == SCRIPT_DATA_OK
+           && strstr(g_data.lines, "\"count\":120\n\"big\":") == g_data.lines);
+    expect("a name is not found inside another one", !script_data_get(&g_data, "coun") && !script_data_get(&g_data, "ount"));
+
+    /* limits and errors reach the script */
+    expect("bad names", !run("ld.save('a b', 1)", err) && strstr(err, "value_error") && !run("ld.load('')", err)
+           && !run("ld.save('123456789012345678901234567890123', 1)", err) && run("ld.save('12345678901234567890123456789012', 1)", err));
+    expect("bad arguments", !run("ld.save('a')", err) && strstr(err, "type_error") && !run("ld.save(1, 1)", err)
+           && !run("ld.save('f', def () end)", err) && strstr(err, "type_error"));
+    expect("a cyclic value is refused", !run("var l = []\nl.push(l)\nld.save('l', l)", err) && strstr(err, "too deep"));
+    expect("the total size is limited", !run("var s = '0123456789abcdef'\nfor i: 0..10 s += s end\nld.save('s', s)", err)
+           && strstr(err, "32 KB") && run("assert(ld.load('s') == nil && ld.load('count') == 120)", err));
+    g_save_result = SCRIPT_DATA_UNREADABLE;
+    expect("an unreadable file is not replaced", !run("ld.save('x', 1)", err) && strstr(err, "io_error"));
+    g_save_result = SCRIPT_DATA_NO_MEM;
+    expect("no memory", !run("ld.save('x', 1)", err) && strstr(err, "memory_error"));
+    g_save_result = 0;
+
+    /* a value that was damaged on a PC: the default */
+    script_data_set(&g_data, "odd", "{oops");
+    script_data_set(&g_data, "deep", "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]");
+    expect("a damaged value gives the default", run("assert(ld.load('odd', 1) == 1 && ld.load('odd') == nil && ld.load('deep', 2) == 2)", err));
+
+    /* files */
+    static const struct { const char *text; bool ok; size_t len; } t[] = {
+        { "{\n}\n", true, 0 }, { "{\n}", true, 0 }, { "{\n\"a\":1\n}\n", true, 6 }, { "{\n\"a\":1,\n\"b\":\"x,\"\n}\n", true, 15 },
+        { "", false, 0 }, { "{}", false, 0 }, { "{\n\"a\":1\n", false, 0 }, { "{\n\"a\":1,\n}\n", false, 0 },
+        { "{\n\"a\":1\n\"b\":2\n}\n", false, 0 }, { "{\n\"a\":\n}\n", false, 0 }, { "{\n\"a b\":1\n}\n", false, 0 },
+        { "{\n\"a\" :1\n}\n", false, 0 }, { "{\n\"a\":1\n}\nx", false, 0 }, { "{\n\"a", false, 0 }, { "{\n\"a\n\":1\n}\n", false, 0 },
+        { "{\n\"123456789012345678901234567890123\":1\n}\n", false, 0 },
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        script_data_t d = { 0 };
+        bool ok = script_data_parse(&d, t[i].text);
+        if (ok != t[i].ok || d.len != t[i].len) {
+            printf("FAIL: data file %u: %d, %u bytes\n", (unsigned)i, ok, (unsigned)d.len);
+            g_fail++;
+        }
+        script_data_free(&d);
+    }
+    script_data_free(&g_data);
 }
 
 /* REQ-0014 / REQ-0017 */
@@ -241,6 +325,7 @@ int main(void)
     expect("example 2: button -> mqtt + label", script_vm_call("on_button", b0, 2, err, sizeof(err)) == 0
            && strstr(g_calls, "mqtt(home/light/set,ON,0,1)") && strstr(g_calls, "label(-1,0,Light ON)"));
 
+    test_saved_data();
     script_vm_close();
     printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

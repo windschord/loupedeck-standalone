@@ -40,6 +40,8 @@
 | US-006 | REQ-0028 | 変更された設定を保存した時、システムは置き換えられる前の設定を SD カードに1世代として残し、設定の history（0〜100、既定10）を超えた古い世代を削除しなければならない。内容が変わらない保存では世代を増やしてはならない。カードの空きが足りず前の設定を残せない時は、新しい設定の保存を優先し、残せなかったことを利用者に知らせなければならない | test:components/config/test/test_history.c::test_history, test:components/config/test/test_config.c::config_validate, manual:実機で設定を12回変更して保存し、Web UI の履歴に10件だけ日時付きで並ぶことを確認する |
 | US-006 | REQ-0029 | Web UI または POST /api/config/history/{番号}/restore で世代を選んだ時、システムはその設定を検証して保存し、戻す前の設定を履歴に残さなければならない。残す世代数の設定は戻す前の値を保たなければならない | manual:実機で Web UI の履歴から前の設定に戻し、キーの表示が変わることと、戻す前の設定が履歴に増えることを確認する |
 | US-006 | REQ-0030 | panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で再起動した時、システムは次の起動で、要点を NVS に直近4件、詳細とその時のスクリプトを SD カードに直近20件残さなければならない。詳細は、例外の種類と発生アドレス、レジスタ、スタックの一部、実行中のハンドラと組み込み関数とスクリプトの行番号、ファームウェアの版と ELF の識別子、空きメモリ、直前の操作とログを含まなければならない。起動の途中で落ちた時は要点だけでよい。同じ場所で起動のたびに落ち続ける時は、記録を増やさずに回数を残さなければならない | test:components/crashlog/test/test_crash.c::main, test:components/script/test/host_smoke.c::the script line of a native call is known, manual:実機で異常終了・ウォッチドッグ・スクリプトの停止不能を起こし、report.txt のアドレスを同じビルドの ELF で行番号に戻せることを確認する |
+| US-006 | REQ-0032 | アクティブページが切り替わった時、またはスクリプトがラベル・背景色・ボタン色・明るさを変えた時、システムは2秒以内ごとにまとめて SD カードの loupedeck/state.json に保存し、次の起動でその状態から始めなければならない。内容が前回の書き込みと同じ時は書き込んではならない。保存したページが設定にない時は設定の active_page から始め、main.be が保存時と違う内容か存在しない時はスクリプトが変えた表示を消さなければならない | test:components/config/test/test_config.c::test_state, test:components/storage/test/test_storage.c::test_autosave, manual:実機でページを切り替え、スクリプトでラベルと色を変えて3秒待ち、電源を入れ直して同じページと表示で始まることを確認する。main.be を PC で書き換えて起動すると、変えた表示が消えることを確認する |
+| US-006 | REQ-0033 | スクリプトが ld.save(名前, 値) を呼んだ時、システムは値を2秒以内ごとにまとめて SD カードの loupedeck/script-data.json に保存し、再起動とスクリプトの再読込の後も ld.load(名前) で返さなければならない。全ての名前と値の合計が 32KB を超える保存は、例外で断らなければならない。起動時にファイルを読み取れなかった時は、元のファイルを上書きしないように保存を例外で断らなければならない | test:components/script/test/host_smoke.c::test_saved_data, test:components/storage/test/test_storage.c::test_autosave, manual:実機で押すたびに数を増やして ld.save するスクリプトを動かし、3秒待って電源を入れ直しても続きの数から始まることを確認する |
 | US-007 | REQ-0010 | POST / PUT / DELETE を受けた時、システムは X-LD-Request: 1 ヘッダが無い場合、および Origin が Host と一致しない場合（Origin: null を含む）に 403 を返さなければならない | test:components/webui/test/test_webui_util.c::test_csrf |
 | US-007 | REQ-0011 | JSON ボディの括弧ネストが16段を超えた時、システムは 400 を返さなければならない。ボディ受信が無通信10秒を3回連続、または全体30秒（フォントは120秒）を超えた時は 408 を返して接続を閉じなければならない | test:components/config/test/test_config.c::config_json_parse_limited, test:components/webui/test/test_webui_util.c::test_read |
 | US-007 | REQ-0020 | システムは Web UI と REST API へのアクセスに認証を要求しなければならない | **未定義** |
@@ -52,4 +54,4 @@
 
 ## カバレッジ
 
-- 検証手段が定義された有効要求: 28/28（100%）
+- 検証手段が定義された有効要求: 30/30（100%）

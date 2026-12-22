@@ -52,6 +52,9 @@ typedef struct {
     void (*set_tick)(int ms);
     uint32_t (*now_ms)(void);
     void (*at)(const char *src, int line);     /* now and then while a script runs: where it is (line 0: unknown); may be NULL */
+    /* Named JSON values that survive a restart. save: json NULL deletes; a script_data_result_t. load: malloc'd, NULL: not there. */
+    int (*save)(const char *name, const char *json);
+    char *(*load)(const char *name);
 } script_host_t;
 
 #ifdef __cplusplus

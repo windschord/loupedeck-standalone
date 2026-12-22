@@ -46,6 +46,7 @@ extern "C" {
 #define CONFIG_HISTORY_DIR   STORAGE_DATA_DIR "/history"
 #define CONFIG_HISTORY_DEFAULT 10
 #define CONFIG_HISTORY_MAX   100
+#define CONFIG_STATE_PATH    STORAGE_DATA_DIR "/state.json"   /* see config_state.h */
 #define CONFIG_BAD_PATH      CONFIG_FILE_PATH ".bad"  /* last invalid config.json, kept when defaults replace it */
 
 ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
@@ -146,9 +147,10 @@ cJSON *config_dup_button_action(int page, int button_index);
 bool config_get_button_color(int page, int button_index, uint8_t *r, uint8_t *g, uint8_t *b);
 
 /*
- * Runtime overlays (used by the script engine). They sit ON TOP of the loaded config, are never written to
- * the card and are dropped on reboot / config_overlay_clear(). config_get_key(), config_get_button_color() and
- * config_brightness() return the overlaid values, so the normal render signature path picks changes up.
+ * Runtime overlays (used by the script engine). They sit ON TOP of the loaded config and are never written to config.json;
+ * together with the active page they are kept in state.json and come back after a reboot, until config_overlay_clear().
+ * config_get_key(), config_get_button_color() and config_brightness() return the overlaid values, so the normal render
+ * signature path picks changes up.
  * Key overlays are per page index (page < 0 = active page); button colours and brightness are global.
  * A config save (PUT /api/config) keeps the overlays.
  */
@@ -158,6 +160,8 @@ esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, ui
 esp_err_t config_overlay_brightness(int level);   /* 0..10 */
 /** Drop every overlay. The redraw request can fail (see config_request_redraw()): the overlays are gone anyway. */
 esp_err_t config_overlay_clear(void);
+/** Tell which script draws from now on (a fingerprint, 0 = none). Overlays of another one are dropped. */
+esp_err_t config_overlay_owner(uint32_t script);
 /** Ask the UI task to redraw keys whose signature changed (no force). Non-blocking: ESP_ERR_TIMEOUT when the event
  *  queue is full -- the caller must keep its "needs redraw" state and ask again. */
 esp_err_t config_request_redraw(void);

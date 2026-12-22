@@ -295,6 +295,7 @@ void app_main(void)
      * that calls ld.vibrate() at top level would otherwise take a mutex that ld_init() has not created yet. */
     if (script_available()) {
         script_logfile_start();
+        script_data_load();     /* also if main.be is not started now: it can be from the Web UI */
         config_storage_info_t si;
         config_storage_info(&si);
         if (si.migrate_failed) {    /* REQ-0026: main.be may be there without the files and settings it needs */
@@ -302,6 +303,9 @@ void app_main(void)
         } else if ((err = script_start()) != ESP_OK) {
             ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
         }
+    }
+    if (storage_autosave_start() != ESP_OK) {
+        ESP_LOGE(TAG, "no memory for the saver task: the page and the data of the script are not saved");
     }
     ESP_LOGI(TAG, "ready");
 }
