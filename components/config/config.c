@@ -27,7 +27,7 @@ static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static config_state_t s_state = { .brightness = -1 };   /* active page and overlays; guarded by s_lock */
 static bool s_state_loaded;     /* s_state.page comes from the card: keep it when the first config is installed */
-static int s_saved_page = -1;   /* the page on the card at boot */
+static int s_saved_page = -1;   /* the page on the card at boot, -1: unknown */
 static config_storage_info_t s_info;
 
 /* Why the running config is not the one on the card, i.e. what the next save would destroy. */
@@ -47,8 +47,8 @@ static char *state_text(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     config_state_t s = s_state;
-    if (s_info.degraded && s_saved_page >= 0) {
-        s.page = s_saved_page;      /* the default config of an emergency must not replace the page of the real one */
+    if (s_info.degraded) {
+        s.page = s_saved_page;      /* the page of an emergency's default config means nothing in the real one */
     }
     char *t = config_state_print(&s);
     xSemaphoreGive(s_lock);
@@ -448,9 +448,9 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
     }
     storage_lock();     /* two saves at once must not take the same history number */
     esp_err_t r = save_version(t, j, now, err, err_len);
-    storage_unlock();
     free(t);
     if (r != ESP_OK) {
+        storage_unlock();
         cJSON_Delete(j);
         return r;
     }
@@ -461,6 +461,7 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
         note("the old config.json was overwritten by the save", "it could not be copied to .bad");
     }
     swap_in(j);
+    storage_unlock();       /* only now: state_text() must see `degraded` and the page change together */
     return ESP_OK;
 }
 
