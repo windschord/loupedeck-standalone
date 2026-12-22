@@ -226,6 +226,7 @@ esp_err_t config_init(void)
     case LOAD_UNREADABLE:
         /* The file may be fine (I/O error, no memory): do not replace it now, and keep it when the user saves. */
         s_save_mode = SAVE_KEEP_OLD;
+        s_info.config_recovered = s_info.invalid_kept = true;
         ESP_LOGE(TAG, "config.json could not be read (%s): running with default config in RAM", why);
         note("config.json could not be read", why);
         storage_io_failed("reading config.json");
@@ -238,6 +239,7 @@ esp_err_t config_init(void)
         note("config.json invalid", why);
         if (!s_info.bad_saved) {
             s_save_mode = SAVE_KEEP_OLD;    /* tried again before the first save */
+            s_info.invalid_kept = true;
             return install_default(false);
         }
         break;
@@ -287,7 +289,8 @@ esp_err_t config_storage_format(void)
     return err;
 }
 
-/* While degraded, the running config is not what the card (or the flash) holds: do not lose that by saving. */
+/* While degraded, the running config is not what the card (or the flash) holds. Settings that are still in the flash
+ * must not be given up by saving; an old config.json is kept as .bad if possible (REQ-0006). */
 static esp_err_t keep_old_before_save(char *err, size_t err_len)
 {
     if (s_save_mode == SAVE_REFUSED) {
@@ -298,12 +301,14 @@ static esp_err_t keep_old_before_save(char *err, size_t err_len)
     if (s_save_mode == SAVE_KEEP_OLD) {
         storage_recover_dir(STORAGE_DATA_DIR);      /* the version to keep may still wait in config.json.tmp */
         esp_err_t r = storage_interrupted(CONFIG_FILE_PATH) ? ESP_FAIL : storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
-        if (r != ESP_OK && r != ESP_ERR_NOT_FOUND) {
+        if (r == ESP_OK || r == ESP_ERR_NOT_FOUND) {
+            s_info.bad_saved = r == ESP_OK;
+            s_info.invalid_kept = false;
+            s_save_mode = SAVE_NORMAL;
+        } else {        /* the owner's decision: the save goes ahead, the Web UI has warned about it */
             storage_io_failed("keeping the old config.json");
-            SET_ERR("the existing config.json cannot be read, so it is not overwritten; restart the device to try again");
-            return r;
+            ESP_LOGW(TAG, "the old config.json cannot be kept as %s: overwriting it", CONFIG_BAD_PATH);
         }
-        s_save_mode = SAVE_NORMAL;
     }
     return ESP_OK;
 }
@@ -336,6 +341,11 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
         return r;
     }
     s_info.degraded = false;
+    if (s_save_mode == SAVE_KEEP_OLD) {
+        s_save_mode = SAVE_NORMAL;      /* replaced: never copy the new config.json to .bad */
+        s_info.invalid_kept = false;
+        note("the old config.json was overwritten by the save", "it could not be copied to .bad");
+    }
     swap_in(j);
     return ESP_OK;
 }
