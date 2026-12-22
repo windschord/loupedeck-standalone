@@ -29,7 +29,7 @@ typedef enum {
 storage_state_t storage_mount(esp_err_t *err);
 
 /**
- * Serializes "replace / delete a file" (storage_replace() takes it itself) with "open and read a file": FatFs refuses to
+ * Serializes "replace / delete a file" (the helpers below take it themselves) with "open and read a file": FatFs refuses to
  * overwrite or delete a file that another task has open. Hold it only for the duration of a read; recursive.
  */
 void storage_lock(void);
@@ -56,16 +56,19 @@ void storage_io_failed(const char *what);
  */
 bool storage_finish(FILE *f, bool ok);
 /**
- * Overwrite `path` with path.tmp, a complete file closed by storage_finish(). A power failure at any moment leaves the old
- * or the new version, if storage_recover_dir() runs at the next boot. On failure `path` is normally unchanged; only if the
- * card fails half-way, path.tmp stays and is copied at the next boot.
+ * Write `len` bytes to path.tmp, then overwrite `path` with it. A power failure at any moment leaves the old or the new
+ * version, if storage_recover_dir() runs at the next boot. On failure `path` is normally unchanged; only if the card fails
+ * while `path` is overwritten, it stays empty and path.tmp holds the new version until a retry works
+ * (storage_interrupted()).
  */
-esp_err_t storage_replace(const char *path);
-/** Write `len` bytes to path.tmp and storage_replace() path. */
 esp_err_t storage_write_file(const char *path, const void *data, size_t len);
-/** Finish the storage_replace() calls in `dir` that a power failure interrupted. Call once at boot. */
+/** True if `path` is empty because overwriting it failed half-way and could not be repeated yet. */
+bool storage_interrupted(const char *path);
+/** Delete a file written with these functions. ESP_ERR_NOT_FOUND: there was none. */
+esp_err_t storage_delete(const char *path);
+/** Finish the storage_write_file() calls in `dir` that a power failure interrupted. Call once at boot. */
 void storage_recover_dir(const char *dir);
-/** Copy one file (via storage_replace()). ESP_ERR_NOT_FOUND: `from` does not exist. */
+/** Copy one file, `to` is written like by storage_write_file(). ESP_ERR_NOT_FOUND: `from` does not exist. */
 esp_err_t storage_copy_file(const char *from, const char *to);
 /** Delete everything in `dir` except the entry `keep` (may be NULL). Deletes as much as it can; ESP_FAIL: something stayed. */
 esp_err_t storage_clear_dir(const char *dir, const char *keep);

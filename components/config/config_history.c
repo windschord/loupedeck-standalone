@@ -85,7 +85,7 @@ static bool same_content(const char *a, const char *b)
 esp_err_t config_history_add(const char *dir, const char *src, uint32_t *id)
 {
     struct stat st;
-    if (stat(src, &st) != 0) {
+    if (stat(src, &st) != 0 || st.st_size == 0) {
         return ESP_ERR_NOT_FOUND;
     }
     uint32_t newest = 0;
