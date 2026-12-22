@@ -274,7 +274,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | GET | `/api/config/history` | 以前の設定の一覧 (新しい順)。`[{"id":12,"time":1766366000}]`。`time` は保存日時 (UNIX 秒、不明なら 0) |
 | GET | `/api/config/history/{id}` | その世代の設定 |
 | POST | `/api/config/history/{id}/restore` | その世代の設定に戻す。戻す前の設定は履歴に残る。`history` の値は変わらない |
-| GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画 |
+| GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画。保存の応答は `{"ok":true,"history":true}` で、カードの空きが足りず前の設定を履歴に残せなかった時は `history` が `false` |
 | GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ, `storage` (下記) |
 | GET | `/api/icons` | アイコン一覧 |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは **16200バイト** の RGB565 LE 90x90 生データ) / 削除 |
@@ -285,7 +285,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
 | GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
-| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定・アイコン・フォント・スクリプトが全て消える |
+| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトが全て消える |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
 **認証は未実装**: 信頼できる LAN 内でのみ使うこと。特に **スクリプト (`GET /api/scripts/{name}.be`) は認証なしで読める**ため、例のように Home Assistant の長期アクセストークンを `main.be` に書くと、API に到達できる誰でもそれを読める。認証 (#14) が入るまでは、LAN 内の全員に渡してよい権限のトークンだけを使い、https の接続先にすること。

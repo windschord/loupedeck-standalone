@@ -179,6 +179,14 @@ static time_t client_time(httpd_req_t *req)
     return t >= CLIENT_TIME_MIN && t < CLIENT_TIME_MAX ? (time_t)t : 0;     /* e.g. milliseconds: better none than a wrong one */
 }
 
+/* After a save or restore that worked: "history" is false if the previous version could not be kept. */
+static esp_err_t send_saved(httpd_req_t *req)
+{
+    config_storage_info_t si;
+    config_storage_info(&si);
+    return send_json(req, "200 OK", si.history_failed ? "{\"ok\":true,\"history\":false}" : "{\"ok\":true,\"history\":true}");
+}
+
 static esp_err_t h_put_config(httpd_req_t *req)
 {
     CSRF_GUARD(req);
@@ -196,7 +204,7 @@ static esp_err_t h_put_config(httpd_req_t *req)
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", err[0] ? err : "save failed");
     }
-    return send_json(req, "200 OK", "{\"ok\":true}");
+    return send_saved(req);
 }
 
 /* GET /api/config/history : [{"id","time"}], newest first; time = unix seconds, 0 = unknown */
@@ -248,7 +256,7 @@ static esp_err_t h_restore_history(httpd_req_t *req)
         return send_error(req, r == ESP_ERR_NOT_FOUND ? "404 Not Found" : r == ESP_ERR_INVALID_ARG ? "400 Bad Request"
                                                                         : "500 Internal Server Error", err[0] ? err : "restore failed");
     }
-    return send_json(req, "200 OK", "{\"ok\":true}");
+    return send_saved(req);
 }
 
 /* REQ-0001: report the connection state via GET /api/state */

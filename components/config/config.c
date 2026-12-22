@@ -315,6 +315,7 @@ static int history_keep(const cJSON *root)
 /* Save `text`, the serialised `j`, and park the version it replaces in the history. */
 static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char *err, size_t err_len)
 {
+    s_info.history_failed = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool same = !s_info.degraded && s_root && cJSON_Compare(j, s_root, true);
     xSemaphoreGive(s_lock);
@@ -334,6 +335,7 @@ static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char
         if (e != ESP_OK && e != ESP_ERR_NOT_FOUND) {
             /* The new settings matter more than the old ones: go on (if the card is gone, the save fails as well). */
             ESP_LOGW(TAG, "previous config not added to the history: %s", esp_err_to_name(e));
+            s_info.history_failed = true;
         }
     }
     r = save_text(text);
