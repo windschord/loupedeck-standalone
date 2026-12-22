@@ -27,23 +27,30 @@ static bool s_dirty;                    /* guarded by s_lock */
 /* REQ-0032: write the values if one was changed. False: failed, to be tried again. */
 static bool write_pending(void)
 {
+    static bool reported;
+    storage_lock();     /* until it is written: deleting all data must not run in between and then get the old values back */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const bool dirty = s_dirty;
     char *text = dirty ? script_data_text(&s_data) : NULL;
     s_dirty = false;
     xSemaphoreGive(s_lock);
-    if (!dirty) {
-        return true;
-    }
-    const bool ok = text && storage_write_file(DATA_PATH, text, strlen(text)) == ESP_OK;
+    const bool ok = !dirty || (text && storage_write_file(DATA_PATH, text, strlen(text)) == ESP_OK);
     if (text && !ok) {
         storage_io_failed("saving script-data.json");
     }
+    storage_unlock();
     free(text);
     if (!ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_dirty = true;
         xSemaphoreGive(s_lock);
+        if (!reported) {
+            script_log("ERROR: the values of ld.save() could not be written to the SD card (full?); trying again every %d s",
+                       (WRITE_MS + RETRY_MS) / 1000);
+        }
+    }
+    if (dirty) {
+        reported = !ok;
     }
     return ok;
 }
@@ -137,7 +144,7 @@ void script_data_clear(void)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         script_data_free(&s_data);
         s_unreadable = false;
-        s_dirty = true;     /* if the old values are just being written */
+        s_dirty = true;
         xSemaphoreGive(s_lock);
     }
 }

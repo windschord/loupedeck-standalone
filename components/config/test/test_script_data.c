@@ -67,6 +67,7 @@ int main(void)
     CHECK(script_data_store("a", "1") == SCRIPT_DATA_SAME && write_pending() && has(DATA_PATH, "untouched"));
     CHECK(mkdir(DATA_PATH STORAGE_TMP_SUFFIX, 0755) == 0);
     CHECK(script_data_store("a", "2") == SCRIPT_DATA_OK && !write_pending() && !write_pending() && has(DATA_PATH, "untouched"));
+    CHECK(g_logs == 1);     /* reported once, not at every try */
     CHECK(rmdir(DATA_PATH STORAGE_TMP_SUFFIX) == 0 && write_pending() && has(DATA_PATH, "{\n\"a\":2\n}\n"));
 
     /* damaged: kept as .bad, starts empty, saving works */

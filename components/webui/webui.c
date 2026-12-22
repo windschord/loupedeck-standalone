@@ -664,8 +664,10 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (!ok) {
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
+    storage_lock();
     esp_err_t r = config_storage_format();
     script_data_clear();        /* also after an error: a part of the files may be gone, and must not come back */
+    storage_unlock();
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }
