@@ -470,6 +470,7 @@ requirements: [
 		verification: [
 			{kind: "test", ref: "components/storage/test/test_storage.c::test_copy_remove"},
 			{kind: "manual", ref: "以前のファームウェアで設定した実機を更新し、空の SD カードを挿して起動し、設定・アイコン・フォント・スクリプトが同じであることを確認する", method: "device"},
+			{kind: "manual", ref: "実機で引き継ぎの途中にカードの空きをなくして失敗させ、main.be が動かずスクリプトのログに理由が出ることと、空きを作った次の起動で引き継ぎが終わることを確認する", method: "device"},
 		]
 	},
 	{
