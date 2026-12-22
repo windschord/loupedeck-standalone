@@ -25,7 +25,7 @@ static const char *TAG = "crashlog";
 RTC_NOINIT_ATTR crash_ctx_t crash_rtc;
 RTC_NOINIT_ATTR crash_early_t crash_early;
 static RTC_NOINIT_ATTR struct {
-    uint32_t id, count, check;      /* crash `id` came again `count` times */
+    uint32_t id, count, check;      /* the previous run ended with crash `id`, which came again `count` times; see sample_cb() */
 } s_loop;
 #define LOOP_CHECK (s_loop.id ^ s_loop.count ^ 0x10071007u)
 volatile bool crash_collect;
@@ -88,11 +88,7 @@ static bool save_summary(crash_summary_t *s)
     crash_summary_t have[CRASH_SLOTS];
     s->version = CRASH_SUMMARY_VERSION;
     const int n = crashlog_list(have);
-    if (n > 0 && crash_is_loop(&have[0], s)) {
-        if (s_loop.id != have[0].id || s_loop.check != LOOP_CHECK) {
-            s_loop.id = have[0].id;
-            s_loop.count = have[0].repeats;
-        }
+    if (n > 0 && s_loop.check == LOOP_CHECK && s_loop.id == have[0].id && crash_is_loop(&have[0], s)) {
         s_loop.count++;
         s_loop.check = LOOP_CHECK;
         if (crash_store_count(s_loop.count) && s_loop.count > have[0].repeats) {
@@ -104,6 +100,9 @@ static bool save_summary(crash_summary_t *s)
     }
     s->id = n > 0 && have[0].id < CRASH_ID_MAX ? have[0].id + 1 : 1;
     s->repeats = s->folder = 0;
+    s_loop.id = s->id;
+    s_loop.count = 0;
+    s_loop.check = LOOP_CHECK;
     esp_err_t err = write_slot(s);
     ESP_LOGE(TAG, "crash %u: %s, %s, script handler '%s' (NVS: %s)", (unsigned)s->id, crash_kind_name(s->kind), s->detail,
              s->handler, esp_err_to_name(err));
@@ -349,6 +348,9 @@ static void sample_cb(void *arg)
     (void)arg;
     crash_summary_t *s = &crash_rtc.s;
     s->uptime_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    if (s->uptime_s == CRASH_LOOP_S) {
+        s_loop.check = ~LOOP_CHECK;     /* this run is a normal one: the same crash later is a new incident */
+    }
     time_t now = time(NULL);
     s->time = now > TIME_PLAUSIBLE ? now : 0;
     s->heap_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);

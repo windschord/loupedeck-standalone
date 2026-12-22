@@ -79,7 +79,8 @@ bool crash_is_loop(const crash_summary_t *a, const crash_summary_t *b)
 {
     return a->uptime_s < CRASH_LOOP_S && b->uptime_s < CRASH_LOOP_S && a->kind == b->kind && a->pc == b->pc && a->ra == b->ra &&
            a->cause == b->cause && memcmp(a->elf_sha, b->elf_sha, sizeof(a->elf_sha)) == 0 && strcmp(a->detail, b->detail) == 0 &&
-           strcmp(a->handler, b->handler) == 0;
+           strcmp(a->handler, b->handler) == 0 && a->script_hash == b->script_hash && a->line == b->line &&
+           strcmp(a->source, b->source) == 0;
 }
 
 bool crash_store_count(uint32_t n)

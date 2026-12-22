@@ -272,7 +272,7 @@ static const script_safe_ops_t s_safe_ops = { NULL, op_nvs, op_ram, op_rtc, op_l
 
 /* Persistently enter safe mode (also used before a deliberate esp_restart()). If NVS refuses the write, the RTC
  * marker still carries it over a software restart (a power cycle then starts normally -- nothing more can be done). */
-static void safe_enter(const char *why)
+static void safe_enter(const char *why, const char *what)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
     script_safe_ctl_enter(&s_safe_ctl, &s_safe_ops);
@@ -280,7 +280,7 @@ static void safe_enter(const char *why)
         /* during script_init() the crash that led here is recorded already */
         char src[24];
         int line = script_vm_abort_place(src, sizeof(src));
-        crashlog_hang(why, s_streak.count ? s_streak.what : "(loading main.be)", src, line);
+        crashlog_hang(why, what, src, line);
     }
 }
 
@@ -431,14 +431,18 @@ static void refresh_handlers(void)
 static void do_reload(bool autoload_allowed);
 
 /* A script ignored its time budget (swallowed timeout_error) and the VM had to be thrown away. */
-static void vm_lost(const char *what)
+static void vm_lost(const char *what, const char *err)
 {
     s_has = 0;
     s_vm_lost = true;
     script_streak_abort(&s_streak, what);
     char src[24];
     int line = script_vm_abort_place(src, sizeof(src));
-    script_log("ERROR: %s did not stop after its time budget (at %s:%d); the VM was discarded (script state is lost)", what, src, line);
+    char at[48] = "";
+    if (line) {
+        snprintf(at, sizeof(at), " at %s:%d", src, line);
+    }
+    script_log("ERROR: %s was stopped%s: %s (script state is lost)", what, at, err);
 }
 
 /* The redraw request is a non-blocking event post that fails when the event queue is full. s_dirty is only cleared
@@ -456,7 +460,7 @@ static void flush_dirty(void)
 static void report(int r, const char *what, const char *err)
 {
     if (r == SCRIPT_VM_ABORTED) {
-        vm_lost(what);
+        vm_lost(what, err);
     } else if (r < 0) {
         script_log("ERROR in %s: %s", what, err);
     } else if (!s_recovering) {
@@ -493,7 +497,7 @@ static void recover_vm(void)
 {
     s_vm_lost = false;
     if (s_streak.count >= 2) {
-        safe_enter("the script hung repeatedly");
+        safe_enter("the script hung repeatedly", s_streak.what);
     }
     if (s_safe) {
         script_vm_open();
@@ -505,7 +509,7 @@ static void recover_vm(void)
     s_recovering = false;
     if (s_vm_lost) {   /* the fresh load hung again (e.g. in on_page): give up instead of looping */
         s_vm_lost = false;
-        safe_enter("the script hung again right after a restart");
+        safe_enter("the script hung again right after a restart", s_streak.what);
         script_vm_open();
     }
 }
@@ -556,7 +560,7 @@ static void do_reload(bool autoload_allowed)
         int line = script_vm_abort_place(at, sizeof(at));
         script_log("ERROR loading %s: %s (at %s:%d)", SCRIPT_MAIN, s_reload_err, at, line);
         s_has = 0;
-        safe_enter("main.be did not stop while loading");
+        safe_enter("main.be did not stop while loading", "(loading main.be)");
         script_vm_open();
         script_log("%s hung while loading: it will not be loaded automatically again. Fix it, then reload.", SCRIPT_MAIN);
         return;
@@ -1017,7 +1021,7 @@ esp_err_t script_init(void)
     bool crashed = script_safe_on_boot(&s_rtc, kind);
     s_safe = nvs_safe_get();
     if (crashed) {
-        safe_enter("the previous run crashed while executing script code");
+        safe_enter("the previous run crashed while executing script code", "");
     }
     if (s_safe) {
         ESP_LOGW(TAG, "safe mode: main.be will not be loaded automatically");

@@ -276,6 +276,7 @@ static void stack_trap(int in_gc)
     if (in_gc) {
         if (s_abort_armed) {
             s_abort_armed = false;
+            s_abort_line = script_vm_caller(s_abort_src, sizeof(s_abort_src));
             longjmp(s_abort_jmp, 1);
         }
         return;
@@ -370,6 +371,8 @@ static bool discard_if_gc_halted(void)
 static int guarded(int (*fn)(void *), void *ctx)
 {
     volatile int r;
+    s_abort_src[0] = 0;
+    s_abort_line = 0;
     s_abort_armed = true;
     if (setjmp(s_abort_jmp) == 0) {
         r = fn(ctx);

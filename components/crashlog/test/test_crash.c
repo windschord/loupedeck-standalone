@@ -124,6 +124,12 @@ static void test_loop(void)
     b = a;
     strcpy(b.handler, "on_tick");
     CHECK(!crash_is_loop(&a, &b));
+    b = a;
+    b.script_hash = 1;
+    CHECK(!crash_is_loop(&a, &b));      /* another script */
+    b = a;
+    b.line = 7;
+    CHECK(!crash_is_loop(&a, &b));
     CHECK(crash_store_count(1) && crash_store_count(10) && crash_store_count(100000));
     CHECK(!crash_store_count(0) && !crash_store_count(2) && !crash_store_count(20) && !crash_store_count(11));
 

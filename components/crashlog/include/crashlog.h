@@ -109,7 +109,7 @@ size_t crashlog_report(uint32_t id, char *out, size_t len);
 const char *crash_kind_name(int kind);
 /** Complete the summary from what the RTC memory holds. reset_* : what the reset reason says. CRASH_NONE: no crash. */
 crash_kind_t crash_evaluate(crash_ctx_t *c, bool crash_reset, bool wdt_reset, bool brownout);
-/** True if b is a again, both soon after a boot. */
+/** True if b is a again, both soon after a boot. (The caller knows whether there was a longer run in between.) */
 bool crash_is_loop(const crash_summary_t *a, const crash_summary_t *b);
 /** The count of a crash loop is stored at 1, 10, 100, ...: a loop must not wear out the flash. */
 bool crash_store_count(uint32_t n);

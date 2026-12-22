@@ -45,7 +45,7 @@ static inline __attribute__((always_inline)) void copy_stack(crash_ctx_t *c, uin
 
 static inline __attribute__((always_inline)) void copy_task_name(char *dst, size_t n, int core)
 {
-    TaskHandle_t t = xTaskGetCurrentTaskHandleForCore(core);
+    TaskHandle_t t = core >= 0 && core < portNUM_PROCESSORS ? xTaskGetCurrentTaskHandleForCore(core) : NULL;   /* -1: cache error */
     if (t && esp_ptr_byte_accessible(t)) {
         copy_str(dst, pcTaskGetName(t), n);
     }

@@ -154,14 +154,19 @@ static void test_replace(void)
     CHECK(storage_write_file(at("a"), "lost", 4) == ESP_FAIL && has("a", "short") && has("a.tmp", NULL));
     /* ... and while the file itself is overwritten: the new version is complete in a.tmp, the next boot uses it */
     s_syncs_left = 1;
-    CHECK(storage_write_file(at("a"), "three", 5) == ESP_FAIL && has("a", "") && has("a.tmp", "three"));
+    CHECK(storage_write_file(at("a"), "three", 5) == ESP_FAIL && has("a", NULL) && has("a.tmp", "three"));
     /* a retry that fails as well must not destroy a.tmp; one that works keeps going */
     s_syncs_left = 0;
     CHECK(storage_interrupted(at("a")));
     CHECK(storage_write_file(at("a"), "four", 4) == ESP_FAIL && has("a.tmp", "three"));
     CHECK(storage_copy_file(at("a.tmp"), at("a")) == ESP_FAIL && has("a.tmp", "three"));
     s_syncs_left = -1;
-    s_free = 0;         /* an unknown free space does not stop the recovery of an empty file */
+    s_unopenable = "/a";
+    CHECK(storage_write_file(at("a"), "four", 4) == ESP_FAIL && has("a.tmp", "three"));
+    storage_recover_dir(s_dir);
+    CHECK(has("a.tmp", "three"));
+    s_unopenable = NULL;
+    s_free = 0;         /* an unknown free space does not stop the recovery */
     storage_recover_dir(s_dir);
     s_free = 1ULL << 30;
     CHECK(has("a", "three") && has("a.tmp", NULL) && !storage_interrupted(at("a")));

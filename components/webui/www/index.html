@@ -102,6 +102,7 @@
 const $=id=>document.getElementById(id);
 let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
 const iconCache={};
+function noHist(r){return r.history===false?' (前の設定は履歴に残せませんでした。SDカードの空きを確認してください)':'';}
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
 async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
  if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
@@ -152,14 +153,14 @@ $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
 $('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
- await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');loadHist();}catch(e){msg('保存失敗: '+e.message,1);}};
+ const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました'+noHist(r),r.history===false);loadHist();}catch(e){msg('保存失敗: '+e.message,1);}};
 async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e){return;}
  const box=$('hist');box.textContent=l.length?'':'(まだありません)';
  l.forEach(v=>{const r=document.createElement('div');r.className='row';r.style.margin='2px 0';const s=document.createElement('span');
   s.textContent=(v.time?new Date(v.time*1000).toLocaleString('ja-JP'):'日時不明')+' に保存した設定';
   const b=document.createElement('button');b.textContent='この設定に戻す';b.onclick=()=>restoreHist(v.id,s.textContent);r.append(s,b);box.appendChild(r);});}
 async function restoreHist(id,name){if(!confirm(name+'に戻しますか？\n今の設定は履歴に残ります。画面で編集中の内容は消えます。'))return;
- try{await api('/api/config/history/'+id+'/restore',{method:'POST'});cfg=await api('/api/config');pg=0;sel=-1;fillPages();fillForm();drawGrid();msg('設定を戻しました');loadHist();}catch(e){msg('戻せませんでした: '+e.message,1);}}
+ try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});cfg=await api('/api/config');pg=0;sel=-1;fillPages();fillForm();drawGrid();msg('設定を戻しました'+noHist(r),r.history===false);loadHist();}catch(e){msg('戻せませんでした: '+e.message,1);}}
 loadHist();
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
