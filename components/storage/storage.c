@@ -59,13 +59,22 @@ static esp_err_t card_power_cycle(void)
     return ESP_OK;
 }
 
-/* FatFs takes any boot sector without FAT for a partition table, follows the four addresses in it and returns the result of
- * the last one: a read error of the first partition can end as FR_NO_FILESYSTEM, and garbage addresses in an exFAT or NTFS
- * boot sector as FR_DISK_ERR. True if every sector on the card that it looked at can be read. */
-static bool sectors_readable(sdmmc_card_t *card)
+static bool is_fat_boot_sector(const uint8_t *b)
+{
+    const uint32_t cluster = b[13], fats = b[16], reserved = b[14] | b[15] << 8;
+    return b[510] == 0x55 && b[511] == 0xAA && (b[0] == 0xEB || b[0] == 0xE9 || b[0] == 0xE8) &&
+           (b[11] | b[12] << 8) == 512 && cluster != 0 && (cluster & (cluster - 1)) == 0 && reserved != 0 &&
+           (fats == 1 || fats == 2);
+}
+
+/* f_mount() does not say reliably why it failed: FatFs takes any boot sector without FAT for a partition table, follows the
+ * four addresses in it and returns the result of the last one. A read error of the first partition can end as
+ * FR_NO_FILESYSTEM, and garbage addresses in an exFAT or NTFS boot sector as FR_DISK_ERR. So look at the same sectors.
+ * True only if all of them were read and none belongs to a FAT file system. */
+static bool surely_no_fat(sdmmc_card_t *card)
 {
     uint8_t *b = malloc(card->csd.sector_size);
-    bool ok = b && sdmmc_read_sectors(card, b, 0, 1) == ESP_OK;
+    bool ok = b && sdmmc_read_sectors(card, b, 0, 1) == ESP_OK && !is_fat_boot_sector(b);
     uint32_t lba[4] = { 0 };
     for (int i = 0; ok && b[510] == 0x55 && b[511] == 0xAA && i < 4; i++) {
         const uint8_t *e = b + 446 + i * 16;
@@ -75,7 +84,8 @@ static bool sectors_readable(sdmmc_card_t *card)
         lba[i] = e[8] | e[9] << 8 | e[10] << 16 | (uint32_t)e[11] << 24;    /* like FatFs: whatever the type is */
     }
     for (int i = 0; ok && i < 4; i++) {
-        ok = lba[i] == 0 || lba[i] >= (uint32_t)card->csd.capacity || sdmmc_read_sectors(card, b, lba[i], 1) == ESP_OK;
+        ok = lba[i] == 0 || lba[i] >= (uint32_t)card->csd.capacity ||
+             (sdmmc_read_sectors(card, b, lba[i], 1) == ESP_OK && !is_fat_boot_sector(b));
     }
     free(b);
     return ok;
@@ -99,14 +109,7 @@ static esp_err_t mount_fat(sdmmc_card_t *card, FRESULT *res)
     if (err == ESP_OK) {
         *res = f_mount(fs, drv, 1);     /* never f_mkfs(): the card may hold data of the user */
         if (*res == FR_NO_FILESYSTEM || *res == FR_DISK_ERR) {
-            if (!sectors_readable(card)) {
-                *res = FR_DISK_ERR;
-            } else {
-                *res = f_mount(fs, drv, 1);     /* it may have been a glitch */
-                if (*res == FR_DISK_ERR) {
-                    *res = FR_NO_FILESYSTEM;
-                }
-            }
+            *res = surely_no_fat(card) ? FR_NO_FILESYSTEM : FR_DISK_ERR;
         }
         if (*res == FR_OK) {
             return ESP_OK;
