@@ -301,9 +301,9 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |
 | POST | `/api/scripts/reload` | VM を作り直して `main.be` を再実行。`{"ok":true}` または `{"ok":false,"error":"..."}` |
 | POST | `/api/scripts/safe_mode/clear` | セーフモードを解除 (次の reload/起動で `main.be` を読む)。`{"ok":true}` |
-| GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
+| GET | `/api/scripts/log?since=N` | 直近の print/エラー (リングバッファ 64 行。RAM だけに持ち、再起動で消える) `{"next":N,"safe_mode":bool,"lines":[{seq,t,msg}]}`。`since` が最新より大きい (再起動した) 場合は最古の行から返す |
 | POST | `/api/actions/test` | `{"action":{...}}` を検証し、アクションワーカー上で実行して結果を返す (最大 11 秒待つ。超えたら 504。アクション自体は裏で続行)。`script` タイプはスクリプトタスクでの関数の実行結果を待ち、関数が未定義・例外・強制停止なら 502 とその理由を返す |
-| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・ログ・落ちた記録が全て消える (落ちた記録の要点は NVS に残る) |
+| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録が全て消える (落ちた記録の要点は NVS に残る) |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
 **認証は未実装**: 信頼できる LAN 内でのみ使うこと。特に **スクリプト (`GET /api/scripts/{name}.be`) は認証なしで読める**ため、例のように Home Assistant の長期アクセストークンを `main.be` に書くと、API に到達できる誰でもそれを読める。認証 (#14) が入るまでは、LAN 内の全員に渡してよい権限のトークンだけを使い、https の接続先にすること。
@@ -338,7 +338,6 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 | `loupedeck/fonts/label.ttf` | ラベル用フォント |
 | `loupedeck/scripts/*.be` | スクリプト |
 | `loupedeck/script-data.json` | スクリプトが `ld.save` した値 (1 行に 1 つ) |
-| `loupedeck/log/script.log` | スクリプトの print とエラー (256KB で `script.1.log` に切り替え) |
 | `loupedeck/crash/NNNNNN/` | 落ちた時の記録 (`report.txt`) とその時のスクリプト。直近 20 件 |
 | `loupedeck/flash-taken-over.txt` | 内蔵フラッシュからの引き継ぎが済んだ印 (消すと、`config.json` がない時に古い設定が戻る) |
 
@@ -365,7 +364,7 @@ panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で
 riscv32-esp-elf-addr2line -pfiaC -e loupedeck-standalone.elf 0x4000beef   # mepc、ra、[stack] の 0x4 で始まる値
 ```
 
-制約: 電源を抜くと、まだ保存していない手がかりは消える。日時は、起動後に Web UI を一度開くとブラウザから設定される (それまでは「不明」)。記録にはスクリプトの print の内容、スクリプト全文の写し、落ちた時のメモリの一部がそのまま入る。パスワードやトークンが含まれることがあるので、人に渡す前に中身を確認する。同じ場所で起動のたびに落ち続ける時は、最初の 1 件だけを記録して回数を数える (フラッシュの劣化を避けるため)。起動の途中 (カードを読む前) に落ちた時は、要点だけを NVS に残す。
+制約: 電源を抜くと、まだ保存していない手がかりは消える。カードの劣化を避けるため、スクリプトのログはカードに書かない。残るのは落ちた時の記録に入る直前の 16 行だけで、落ちなかったエラーは再起動すると消える。日時は、起動後に Web UI を一度開くとブラウザから設定される (それまでは「不明」)。記録にはスクリプトの print の内容、スクリプト全文の写し、落ちた時のメモリの一部がそのまま入る。パスワードやトークンが含まれることがあるので、人に渡す前に中身を確認する。同じ場所で起動のたびに落ち続ける時は、最初の 1 件だけを記録して回数を数える (フラッシュの劣化を避けるため)。起動の途中 (カードを読む前) に落ちた時は、要点だけを NVS に残す。
 
 ## C API (`components/loupedeck`)
 
