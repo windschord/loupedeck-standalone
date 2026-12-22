@@ -830,6 +830,8 @@ esp_err_t script_start(void)
     return xQueueSend(s_q, &e, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
+void script_skip_start(const char *why) { script_log("main.be not started: %s", why); }
+
 /* ------------------------------------------------------------------ "script" action type */
 
 static bool ident_ok(const char *s)

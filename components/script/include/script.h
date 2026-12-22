@@ -27,6 +27,8 @@ esp_err_t script_init(void);
 bool script_available(void);
 /** Load main.be from SCRIPT_DIR (asynchronously). Call after config_init(). */
 esp_err_t script_start(void);
+/** Instead of script_start(): main.be is not loaded in this boot. The reason goes to the script log. */
+void script_skip_start(const char *why);
 /** Fresh VM + overlay reset + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms);
 
