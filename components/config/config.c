@@ -200,6 +200,7 @@ esp_err_t config_init(void)
         if (err != ESP_OK) {
             /* Tried again at the next boot. A save would end that (the card then has a config.json), so it is refused. */
             s_info.migrated = false;
+            s_info.migrate_failed = true;
             s_save_mode = SAVE_REFUSED;
             ESP_LOGE(TAG, "copying the settings from the flash failed: running with default config in RAM");
             storage_io_failed("copying the settings from the flash");

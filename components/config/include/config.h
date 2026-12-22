@@ -73,6 +73,7 @@ void config_set_action_validator(config_action_validator_t fn);
 typedef struct {
     bool degraded;            /* running on in-RAM defaults that are not on the card (until the next save) */
     bool migrated;            /* this boot copied the settings of an older firmware from the internal flash to the card */
+    bool migrate_failed;      /* ... could not copy them (all): tried again at the next boot, scripts are not started */
     bool config_recovered;    /* config.json was invalid: defaults were installed */
     bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
     char note[96];            /* last problem, human readable ("" if none) */
