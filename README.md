@@ -300,6 +300,8 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"blank_formatted":false,"note":""}`
 
+不正な `config.json` を `.bad` に退避できなかったとき (`config_recovered=true` かつ `config_bad_saved=false`) は、初期設定を RAM 上だけで使い、`config.json` はそのまま残す (Web UI に警告を出す)。Web UI から保存すると退避をもう一度試し、それでも失敗したら警告どおり上書きする。
+
 ## C API (`components/loupedeck`)
 
 ```c
