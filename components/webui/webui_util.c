@@ -57,6 +57,50 @@ bool webui_origin_matches_host(const char *origin, const char *host)
     return auth[0] && strcasecmp(auth, host) == 0;
 }
 
+static bool port_ok(const char *p)
+{
+    if (*p == 0) {
+        return true;
+    }
+    return p[0] == ':' && p[1] && p[1 + strspn(p + 1, "0123456789")] == 0;
+}
+
+/* REQ-0034 */
+bool webui_host_is_local(const char *host)
+{
+    static const char LOCAL[] = ".local";
+    if (!host) {
+        return false;
+    }
+    if (host[0] == '[') {   /* [IPv6] */
+        const size_t n = strspn(host + 1, "0123456789abcdefABCDEF:.");
+        return n >= 2 && host[1 + n] == ']' && port_ok(host + 2 + n);
+    }
+    const size_t len = strcspn(host, ":");
+    if (!port_ok(host + len)) {
+        return false;
+    }
+    if (len > sizeof(LOCAL) - 1 && strncasecmp(host + len - (sizeof(LOCAL) - 1), LOCAL, sizeof(LOCAL) - 1) == 0) {
+        return true;
+    }
+    const char *p = host;   /* IPv4: exactly four numbers 0..255 */
+    for (int i = 0; i < 4; i++) {
+        const size_t d = strspn(p, "0123456789");
+        unsigned v = 0;
+        if (d == 0 || d > 3) {
+            return false;
+        }
+        for (size_t k = 0; k < d; k++) {
+            v = v * 10 + (unsigned)(p[k] - '0');
+        }
+        p += d;
+        if (v > 255 || (i < 3 && *p++ != '.')) {
+            return false;
+        }
+    }
+    return p == host + len;
+}
+
 /* REQ-0010: check the X-LD-Request header and Origin */
 bool webui_csrf_ok(const char *ld_header, const char *origin, const char *host)
 {

@@ -164,11 +164,32 @@ static void test_csrf(void)
     CHECK(webui_origin_matches_host("HTTP://H", "h"), "scheme case-insensitive");
 }
 
+/* REQ-0034: names under which the API may answer without credentials (no name that an outsider can register) */
+static void test_host_is_local(void)
+{
+    static const struct { const char *host; bool ok; } t[] = {
+        { "192.168.1.5", true }, { "192.168.1.5:80", true }, { "0.0.0.0", true }, { "255.255.255.255", true },
+        { "loupedeck-standalone.local", true }, { "Loupedeck-Standalone.LOCAL:8080", true },
+        { "[fe80::1]", true }, { "[::ffff:192.168.1.5]:80", true },
+        { NULL, false }, { "", false }, { ":80", false }, { "evil.example", false }, { "evil.example:80", false },
+        { "192.168.1.5.evil.example", false }, { "192.168.1.5.", false }, { "192.168.1", false }, { "192.168.1.256", false },
+        { "192.168.1.5.6", false }, { "1921.168.1.5", false }, { "192.168.1.5:", false }, { "192.168.1.5:80a", false },
+        { "192.168.1.5 ", false }, { "192..1.5", false }, { "3232235781", false }, { "0x7f.0.0.1", false },
+        { ".local", false }, { "local", false }, { "evil.example?.local.example", false }, { "xlocal", false },
+        { "a.local.evil.example", false }, { "a.local:80:80", false }, { "a.local.", false },
+        { "[fe80::1", false }, { "[]", false }, { "[evil.example]", false }, { "[fe80::1]x", false }, { "[fe80::1]:", false },
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        CHECK(webui_host_is_local(t[i].host) == t[i].ok, "host: %s", t[i].host ? t[i].host : "(none)");
+    }
+}
+
 int main(void)
 {
     test_read();
     test_overdelivery();
     test_csrf();
+    test_host_is_local();
     printf("test_webui_util: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

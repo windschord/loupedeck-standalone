@@ -43,6 +43,7 @@ typedef enum {
 typedef struct {
     uint8_t id;      /* hardware id */
     bool pressed;
+    bool remote;     /* from the REST API, not from the device: must not reach the physical password reset */
 } ld_button_evt_t;
 
 typedef struct {
@@ -59,6 +60,7 @@ typedef struct {
     uint8_t screen;    /* ld_screen_t */
     int8_t key;        /* key index, -1 if not on the key grid */
     uint16_t x, y;     /* absolute screen coordinates */
+    bool remote;       /* from the REST API, not from the device: no vibration */
 } ld_touch_evt_t;
 
 typedef struct {

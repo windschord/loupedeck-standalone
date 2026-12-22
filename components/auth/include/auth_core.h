@@ -117,6 +117,7 @@ typedef struct {
     bool setup_locked;                            /* setup_fails_total reached AUTH_SETUP_CODE_MAX_FAILS */
     uint32_t trusted_ip[AUTH_TRUSTED_IPS];        /* RAM only: IPs with a successful login since boot (0 = free slot) */
     uint32_t trusted_next;
+    bool ops_open;                                /* AUTH_POLICY_OPERATION endpoints need no credentials (owner's setting, default off) */
 } auth_t;
 
 /* ---- primitives ---- */
@@ -197,6 +198,7 @@ typedef enum {
     AUTH_POLICY_PUBLIC_CSRF,  /* POST login/logout: no credentials, but the CSRF rule applies */
     AUTH_POLICY_SETUP,        /* POST /api/auth/setup: only while no password is set */
     AUTH_POLICY_PROTECTED,    /* everything else: session cookie OR Bearer token */
+    AUTH_POLICY_OPERATION,    /* state / button press: like PROTECTED, but open to anyone while ops_open is set (REQ-0034) */
     AUTH_POLICY_SESSION_ONLY, /* password change, token management: a password session only (a token cannot mint tokens) */
 } auth_policy_t;
 
@@ -223,7 +225,8 @@ size_t auth_cookie_clear_str(char *out, size_t cap);
 
 /**
  * mutating = POST/PUT/DELETE; csrf_ok = webui_csrf_ok() (X-LD-Request + Origin==Host).
- * A Bearer request needs no CSRF check unless the request also carries our session cookie.
+ * A Bearer request needs no CSRF check unless the request also carries our session cookie. An OPERATION request that is
+ * only allowed because of ops_open always needs it (who->via stays AUTH_VIA_NONE); a wrong Bearer token is still refused.
  */
 auth_decision_t auth_decide(auth_t *a, auth_policy_t policy, bool mutating, const char *cookie_hdr,
                             const char *authz_hdr, bool csrf_ok, uint64_t now_ms, uint32_t now_unix, auth_who_t *who);
