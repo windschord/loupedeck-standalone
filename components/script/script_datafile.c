@@ -45,7 +45,7 @@ static bool write_pending(void)
         s_dirty = true;
         xSemaphoreGive(s_lock);
         if (!reported) {
-            script_log("ERROR: the values of ld.save() could not be written to the SD card (full?); trying again every %d s",
+            script_log("ERROR: the values of ld.save() could not be saved (SD card full?, no memory?); trying again every %d s",
                        (WRITE_MS + RETRY_MS) / 1000);
         }
     }
