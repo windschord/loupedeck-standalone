@@ -65,6 +65,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
 | `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、電源断に耐えるファイルの置き換え、カードがない時のキー表示 |
 | `components/config/` | `config.json` の読込・検証・保存、内蔵フラッシュからの引き継ぎ |
+| `components/crashlog/` | 落ちた理由の記録: RTC メモリに手がかりを置き、次の起動で NVS と SD カードに残す |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
 | `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |
 | `components/script/` | スクリプト実行: 専用タスク、`ld`/`net` モジュール、`script` アクション、スクリプト保存 |
@@ -274,6 +275,8 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | GET | `/api/config/history` | 以前の設定の一覧 (新しい順)。`[{"id":12,"time":1766366000}]`。`time` は保存日時 (UNIX 秒、不明なら 0) |
 | GET | `/api/config/history/{id}` | その世代の設定 |
 | POST | `/api/config/history/{id}/restore` | その世代の設定に戻す。戻す前の設定は履歴に残る。`history` の値は変わらない |
+| GET | `/api/crashes` | 落ちた記録の要点。直近 4 件、新しい順 |
+| GET | `/api/crashes/{id}` | 記録の全文 (text/plain)。カードから消えていれば 404 |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画 |
 | GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ, `storage` (下記) |
 | GET | `/api/icons` | アイコン一覧 |
@@ -310,7 +313,7 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 
 ### 保存先と config.json の保護
 
-利用者のデータは全て SD カードの `loupedeck/` フォルダに置く。内蔵フラッシュの劣化を避けるため、動作中にフラッシュへ書くのは**スクリプトのセーフモードの印 (NVS、1 バイト) だけ**で、それも落ちた時と解除した時に限る。
+利用者のデータは全て SD カードの `loupedeck/` フォルダに置く。内蔵フラッシュの劣化を避けるため、動作中にフラッシュへ書くのは**スクリプトのセーフモードの印と、落ちた理由の要点 (どちらも NVS) だけ**で、それも落ちた時と解除した時に限る。
 
 | SD カードのパス | 中身 |
 |---|---|
@@ -319,9 +322,11 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 | `loupedeck/icons/*.rgb565` | アイコン |
 | `loupedeck/fonts/label.ttf` | ラベル用フォント |
 | `loupedeck/scripts/*.be` | スクリプト |
+| `loupedeck/log/script.log` | スクリプトの print とエラー (256KB で `script.1.log` に切り替え) |
+| `loupedeck/crash/NNNNNN/` | 落ちた時の記録 (`report.txt`) とその時のスクリプト。直近 20 件 |
 
 * **電源断**: FAT は上書き改名ができないため、`X.tmp` に書き切ってから、今のファイルを `X.old` によけて置き換える。途中で電源が切れた場合は、次の起動で `X.old` を元に戻す。
-* **設定の履歴**: 設定を変えて保存するたびに、前の設定が 1 世代残る。Web UI の「設定の履歴」から戻せる。`history` を超えた古い世代は、次に保存した時に消える (0 にすると全て消える)。機器に時計がないため、日時はブラウザが `X-LD-Time` ヘッダ (UNIX 秒) で送ったものを使う。
+* **設定の履歴**: 設定を変えて保存するたびに、前の設定が 1 世代残る。Web UI の「設定の履歴」から戻せる。`history` を超えた古い世代は、次に保存した時に消える (0 にすると全て消える)。機器に時計がないため、日時はブラウザが `X-LD-Time` ヘッダ (UNIX 秒) で送ったものを使う (機器の時計もこれで合わせる)。
 * **以前のファームウェアからの引き継ぎ**: カードに `config.json` がなく、内蔵フラッシュ (LittleFS) に以前の設定がある場合は、設定・アイコン・フォント・スクリプトをカードに写してから起動する。フラッシュ側は読むだけで変えない。写せなかった場合は初期設定を RAM 上だけで使い、次の起動でやり直す。
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
 * **設定が不正** (パース/検証失敗) の場合、旧ファイルを `config.json.bad` に退避 (最新の 1 つだけ保持) してから初期設定を書く。読み取りエラーの場合はファイルを変えず、初期設定を RAM 上だけで使う。
@@ -329,6 +334,20 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
+
+### 落ちた理由の調べ方
+
+panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で再起動すると、次の起動で記録が残る。スクリプトが繰り返し止まらず、再起動せずにセーフモードへ入った場合は、その場で残す。
+
+1. Web UI の「スクリプト」タブの「落ちた記録」(または `GET /api/crashes`) で一覧を見る。直近 4 件の要点は、SD カードがなくても NVS に残る。
+2. 「詳細」(`GET /api/crashes/{id}`、カードの `loupedeck/crash/NNNNNN/report.txt`) で、発生箇所・実行中のハンドラと組み込み関数・スクリプトの行・レジスタ・スタック・空きメモリ・直前の操作とログを見る。同じフォルダに、その時のスクリプトの写しがある。
+3. アドレスをソースの行に戻すには、同じビルドの ELF が要る。`elf_sha256` が一致する ELF を使う (CI の artifact `firmware` に `.bin` と一緒に入っている)。
+
+```sh
+riscv32-esp-elf-addr2line -pfiaC -e loupedeck-standalone.elf 0x4000beef   # mepc、ra、[stack] の 0x4 で始まる値
+```
+
+制約: 電源を抜くと、まだ保存していない手がかりは消える。日時は、起動後に Web UI を一度開くとブラウザから設定される (それまでは「不明」)。記録にはスクリプトの print の内容がそのまま入るので、人に渡す前に中身を確認する。
 
 ## C API (`components/loupedeck`)
 

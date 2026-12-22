@@ -5,5 +5,6 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$(mktemp -d)}
 "$root/components/storage/test/run_host_test.sh" "$out/storage"
+"$root/components/crashlog/test/run_host_test.sh" "$out/crashlog"
 "$root/components/config/test/run_host_test.sh" "$out/config"
 "$root/components/webui/test/run_host_test.sh" "$out/webui"

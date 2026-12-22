@@ -17,11 +17,11 @@
 #include "script_priv.h"
 
 /* Marks a native call as in progress: the supervisor allows blocking natives (net.http) a longer grace period. */
-#define NATIVE(expr) ({ script_native_enter(); __typeof__(expr) _r = (expr); script_native_leave(); _r; })
+#define NATIVE(name, expr) ({ script_native_enter(name); __typeof__(expr) _r = (expr); script_native_leave(); _r; })
 
 static int h_label(int page, int key, const char *text)
 {
-    esp_err_t e = NATIVE(config_overlay_key_label(page, key, text));
+    esp_err_t e = NATIVE("ld.label", config_overlay_key_label(page, key, text));
     if (e == ESP_OK) {
         script_mark_dirty();
     }
@@ -30,7 +30,7 @@ static int h_label(int page, int key, const char *text)
 
 static int h_bg(int page, int key, uint8_t r, uint8_t g, uint8_t b)
 {
-    esp_err_t e = NATIVE(config_overlay_key_bg(page, key, r, g, b));
+    esp_err_t e = NATIVE("ld.bg", config_overlay_key_bg(page, key, r, g, b));
     if (e == ESP_OK) {
         script_mark_dirty();
     }
@@ -49,7 +49,7 @@ static int h_redraw(int key)
 
 static int h_button_color(int id, uint8_t r, uint8_t g, uint8_t b)
 {
-    esp_err_t e = NATIVE(config_overlay_button_color(id, r, g, b));
+    esp_err_t e = NATIVE("ld.button_color", config_overlay_button_color(id, r, g, b));
     if (e == ESP_OK) {
         script_mark_dirty();
     }
@@ -58,22 +58,22 @@ static int h_button_color(int id, uint8_t r, uint8_t g, uint8_t b)
 
 static int h_vibrate(int pattern)
 {
-    return NATIVE(ld_vibrate((uint8_t)pattern)) == ESP_OK ? 0 : -1;
+    return NATIVE("ld.vibrate", ld_vibrate((uint8_t)pattern)) == ESP_OK ? 0 : -1;
 }
 
-static int h_page_index(int idx) { return NATIVE(config_set_active_page(idx)) == ESP_OK ? 0 : -1; }
-static int h_page_name(const char *n) { return NATIVE(config_set_active_page_by_name(n)) == ESP_OK ? 0 : -1; }
+static int h_page_index(int idx) { return NATIVE("ld.page", config_set_active_page(idx)) == ESP_OK ? 0 : -1; }
+static int h_page_name(const char *n) { return NATIVE("ld.page", config_set_active_page_by_name(n)) == ESP_OK ? 0 : -1; }
 
 static int h_brightness(int level)
 {
-    esp_err_t e = NATIVE(config_overlay_brightness(level));
+    esp_err_t e = NATIVE("ld.brightness", config_overlay_brightness(level));
     if (e == ESP_OK) {
         script_mark_dirty();
     }
     return e == ESP_OK ? 0 : -1;
 }
 
-static void h_log(const char *line) { script_native_enter(); script_log_line(line); script_native_leave(); }
+static void h_log(const char *line) { script_native_enter("print"); script_log_line(line); script_native_leave(); }
 
 static esp_http_client_method_t method_of(const char *m)
 {
@@ -259,7 +259,7 @@ static char *dup_or_null(const char *s) { return s ? strdup(s) : NULL; }
  * headers, body read, truncated body, out of memory, deadline) returns -1 with status 0 and an error text. */
 static int h_http(const script_http_req_t *rq, script_http_res_t *rs)
 {
-    script_native_enter();
+    script_native_enter("net.http");
     int ret = -1;
     esp_http_client_method_t m = method_of(rq->method);
     if (m == HTTP_METHOD_MAX || (strncmp(rq->url, "http://", 7) && strncmp(rq->url, "https://", 8))) {
@@ -332,19 +332,19 @@ out:
 
 static int h_mqtt(const char *topic, const char *payload, int qos, bool retain)
 {
-    return NATIVE(actions_mqtt_publish(topic, payload, qos, retain)) == ESP_OK ? 0 : -1;
+    return NATIVE("net.mqtt", actions_mqtt_publish(topic, payload, qos, retain)) == ESP_OK ? 0 : -1;
 }
 
 static int h_wol(const char *mac, const char *bc)
 {
-    return NATIVE(actions_wol_send(mac, bc)) == ESP_OK ? 0 : -1;
+    return NATIVE("net.wol", actions_wol_send(mac, bc)) == ESP_OK ? 0 : -1;
 }
 
 static int h_read_script(const char *name, char **buf, size_t *len)
 {
     char fn[40];
     snprintf(fn, sizeof(fn), "%s.be", name);
-    return NATIVE(script_store_read(fn, buf, len)) == ESP_OK ? 0 : -1;
+    return NATIVE("ld.include", script_store_read(fn, buf, len)) == ESP_OK ? 0 : -1;
 }
 
 static void h_set_tick(int ms) { script_set_tick_ms(ms); }

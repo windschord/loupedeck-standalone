@@ -25,7 +25,14 @@ static void rec(const char *fmt, ...)
     strncat(g_calls, ";", sizeof(g_calls) - strlen(g_calls) - 1);
 }
 
-static int h_label(int p, int k, const char *t) { rec("label(%d,%d,%s)", p, k, t); return 0; }
+static int h_label(int p, int k, const char *t)
+{
+    char src[24];
+    int line = script_vm_caller(src, sizeof(src));      /* REQ-0030: where a crash in here would be reported */
+    rec("label(%d,%d,%s)", p, k, t);
+    rec("at(%s:%d)", src, line);
+    return 0;
+}
 static int h_bg(int p, int k, uint8_t r, uint8_t g, uint8_t b) { rec("bg(%d,%d,%02x%02x%02x)", p, k, r, g, b); return 0; }
 static int h_redraw(int k) { rec("redraw(%d)", k); return 0; }
 static int h_btn(int id, uint8_t r, uint8_t g, uint8_t b) { rec("btn(%d,%02x%02x%02x)", id, r, g, b); return 0; }
@@ -122,6 +129,9 @@ int main(void)
     expect("http + json + label/bg/redraw", strstr(g_calls, "http(POST,http://h/vol,{\"d\":1},1,X-Key=abc)")
            && strstr(g_calls, "label(-1,3,Vol 42)") && strstr(g_calls, "bg(-1,3,102030)") && strstr(g_calls, "redraw(3)")
            && strstr(g_log, "vol 42"));
+    expect("the script line of a native call is known", strstr(g_calls, "at(main.be:7)") != NULL);
+    char src[8] = "x";
+    expect("no script line outside a call", script_vm_caller(src, 0) >= 0);
 
     reset();
     script_arg_t b[2] = { { SA_INT, { .i = 4 } }, { SA_BOOL, { .b = 1 } } };

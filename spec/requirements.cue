@@ -163,7 +163,7 @@ requirements: [
 	{
 		id:         "REQ-0009"
 		title:      "REST API による設定・状態の操作"
-		statement:  "システムは REST API（/api/config, /api/config/history, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない"
+		statement:  "システムは REST API（/api/config, /api/config/history, /api/crashes, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない"
 		type:       "functional"
 		status:     "active"
 		priority:   "must"
@@ -475,19 +475,19 @@ requirements: [
 	{
 		id: "REQ-0027"
 		title: "内蔵フラッシュへ書き込まない"
-		statement: "システムは動作中に、スクリプトのセーフモードの印（NVS）以外を内蔵フラッシュに書き込んではならない"
+		statement: "システムは動作中に、スクリプトのセーフモードの印と落ちた理由の要点（どちらも NVS）以外を内蔵フラッシュに書き込んではならない"
 		type: "constraint"
 		status: "active"
 		priority: "must"
 		stories: ["US-006"]
 		depends_on: ["REQ-0016"]
 		rationale: {
-			why: "書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印は SD カードが不調でも残る必要があり、書く回数も少ない"
+			why: "書き込みによる内蔵フラッシュの劣化を避けるため。この2つは SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない"
 			source: "Issue #29、2026-12-22 の所有者の決定"
 			decided_at: "2026-12-22"
 		}
 		verification: [
-			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印だけであることをコードで確認する"},
+			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印と crashlog.c の要点だけであることをコードで確認する"},
 		]
 	},
 	{
@@ -526,6 +526,45 @@ requirements: [
 		}
 		verification: [
 			{kind: "manual", ref: "実機で Web UI の履歴から前の設定に戻し、キーの表示が変わることと、戻す前の設定が履歴に増えることを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0030"
+		title: "落ちた理由の記録"
+		statement: "panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で再起動した時、システムは次の起動で、要点を NVS に直近4件、詳細とその時のスクリプトを SD カードに直近20件残さなければならない。詳細は、例外の種類と発生アドレス、レジスタ、スタックの一部、実行中のハンドラと組み込み関数とスクリプトの行番号、ファームウェアの版と ELF の識別子、空きメモリ、直前の操作とログを含まなければならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-005", "US-006"]
+		depends_on: ["REQ-0016", "REQ-0024"]
+		rationale: {
+			why: "シリアル接続のない設置先で落ちても、記録だけで後から原因を特定できるようにするため"
+			source: "Issue #29、2026-12-22 の所有者の決定（後で読んで原因を特定できる内容を残す）"
+			decided_at: "2026-12-22"
+			tradeoff: "電源を抜くと、記録前の手がかりは消える"
+		}
+		verification: [
+			{kind: "test", ref: "components/crashlog/test/test_crash.c::main"},
+			{kind: "test", ref: "components/script/test/host_smoke.c::the script line of a native call is known"},
+			{kind: "manual", ref: "実機で異常終了・ウォッチドッグ・スクリプトの停止不能を起こし、report.txt のアドレスを同じビルドの ELF で行番号に戻せることを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0031"
+		title: "スクリプトのログの保存"
+		statement: "スクリプトの print またはエラーが出た時、システムは2秒以内ごとにまとめて SD カードの loupedeck/log/script.log に追記し、256KB を超えたら1つ前のファイルとして残して新しいファイルに切り替えなければならない"
+		type: "functional"
+		status: "active"
+		priority: "should"
+		stories: ["US-005"]
+		depends_on: ["REQ-0014", "REQ-0022"]
+		rationale: {
+			why: "落ちないエラーの内容も、再起動の後に調べられるようにするため"
+			source: "Issue #29、2026-12-22 の所有者の決定（後で読んで原因を特定できる内容を残す）"
+			decided_at: "2026-12-22"
+		}
+		verification: [
+			{kind: "manual", ref: "実機でスクリプトのエラーを起こし、再起動の後も SD カードの script.log にエラーと traceback が残ることを確認する", method: "device"},
 		]
 	},
 ]

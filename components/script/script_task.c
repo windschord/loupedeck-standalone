@@ -16,6 +16,7 @@
 #include "nvs.h"
 #include "actions.h"
 #include "config.h"
+#include "crashlog.h"
 #include "loupedeck.h"
 #include "script.h"
 #include "script_alloc.h"
@@ -39,9 +40,11 @@ void script_log_line(const char *line)
     if (!s_lb.e) {
         return;
     }
+    uint32_t t = (uint32_t)(esp_timer_get_time() / 1000);
     portENTER_CRITICAL(&s_log_mux);
-    script_logbuf_push(&s_lb, (uint32_t)(esp_timer_get_time() / 1000), line);
+    script_logbuf_push(&s_lb, t, line);
     portEXIT_CRITICAL(&s_log_mux);
+    crashlog_log(t, line);
 }
 
 void script_log(const char *fmt, ...)
@@ -52,6 +55,30 @@ void script_log(const char *fmt, ...)
     vsnprintf(b, sizeof(b), fmt, ap);
     va_end(ap);
     script_log_line(b);
+}
+
+uint32_t script_log_head(void)
+{
+    portENTER_CRITICAL(&s_log_mux);
+    uint32_t n = s_lb.e ? s_lb.seq : 0;
+    portEXIT_CRITICAL(&s_log_mux);
+    return n;
+}
+
+uint32_t script_log_oldest(void)
+{
+    portENTER_CRITICAL(&s_log_mux);
+    uint32_t n = script_logbuf_first(&s_lb, 0);
+    portEXIT_CRITICAL(&s_log_mux);
+    return n;
+}
+
+bool script_log_entry(uint32_t seq, script_log_entry_t *out)
+{
+    portENTER_CRITICAL(&s_log_mux);
+    bool ok = s_lb.e && script_logbuf_get(&s_lb, seq, out);
+    portEXIT_CRITICAL(&s_log_mux);
+    return ok;
 }
 
 cJSON *script_log_json(uint32_t since)
@@ -129,6 +156,7 @@ static volatile bool s_dirty;
 static volatile uint32_t s_run_start_ms;      /* 0 = idle */
 static volatile int s_native_depth;
 static bool s_loading_main;
+static uint32_t s_main_hash;                  /* of the main.be that was loaded */
 static bool s_vm_lost;                        /* the last call had to be stopped hard: VM discarded */
 static script_streak_t s_streak;              /* consecutive hard stops (see script_safe.h) */
 static char s_reload_err[160];
@@ -248,6 +276,9 @@ static void safe_enter(const char *why)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
     script_safe_ctl_enter(&s_safe_ctl, &s_safe_ops);
+    if (s_ready) {
+        crashlog_hang(why, s_streak.count ? s_streak.what : "(loading main.be)");     /* during script_init() the crash that led here is recorded already */
+    }
 }
 
 /* safe_enter() for a path that restarts the device right afterwards. The latch is set BEFORE the state is written: a
@@ -255,6 +286,7 @@ static void safe_enter(const char *why)
 static void safe_enter_commit_reboot(const char *why)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
+    crashlog_stuck(why);
     script_safe_ctl_commit_reboot(&s_safe_ctl, &s_safe_ops);   /* latch + RTC commit marker first, then enter */
 }
 
@@ -286,8 +318,10 @@ esp_err_t script_safe_mode_clear(void)
 }
 
 /* Brackets every stretch of script code: if the chip panics or a watchdog fires in between, the next boot knows. */
-static void exec_begin(void)
+static void exec_begin(const char *handler)
 {
+    crashlog_script(s_main_hash, script_alloc_used());
+    crashlog_handler(handler);
     s_run_start_ms = now_ms();
     script_safe_set_running(&s_rtc, true);
 }
@@ -295,6 +329,7 @@ static void exec_begin(void)
 static void exec_end(void)
 {
     script_safe_set_running(&s_rtc, false);
+    crashlog_handler(NULL);
     s_run_start_ms = 0;
 }
 
@@ -302,8 +337,20 @@ static void exec_end(void)
 void script_mark_dirty(void) { s_dirty = true; }
 void script_clear_dirty(void) { s_dirty = false; }
 void script_set_tick_ms(int ms) { s_tick_ms = ms <= 0 ? 0 : (ms < 100 ? 100 : ms); }
-void script_native_enter(void) { s_native_depth++; }
-void script_native_leave(void) { s_native_depth--; }
+/* REQ-0030: a crash inside a native call can then be traced to the script line */
+void script_native_enter(const char *name)
+{
+    s_native_depth++;
+    char src[24];
+    int line = script_vm_caller(src, sizeof(src));
+    crashlog_native(name, src, line);
+}
+
+void script_native_leave(void)
+{
+    s_native_depth--;
+    crashlog_native(NULL, NULL, 0);
+}
 
 static void post(const ev_t *ev)
 {
@@ -493,7 +540,8 @@ static void do_reload(bool autoload_allowed)
     }
     script_log("loading %s (%u bytes)", SCRIPT_MAIN, (unsigned)len);
     s_loading_main = true;
-    exec_begin();
+    s_main_hash = crash_fnv(src, len);
+    exec_begin("(loading main.be)");
     int r = script_vm_run(SCRIPT_MAIN, src, len, s_reload_err, sizeof(s_reload_err));
     exec_end();
     s_loading_main = false;
@@ -512,7 +560,7 @@ static void do_reload(bool autoload_allowed)
     } else {
         script_log("%s loaded", SCRIPT_MAIN);
     }
-    exec_begin();
+    exec_begin("(handler lookup)");
     refresh_handlers();
     exec_end();
     if (!script_vm_is_open()) {
@@ -522,7 +570,7 @@ static void do_reload(bool autoload_allowed)
     if (s_has & H_PAGE) {
         char name[48];
         int idx = config_active_page_info(name, sizeof(name));
-        exec_begin();
+        exec_begin("on_page");
         int pr = call("on_page", (script_arg_t[]){ { SA_STR, { .s = name } }, { SA_INT, { .i = idx } } }, 2, false);
         exec_end();
         if (pr == SCRIPT_VM_ABORTED && !s_reload_err[0]) {
@@ -623,7 +671,7 @@ static void handle(const ev_t *ev)
             script_log("ERROR: out of memory preparing script action arguments");
             strlcpy(s_call_err, "out of memory preparing the arguments", sizeof(s_call_err));
         } else if (cJSON_IsString(fn)) {
-            exec_begin();
+            exec_begin(fn->valuestring);
             int r = call(fn->valuestring, args, n, true);
             exec_end();
             result = r == 0 ? ESP_OK : (r == 1 ? ESP_ERR_NOT_FOUND : ESP_FAIL);
@@ -646,23 +694,23 @@ static void handle(const ev_t *ev)
         break;
     }
     case EV_BUTTON:
-        exec_begin();
+        exec_begin("on_button");
         call("on_button", (script_arg_t[]){ { SA_INT, { .i = ev->a } }, { SA_BOOL, { .b = (int)ev->b } } }, 2, false);
         exec_end();
         break;
     case EV_KNOB:
-        exec_begin();
+        exec_begin("on_knob");
         call("on_knob", (script_arg_t[]){ { SA_INT, { .i = ev->a } }, { SA_INT, { .i = ev->b } } }, 2, false);
         exec_end();
         break;
     case EV_KNOB_PRESS:
-        exec_begin();
+        exec_begin("on_knob_press");
         call("on_knob_press", (script_arg_t[]){ { SA_INT, { .i = ev->a } }, { SA_BOOL, { .b = (int)ev->b } } }, 2, false);
         exec_end();
         break;
     case EV_TOUCH: {
         static const char *const kinds[] = { "start", "move", "end" };
-        exec_begin();
+        exec_begin("on_touch");
         call("on_touch", (script_arg_t[]){ { SA_INT, { .i = ev->a } },
                                            { SA_STR, { .s = kinds[ev->b >= 0 && ev->b <= 2 ? ev->b : 0] } } }, 2, false);
         exec_end();
@@ -670,7 +718,7 @@ static void handle(const ev_t *ev)
     }
     case EV_PAGE: {
         /* on_page(name, index): the page name (string, as in the config) and its index */
-        exec_begin();
+        exec_begin("on_page");
         call("on_page", (script_arg_t[]){ { SA_STR, { .s = ev->name } }, { SA_INT, { .i = ev->a } } }, 2, false);
         exec_end();
         break;
@@ -705,7 +753,7 @@ static void script_task(void *arg)
         if (xQueueReceive(s_q, &ev, wait) == pdTRUE) {
             handle(&ev);
         } else if (tick_on && (int32_t)(next_tick - now_ms()) <= 0) {
-            exec_begin();
+            exec_begin("on_tick");
             call("on_tick", NULL, 0, false);
             exec_end();
             if (s_vm_lost) {

@@ -14,7 +14,7 @@
 | US-002 | REQ-0004 | キーのタップ・ノブの回転と押し込み・丸ボタンの押下を検出した時、システムは設定されたアクション（http / mqtt / wol / page / script）を実行しなければならない | manual:実機でキー操作を行い、HTTP / MQTT / WoL / page の各アクションの外部への効果を確認する |
 | US-003 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..11・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
 | US-003 | REQ-0008 | システムは Ethernet で DHCP により IP を取得し、mDNS ホスト名 loupedeck-standalone.local で Web UI を提供しなければならない | manual:実機を LAN に接続し http://loupedeck-standalone.local/ の表示を確認する |
-| US-003 | REQ-0009 | システムは REST API（/api/config, /api/config/history, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない | manual:実機で curl により各エンドポイントの応答を確認する |
+| US-003 | REQ-0009 | システムは REST API（/api/config, /api/config/history, /api/crashes, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない | manual:実機で curl により各エンドポイントの応答を確認する |
 | US-003 | REQ-0026 | SD カードに config.json がなく、内蔵フラッシュに以前のファームウェアの config.json がある時、システムは設定・アイコン・フォント・スクリプトを SD カードに写してから使わなければならない。内蔵フラッシュの内容は変更してはならない | test:components/storage/test/test_storage.c::test_copy_remove, manual:以前のファームウェアで設定した実機を更新し、空の SD カードを挿して起動し、設定・アイコン・フォント・スクリプトが同じであることを確認する |
 | US-003 | REQ-0028 | 変更された設定を保存した時、システムは置き換えられる前の設定を SD カードに1世代として残し、設定の history（0〜100、既定10）を超えた古い世代を削除しなければならない。内容が変わらない保存では世代を増やしてはならない | test:components/config/test/test_history.c::test_history, test:components/config/test/test_config.c::config_validate, manual:実機で設定を12回変更して保存し、Web UI の履歴に10件だけ日時付きで並ぶことを確認する |
 | US-003 | REQ-0029 | Web UI または POST /api/config/history/{番号}/restore で世代を選んだ時、システムはその設定を検証して保存し、戻す前の設定を履歴に残さなければならない。残す世代数の設定は戻す前の値を保たなければならない | manual:実機で Web UI の履歴から前の設定に戻し、キーの表示が変わることと、戻す前の設定が履歴に増えることを確認する |
@@ -22,6 +22,8 @@
 | US-004 | REQ-0013 | システムは TrueType（glyf+loca）の .ttf（1KB〜3MB）だけを受け付け、構造が不正なフォントと OpenType-CFF を拒否しなければならない | test:components/render/test/test_ttf_check.c::render_ttf_check |
 | US-005 | REQ-0014 | システムは SD カードの loupedeck/scripts/main.be を専用タスクで実行し、on_button / on_knob / on_touch / on_tick 等のハンドラと ld / net モジュールを提供しなければならない | test:components/script/test/host_smoke.c::main, manual:実機でスクリプトを実行し ld / net の効果を確認する |
 | US-005 | REQ-0015 | スクリプトのハンドラが時間予算（既定3000ms）を超えた時、システムは timeout_error を投げ、握り潰して回り続ける場合は VM を強制停止して破棄しなければならない。VM のヒープは上限（既定2048KB）で制限しなければならない | test:components/script/test/host_hardening.c::main |
+| US-005 | REQ-0030 | panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で再起動した時、システムは次の起動で、要点を NVS に直近4件、詳細とその時のスクリプトを SD カードに直近20件残さなければならない。詳細は、例外の種類と発生アドレス、レジスタ、スタックの一部、実行中のハンドラと組み込み関数とスクリプトの行番号、ファームウェアの版と ELF の識別子、空きメモリ、直前の操作とログを含まなければならない | test:components/crashlog/test/test_crash.c::main, test:components/script/test/host_smoke.c::the script line of a native call is known, manual:実機で異常終了・ウォッチドッグ・スクリプトの停止不能を起こし、report.txt のアドレスを同じビルドの ELF で行番号に戻せることを確認する |
+| US-005 | REQ-0031 | スクリプトの print またはエラーが出た時、システムは2秒以内ごとにまとめて SD カードの loupedeck/log/script.log に追記し、256KB を超えたら1つ前のファイルとして残して新しいファイルに切り替えなければならない | manual:実機でスクリプトのエラーを起こし、再起動の後も SD カードの script.log にエラーと traceback が残ることを確認する |
 | US-006 | REQ-0003 | USB の切断・CDC_ACM_HOST_ERROR・ack の連続失敗が起きた時、システムは接続を閉じて自動的に再接続しなければならない | manual:実機で Loupedeck を抜き差しし、再接続後にキー表示が復帰することを確認する |
 | US-006 | REQ-0005 | システムは config.json を保存または読込する前に、brightness 0..10・キー index 0..11・ボタン index 0..7・ページ数16以下・ラベル47バイト以下・重複 index なしを検証し、不正なら保存せず理由を返さなければならない | test:components/config/test/test_config.c::config_validate |
 | US-006 | REQ-0006 | 設定の読込に失敗した時、システムは旧ファイルを同じフォルダの config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない | manual:実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する |
@@ -34,9 +36,10 @@
 | US-006 | REQ-0024 | 設定・アイコン・フォント・スクリプトの保存中に電源が切れた時、システムは次の起動で、保存前または保存後のどちらかの完全なファイルを使わなければならない | test:components/storage/test/test_storage.c::test_power_cut, manual:実機で設定の保存中に電源を抜くことを10回繰り返し、毎回起動して設定が残ることを確認する |
 | US-006 | REQ-0025 | SD カードへの書き込みに失敗し、カードが応答しない時、システムは要求元にエラーを返した後に再起動し、REQ-0023 の表示を出さなければならない | manual:実機で動作中に SD カードを抜いて Web UI から保存し、エラーの後にキーへ挿入のお願いが出ることを確認する |
 | US-006 | REQ-0026 | SD カードに config.json がなく、内蔵フラッシュに以前のファームウェアの config.json がある時、システムは設定・アイコン・フォント・スクリプトを SD カードに写してから使わなければならない。内蔵フラッシュの内容は変更してはならない | test:components/storage/test/test_storage.c::test_copy_remove, manual:以前のファームウェアで設定した実機を更新し、空の SD カードを挿して起動し、設定・アイコン・フォント・スクリプトが同じであることを確認する |
-| US-006 | REQ-0027 | システムは動作中に、スクリプトのセーフモードの印（NVS）以外を内蔵フラッシュに書き込んではならない | review:components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印だけであることをコードで確認する |
+| US-006 | REQ-0027 | システムは動作中に、スクリプトのセーフモードの印と落ちた理由の要点（どちらも NVS）以外を内蔵フラッシュに書き込んではならない | review:components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印と crashlog.c の要点だけであることをコードで確認する |
 | US-006 | REQ-0028 | 変更された設定を保存した時、システムは置き換えられる前の設定を SD カードに1世代として残し、設定の history（0〜100、既定10）を超えた古い世代を削除しなければならない。内容が変わらない保存では世代を増やしてはならない | test:components/config/test/test_history.c::test_history, test:components/config/test/test_config.c::config_validate, manual:実機で設定を12回変更して保存し、Web UI の履歴に10件だけ日時付きで並ぶことを確認する |
 | US-006 | REQ-0029 | Web UI または POST /api/config/history/{番号}/restore で世代を選んだ時、システムはその設定を検証して保存し、戻す前の設定を履歴に残さなければならない。残す世代数の設定は戻す前の値を保たなければならない | manual:実機で Web UI の履歴から前の設定に戻し、キーの表示が変わることと、戻す前の設定が履歴に増えることを確認する |
+| US-006 | REQ-0030 | panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で再起動した時、システムは次の起動で、要点を NVS に直近4件、詳細とその時のスクリプトを SD カードに直近20件残さなければならない。詳細は、例外の種類と発生アドレス、レジスタ、スタックの一部、実行中のハンドラと組み込み関数とスクリプトの行番号、ファームウェアの版と ELF の識別子、空きメモリ、直前の操作とログを含まなければならない | test:components/crashlog/test/test_crash.c::main, test:components/script/test/host_smoke.c::the script line of a native call is known, manual:実機で異常終了・ウォッチドッグ・スクリプトの停止不能を起こし、report.txt のアドレスを同じビルドの ELF で行番号に戻せることを確認する |
 | US-007 | REQ-0010 | POST / PUT / DELETE を受けた時、システムは X-LD-Request: 1 ヘッダが無い場合、および Origin が Host と一致しない場合（Origin: null を含む）に 403 を返さなければならない | test:components/webui/test/test_webui_util.c::test_csrf |
 | US-007 | REQ-0011 | JSON ボディの括弧ネストが16段を超えた時、システムは 400 を返さなければならない。ボディ受信が無通信10秒を3回連続、または全体30秒（フォントは120秒）を超えた時は 408 を返して接続を閉じなければならない | test:components/config/test/test_config.c::config_json_parse_limited, test:components/webui/test/test_webui_util.c::test_read |
 | US-007 | REQ-0020 | システムは Web UI と REST API へのアクセスに認証を要求しなければならない | **未定義** |
@@ -49,4 +52,4 @@
 
 ## カバレッジ
 
-- 検証手段が定義された有効要求: 26/26（100%）
+- 検証手段が定義された有効要求: 28/28（100%）

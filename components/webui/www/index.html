@@ -94,6 +94,8 @@
  <textarea id="scrText" spellcheck="false" style="height:320px;margin-top:8px"></textarea>
  <h3>ログ (直近の print / エラー)</h3>
  <pre id="scrLog" style="background:#000;color:#cfc;height:200px;overflow:auto;margin:0;padding:6px"></pre>
+ <h3>落ちた記録</h3>
+ <div id="crashes"></div>
  <p style="color:#888">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
 </section>
 <script>
@@ -101,7 +103,7 @@ const $=id=>document.getElementById(id);
 let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
 const iconCache={};
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
-async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1'},opt.method?{'X-LD-Time':String(Math.floor(Date.now()/1000))}:{},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
+async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
  if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
@@ -185,9 +187,14 @@ function scrOption(n){const o=document.createElement('option');o.value=n;o.textC
 function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
  $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';
- if(t==='scr'){loadScripts();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
+ if(t==='scr'){loadScripts();loadCrashes();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
 $('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
+async function loadCrashes(){let l;try{l=await api('/api/crashes');}catch(e){return;}
+ const kinds={panic:'異常終了',watchdog:'応答なしで再起動',script_stuck:'スクリプトが止まらず再起動',script_hang:'スクリプトが繰り返し停止',brownout:'電圧低下'};
+ const box=$('crashes');box.textContent=l.length?'':'(ありません)';
+ l.forEach(c=>{const r=document.createElement('div');const a=document.createElement('a');a.href='/api/crashes/'+c.id;a.target='_blank';a.style.color='#8cf';a.textContent='詳細';
+  r.append((c.time?new Date(c.time*1000).toLocaleString('ja-JP'):'日時不明')+' '+(kinds[c.kind]||c.kind)+(c.handler?' / '+c.handler:'')+(c.line?' / '+c.source+' '+c.line+'行目':'')+' ',a);box.appendChild(r);});}
 async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
  if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
  const s=$('scrSel');const cur=keep||scrLoaded||s.value||'main.be';s.innerHTML='';

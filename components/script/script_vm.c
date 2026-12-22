@@ -6,6 +6,8 @@
 #include "berry.h"
 #include "be_vm.h"      /* vm->gc.status: see vm_delete_quiet() */
 #include "be_exec.h"    /* be_throw(): see stack_trap() */
+#include "be_string.h"  /* str(), be_stack_base(): see script_vm_caller() */
+#include "be_vector.h"
 #include "script_alloc.h"
 #include "script_vm.h"
 
@@ -198,6 +200,38 @@ static void obs_hook(bvm *vm, int event, ...)
 }
 
 uint32_t script_vm_timeouts(void) { return s_timeouts; }
+
+/* A native function does not push an ip, so vm->ip still is the one of the Berry function that called it (see
+ * repair_stack() and sourceinfo() in be_debug.c). */
+int script_vm_caller(char *src, size_t len)
+{
+    if (len) {
+        src[0] = 0;
+    }
+    if (!s_vm || !s_vm->cf || !s_vm->ip) {
+        return 0;
+    }
+    const bcallframe *base = be_stack_base(&s_vm->callstack);
+    for (const bcallframe *cf = s_vm->cf; cf >= base; cf--) {
+        if (!cf->func || !var_isclosure(cf->func)) {
+            continue;
+        }
+        const bproto *p = ((bclosure *)var_toobj(cf->func))->proto;
+        int pc = (int)(s_vm->ip - p->code) - 1;
+        if (!p->lineinfo || pc < 0 || pc >= p->codesize) {
+            return 0;
+        }
+        if (len && p->source) {
+            snprintf(src, len, "%s", str(p->source));
+        }
+        int i = 0;
+        while (i < p->nlineinfo - 1 && pc > (int)p->lineinfo[i].endpc) {
+            i++;
+        }
+        return p->lineinfo[i].linenumber;
+    }
+    return 0;
+}
 
 /* Berry runs `deinit` destructors of every live instance while the VM is deleted. A script-defined deinit could
  * loop or raise (an exception with no handler aborts the firmware), so teardown must not run script code: setting
