@@ -27,6 +27,16 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
   | RMII REF_CLK | GPIO50 (P4が出力) |
 
   これは ESP32-P4-Function-EV-Board の値で、Waveshare ボードの回路図/Wiki との照合は**未実施 (TODO)**。リンクが上がらない場合はまずここを疑う。
+* **SD カード (必須)**: 本体の TF カードスロットに FAT32 のカードを挿す。カードがないと起動せず、キー上に「SDカードを挿してください」と表示し、挿すと自動で再起動する。FAT 以外のカード (exFAT、未フォーマット) では「SDカードを読めません FAT32でフォーマットしてください」と表示する。接触不良などで中身を読み取れない時は、カードが無事かもしれないのでフォーマットは勧めず「挿してください」のほうを出す。ファームウェアがカードをフォーマットすることはない。64GB 以上のカードは出荷時 exFAT が多い。パーティション表は MBR (市販のカードの標準) に限る。GUID (GPT) のカードは中身が FAT32 でもフォーマットを求める表示になる。ピン (Kconfig `Loupedeck-Standalone SD card`):
+
+  | 項目 | 既定値 |
+  |---|---|
+  | CLK / CMD | GPIO43 / GPIO44 |
+  | D0 / D1 / D2 / D3 | GPIO39 / GPIO40 / GPIO41 / GPIO42 |
+  | カード電源スイッチ (Low で ON) | GPIO45 |
+  | I/O 電源 | 内蔵 LDO チャネル 4 (3.3V) |
+
+  [Waveshare の回路図](https://files.waveshare.com/wiki/ESP32-P4-ETH/ESP32-P4-ETH-datasheet.pdf)で確認した値。カード検出ピンは配線されていない。実機でのマウントは**未確認**。
 * チップリビジョン: ESP-IDF 5.4.x は P4 のリビジョン v1.x 向け。v3.x チップ (量産品) は ESP-IDF 5.5 以降が必要 (VERIFY)。
 
 ## ビルド / 書き込み
@@ -53,6 +63,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 | `main/` | `app_main`: NVS, event loop, 各コンポーネント初期化、イベント配線、UIタスク |
 | `components/loupedeck/` | USBホスト + CDC-ACM、ハンドシェイク、0x82フレーミング、RX再構成、API、イベント |
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
+| `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、カードがない時のキー表示 |
 | `components/config/` | LittleFS (`/data`)、`config.json`、検証、原子的保存、アイコン保管 |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`) とワーカータスク |
 | `components/berry/` | Berry 言語 (git submodule, upstream master `9f6fbc9`) のラッパー。`berry_conf.h` とビルド時の定数テーブル生成 |

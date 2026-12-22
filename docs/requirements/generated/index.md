@@ -9,7 +9,7 @@
 | US-003 | Loupedeck Live の所有者 | Web UI から設定とキー表示を編集したい | ファームウェアを書き換えずに構成を変えられる | 起案中 | REQ-0005, REQ-0008, REQ-0009 |
 | US-004 | Loupedeck Live の所有者 | キーのラベル・アイコン・背景色（日本語を含む）を好みに合わせて表示したい | 各キーの役割をひと目で判別できる | 起案中 | REQ-0012, REQ-0013 |
 | US-005 | 上級ユーザー | 組み込みスクリプトで操作や HTTP 結果に応じた処理とキー表示更新を書きたい | 設定だけでは表せない動作を実現できる | 起案中 | REQ-0014, REQ-0015 |
-| US-006 | Loupedeck Live の所有者 | 誤った設定やスクリプトの暴走があっても機器が使い続けられ、設定を失いたくない | 設置後に手を触れず安定して運用できる | 起案中 | REQ-0003, REQ-0005, REQ-0006, REQ-0007, REQ-0011, REQ-0015, REQ-0016, REQ-0017 |
+| US-006 | Loupedeck Live の所有者 | 誤った設定やスクリプトの暴走があっても機器が使い続けられ、設定を失いたくない | 設置後に手を触れず安定して運用できる | 起案中 | REQ-0003, REQ-0005, REQ-0006, REQ-0007, REQ-0011, REQ-0015, REQ-0016, REQ-0017, REQ-0022, REQ-0023 |
 | US-007 | LAN 管理者 | LAN 内の他サイトの悪意あるページや過大な入力から機器を守りたい | 認証なしの LAN 機器でも意図しない操作や停止を受けない | 起案中 | REQ-0010, REQ-0011, REQ-0020 |
 | US-008 | 開発者 | ビルド・ホストテストの品質基準を CI で維持したい | 実機を使わずに回帰を検出できる | 起案中 | REQ-0018, REQ-0019 |
 
@@ -32,9 +32,11 @@
 | REQ-0013 | functional | should | 有効 | システムは TrueType（glyf+loca）の .ttf（1KB〜3MB）だけを受け付け、構造が不正なフォントと OpenType-CFF を拒否しなければならない | 日本語ラベルを表示可能にしつつ、壊れたフォントで描画が破綻しないようにするため | US-004 | test:components/render/test/test_ttf_check.c::render_ttf_check |
 | REQ-0014 | functional | should | 有効 | システムは /data/scripts/main.be を専用タスクで実行し、on_button / on_knob / on_touch / on_tick 等のハンドラと ld / net モジュールを提供しなければならない | 設定だけでは表せない動的な処理を利用者が書けるようにするため | US-005 | test:components/script/test/host_smoke.c::main, manual:実機でスクリプトを実行し ld / net の効果を確認する |
 | REQ-0015 | quality | must | 有効 | スクリプトのハンドラが時間予算（既定3000ms）を超えた時、システムは timeout_error を投げ、握り潰して回り続ける場合は VM を強制停止して破棄しなければならない。VM のヒープは上限（既定2048KB）で制限しなければならない | 利用者のスクリプトの不具合でファームウェア全体が停止・メモリ枯渇することを避けるため | US-005, US-006 | test:components/script/test/host_hardening.c::main |
-| REQ-0016 | functional | must | 有効 | 前回の起動が panic またはウォッチドッグでスクリプト実行中に落ちた時、システムは main.be を自動で読み込まず、Web UI を先に起動して POST /api/scripts/safe_mode/clear で解除できるようにしなければならない | スクリプト起因のクラッシュループから利用者が Web UI 経由で復旧できるようにするため | US-006 | test:components/script/test/host_hardening.c::test_safe_mode, manual:実機でスクリプト実行中に panic させ、次回起動のセーフモードと解除を確認する |
+| REQ-0016 | functional | must | 有効 | 前回の起動が panic またはウォッチドッグでスクリプト実行中に落ちた時、システムは main.be を自動で読み込まず、Web UI を先に起動して POST /api/scripts/safe_mode/clear で解除できるようにしなければならない | スクリプト起因のクラッシュループから利用者が Web UI 経由で復旧できるようにするため | US-006 | test:components/script/test/host_hardening.c::test_safe_mode, manual:実機でスクリプト実行中に panic させ、次回起動のセーフモードと解除を確認する, manual:実機でスクリプト実行中に panic させ、次の起動までに SD カードを抜いておき、挿し直した後の起動がセーフモードになることを確認する |
 | REQ-0017 | constraint | must | 有効 | システムはスクリプトからのファイル・OS・sys・共有ライブラリ・バイトコード読み書きを無効にし、ファイルは ld.include（/data/scripts 配下）だけに限らなければならない | スクリプトが機器のファイルシステムや OS 機能を直接操作できないようにするため | US-006 | test:components/script/test/host_smoke.c::no file io / no os module |
 | REQ-0018 | constraint | must | 有効 | システムは ESP-IDF v5.4.1 / esp32p4 で、自前コンポーネントを -Wall -Wextra -Werror（未使用関数・未使用変数・非推奨宣言を含む）でビルドでき、自前ソースに警告が出てはならない | 警告を放置すると不具合の兆候を見逃すため | US-008 | test:.github/workflows/build.yml::firmware |
 | REQ-0019 | constraint | must | 有効 | システムは、ホストテストの合計行カバレッジが LD_COV_MIN_LINE（既定92%）未満のとき CI を失敗させなければならない | テストの網羅が下がる回帰を CI で検出するため | US-008 | test:scripts/host_coverage.sh::--fail-under-line |
 | REQ-0020 | functional | should | 起案中 | システムは Web UI と REST API へのアクセスに認証を要求しなければならない | 現状は認証なしで、スクリプト内のトークンが LAN 内の誰からも読めるため | US-007 | - |
 | REQ-0021 | constraint | must | 起案中 | システムは USB-A ホストポートの VBUS に 5V を供給し、Loupedeck Live を駆動できなければならない | VBUS が供給されないと Loupedeck Live が起動しないため | US-001 | - |
+| REQ-0022 | functional | must | 有効 | 起動時に SD カードをマウントできない時、システムは Web UI・アクション・スクリプトを起動せず、2秒ごとにマウントを再試行し、マウントできたら自動で再起動しなければならない。カードをフォーマットしてはならない | 書き込みによる内蔵フラッシュの劣化を避けるため、設定などの保存先を SD カードだけにするため | US-006 | manual:実機で SD カードを抜いて起動し、Web UI に接続できないことと、カードを挿すと自動で再起動して通常の画面になることを確認する |
+| REQ-0023 | functional | must | 有効 | SD カードがない時、システムは Loupedeck のキー上に「SDカードを挿してください」と表示しなければならない。カードの中身を読めて、FAT でない時（パーティション表が GPT の時を含む）は「SDカードを読めません FAT32でフォーマットしてください」と表示しなければならない。接触不良などで中身を読み取れない時は、フォーマットを勧めてはならない | 起動しない理由と直し方を、PC を使わずに本体だけで分かるようにするため | US-006 | test:components/storage/test/test_storage.c::test_sd_message, manual:実機で SD カードなし・exFAT のカード・FAT32 のカードの3通りで起動し、キーの表示を確認する |

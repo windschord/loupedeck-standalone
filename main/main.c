@@ -20,12 +20,16 @@
 #include "render.h"
 #include "script.h"
 #include "webui.h"
+#include "storage.h"
+#include "sd_wait.h"
 
 static const char *TAG = "main";
 
 #define UI_REDRAW (1u << 0)
 #define UI_MQTT   (1u << 1)
 #define UI_FORCE  (1u << 2)   /* redraw every key even if unchanged (reconnect / icon or font change) */
+
+#define SD_MOUNT_TRIES 3
 
 #define MAX_KEYS 15
 static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key; ui task only */
@@ -221,6 +225,23 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    /* REQ-0022: nothing else starts without the card */
+    esp_err_t sd_err = ESP_OK;
+    storage_state_t sd = storage_mount(&sd_err);
+    for (int i = 1; i < SD_MOUNT_TRIES && sd != STORAGE_READY; i++) {
+        ESP_LOGW(TAG, "SD card: %s; retrying", esp_err_to_name(sd_err));
+        vTaskDelay(pdMS_TO_TICKS(300));
+        sd = storage_mount(&sd_err);
+    }
+    if (sd != STORAGE_READY) {
+        ESP_LOGE(TAG, "SD card: %s", esp_err_to_name(sd_err));
+        err = ld_init();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "loupedeck: %s", esp_err_to_name(err));
+        }
+        sd_wait_for_card(sd);
+    }
 
     ESP_ERROR_CHECK(render_init());
     ESP_ERROR_CHECK(actions_init());

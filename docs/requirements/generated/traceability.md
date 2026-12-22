@@ -25,8 +25,10 @@
 | US-006 | REQ-0007 | LittleFS のマウントに失敗した時、システムは自動フォーマットせず1回再試行し、なお失敗なら初期設定を RAM 上だけで使って起動を続けなければならない（パーティション先頭の2消去ブロックがすべて 0xFF の初回起動だけは自動フォーマットする。LittleFS の管理情報はこの2ブロックにある） | manual:実機でマウント失敗を再現し、storage.degraded と非フォーマットを確認する |
 | US-006 | REQ-0011 | JSON ボディの括弧ネストが16段を超えた時、システムは 400 を返さなければならない。ボディ受信が無通信10秒を3回連続、または全体30秒（フォントは120秒）を超えた時は 408 を返して接続を閉じなければならない | test:components/config/test/test_config.c::config_json_parse_limited, test:components/webui/test/test_webui_util.c::test_read |
 | US-006 | REQ-0015 | スクリプトのハンドラが時間予算（既定3000ms）を超えた時、システムは timeout_error を投げ、握り潰して回り続ける場合は VM を強制停止して破棄しなければならない。VM のヒープは上限（既定2048KB）で制限しなければならない | test:components/script/test/host_hardening.c::main |
-| US-006 | REQ-0016 | 前回の起動が panic またはウォッチドッグでスクリプト実行中に落ちた時、システムは main.be を自動で読み込まず、Web UI を先に起動して POST /api/scripts/safe_mode/clear で解除できるようにしなければならない | test:components/script/test/host_hardening.c::test_safe_mode, manual:実機でスクリプト実行中に panic させ、次回起動のセーフモードと解除を確認する |
+| US-006 | REQ-0016 | 前回の起動が panic またはウォッチドッグでスクリプト実行中に落ちた時、システムは main.be を自動で読み込まず、Web UI を先に起動して POST /api/scripts/safe_mode/clear で解除できるようにしなければならない | test:components/script/test/host_hardening.c::test_safe_mode, manual:実機でスクリプト実行中に panic させ、次回起動のセーフモードと解除を確認する, manual:実機でスクリプト実行中に panic させ、次の起動までに SD カードを抜いておき、挿し直した後の起動がセーフモードになることを確認する |
 | US-006 | REQ-0017 | システムはスクリプトからのファイル・OS・sys・共有ライブラリ・バイトコード読み書きを無効にし、ファイルは ld.include（/data/scripts 配下）だけに限らなければならない | test:components/script/test/host_smoke.c::no file io / no os module |
+| US-006 | REQ-0022 | 起動時に SD カードをマウントできない時、システムは Web UI・アクション・スクリプトを起動せず、2秒ごとにマウントを再試行し、マウントできたら自動で再起動しなければならない。カードをフォーマットしてはならない | manual:実機で SD カードを抜いて起動し、Web UI に接続できないことと、カードを挿すと自動で再起動して通常の画面になることを確認する |
+| US-006 | REQ-0023 | SD カードがない時、システムは Loupedeck のキー上に「SDカードを挿してください」と表示しなければならない。カードの中身を読めて、FAT でない時（パーティション表が GPT の時を含む）は「SDカードを読めません FAT32でフォーマットしてください」と表示しなければならない。接触不良などで中身を読み取れない時は、フォーマットを勧めてはならない | test:components/storage/test/test_storage.c::test_sd_message, manual:実機で SD カードなし・exFAT のカード・FAT32 のカードの3通りで起動し、キーの表示を確認する |
 | US-007 | REQ-0010 | POST / PUT / DELETE を受けた時、システムは X-LD-Request: 1 ヘッダが無い場合、および Origin が Host と一致しない場合（Origin: null を含む）に 403 を返さなければならない | test:components/webui/test/test_webui_util.c::test_csrf |
 | US-007 | REQ-0011 | JSON ボディの括弧ネストが16段を超えた時、システムは 400 を返さなければならない。ボディ受信が無通信10秒を3回連続、または全体30秒（フォントは120秒）を超えた時は 408 を返して接続を閉じなければならない | test:components/config/test/test_config.c::config_json_parse_limited, test:components/webui/test/test_webui_util.c::test_read |
 | US-007 | REQ-0020 | システムは Web UI と REST API へのアクセスに認証を要求しなければならない | **未定義** |
@@ -39,4 +41,4 @@
 
 ## カバレッジ
 
-- 検証手段が定義された有効要求: 19/19（100%）
+- 検証手段が定義された有効要求: 21/21（100%）
