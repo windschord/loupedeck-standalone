@@ -99,7 +99,7 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 
 | テスト | 対象 | 内容 |
 |---|---|---|
-| `components/config/test/test_config.c` (約 360 チェック) | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置パーサ、`config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited` |
+| `components/config/test/test_config.c` | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置パーサ、`config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited`、保存した日時 (`saved_at`) の付け方 |
 | `components/config/test/test_script_data.c` | `script_datafile.c`, `script_data.c` | `script-data.json` がない・壊れている・読めない時の起動、`.bad` への写し、読めないファイルを上書きしないこと、メモリ不足を破損と取り違えないこと、書き込みタスクがない時に保存を断ること、値が変わった時だけ書くこと、失敗後のやり直し、全消去で値が戻らないことと、消せなかったファイルを上書きしないこと |
 | `components/crashlog/test/test_crash.c` | `crash_report.c` | どの再起動を記録するか、壊れた RTC メモリでも安全なこと、報告に必要な項目が全て入ること、最大の報告が収まること、直前の操作とログの順序、同じ場所で落ち続ける時に記録を増やさない判定 |
 | `components/config/test/test_history.c` | `config_history.c` | 世代の追加・番号・並び順・日時、上限を超えた分と上限を下げた時の削除、履歴でないファイルを消さないこと、番号の上限、最新の世代と同じ内容は増やさないこと |

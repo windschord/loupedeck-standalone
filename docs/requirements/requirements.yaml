@@ -575,6 +575,28 @@ requirements:
       - kind: manual
         ref: 実機で押すたびに数を増やして ld.save するスクリプトを動かし、3秒待って電源を入れ直しても続きの数から始まることを確認する
         method: device
+  - id: REQ-0033
+    title: 最後に保存した日時の表示
+    statement: Web UI は、今の設定を保存した日時を保存ボタンの隣に表示しなければならない。システムは日時を、保存する時にブラウザから受け取り、設定と同じ書き込みで SD カードに残さなければならない。日時のためだけに書き込んではならない。内容が変わらない保存では書き込まず、日時を変えずに、変更がなかったことを利用者に知らせなければならない。日時が分からない時は、日時の代わりに記録がないことを表示しなければならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-003
+    depends_on:
+      - REQ-0009
+      - REQ-0024
+    rationale:
+      why: 設定は保存ボタンを押した時だけ残るので、どこまで保存したかを後から分かるようにするため
+      source: 2026-12-22 の所有者の決定（自動保存はせず、保存ボタンを押した時刻を UI に出す）
+      decided_at: "2026-12-22"
+      tradeoff: 機器に時計がないので、操作したブラウザの時計がずれていれば、その分ずれる
+    verification:
+      - kind: test
+        ref: components/config/test/test_config.c::test_saved_at
+      - kind: manual
+        ref: 実機で設定を変えて保存し、保存ボタンの隣の日時が変わること、画面を開き直しても電源を入れ直しても同じ日時が出ること、history を 0 にしても出ること、何も変えずに保存すると「変更がないので、書き込みませんでした」と出て日時が変わらないこと、時刻を送らずに保存する（X-LD-Time のない PUT）と「記録なし」になることを確認する
+        method: device
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者

@@ -189,12 +189,16 @@ static time_t client_time(httpd_req_t *req)
     return (time_t)t;
 }
 
-/* After a save or restore that worked: "history" is false if the previous version could not be kept. */
+/* After a save or restore that worked: "history" is false if the previous version could not be kept, "changed" if there was
+ * nothing new to write. */
 static esp_err_t send_saved(httpd_req_t *req)
 {
     config_storage_info_t si;
     config_storage_info(&si);
-    return send_json(req, "200 OK", si.history_failed ? "{\"ok\":true,\"history\":false}" : "{\"ok\":true,\"history\":true}");
+    char b[96];
+    snprintf(b, sizeof(b), "{\"ok\":true,\"history\":%s,\"changed\":%s,\"saved_at\":%lld}", si.history_failed ? "false" : "true",
+             si.unchanged ? "false" : "true", (long long)config_saved_at());
+    return send_json(req, "200 OK", b);
 }
 
 static esp_err_t h_put_config(httpd_req_t *req)
@@ -282,6 +286,7 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddNumberToObject(j, "free_heap", (double)esp_get_free_heap_size());
     cJSON_AddNumberToObject(j, "active_page", config_active_page());
     cJSON_AddNumberToObject(j, "page_count", config_page_count());
+    cJSON_AddNumberToObject(j, "saved_at", (double)config_saved_at());     /* 0 = unknown */
     cJSON *d = cJSON_AddObjectToObject(j, "loupedeck");
     bool c = ld_is_connected();
     cJSON_AddBoolToObject(d, "connected", c);

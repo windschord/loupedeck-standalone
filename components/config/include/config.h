@@ -6,6 +6,7 @@
  *   "brightness": 0..10,
  *   "history": 0..100,          how many previous versions of this file are kept (default 10)
  *   "active_page": 0,
+ *   "saved_at": 1766366000,     set by the firmware: when these settings were saved (unix seconds); missing = unknown
  *   "mqtt": { "uri": "mqtt://host:1883" },
  *   "pages": [ {
  *     "name": "Home",
@@ -79,6 +80,7 @@ typedef struct {
     bool degraded;            /* running on in-RAM defaults that are not on the card (until the next save) */
     bool migrated;            /* this boot copied the settings of an older firmware from the internal flash to the card */
     bool migrate_failed;      /* ... could not copy them (all): tried again at the next boot, scripts are not started */
+    bool unchanged;           /* the last save had nothing new, so nothing was written */
     bool history_failed;      /* the last save could not keep the previous version (card full) */
     bool config_recovered;    /* config.json was invalid or unreadable: running on the defaults */
     bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
@@ -126,6 +128,13 @@ int config_history_list(config_version_t *out, int max);
 char *config_history_text(uint32_t id);
 /** Make version `id` the current config. The current one goes to the history; the "history" setting itself is kept. */
 esp_err_t config_history_restore(uint32_t id, time_t now, char *err, size_t err_len);
+/** When the current settings were saved (unix seconds, from the clock of the browser); 0 = unknown. */
+time_t config_saved_at(void);
+/** Before `j` replaces `old` (NULL: none to compare with): keep the "saved_at" of `old` and return true if nothing else differs,
+ *  otherwise set it to `now` (0 = unknown: remove it). Whatever `j` brings along is ignored. */
+bool config_stamp_saved(cJSON *j, const cJSON *old, time_t now);
+/** "saved_at" of a config; 0 if it is missing or cannot be right. */
+time_t config_saved_at_of(const cJSON *root);
 /** Serialise the current config. Caller frees with free(). */
 char *config_to_text(void);
 
