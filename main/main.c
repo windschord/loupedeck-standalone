@@ -295,8 +295,11 @@ void app_main(void)
      * that calls ld.vibrate() at top level would otherwise take a mutex that ld_init() has not created yet. */
     if (script_available()) {
         script_logfile_start();
-        err = script_start();
-        if (err != ESP_OK) {
+        config_storage_info_t si;
+        config_storage_info(&si);
+        if (si.migrate_failed) {    /* REQ-0026: main.be may be there without the files and settings it needs */
+            ESP_LOGW(TAG, "main.be not started: the files of the older firmware are not all on the card yet");
+        } else if ((err = script_start()) != ESP_OK) {
             ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
         }
     }
