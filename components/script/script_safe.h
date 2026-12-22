@@ -32,6 +32,9 @@ void script_safe_force_next_boot(script_safe_rtc_t *rtc);
 /** The supervisor decided to restart into safe mode: leave a marker that no Web UI clear touches (only the next boot
  *  consumes it), so the quarantine survives even a clear whose writes land after the restart is already under way. */
 void script_safe_commit_next_boot(script_safe_rtc_t *rtc);
+/** The device restarts on purpose before script_init() has evaluated the previous run (it waited for an SD card): keep
+ *  the verdict "crashed while script code was running" for the next boot, which only sees a software restart. */
+void script_safe_carry_over(script_safe_rtc_t *rtc, script_boot_kind_t kind);
 /** Marks script code as running / idle (call around every VM execution). */
 void script_safe_set_running(script_safe_rtc_t *rtc, bool running);
 

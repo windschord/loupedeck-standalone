@@ -40,6 +40,9 @@ void script_on_page(const char *name, int page_index);   /* name + index from ON
 /** Safe mode: the previous run crashed (panic/watchdog) or hung while script code was running, so main.be is not
  *  auto-loaded. Persistent (NVS) until cleared by script_safe_mode_clear() or by a user-requested script_reload(). */
 bool script_safe_mode(void);
+/** Call before esp_restart() if script_init() has not run in this boot: if the previous run crashed in a script, the next
+ *  boot still comes up in safe mode. */
+void script_before_early_restart(void);
 /** Leave safe mode. Fails (and stays in safe mode) if the flag cannot be stored in NVS. */
 esp_err_t script_safe_mode_clear(void);
 
