@@ -36,6 +36,7 @@ extern "C" {
 #define CONFIG_FONT_DIR      STORAGE_DATA_DIR "/fonts"
 #define CONFIG_SCRIPT_DIR    STORAGE_DATA_DIR "/scripts"
 #define CONFIG_FONT_PATH     CONFIG_FONT_DIR "/label.ttf"
+#define CONFIG_FONT_UPLOAD_PATH CONFIG_FONT_DIR "/upload.ttf"  /* not checked yet */
 #define CONFIG_FONT_MAX_BYTES (3 * 1024 * 1024)
 #define CONFIG_MAX_BYTES     (32 * 1024)
 #define CONFIG_MAX_PAGES     16
@@ -84,9 +85,10 @@ typedef struct {
 
 /**
  * Load (or create the default) config from the card, which storage_mount() has mounted. Posts CONFIG_EVT_RELOADED. If the
- * card has no config.json, the data of an older firmware is first copied from the internal flash. An invalid config.json
- * is renamed to config.json.bad before the defaults are written; one that cannot be read is left alone and the defaults
- * are used in RAM only (config_storage_info().degraded).
+ * card has never been used by this firmware, the data of an older firmware is first copied from the internal flash. An
+ * invalid config.json is copied to config.json.bad before the defaults are written. If config.json cannot be read or the
+ * flash cannot be copied, the defaults are used in RAM only (config_storage_info().degraded); a save then keeps the old
+ * file as config.json.bad, or is refused until the flash was copied.
  */
 esp_err_t config_init(void);
 /** Snapshot of the storage state. */

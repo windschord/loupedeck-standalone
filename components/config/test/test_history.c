@@ -38,7 +38,14 @@ static void test_history(void)
     struct stat st;
     CHECK(stat(path, &st) == 0 && st.st_size == 2 && st.st_mtime == 1766366000);
 
+    /* the same content again (a save interrupted after this step): no second copy; the same length is not enough */
+    CHECK(config_history_add(s_dir, s_src, &id) == ESP_OK && id == 1 && config_history_ids(s_dir, ids, 20) == 1);
+
     for (int i = 2; i <= 12; i++) {
+        char text[300];
+        memset(text, 'a', sizeof(text));
+        text[sizeof(text) - 1] = (char)('a' + i);
+        CHECK(storage_write_file(s_src, text, sizeof(text)) == ESP_OK);
         CHECK(config_history_add(s_dir, s_src, &id) == ESP_OK && id == (uint32_t)i);
         config_history_prune(s_dir, 10);
     }
