@@ -132,9 +132,9 @@ requirements: [
 		priority:  "must"
 		stories:   ["US-006"]
 		rationale: {
-			retired_why: "保存先を SD カードに変え、カードをマウントできない時は起動しないことにしたため（2026-12-22 の所有者の決定）"
 			why:    "一時的なマウント失敗で設定・アイコン・スクリプトが全消去されることを避けるため"
 			source: "README.md 「保存先と config.json の保護」節"
+			retired_why: "保存先を SD カードに変え、カードをマウントできない時は起動しないことにしたため（2026-12-22 の所有者の決定）"
 		}
 		verification: [{
 			kind:   "manual"
@@ -384,8 +384,8 @@ requirements: [
 		type: "functional"
 		status: "active"
 		priority: "must"
-		supersedes: ["REQ-0007"]
 		stories: ["US-006"]
+		supersedes: ["REQ-0007"]
 		rationale: {
 			why: "書き込みによる内蔵フラッシュの劣化を避けるため、設定などの保存先を SD カードだけにするため"
 			source: "Issue #29、2026-12-22 の所有者の決定"
