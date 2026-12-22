@@ -3,6 +3,8 @@ name: build
 on:
   push:
   pull_request:
+    # ready_for_review: 下書きで作ったリリース用PRを人が Ready for review にしたときにも動かす（GITHUB_TOKEN で作ったPR向け）
+    types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
   firmware:

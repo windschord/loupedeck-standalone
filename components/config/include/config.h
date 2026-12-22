@@ -9,7 +9,7 @@
  *   "mqtt": { "uri": "mqtt://host:1883" },
  *   "pages": [ {
  *     "name": "Home",
- *     "keys":    [ { "index": 0..11, "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
+ *     "keys":    [ { "index": 0..14 (Live uses 0..11), "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
  *                 "label_pos": "top|center|bottom", "action": {..} } ],
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..} } ],
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]
@@ -79,9 +79,11 @@ typedef struct {
     bool degraded;            /* running on in-RAM defaults that are not on the card (until the next save) */
     bool migrated;            /* this boot copied the settings of an older firmware from the internal flash to the card */
     bool migrate_failed;      /* ... could not copy them (all): tried again at the next boot, scripts are not started */
-    bool config_recovered;    /* config.json was invalid: defaults were installed */
     bool history_failed;      /* the last save could not keep the previous version (card full) */
+    bool config_recovered;    /* config.json was invalid or unreadable: running on the defaults */
     bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
+    bool invalid_kept;        /* ... it could not be copied to .bad (or not be read at all) and is still config.json: the
+                               * next save tries again, then overwrites it */
     char note[96];            /* last problem, human readable ("" if none) */
 } config_storage_info_t;
 
@@ -90,7 +92,7 @@ typedef struct {
  * card has never been used by this firmware, the data of an older firmware is first copied from the internal flash. An
  * invalid config.json is copied to config.json.bad before the defaults are written. If config.json cannot be read or the
  * flash cannot be copied, the defaults are used in RAM only (config_storage_info().degraded); a save then keeps the old
- * file as config.json.bad, or is refused until the flash was copied.
+ * file as config.json.bad if it can, or is refused until the flash was copied.
  */
 esp_err_t config_init(void);
 /** Snapshot of the storage state. */
