@@ -326,6 +326,13 @@ static void test_state(void)
     CHECK(r.page == 3 && r.script == 4000000000u && r.brightness == -1 && !r.keys && !r.btn_has[0], "empty state read back");
     free(t);
 
+    /* no known page (an emergency boot): the reader keeps "unknown" and starts with active_page */
+    s.page = -1;
+    t = config_state_print(&s);
+    r = (config_state_t){ .page = -1, .brightness = -1 };
+    CHECK(t && config_state_parse(t, &r) && r.page == -1 && r.script == 4000000000u, "unknown page");
+    free(t);
+
     /* everything changed, labels that are as long as they can get in JSON */
     s.brightness = 0;
     s.keys = calloc(STATE_KEY_COUNT, sizeof(*s.keys));
