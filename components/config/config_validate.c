@@ -122,6 +122,11 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
         SET_ERR("brightness must be 0..10");
         return ESP_ERR_INVALID_ARG;
     }
+    const cJSON *hi = cJSON_GetObjectItem(root, "history");
+    if (hi && !int_in(hi, 0, CONFIG_HISTORY_MAX, &tmp)) {
+        SET_ERR("history must be 0..%d", CONFIG_HISTORY_MAX);
+        return ESP_ERR_INVALID_ARG;
+    }
     const cJSON *mq = cJSON_GetObjectItem(root, "mqtt");
     if (mq) {
         const cJSON *uri = cJSON_GetObjectItem(mq, "uri");

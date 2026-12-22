@@ -133,7 +133,7 @@ requirements:
         method: device
   - id: REQ-0009
     title: REST API による設定・状態の操作
-    statement: システムは REST API（/api/config, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない
+    statement: システムは REST API（/api/config, /api/config/history, /api/state, /api/icons, /api/fonts, /api/scripts, /api/actions/test, /api/storage/format）を提供し、設定保存後に画面を再描画しなければならない
     type: functional
     status: active
     priority: must
@@ -457,6 +457,49 @@ requirements:
     verification:
       - kind: review
         ref: components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印だけであることをコードで確認する
+  - id: REQ-0028
+    title: 設定の世代履歴
+    statement: 変更された設定を保存した時、システムは置き換えられる前の設定を SD カードに1世代として残し、設定の history（0〜100、既定10）を超えた古い世代を削除しなければならない。内容が変わらない保存では世代を増やしてはならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-003
+      - US-006
+    depends_on:
+      - REQ-0024
+    rationale:
+      why: 誤った変更をした後でも、数世代前までの設定に戻れるようにするため
+      source: 'Issue #29、2026-12-22 の所有者の決定（既定10世代、設定で増減できる）'
+      decided_at: "2026-12-22"
+    verification:
+      - kind: test
+        ref: components/config/test/test_history.c::test_history
+      - kind: test
+        ref: components/config/test/test_config.c::config_validate
+      - kind: manual
+        ref: 実機で設定を12回変更して保存し、Web UI の履歴に10件だけ日時付きで並ぶことを確認する
+        method: device
+  - id: REQ-0029
+    title: 履歴の設定に戻す
+    statement: Web UI または POST /api/config/history/{番号}/restore で世代を選んだ時、システムはその設定を検証して保存し、戻す前の設定を履歴に残さなければならない。残す世代数の設定は戻す前の値を保たなければならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-003
+      - US-006
+    depends_on:
+      - REQ-0028
+      - REQ-0005
+    rationale:
+      why: 残した世代を PC で SD カードを開かずに使えるようにし、戻し間違えても元に戻せるようにするため
+      source: 'Issue #29、2026-12-22 の所有者の決定'
+      decided_at: "2026-12-22"
+    verification:
+      - kind: manual
+        ref: 実機で Web UI の履歴から前の設定に戻し、キーの表示が変わることと、戻す前の設定が履歴に増えることを確認する
+        method: device
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者

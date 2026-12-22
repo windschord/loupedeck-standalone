@@ -79,6 +79,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 ```json
 {
   "brightness": 6,
+  "history": 10,
   "active_page": 0,
   "mqtt": { "uri": "mqtt://192.168.1.10:1883" },
   "pages": [{
@@ -98,7 +99,7 @@ managed components (`idf_component.yml`): `espressif/usb_host_cdc_acm`, `joltwal
 }
 ```
 
-* `brightness`: 0..10。`active_page` は起動時のページ (ページ切替は実行時のみで保存しない)。
+* `brightness`: 0..10。`history`: 残す設定の世代数 0..100 (既定 10)。`active_page` は起動時のページ (ページ切替は実行時のみで保存しない)。
 * キー `index`: 0..11 (Live、行優先 4x3)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
@@ -270,6 +271,9 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | メソッド | パス | 内容 |
 |---|---|---|
 | GET | `/` | Web UI (単一HTML埋め込み) |
+| GET | `/api/config/history` | 以前の設定の一覧 (新しい順)。`[{"id":12,"time":1766366000}]`。`time` は保存日時 (UNIX 秒、不明なら 0) |
+| GET | `/api/config/history/{id}` | その世代の設定 |
+| POST | `/api/config/history/{id}/restore` | その世代の設定に戻す。戻す前の設定は履歴に残る。`history` の値は変わらない |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`)。保存後に画面を再描画 |
 | GET | `/api/state` | IP, Loupedeck 接続状態/モデル/FW, ページ, ヒープ, `storage` (下記) |
 | GET | `/api/icons` | アイコン一覧 |
@@ -311,11 +315,13 @@ curl -X POST  -H 'X-LD-Request: 1' --data '{"confirm":"FORMAT"}' http://loupedec
 | SD カードのパス | 中身 |
 |---|---|
 | `loupedeck/config.json` | 設定 |
+| `loupedeck/history/NNNNNN.json` | 以前の設定 (番号が大きいほど新しい) |
 | `loupedeck/icons/*.rgb565` | アイコン |
 | `loupedeck/fonts/label.ttf` | ラベル用フォント |
 | `loupedeck/scripts/*.be` | スクリプト |
 
 * **電源断**: FAT は上書き改名ができないため、`X.tmp` に書き切ってから、今のファイルを `X.old` によけて置き換える。途中で電源が切れた場合は、次の起動で `X.old` を元に戻す。
+* **設定の履歴**: 設定を変えて保存するたびに、前の設定が 1 世代残る。Web UI の「設定の履歴」から戻せる。`history` を超えた古い世代は、次に保存した時に消える (0 にすると全て消える)。機器に時計がないため、日時はブラウザが `X-LD-Time` ヘッダ (UNIX 秒) で送ったものを使う。
 * **以前のファームウェアからの引き継ぎ**: カードに `config.json` がなく、内蔵フラッシュ (LittleFS) に以前の設定がある場合は、設定・アイコン・フォント・スクリプトをカードに写してから起動する。フラッシュ側は読むだけで変えない。写せなかった場合は初期設定を RAM 上だけで使い、次の起動でやり直す。
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
 * **設定が不正** (パース/検証失敗) の場合、旧ファイルを `config.json.bad` に退避 (最新の 1 つだけ保持) してから初期設定を書く。読み取りエラーの場合はファイルを変えず、初期設定を RAM 上だけで使う。

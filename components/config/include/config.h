@@ -4,6 +4,7 @@
  * config.json schema:
  * {
  *   "brightness": 0..10,
+ *   "history": 0..100,          how many previous versions of this file are kept (default 10)
  *   "active_page": 0,
  *   "mqtt": { "uri": "mqtt://host:1883" },
  *   "pages": [ {
@@ -20,6 +21,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 #include "esp_err.h"
 #include "esp_event.h"
 #include "cJSON.h"
@@ -40,6 +42,9 @@ extern "C" {
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
 #define CONFIG_ICON_BYTES    (90 * 90 * 2)
 #define CONFIG_JSON_MAX_DEPTH 16  /* nesting limit enforced before every cJSON_Parse of a request/file (stack safety) */
+#define CONFIG_HISTORY_DIR   STORAGE_DATA_DIR "/history"
+#define CONFIG_HISTORY_DEFAULT 10
+#define CONFIG_HISTORY_MAX   100
 #define CONFIG_BAD_PATH      CONFIG_FILE_PATH ".bad"  /* last invalid config.json, kept when defaults replace it */
 
 ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
@@ -86,7 +91,7 @@ typedef struct {
 esp_err_t config_init(void);
 /** Snapshot of the storage state. */
 void config_storage_info(config_storage_info_t *out);
-/** Delete all our data on the card (config, icons, font, scripts) and install the default config. Other files stay. */
+/** Delete all our data on the card (config and its history, icons, font, scripts) and install the default config. Other files stay. */
 esp_err_t config_storage_format(void);
 
 /** Validate a parsed config document. err receives a human readable reason. */
@@ -98,8 +103,23 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);
 cJSON *config_json_parse_limited(const char *text, char *err, size_t err_len);
 /** Iterative, string/escape aware nesting check: false if brackets nest deeper than max_depth. */
 bool config_json_depth_ok(const char *s, size_t len, int max_depth);
-/** Parse + validate + atomically save + swap in + post CONFIG_EVT_RELOADED. */
-esp_err_t config_set_from_text(const char *text, char *err, size_t err_len);
+/**
+ * Parse + validate + atomically save + swap in + post CONFIG_EVT_RELOADED. The replaced version goes to the history unless
+ * nothing changed. `now`: the time of the client (the device has no clock), shown in the history; 0 = unknown.
+ */
+esp_err_t config_set_from_text(const char *text, time_t now, char *err, size_t err_len);
+
+typedef struct {
+    uint32_t id;    /* higher = newer */
+    time_t time;    /* when that version was saved; 0 = unknown */
+} config_version_t;
+
+/** Previous versions, newest first. Returns the number of entries written to out (<= max). */
+int config_history_list(config_version_t *out, int max);
+/** Content of one version (free() it), NULL if it does not exist or cannot be read. */
+char *config_history_text(uint32_t id);
+/** Make version `id` the current config. The current one goes to the history; the "history" setting itself is kept. */
+esp_err_t config_history_restore(uint32_t id, time_t now, char *err, size_t err_len);
 /** Serialise the current config. Caller frees with free(). */
 char *config_to_text(void);
 
