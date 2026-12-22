@@ -23,12 +23,15 @@ static void on_connected(void *arg, esp_event_base_t base, int32_t id, void *dat
     s_reconnected = true;
 }
 
-static bool draw(storage_state_t state, uint16_t *buf)
+/* *lit: the brightness is set. Only once per connection: it is not acknowledged, so its success would reset the count of
+ * missing acknowledgements that makes the driver reconnect. */
+static bool draw(storage_state_t state, uint16_t *buf, bool *lit)
 {
     ld_info_t info;
-    if (ld_get_info(&info) != ESP_OK || ld_set_brightness(BRIGHTNESS) != ESP_OK) {
+    if (ld_get_info(&info) != ESP_OK || (!*lit && ld_set_brightness(BRIGHTNESS) != ESP_OK)) {
         return false;
     }
+    *lit = true;
     for (int i = 0; i < info.key_cols * info.key_rows; i++) {
         sd_message_render_key(state, i, info.key_cols, info.key_rows, buf);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
@@ -45,15 +48,16 @@ void sd_wait_for_card(storage_state_t state)
     ESP_ERROR_CHECK(buf ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, LD_EVT_CONNECTED, on_connected, NULL));
     ESP_LOGE(TAG, "%s: waiting for a card", state == STORAGE_UNREADABLE ? "SD card not readable (FAT32 needed)" : "no SD card, or it cannot be read");
-    bool shown = false;
+    bool shown = false, lit = false;
     for (;;) {
-        for (int t = 0; t < CARD_POLL_MS; t += DRAW_POLL_MS) {
+        const TickType_t start = xTaskGetTickCount();   /* drawing may take long if the device does not answer */
+        while (xTaskGetTickCount() - start < pdMS_TO_TICKS(CARD_POLL_MS)) {
             if (s_reconnected) {
                 s_reconnected = false;
-                shown = false;
+                shown = lit = false;
             }
             if (!shown && ld_is_connected()) {
-                shown = draw(state, buf);
+                shown = draw(state, buf, &lit);
             }
             vTaskDelay(pdMS_TO_TICKS(DRAW_POLL_MS));
         }
