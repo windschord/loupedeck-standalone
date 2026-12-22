@@ -376,4 +376,41 @@ requirements: [
 			source: "README.md ハードウェア節（回路図で確認すること TODO: 未確認）"
 		}
 	},
+	{
+		id: "REQ-0022"
+		title: "SD カードなしでは起動しない"
+		statement: "起動時に SD カードをマウントできない時、システムは Web UI・アクション・スクリプトを起動せず、2秒ごとにマウントを再試行し、マウントできたら自動で再起動しなければならない。カードをフォーマットしてはならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-006"]
+		rationale: {
+			why: "書き込みによる内蔵フラッシュの劣化を避けるため、設定などの保存先を SD カードだけにするため"
+			source: "Issue #29、2026-12-22 の所有者の決定"
+			decided_at: "2026-12-22"
+			tradeoff: "SD カードがない間は機器を使えない"
+		}
+		verification: [
+			{kind: "manual", ref: "実機で SD カードを抜いて起動し、Web UI に接続できないことと、カードを挿すと自動で再起動して通常の画面になることを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0023"
+		title: "SD カード挿入のお願い表示"
+		statement: "SD カードがない時、システムは Loupedeck のキー上に「SDカードを挿してください」と表示しなければならない。カードはあるが FAT として読めない時は「SDカードを読めません FAT32でフォーマットしてください」と表示しなければならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-006"]
+		depends_on: ["REQ-0022"]
+		rationale: {
+			why: "起動しない理由と直し方を、PC を使わずに本体だけで分かるようにするため"
+			source: "Issue #29、2026-12-21 と 2026-12-22 の所有者の決定"
+			decided_at: "2026-12-22"
+		}
+		verification: [
+			{kind: "test", ref: "components/storage/test/test_storage.c::test_sd_message"},
+			{kind: "manual", ref: "実機で SD カードなし・exFAT のカード・FAT32 のカードの3通りで起動し、キーの表示を確認する", method: "device"},
+		]
+	},
 ]

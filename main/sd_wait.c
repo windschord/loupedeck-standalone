@@ -1,0 +1,70 @@
+#include "sd_wait.h"
+#include <stdbool.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "loupedeck.h"
+#include "sd_message.h"
+
+static const char *TAG = "sd_wait";
+
+#define CARD_POLL_MS  2000
+#define DRAW_POLL_MS  200
+#define BRIGHTNESS    6      /* the default of config.json, which is on the missing card */
+
+static volatile bool s_reconnected;
+
+static void on_connected(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg; (void)base; (void)id; (void)data;
+    s_reconnected = true;
+}
+
+static bool draw(storage_state_t state, uint16_t *buf)
+{
+    ld_info_t info;
+    if (ld_get_info(&info) != ESP_OK || ld_set_brightness(BRIGHTNESS) != ESP_OK) {
+        return false;
+    }
+    for (int i = 0; i < info.key_cols * info.key_rows; i++) {
+        sd_message_render_key(state, i, info.key_cols, info.key_rows, buf);
+        if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
+            return false;
+        }
+    }
+    return ld_refresh() == ESP_OK;
+}
+
+/* REQ-0022, REQ-0023 */
+void sd_wait_for_card(storage_state_t state)
+{
+    uint16_t *buf = heap_caps_malloc(SD_MESSAGE_KEY_SIZE * SD_MESSAGE_KEY_SIZE * sizeof(uint16_t), MALLOC_CAP_8BIT);
+    ESP_ERROR_CHECK(buf ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, LD_EVT_CONNECTED, on_connected, NULL));
+    ESP_LOGE(TAG, "%s: waiting for a card", state == STORAGE_UNREADABLE ? "SD card not readable (FAT32 needed)" : "no SD card");
+    bool shown = false;
+    for (;;) {
+        for (int t = 0; t < CARD_POLL_MS; t += DRAW_POLL_MS) {
+            if (s_reconnected) {
+                s_reconnected = false;
+                shown = false;
+            }
+            if (!shown && ld_is_connected()) {
+                shown = draw(state, buf);
+            }
+            vTaskDelay(pdMS_TO_TICKS(DRAW_POLL_MS));
+        }
+        storage_state_t now = storage_mount(NULL);
+        if (now == STORAGE_READY) {
+            ESP_LOGI(TAG, "SD card found: restarting");
+            esp_restart();
+        }
+        if (now != state) {
+            state = now;
+            shown = false;
+        }
+    }
+}

@@ -1,0 +1,6 @@
+idf_component_register(SRCS "storage.c" "sd_message.c"
+                       INCLUDE_DIRS "include"
+                       PRIV_REQUIRES fatfs sdmmc esp_driver_sdmmc esp_driver_gpio log)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ld_strict.cmake)
+ld_strict_warnings()

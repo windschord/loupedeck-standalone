@@ -40,12 +40,14 @@ policy:
     - components/netif_eth
     - components/render
     - components/script
+    - components/storage
     - components/webui
   trace_tests:
     - components/loupedeck/test
     - components/script/test
     - components/render/test
     - components/config/test
+    - components/storage/test
     - components/webui/test
   # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）
   trace_exclude: []

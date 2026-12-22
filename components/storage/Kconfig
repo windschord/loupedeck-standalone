@@ -1,0 +1,42 @@
+menu "Loupedeck-Standalone SD card"
+
+    comment "Defaults: Waveshare ESP32-P4-ETH schematic (TF1, Q1)"
+
+    config LDP_SD_CLK_GPIO
+        int "SDMMC CLK GPIO"
+        default 43
+
+    config LDP_SD_CMD_GPIO
+        int "SDMMC CMD GPIO"
+        default 44
+
+    config LDP_SD_D0_GPIO
+        int "SDMMC D0 GPIO"
+        default 39
+
+    config LDP_SD_D1_GPIO
+        int "SDMMC D1 GPIO"
+        default 40
+
+    config LDP_SD_D2_GPIO
+        int "SDMMC D2 GPIO"
+        default 41
+
+    config LDP_SD_D3_GPIO
+        int "SDMMC D3 GPIO"
+        default 42
+
+    config LDP_SD_PWR_GPIO
+        int "Card power switch GPIO, active low (-1 = none)"
+        default 45
+        help
+            Gate of the P-channel MOSFET Q1 that feeds the card's VDD from 3.3 V: low = card powered.
+
+    config LDP_SD_LDO_CHAN
+        int "On-chip LDO channel that powers the SD I/O pins (-1 = externally powered)"
+        default 4
+        help
+            GPIO39..48 of the ESP32-P4 are in their own I/O power domain. On this board the domain and the pull-ups of
+            the SD lines are fed by the chip's LDO_VO4 output, which is off until the firmware enables it.
+
+endmenu
