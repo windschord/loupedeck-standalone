@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "loupedeck.h"
+#include "script.h"
 #include "sd_message.h"
 
 static const char *TAG = "sd_wait";
@@ -64,6 +65,7 @@ void sd_wait_for_card(storage_state_t state)
         storage_state_t now = storage_mount(NULL);
         if (now == STORAGE_READY) {
             ESP_LOGI(TAG, "SD card found: restarting");
+            script_before_early_restart();
             esp_restart();
         }
         if (now != state) {

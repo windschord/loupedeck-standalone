@@ -33,6 +33,13 @@ void script_safe_commit_next_boot(script_safe_rtc_t *rtc)
     rtc->commit_safe = 1;
 }
 
+void script_safe_carry_over(script_safe_rtc_t *rtc, script_boot_kind_t kind)
+{
+    if (kind == SCRIPT_BOOT_CRASH && rtc->magic == SCRIPT_SAFE_MAGIC && rtc->running) {
+        rtc->force_safe = 1;
+    }
+}
+
 uint32_t script_rl_request(script_rl_t *rl)
 {
     if (++rl->req_gen == 0) {
