@@ -1,21 +1,62 @@
 #include "flash_migrate.h"
 #include <dirent.h>
 #include <stdio.h>
+#include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include "config.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
+#include "esp_partition.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "storage.h"
 
 static const char *TAG = "migrate";
 static const char *const PART_LABEL = "littlefs";
 #define FLASH_DIR "/flash"
 
+/* True if the first two erase blocks are all 0xFF: never written, i.e. a device without an older firmware. */
+static bool partition_is_blank(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, PART_LABEL);
+    if (!p) {
+        return true;        /* nothing to take over */
+    }
+    uint8_t buf[256];
+    for (size_t off = 0; off < 8192 && off < p->size; off += sizeof(buf)) {
+        if (esp_partition_read(p, off, buf, sizeof(buf)) != ESP_OK) {
+            return false;
+        }
+        for (size_t i = 0; i < sizeof(buf); i++) {
+            if (buf[i] != 0xff) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* FAT does not distinguish Lib.be and lib.be, the flash did. True if an entry before `name` differs only in case. */
+static bool case_clash(const char *dir, const char *name)
+{
+    bool clash = false;
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && !clash && (e = readdir(d)) != NULL && strcmp(e->d_name, name) != 0) {
+        clash = strcasecmp(e->d_name, name) == 0;
+    }
+    if (d) {
+        closedir(d);
+    }
+    return clash;
+}
+
 static esp_err_t copy_dir(const char *sub)
 {
-    char from[STORAGE_PATH_MAX], to[STORAGE_PATH_MAX];
-    snprintf(from, sizeof(from), FLASH_DIR "/%s", sub);
-    DIR *d = opendir(from);
+    char dir[32], from[STORAGE_PATH_MAX], to[STORAGE_PATH_MAX];
+    snprintf(dir, sizeof(dir), FLASH_DIR "/%s", sub);
+    DIR *d = opendir(dir);
     if (!d) {
         return ESP_OK;      /* never used */
     }
@@ -28,6 +69,10 @@ static esp_err_t copy_dir(const char *sub)
         if (snprintf(from, sizeof(from), FLASH_DIR "/%s/%s", sub, e->d_name) >= (int)sizeof(from) ||
             snprintf(to, sizeof(to), STORAGE_DATA_DIR "/%s/%s", sub, e->d_name) >= (int)sizeof(to)) {
             continue;       /* no file of ours has such a long name */
+        }
+        if (case_clash(dir, e->d_name)) {
+            ESP_LOGW(TAG, "%s not copied: the SD card already holds this name in another case", from);
+            continue;
         }
         err = storage_copy_file(from, to);
         ESP_LOGI(TAG, "%s -> %s: %s", from, to, esp_err_to_name(err));
@@ -46,11 +91,19 @@ esp_err_t flash_migrate_to_card(bool *found)
         .format_if_mount_failed = false,
         .read_only = true,
     };
-    if (esp_vfs_littlefs_register(&conf) != ESP_OK) {
+    if (partition_is_blank()) {
         return ESP_OK;      /* new device: the partition was never formatted */
     }
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    if (err != ESP_OK) {    /* transient read glitches happen: one retry */
+        vTaskDelay(pdMS_TO_TICKS(300));
+        err = esp_vfs_littlefs_register(&conf);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "the internal flash holds data that cannot be mounted: %s", esp_err_to_name(err));
+        return err;
+    }
     struct stat st;
-    esp_err_t err = ESP_OK;
     if (stat(FLASH_DIR "/config.json", &st) == 0) {
         *found = true;
         static const char *const subs[] = { "icons", "fonts", "scripts" };

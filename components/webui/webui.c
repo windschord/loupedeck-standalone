@@ -167,7 +167,7 @@ static esp_err_t h_put_config(httpd_req_t *req)
     if (!body) {
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
-    char err[128] = "";
+    char err[192] = "";
     esp_err_t r = config_set_from_text(body, err, sizeof(err));
     free(body);
     if (r == ESP_ERR_INVALID_ARG) {
@@ -356,7 +356,7 @@ static bool font_sink(void *ctx, const char *data, size_t len)
     return fwrite(data, 1, len, (FILE *)ctx) == len;
 }
 
-/* Keep this much of the card free after a font upload so config saves (tmp file + rename) still fit. */
+/* Keep this much of the card free after a font upload so config saves still fit. */
 #define FONT_FREE_RESERVE (64 * 1024)
 
 static esp_err_t h_post_font(httpd_req_t *req)
@@ -367,10 +367,11 @@ static esp_err_t h_post_font(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body must be a TTF file of 1KB..3MB");
     }
     uint64_t left = storage_free_bytes();
-    if (left && total + FONT_FREE_RESERVE > left) { /* old font is only freed after the rename */
+    if (left && 3 * total + FONT_FREE_RESERVE > left) { /* upload, storage_copy_file()'s temporary file and the font */
         return send_error(req, "507 Insufficient Storage", "not enough space on the SD card (64KB must stay free for settings)");
     }
-    const char *tmp = CONFIG_FONT_PATH ".tmp";
+    /* Not STORAGE_TMP_SUFFIX: a file that makes the parser crash must not be installed at the next boot. */
+    const char *tmp = CONFIG_FONT_UPLOAD_PATH;
     FILE *f = fopen(tmp, "wb");
     if (!f) {
         storage_io_failed("saving the font");
@@ -382,12 +383,11 @@ static esp_err_t h_post_font(httpd_req_t *req)
         rr = webui_read_full(recv_cb, now_cb, req, chunk, total, 2048, BODY_MAX_TIMEOUTS, FONT_DEADLINE_MS, font_sink, f);
     }
     free(chunk);
-    bool ok = !ferror(f) && fflush(f) == 0 && fsync(fileno(f)) == 0;     /* ferror: a write in font_sink() failed */
-    ok = (fclose(f) == 0) && ok;
-    if (!ok) {
+    const bool write_failed = ferror(f) != 0;       /* in font_sink() */
+    bool ok = storage_finish(f, rr == WEBUI_READ_OK);
+    if (write_failed || (!ok && rr == WEBUI_READ_OK)) {
         storage_io_failed("saving the font");
     }
-    ok = ok && rr == WEBUI_READ_OK;
     if (rr == WEBUI_READ_TIMEOUT) {
         unlink(tmp);
         return send_timeout(req);
@@ -403,7 +403,9 @@ static esp_err_t h_post_font(httpd_req_t *req)
         unlink(tmp);
         return send_error(req, "400 Bad Request", why && why[0] ? why : "font rejected by the TrueType parser (unsupported or corrupt)");
     }
-    if (storage_replace(tmp, CONFIG_FONT_PATH) != ESP_OK) {
+    const esp_err_t saved = storage_copy_file(tmp, CONFIG_FONT_PATH);
+    unlink(tmp);
+    if (saved != ESP_OK) {
         storage_io_failed("saving the font");
         return send_error(req, "500 Internal Server Error", "writing to the SD card failed");
     }

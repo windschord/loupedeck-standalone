@@ -22,6 +22,15 @@ static cJSON *s_root;
 static int s_active_page;
 static config_storage_info_t s_info;
 
+/* Why the running config is not the one on the card, i.e. what the next save would destroy. */
+static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json exists but could not be read */,
+              SAVE_REFUSED /* the settings in the flash are not copied yet */ } s_save_mode;
+
+/* Exists once the settings of an older firmware were taken over from the flash, or there were none. From then on the flash
+ * is never looked at again: it would bring back old or deleted data. */
+#define TAKEN_OVER_NAME "flash-taken-over.txt"
+#define TAKEN_OVER_PATH STORAGE_DATA_DIR "/" TAKEN_OVER_NAME
+
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
 
 /* ---- runtime overlays (never persisted); guarded by s_lock ---- */
@@ -139,6 +148,22 @@ static esp_err_t install_default(bool persist)
     return ESP_OK;
 }
 
+static bool taken_over(void)
+{
+    struct stat st;
+    return stat(TAKEN_OVER_PATH, &st) == 0 || errno != ENOENT;  /* in doubt do not overwrite the card with old data */
+}
+
+static esp_err_t set_taken_over(void)
+{
+    static const char text[] = "Settings in the internal flash (older firmware) are not read any more. Do not delete this file.\n";
+    esp_err_t err = taken_over() ? ESP_OK : storage_write_file(TAKEN_OVER_PATH, text, sizeof(text) - 1);
+    if (err != ESP_OK) {
+        storage_io_failed("writing " TAKEN_OVER_NAME);
+    }
+    return err;
+}
+
 static void make_dirs(void)
 {
     static const char *const dirs[] = { STORAGE_DATA_DIR, CONFIG_ICON_DIR, CONFIG_FONT_DIR, CONFIG_SCRIPT_DIR };
@@ -148,6 +173,7 @@ static void make_dirs(void)
         }
         storage_recover_dir(dirs[i]);
     }
+    unlink(CONFIG_FONT_UPLOAD_PATH);    /* an upload that was interrupted */
 }
 
 /* REQ-0006: move a broken config to .bad / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
@@ -158,16 +184,18 @@ esp_err_t config_init(void)
         return ESP_ERR_NO_MEM;
     }
     memset(&s_info, 0, sizeof(s_info));
+    s_save_mode = SAVE_NORMAL;
     make_dirs();
 
     cJSON *root = NULL;
     char why[96] = "";
     load_result_t lr = load_file(&root, why, sizeof(why));
-    if (lr == LOAD_MISSING) {
+    if (lr == LOAD_MISSING && !taken_over()) {
         esp_err_t err = flash_migrate_to_card(&s_info.migrated);
         if (err != ESP_OK) {
-            /* Without a config.json on the card the copy is tried again at the next boot. */
+            /* Tried again at the next boot. A save would end that (the card then has a config.json), so it is refused. */
             s_info.migrated = false;
+            s_save_mode = SAVE_REFUSED;
             ESP_LOGE(TAG, "copying the settings from the flash failed: running with default config in RAM");
             storage_io_failed("copying the settings from the flash");
             note("settings in the internal flash could not be copied to the SD card", esp_err_to_name(err));
@@ -177,22 +205,28 @@ esp_err_t config_init(void)
             lr = load_file(&root, why, sizeof(why));
         }
     }
+    set_taken_over();       /* the card has a config.json or the flash has none; if this fails, the next boot does it */
     switch (lr) {
     case LOAD_OK:
         swap_in(root);
         return ESP_OK;
     case LOAD_UNREADABLE:
-        /* The file may be fine (I/O error, no memory): do not replace it. */
+        /* The file may be fine (I/O error, no memory): do not replace it now, and keep it when the user saves. */
+        s_save_mode = SAVE_KEEP_OLD;
         ESP_LOGE(TAG, "config.json could not be read (%s): running with default config in RAM", why);
         note("config.json could not be read", why);
         storage_io_failed("reading config.json");
         return install_default(false);
     case LOAD_INVALID:
         s_info.config_recovered = true;
-        s_info.bad_saved = storage_move(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
+        s_info.bad_saved = storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
         ESP_LOGW(TAG, "stored config invalid (%s); kept as %s (%s), using default", why, CONFIG_BAD_PATH,
-                 s_info.bad_saved ? "saved" : "RENAME FAILED");
+                 s_info.bad_saved ? "saved" : "COPY FAILED");
         note("config.json invalid", why);
+        if (!s_info.bad_saved) {
+            s_save_mode = SAVE_KEEP_OLD;    /* tried again before the first save */
+            return install_default(false);
+        }
         break;
     default:
         ESP_LOGI(TAG, "no stored config; creating default");
@@ -210,18 +244,45 @@ esp_err_t config_storage_format(void)
 {
     ESP_LOGW(TAG, "deleting %s on request", STORAGE_DATA_DIR);
     storage_lock();
-    esp_err_t err = storage_remove_tree(STORAGE_DATA_DIR);
+    esp_err_t err = set_taken_over();   /* first: a power failure from here on must not bring back the data in the flash */
     if (err != ESP_OK) {
-        storage_io_failed(STORAGE_DATA_DIR);
         storage_unlock();
         note("deleting the stored data failed", NULL);
         return err;
     }
+    err = storage_clear_dir(STORAGE_DATA_DIR, TAKEN_OVER_NAME);
+    if (err != ESP_OK) {
+        storage_io_failed(STORAGE_DATA_DIR);    /* go on: what could be deleted is gone, so start over in any case */
+    }
     make_dirs();
     memset(&s_info, 0, sizeof(s_info));
-    err = install_default(true);    /* writes config.json: old data in the flash is not copied again */
+    s_save_mode = SAVE_NORMAL;
+    if (err != ESP_OK) {
+        note("some of the stored data could not be deleted", NULL);
+    }
+    esp_err_t dflt = install_default(true);
     storage_unlock();
-    return err;
+    return err != ESP_OK ? err : dflt;
+}
+
+/* While degraded, the running config is not what the card (or the flash) holds: do not lose that by saving. */
+static esp_err_t keep_old_before_save(char *err, size_t err_len)
+{
+    if (s_save_mode == SAVE_REFUSED) {
+        SET_ERR("the settings in the internal flash are not on the SD card yet; restart the device to try again, "
+                "or delete all stored data to start over");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_save_mode == SAVE_KEEP_OLD) {
+        esp_err_t r = storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
+        if (r != ESP_OK && r != ESP_ERR_NOT_FOUND) {
+            storage_io_failed("keeping the old config.json");
+            SET_ERR("the existing config.json cannot be read, so it is not overwritten; restart the device to try again");
+            return r;
+        }
+        s_save_mode = SAVE_NORMAL;
+    }
+    return ESP_OK;
 }
 
 esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
@@ -239,10 +300,15 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
         cJSON_Delete(j);
         return ESP_ERR_NO_MEM;
     }
-    esp_err_t r = save_text(t);
+    esp_err_t r = keep_old_before_save(err, err_len);
+    if (r == ESP_OK) {
+        r = save_text(t);
+        if (r != ESP_OK) {
+            SET_ERR("saving to the SD card failed");
+        }
+    }
     free(t);
     if (r != ESP_OK) {
-        SET_ERR("saving to the SD card failed");
         cJSON_Delete(j);
         return r;
     }
