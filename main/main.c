@@ -298,7 +298,7 @@ void app_main(void)
         config_storage_info_t si;
         config_storage_info(&si);
         if (si.migrate_failed) {    /* REQ-0026: main.be may be there without the files and settings it needs */
-            script_skip_start("the files of the older firmware are not all on the SD card yet (tried again at the next boot)");
+            script_skip_start("the data in the internal flash could not be taken over (tried again at the next boot)");
         } else if ((err = script_start()) != ESP_OK) {
             ESP_LOGE(TAG, "script_start: %s", esp_err_to_name(err));
         }
