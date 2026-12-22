@@ -22,7 +22,7 @@ webui_read_result_t webui_read_full(webui_recv_fn recv, webui_now_ms_fn now, voi
             return WEBUI_READ_TIMEOUT;
         }
         if (r == WEBUI_RECV_TIMEOUT) {
-            if (++timeouts > max_timeouts) {
+            if (++timeouts >= max_timeouts) { /* the max_timeouts-th consecutive timeout fails (REQ-0011: 3 in a row -> 408) */
                 return WEBUI_READ_TIMEOUT;
             }
             continue;
