@@ -1,6 +1,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -24,21 +25,25 @@ static bool tmp_of(char *out, const char *path)
 
 bool storage_finish(FILE *f, bool ok)
 {
-    ok = fflush(f) == 0 && !ferror(f) && ok;
-    ok = fsync(fileno(f)) == 0 && ok;
-    if (!ok && ftruncate(fileno(f), 0) != 0) {
-        /* the card is gone or broken: nothing left to do */
+    ok = ok && fflush(f) == 0 && !ferror(f) && fsync(fileno(f)) == 0;
+    if (!ok) {
+        /* never sync a part of the content: its size would make it look complete */
+        __fpurge(f);
+        if (ftruncate(fileno(f), 0) != 0) {
+            /* the card is gone or broken: nothing left to do */
+        }
     }
     return fclose(f) == 0 && ok;
 }
 
-/* Copy all of `from` to `to`, which is created or overwritten in place. */
-static bool copy_data(const char *from, const char *to)
+/* Copy all of `from` to `to`, which is created or overwritten in place. *touched: `to` is not what it was. */
+static bool copy_data(const char *from, const char *to, bool *touched)
 {
     FILE *in = fopen(from, "rb");
     char *buf = in ? malloc(COPY_CHUNK) : NULL;
     FILE *out = buf ? fopen(to, "wb") : NULL;
     bool ok = out != NULL;
+    *touched = ok;
     size_t n;
     while (ok && (n = fread(buf, 1, COPY_CHUNK, in)) > 0) {
         ok = fwrite(buf, 1, n, out) == n;
@@ -65,26 +70,58 @@ static esp_err_t apply_tmp(const char *tmp, const char *path)
     if (next < 0) {
         return ESP_FAIL;
     }
-    /* Overwriting frees the old version first, so make sure that the new one fits. An empty file holds nothing to lose. */
-    if (now > 0 && next > now && storage_free_bytes() < (uint64_t)(next - now) + FREE_MARGIN) {
+    /* Overwriting frees the old version first, so make sure that the new one fits. An empty file is what an interrupted copy
+     * leaves (see pending()): tmp is the only version, so try in any case. */
+    const long more = next - (now > 0 ? now : 0);
+    if (now != 0 && more > 0 && storage_free_bytes() < (uint64_t)more + FREE_MARGIN) {
         unlink(tmp);
         return ESP_FAIL;
     }
-    if (!copy_data(tmp, path)) {
-        return ESP_FAIL;    /* keep tmp: it is the only complete version now */
+    bool touched = false;
+    if (!copy_data(tmp, path, &touched)) {
+        if (!touched) {
+            unlink(tmp);    /* reported as failed, so it must not appear at the next boot */
+        } else if (now < 0) {
+            unlink(path);   /* there was no version before */
+            unlink(tmp);
+        }                   /* else keep tmp: it is the only complete version now */
+        return ESP_FAIL;
     }
     unlink(tmp);            /* if this fails, the next boot copies the same content once more */
     return ESP_OK;
 }
 
-esp_err_t storage_replace(const char *path)
+/* The card failed while `path` was overwritten: tmp is the only version. */
+static bool pending(const char *tmp, const char *path)
+{
+    return file_size(path) == 0 && file_size(tmp) > 0;
+}
+
+bool storage_interrupted(const char *path)
+{
+    char tmp[STORAGE_PATH_MAX];
+    return tmp_of(tmp, path) && pending(tmp, path);
+}
+
+/* Before tmp is used for another version. */
+static bool settle(const char *tmp, const char *path)
+{
+    return !pending(tmp, path) || apply_tmp(tmp, path) == ESP_OK;
+}
+
+esp_err_t storage_delete(const char *path)
 {
     char tmp[STORAGE_PATH_MAX];
     if (!tmp_of(tmp, path)) {
         return ESP_ERR_INVALID_ARG;
     }
     storage_lock();
-    esp_err_t err = apply_tmp(tmp, path);
+    esp_err_t err = ESP_OK;
+    if (unlink(tmp) != 0 && errno != ENOENT) {
+        err = ESP_FAIL;     /* it would bring the file back at the next boot */
+    } else if (unlink(path) != 0) {
+        err = errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    }
     storage_unlock();
     return err;
 }
@@ -95,15 +132,18 @@ esp_err_t storage_write_file(const char *path, const void *data, size_t len)
     if (!tmp_of(tmp, path)) {
         return ESP_ERR_INVALID_ARG;
     }
-    FILE *f = fopen(tmp, "wb");
-    if (!f) {
-        return ESP_FAIL;
+    storage_lock();
+    esp_err_t err = ESP_FAIL;
+    FILE *f = settle(tmp, path) ? fopen(tmp, "wb") : NULL;
+    if (f) {
+        if (storage_finish(f, fwrite(data, 1, len, f) == len)) {
+            err = apply_tmp(tmp, path);
+        } else {
+            unlink(tmp);
+        }
     }
-    if (!storage_finish(f, fwrite(data, 1, len, f) == len)) {
-        unlink(tmp);
-        return ESP_FAIL;
-    }
-    return storage_replace(path);
+    storage_unlock();
+    return err;
 }
 
 esp_err_t storage_copy_file(const char *from, const char *to)
@@ -112,14 +152,20 @@ esp_err_t storage_copy_file(const char *from, const char *to)
     if (!tmp_of(tmp, to)) {
         return ESP_ERR_INVALID_ARG;
     }
+    storage_lock();
+    esp_err_t err = ESP_FAIL;
+    bool touched;
     if (file_size(from) < 0) {
-        return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+        err = errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    } else if (settle(tmp, to)) {
+        if (copy_data(from, tmp, &touched)) {
+            err = apply_tmp(tmp, to);
+        } else {
+            unlink(tmp);
+        }
     }
-    if (!copy_data(from, tmp)) {
-        unlink(tmp);
-        return ESP_FAIL;
-    }
-    return storage_replace(to);
+    storage_unlock();
+    return err;
 }
 
 /* Entry number `skip` of `dir` that ends in .tmp (the listing is started over after every change). */

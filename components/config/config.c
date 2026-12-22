@@ -86,7 +86,7 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
         return LOAD_UNREADABLE;
     }
     size_t n = fread(buf, 1, CONFIG_MAX_BYTES + 1, f);
-    bool read_error = ferror(f) != 0;
+    bool read_error = ferror(f) != 0 || (n == 0 && storage_interrupted(CONFIG_FILE_PATH));
     fclose(f);
     if (read_error) {
         free(buf);
@@ -191,7 +191,8 @@ esp_err_t config_init(void)
     char why[96] = "";
     load_result_t lr = load_file(&root, why, sizeof(why));
     if (lr == LOAD_MISSING && !taken_over()) {
-        esp_err_t err = flash_migrate_to_card(&s_info.migrated);
+        int skipped;
+        esp_err_t err = flash_migrate_to_card(&s_info.migrated, &skipped);
         if (err != ESP_OK) {
             /* Tried again at the next boot. A save would end that (the card then has a config.json), so it is refused. */
             s_info.migrated = false;
@@ -201,11 +202,18 @@ esp_err_t config_init(void)
             note("settings in the internal flash could not be copied to the SD card", esp_err_to_name(err));
             return install_default(false);
         }
+        if (skipped) {
+            char n[16];
+            snprintf(n, sizeof(n), "%d", skipped);
+            note("files not copied because their names differ only in upper/lower case", n);
+        }
         if (s_info.migrated) {
             lr = load_file(&root, why, sizeof(why));
         }
     }
-    set_taken_over();       /* the card has a config.json or the flash has none; if this fails, the next boot does it */
+    if (lr != LOAD_UNREADABLE) {    /* else it is not sure that there is a config.json: decide at the next boot */
+        set_taken_over();           /* the card has a config.json or the flash has none; if this fails, the next boot does it */
+    }
     switch (lr) {
     case LOAD_OK:
         swap_in(root);
@@ -262,7 +270,10 @@ esp_err_t config_storage_format(void)
     }
     esp_err_t dflt = install_default(true);
     storage_unlock();
-    return err != ESP_OK ? err : dflt;
+    if (err == ESP_OK) {
+        err = dflt == ESP_OK && s_info.degraded ? ESP_FAIL : dflt;      /* degraded: the defaults are not on the card */
+    }
+    return err;
 }
 
 /* While degraded, the running config is not what the card (or the flash) holds: do not lose that by saving. */
@@ -274,7 +285,8 @@ static esp_err_t keep_old_before_save(char *err, size_t err_len)
         return ESP_ERR_INVALID_STATE;
     }
     if (s_save_mode == SAVE_KEEP_OLD) {
-        esp_err_t r = storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
+        esp_err_t r = storage_interrupted(CONFIG_FILE_PATH) ? ESP_OK    /* empty: nothing to keep */
+                                                            : storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH);
         if (r != ESP_OK && r != ESP_ERR_NOT_FOUND) {
             storage_io_failed("keeping the old config.json");
             SET_ERR("the existing config.json cannot be read, so it is not overwritten; restart the device to try again");

@@ -98,13 +98,11 @@ esp_err_t script_store_delete(const char *name)
     }
     char path[80];
     path_of(name, path, sizeof(path));
-    storage_lock();
-    bool ok = unlink(path) == 0;
-    if (!ok && errno != ENOENT) {
+    esp_err_t err = storage_delete(path);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
         storage_io_failed("deleting a script");
     }
-    storage_unlock();
-    return ok ? ESP_OK : ESP_ERR_NOT_FOUND;
+    return err == ESP_OK ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 cJSON *script_store_list(void)
