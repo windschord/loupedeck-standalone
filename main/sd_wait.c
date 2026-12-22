@@ -45,6 +45,7 @@ static bool draw(storage_state_t state, uint16_t *buf, bool *lit)
 /* REQ-0022, REQ-0023 */
 void sd_wait_for_card(storage_state_t state)
 {
+    script_check_previous_run();
     uint16_t *buf = heap_caps_malloc(SD_MESSAGE_KEY_SIZE * SD_MESSAGE_KEY_SIZE * sizeof(uint16_t), MALLOC_CAP_8BIT);
     ESP_ERROR_CHECK(buf ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, LD_EVT_CONNECTED, on_connected, NULL));
@@ -65,7 +66,6 @@ void sd_wait_for_card(storage_state_t state)
         storage_state_t now = storage_mount(NULL);
         if (now == STORAGE_READY) {
             ESP_LOGI(TAG, "SD card found: restarting");
-            script_before_early_restart();
             esp_restart();
         }
         if (now != state) {
