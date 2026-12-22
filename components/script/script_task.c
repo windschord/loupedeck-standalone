@@ -211,8 +211,15 @@ static script_boot_kind_t boot_kind(void)
 }
 
 bool script_safe_mode(void) { return s_safe; }
-void script_before_early_restart(void) { script_safe_carry_over(&s_rtc, boot_kind()); }
 bool script_available(void) { return s_ready; }
+
+/* REQ-0016 */
+void script_check_previous_run(void)
+{
+    if (script_safe_on_boot(&s_rtc, boot_kind()) && nvs_safe_set(true) != ESP_OK) {
+        script_safe_force_next_boot(&s_rtc);
+    }
+}
 
 /* Enter/clear ordering (gen/active counters, lock-free fallback so the reboot path never blocks, consistency argument)
  * lives in script_safe.c/.h where it is host-tested with every interleaving. This file only supplies the real setters. */
