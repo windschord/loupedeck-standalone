@@ -63,27 +63,35 @@ static bool copy_data(const char *from, const char *to, bool *touched)
  * No rename: FatFs writes the new directory entry before it removes the old one, and a power failure in between leaves two
  * names for the same clusters; deleting one of them then destroys the other. So the complete new version waits in `tmp`
  * while `path` is overwritten. FatFs stores the size of a file only when it is synced: a tmp with a size is complete
- * (storage_finish() empties the ones that are not), and storage_recover_dir() repeats the copy. */
-static esp_err_t apply_tmp(const char *tmp, const char *path)
+ * (storage_finish() empties the ones that are not), and storage_recover_dir() repeats the copy.
+ * fresh: a write that is going on; `path` holds the old version. Otherwise a retry: tmp may be the only version, keep it
+ * until the copy is done. */
+static esp_err_t apply_tmp(const char *tmp, const char *path, bool fresh)
 {
-    const long now = file_size(path), next = file_size(tmp);
+    const long now = file_size(path);
+    if (now < 0 && errno != ENOENT) {
+        if (fresh) {
+            unlink(tmp);
+        }
+        return ESP_FAIL;        /* it is not known what would be overwritten */
+    }
+    const long next = file_size(tmp);
     if (next < 0) {
         return ESP_FAIL;
     }
-    /* Overwriting frees the old version first, so make sure that the new one fits. An empty file is what an interrupted copy
-     * leaves (see pending()): tmp is the only version, so try in any case. */
+    /* Overwriting frees the old version first, so make sure that the new one fits. */
     const long more = next - (now > 0 ? now : 0);
-    if (now != 0 && more > 0 && storage_free_bytes() < (uint64_t)more + FREE_MARGIN) {
+    if (fresh && more > 0 && storage_free_bytes() < (uint64_t)more + FREE_MARGIN) {
         unlink(tmp);
         return ESP_FAIL;
     }
     bool touched = false;
     if (!copy_data(tmp, path, &touched)) {
-        if (!touched) {
-            unlink(tmp);    /* reported as failed, so it must not appear at the next boot */
-        } else if (now < 0) {
-            unlink(path);   /* there was no version before */
-            unlink(tmp);
+        if (touched) {
+            unlink(path);   /* no part of the content may stay, also if storage_finish() could not empty it */
+        }
+        if (fresh && (!touched || now < 0)) {
+            unlink(tmp);    /* nothing is lost without it, and what was reported as failed must not appear at the next boot */
         }                   /* else keep tmp: it is the only complete version now */
         return ESP_FAIL;
     }
@@ -94,7 +102,7 @@ static esp_err_t apply_tmp(const char *tmp, const char *path)
 /* The card failed while `path` was overwritten: tmp is the only version. */
 static bool pending(const char *tmp, const char *path)
 {
-    return file_size(path) == 0 && file_size(tmp) > 0;
+    return file_size(path) <= 0 && file_size(tmp) > 0;
 }
 
 bool storage_interrupted(const char *path)
@@ -106,7 +114,7 @@ bool storage_interrupted(const char *path)
 /* Before tmp is used for another version. */
 static bool settle(const char *tmp, const char *path)
 {
-    return !pending(tmp, path) || apply_tmp(tmp, path) == ESP_OK;
+    return !pending(tmp, path) || apply_tmp(tmp, path, false) == ESP_OK;
 }
 
 esp_err_t storage_delete(const char *path)
@@ -137,7 +145,7 @@ esp_err_t storage_write_file(const char *path, const void *data, size_t len)
     FILE *f = settle(tmp, path) ? fopen(tmp, "wb") : NULL;
     if (f) {
         if (storage_finish(f, fwrite(data, 1, len, f) == len)) {
-            err = apply_tmp(tmp, path);
+            err = apply_tmp(tmp, path, true);
         } else {
             unlink(tmp);
         }
@@ -159,7 +167,7 @@ esp_err_t storage_copy_file(const char *from, const char *to)
         err = errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
     } else if (settle(tmp, to)) {
         if (copy_data(from, tmp, &touched)) {
-            err = apply_tmp(tmp, to);
+            err = apply_tmp(tmp, to, true);
         } else {
             unlink(tmp);
         }
@@ -196,7 +204,7 @@ void storage_recover_dir(const char *dir)
         memcpy(path, tmp, sizeof(path));
         path[strlen(path) - strlen(STORAGE_TMP_SUFFIX)] = 0;
         if (file_size(tmp) > 0) {
-            apply_tmp(tmp, path);
+            apply_tmp(tmp, path, false);
         } else {
             unlink(tmp);        /* interrupted while it was written: `path` was not touched yet */
         }
