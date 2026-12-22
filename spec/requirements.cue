@@ -298,6 +298,7 @@ requirements: [
 		verification: [
 			{kind: "test", ref: "components/script/test/host_hardening.c::test_safe_mode"},
 			{kind: "manual", ref: "実機でスクリプト実行中に panic させ、次回起動のセーフモードと解除を確認する", method: "device"},
+			{kind: "manual", ref: "実機でスクリプト実行中に panic させ、次の起動までに SD カードを抜いておき、挿し直した後の起動がセーフモードになることを確認する", method: "device"},
 		]
 	},
 	{
