@@ -286,7 +286,7 @@ static void safe_enter(const char *why)
 static void safe_enter_commit_reboot(const char *why)
 {
     ESP_LOGE(TAG, "SAFE MODE: %s", why);
-    crashlog_stuck(why);
+    crashlog_stuck(why, s_task);
     script_safe_ctl_commit_reboot(&s_safe_ctl, &s_safe_ops);   /* latch + RTC commit marker first, then enter */
 }
 
@@ -427,13 +427,23 @@ static void refresh_handlers(void)
 
 static void do_reload(bool autoload_allowed);
 
+/* REQ-0030: for crashlog_hang(), after exec_end() has cleared what was running */
+static int note_abort_place(char *src, size_t len)
+{
+    int line = script_vm_abort_place(src, len);
+    crashlog_native(NULL, src, line);
+    return line;
+}
+
 /* A script ignored its time budget (swallowed timeout_error) and the VM had to be thrown away. */
 static void vm_lost(const char *what)
 {
     s_has = 0;
     s_vm_lost = true;
     script_streak_abort(&s_streak, what);
-    script_log("ERROR: %s did not stop after its time budget; the VM was discarded (script state is lost)", what);
+    char src[24];
+    int line = note_abort_place(src, sizeof(src));
+    script_log("ERROR: %s did not stop after its time budget (at %s:%d); the VM was discarded (script state is lost)", what, src, line);
 }
 
 /* The redraw request is a non-blocking event post that fails when the event queue is full. s_dirty is only cleared
@@ -547,7 +557,9 @@ static void do_reload(bool autoload_allowed)
     s_loading_main = false;
     free(src);
     if (r == SCRIPT_VM_ABORTED) {
-        script_log("ERROR loading %s: %s", SCRIPT_MAIN, s_reload_err);
+        char at[24];
+        int line = note_abort_place(at, sizeof(at));
+        script_log("ERROR loading %s: %s (at %s:%d)", SCRIPT_MAIN, s_reload_err, at, line);
         s_has = 0;
         safe_enter("main.be did not stop while loading");
         script_vm_open();

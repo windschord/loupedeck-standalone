@@ -171,19 +171,22 @@ static esp_err_t h_get_config(httpd_req_t *req)
 }
 
 /* The device has no clock: the page sends the time of the browser, which dates the versions in the history. */
+#define CLIENT_TIME_MIN 1577836800LL    /* 2020-01-01 */
+#define CLIENT_TIME_MAX 4102444800LL    /* 2100-01-01 */
+
 static time_t client_time(httpd_req_t *req)
 {
     char v[16];
-    time_t t = httpd_req_get_hdr_value_str(req, "X-LD-Time", v, sizeof(v)) == ESP_OK ? (time_t)strtoll(v, NULL, 10) : 0;
-    if (t < 1577836800) {   /* 2020-01-01 */
+    long long t = httpd_req_get_hdr_value_str(req, "X-LD-Time", v, sizeof(v)) == ESP_OK ? strtoll(v, NULL, 10) : 0;
+    if (t < CLIENT_TIME_MIN || t >= CLIENT_TIME_MAX) {      /* e.g. milliseconds: better none than a wrong one */
         return 0;
     }
-    time_t off = time(NULL) - t;
+    time_t off = time(NULL) - (time_t)t;
     if (off < -2 || off > 2) {      /* also dates the script log, crash reports and files on the card */
-        const struct timeval tv = { .tv_sec = t };
+        const struct timeval tv = { .tv_sec = (time_t)t };
         settimeofday(&tv, NULL);
     }
-    return t;
+    return (time_t)t;
 }
 
 static esp_err_t h_put_config(httpd_req_t *req)
@@ -194,7 +197,7 @@ static esp_err_t h_put_config(httpd_req_t *req)
     if (!body) {
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
-    char err[128] = "";
+    char err[192] = "";
     esp_err_t r = config_set_from_text(body, client_time(req), err, sizeof(err));
     free(body);
     if (r == ESP_ERR_INVALID_ARG) {
@@ -249,7 +252,7 @@ static esp_err_t h_get_history(httpd_req_t *req)
 static esp_err_t h_restore_history(httpd_req_t *req)
 {
     CSRF_GUARD(req);
-    char err[128] = "";
+    char err[192] = "";
     esp_err_t r = config_history_restore(history_id(req, "/restore"), client_time(req), err, sizeof(err));
     if (r != ESP_OK) {
         return send_error(req, r == ESP_ERR_NOT_FOUND ? "404 Not Found" : r == ESP_ERR_INVALID_ARG ? "400 Bad Request"
@@ -310,6 +313,7 @@ static esp_err_t h_list_crashes(httpd_req_t *req)
         cJSON *o = cJSON_CreateObject();
         cJSON_AddNumberToObject(o, "id", c[i].id);
         cJSON_AddStringToObject(o, "kind", crash_kind_name(c[i].kind));
+        cJSON_AddNumberToObject(o, "repeats", c[i].repeats);
         cJSON_AddNumberToObject(o, "time", (double)c[i].time);
         cJSON_AddNumberToObject(o, "uptime_s", c[i].uptime_s);
         cJSON_AddStringToObject(o, "detail", c[i].detail);
@@ -329,29 +333,18 @@ static esp_err_t h_list_crashes(httpd_req_t *req)
     return send_cjson(req, arr);
 }
 
-/* GET /api/crashes/<id> : report.txt from the card */
+/* GET /api/crashes/<id> : report.txt from the card, or at least the summary */
 static esp_err_t h_get_crash(httpd_req_t *req)
 {
-    char path[STORAGE_PATH_MAX], *end;
+    char *end;
     unsigned long id = strtoul(req->uri + strlen("/api/crashes/"), &end, 10);
-    if (id == 0 || id > 999999 || *end) {
-        return send_error(req, "404 Not Found", "no such report");
-    }
-    crashlog_report_path((uint32_t)id, path, sizeof(path));
     char *buf = malloc(CRASH_REPORT_BYTES);
     if (!buf) {
         return send_error(req, "503 Service Unavailable", "out of memory");
     }
-    storage_lock();
-    FILE *f = fopen(path, "rb");
-    bool found = f != NULL;
-    size_t n = found ? fread(buf, 1, CRASH_REPORT_BYTES, f) : 0;
-    if (found) {
-        fclose(f);
-    }
-    storage_unlock();
+    size_t n = id > 0 && id <= CRASH_ID_MAX && *end == 0 ? crashlog_report((uint32_t)id, buf, CRASH_REPORT_BYTES) : 0;
     esp_err_t r;
-    if (found) {
+    if (n > 0) {
         httpd_resp_set_type(req, "text/plain; charset=utf-8");
         r = httpd_resp_send(req, buf, n);
     } else {
@@ -501,7 +494,7 @@ static bool font_sink(void *ctx, const char *data, size_t len)
     return fwrite(data, 1, len, (FILE *)ctx) == len;
 }
 
-/* Keep this much of the card free after a font upload so config saves (tmp file + rename) still fit. */
+/* Keep this much of the card free after a font upload so config saves still fit. */
 #define FONT_FREE_RESERVE (64 * 1024)
 
 static esp_err_t h_post_font(httpd_req_t *req)
@@ -512,10 +505,11 @@ static esp_err_t h_post_font(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body must be a TTF file of 1KB..3MB");
     }
     uint64_t left = storage_free_bytes();
-    if (left && total + FONT_FREE_RESERVE > left) { /* old font is only freed after the rename */
+    if (left && 3 * total + FONT_FREE_RESERVE > left) { /* upload, storage_copy_file()'s temporary file and the font */
         return send_error(req, "507 Insufficient Storage", "not enough space on the SD card (64KB must stay free for settings)");
     }
-    const char *tmp = CONFIG_FONT_PATH ".tmp";
+    /* Not STORAGE_TMP_SUFFIX: a file that makes the parser crash must not be installed at the next boot. */
+    const char *tmp = CONFIG_FONT_UPLOAD_PATH;
     FILE *f = fopen(tmp, "wb");
     if (!f) {
         storage_io_failed("saving the font");
@@ -527,12 +521,11 @@ static esp_err_t h_post_font(httpd_req_t *req)
         rr = webui_read_full(recv_cb, now_cb, req, chunk, total, 2048, BODY_MAX_TIMEOUTS, FONT_DEADLINE_MS, font_sink, f);
     }
     free(chunk);
-    bool ok = !ferror(f) && fflush(f) == 0 && fsync(fileno(f)) == 0;     /* ferror: a write in font_sink() failed */
-    ok = (fclose(f) == 0) && ok;
-    if (!ok) {
+    const bool write_failed = ferror(f) != 0;       /* in font_sink() */
+    bool ok = storage_finish(f, rr == WEBUI_READ_OK);
+    if (write_failed || (!ok && rr == WEBUI_READ_OK)) {
         storage_io_failed("saving the font");
     }
-    ok = ok && rr == WEBUI_READ_OK;
     if (rr == WEBUI_READ_TIMEOUT) {
         unlink(tmp);
         return send_timeout(req);
@@ -548,7 +541,9 @@ static esp_err_t h_post_font(httpd_req_t *req)
         unlink(tmp);
         return send_error(req, "400 Bad Request", why && why[0] ? why : "font rejected by the TrueType parser (unsupported or corrupt)");
     }
-    if (storage_replace(tmp, CONFIG_FONT_PATH) != ESP_OK) {
+    const esp_err_t saved = storage_copy_file(tmp, CONFIG_FONT_PATH);
+    unlink(tmp);
+    if (saved != ESP_OK) {
         storage_io_failed("saving the font");
         return send_error(req, "500 Internal Server Error", "writing to the SD card failed");
     }

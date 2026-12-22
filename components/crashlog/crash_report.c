@@ -75,6 +75,21 @@ crash_kind_t crash_evaluate(crash_ctx_t *c, bool crash_reset, bool wdt_reset, bo
     return (crash_kind_t)kind;
 }
 
+bool crash_is_loop(const crash_summary_t *a, const crash_summary_t *b)
+{
+    return a->uptime_s < CRASH_LOOP_S && b->uptime_s < CRASH_LOOP_S && a->kind == b->kind && a->pc == b->pc && a->ra == b->ra &&
+           a->cause == b->cause && memcmp(a->elf_sha, b->elf_sha, sizeof(a->elf_sha)) == 0 && strcmp(a->detail, b->detail) == 0 &&
+           strcmp(a->handler, b->handler) == 0;
+}
+
+bool crash_store_count(uint32_t n)
+{
+    while (n >= 10 && n % 10 == 0) {
+        n /= 10;
+    }
+    return n == 1;
+}
+
 typedef struct {
     char *p;
     size_t n, len;
@@ -120,6 +135,13 @@ size_t crash_format(const crash_ctx_t *c, char *out, size_t len)
         s->source, s->line, s->script_hash);
     put(&o, "heap_internal_free: %" PRIu32 "\nheap_internal_min: %" PRIu32 "\nheap_psram_free: %" PRIu32 "\nheap_script_used: %" PRIu32
         "\n", s->heap_int, s->heap_int_min, s->heap_psram, s->heap_vm);
+    put(&o, "pc: %08" PRIx32 "\nra: %08" PRIx32 "\ncause: %" PRIu32 "\naddr: %08" PRIx32 "\n", s->pc, s->ra, s->cause, s->addr);
+    if (s->repeats) {
+        put(&o, "repeats: %" PRIu32 " or more (crash loop, only the first one is recorded)\n", s->repeats);
+    }
+    if (s->task[0] && !c->panic_valid) {
+        put(&o, "task: %s\ncore: %u\n", s->task, s->core);
+    }
 
     if (c->panic_valid) {
         static const char *const reg[CRASH_REGS] = {
@@ -127,7 +149,7 @@ size_t crash_format(const crash_ctx_t *c, char *out, size_t len)
             "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6", "mstatus", "mtvec", "mcause",
             "mtval", "mhartid",
         };
-        put(&o, "\n[panic]\ntask: %s\ncore: %u\n", s->task, s->core);
+        put(&o, "\n[registers]\ntask: %s\ncore: %u\n", s->task, s->core);
         for (int i = 0; i < CRASH_REGS; i++) {
             put(&o, "%s=%08" PRIx32 "%s", reg[i], c->regs[i], i % 6 == 5 || i == CRASH_REGS - 1 ? "\n" : " ");
         }

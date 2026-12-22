@@ -91,7 +91,7 @@ static void test_format(void)
     c.s.time = 0;
     c.panic_valid = 0;
     crash_format(&c, out, sizeof(out));
-    CHECK(has("time: unknown") && !has("[panic]"));
+    CHECK(has("time: unknown") && !has("[registers]"));
 }
 
 static void test_helpers(void)
@@ -106,10 +106,41 @@ static void test_helpers(void)
           strcmp(crash_kind_name(-1), "unknown") == 0);
 }
 
+/* REQ-0030: a crash loop is counted instead of filling the flash */
+static void test_loop(void)
+{
+    crash_summary_t a = { .kind = CRASH_PANIC, .uptime_s = 3, .pc = 0x40001234, .ra = 0x40005678, .detail = "abort()" }, b = a;
+    CHECK(crash_is_loop(&a, &b));
+    b.uptime_s = 5;
+    CHECK(crash_is_loop(&a, &b));
+    b.uptime_s = CRASH_LOOP_S;
+    CHECK(!crash_is_loop(&a, &b));      /* it ran for a while in between */
+    b = a;
+    b.pc++;
+    CHECK(!crash_is_loop(&a, &b));
+    b = a;
+    b.elf_sha[7] = 1;
+    CHECK(!crash_is_loop(&a, &b));      /* another firmware */
+    b = a;
+    strcpy(b.handler, "on_tick");
+    CHECK(!crash_is_loop(&a, &b));
+    CHECK(crash_store_count(1) && crash_store_count(10) && crash_store_count(100000));
+    CHECK(!crash_store_count(0) && !crash_store_count(2) && !crash_store_count(20) && !crash_store_count(11));
+
+    /* only the summary is known (no card, or the report was deleted) */
+    memset(&c, 0, sizeof(c));
+    c.s = a;
+    c.s.repeats = 10;
+    strcpy(c.s.task, "main");
+    crash_format(&c, out, sizeof(out));
+    CHECK(has("pc: 40001234\nra: 40005678\n") && has("repeats: 10 or more") && has("task: main") && !has("[registers]"));
+}
+
 int main(void)
 {
     test_evaluate();
     test_format();
+    test_loop();
     test_helpers();
     printf("crash tests: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail ? EXIT_FAILURE : EXIT_SUCCESS;

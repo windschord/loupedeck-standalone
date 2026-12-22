@@ -41,8 +41,12 @@ static void stamp(FILE *f)
 static bool flush(uint32_t *seen, bool *first)
 {
     struct stat st;
-    if (stat(LOG_PATH, &st) == 0 && st.st_size >= LOGFILE_MAX_BYTES && storage_move(LOG_PATH, LOG_OLD_PATH) != ESP_OK) {
-        return false;
+    mkdir(LOG_DIR, 0755);       /* also gone after /api/storage/format */
+    if (stat(LOG_PATH, &st) == 0 && st.st_size >= LOGFILE_MAX_BYTES) {
+        /* copied, not renamed: see storage_replace() */
+        if (storage_copy_file(LOG_PATH, LOG_OLD_PATH) != ESP_OK || unlink(LOG_PATH) != 0) {
+            return false;
+        }
     }
     FILE *f = fopen(LOG_PATH, "a");
     if (!f) {
@@ -78,7 +82,6 @@ static void log_task(void *arg)
     (void)arg;
     uint32_t seen = 0;
     bool first = true;
-    mkdir(LOG_DIR, 0755);
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(FLUSH_MS));
         if (script_log_head() == seen) {
@@ -90,7 +93,6 @@ static void log_task(void *arg)
         if (!ok) {
             storage_io_failed("writing the script log");
             vTaskDelay(pdMS_TO_TICKS(30000));    /* e.g. card full: do not hammer it */
-            mkdir(LOG_DIR, 0755);                /* the data directory may have been deleted (/api/storage/format) */
         }
     }
 }

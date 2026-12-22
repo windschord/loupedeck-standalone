@@ -659,6 +659,9 @@ static void test_swallowed_timeout(void)
     r = call0("spin2");
     dt = h_now() - t0;
     expect("spin2 (swallows every timeout) is stopped hard", r == SCRIPT_VM_ABORTED);
+    char at[24];
+    int line = script_vm_abort_place(at, sizeof(at));       /* REQ-0030: the crash record names it */
+    expect("the place of the hard stop is known", line >= 1 && at[0] != 0);
     printf("      (%u ms, %s)\n", dt, g_err);
     expect("hard stop within budget + grace", dt < 200 + SCRIPT_VM_SOFT_GRACE_MS + 1500);
     expect("hard stop discards the VM", !script_vm_is_open());

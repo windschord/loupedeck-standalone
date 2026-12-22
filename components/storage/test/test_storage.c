@@ -62,16 +62,39 @@ static bool powered(void)
     return true;
 }
 
-int fat_rename(const char *from, const char *to)
+static int s_syncs_left = -1;       /* -1: unlimited; 0: the card does not store data any more (broken, full) */
+static uint64_t s_free = 1ULL << 30;
+
+uint64_t storage_free_bytes(void) { return s_free; }
+
+FILE *fat_fopen(const char *path, const char *mode)
 {
-    struct stat st;
-    if (stat(to, &st) == 0) {
-        return -1;              /* FR_EXIST */
-    }
-    return powered() ? rename(from, to) : -1;
+    return mode[0] == 'r' || powered() ? fopen(path, mode) : NULL;
 }
 
-int fat_unlink(const char *path) { return powered() ? unlink(path) : -1; }
+int fat_ftruncate(int fd, off_t len) { return powered() ? ftruncate(fd, len) : -1; }
+
+int fat_fsync(int fd)
+{
+    if (s_syncs_left == 0 || !powered()) {
+        CHECK(ftruncate(fd, 0) == 0);       /* the directory entry still says 0 bytes */
+        return -1;
+    }
+    if (s_syncs_left > 0) {
+        s_syncs_left--;
+    }
+    return 0;
+}
+
+static const char *s_undeletable;   /* end of the path of a read-only file */
+
+int fat_unlink(const char *path)
+{
+    if (s_undeletable && strcmp(path + strlen(path) - strlen(s_undeletable), s_undeletable) == 0) {
+        return -1;
+    }
+    return powered() ? unlink(path) : -1;
+}
 
 static char s_dir[64];
 
@@ -105,64 +128,77 @@ static bool has(const char *name, const char *text)
     return text && n == strlen(text) && memcmp(buf, text, n) == 0;
 }
 
-/* REQ-0024: create, replace, move, bad arguments */
+/* REQ-0024: create, replace, bad arguments, no space */
 static void test_replace(void)
 {
     CHECK(storage_write_file(at("a"), "one", 3) == ESP_OK && has("a", "one"));
-    CHECK(storage_write_file(at("a"), "two", 3) == ESP_OK && has("a", "two"));
-    CHECK(has("a.tmp", NULL) && has("a.old", NULL));
+    CHECK(storage_write_file(at("a"), "two", 3) == ESP_OK && has("a", "two") && has("a.tmp", NULL));
+    CHECK(storage_write_file(at("a"), "", 0) == ESP_OK && has("a", ""));
+    CHECK(storage_write_file(at("a"), "three", 5) == ESP_OK && has("a", "three"));
     CHECK(storage_write_file(at("nodir/a"), "x", 1) == ESP_FAIL);
-    put("a.old", "stale");
-    CHECK(storage_write_file(at("a"), "three", 5) == ESP_OK && has("a", "three") && has("a.old", NULL));
-    /* a source that is not there: the destination survives, also through storage_replace() */
-    CHECK(storage_move(at("gone"), at("a")) == ESP_FAIL && has("a", "three") && has("a.old", NULL));
-    CHECK(storage_replace(at("gone"), at("a")) == ESP_FAIL && has("a", "three"));
-    /* moving config.json to config.json.bad must never delete it when that fails */
-    put("cfg", "broken");
-    s_ops_left = 0;
-    CHECK(storage_move(at("cfg"), at("cfg.bad")) == ESP_FAIL && has("cfg", "broken"));
-    s_ops_left = -1;
-    CHECK(storage_move(at("cfg"), at("cfg.bad")) == ESP_OK && has("cfg", NULL) && has("cfg.bad", "broken"));
+    CHECK(storage_replace(at("a")) == ESP_FAIL && has("a", "three"));       /* no a.tmp */
+
+    /* a longer version does not fit: the old one must survive; one that is not longer needs no space */
+    s_free = 1000;
+    CHECK(storage_write_file(at("a"), "longer", 6) == ESP_FAIL && has("a", "three") && has("a.tmp", NULL));
+    CHECK(storage_write_file(at("a"), "short", 5) == ESP_OK && has("a", "short"));
+    s_free = 1ULL << 30;
+
+    /* the card fails while the temporary file is written: nothing changed */
+    s_syncs_left = 0;
+    CHECK(storage_write_file(at("a"), "lost", 4) == ESP_FAIL && has("a", "short") && has("a.tmp", NULL));
+    /* ... and while the file itself is overwritten: the new version is complete in a.tmp, the next boot uses it */
+    s_syncs_left = 1;
+    CHECK(storage_write_file(at("a"), "three", 5) == ESP_FAIL && has("a", "") && has("a.tmp", "three"));
+    s_syncs_left = -1;
+    s_free = 0;         /* an unknown free space does not stop the recovery of an empty file */
+    storage_recover_dir(s_dir);
+    s_free = 1ULL << 30;
+    CHECK(has("a", "three") && has("a.tmp", NULL));
+
+    /* a file the caller could not write completely is left empty */
+    FILE *f = fopen(at("part"), "wb");
+    CHECK(f && fwrite("abc", 1, 3, f) == 3 && !storage_finish(f, false) && has("part", ""));
+    f = fopen(at("part"), "wb");
+    CHECK(f && fwrite("abc", 1, 3, f) == 3 && storage_finish(f, true) && has("part", "abc"));
 
     char big[STORAGE_PATH_MAX + 1];
     memset(big, 'x', sizeof(big) - 1);
     big[sizeof(big) - 1] = 0;
     CHECK(storage_write_file(big, "x", 1) == ESP_ERR_INVALID_ARG);
-    CHECK(storage_move("a", big) == ESP_ERR_INVALID_ARG);
+    CHECK(storage_replace(big) == ESP_ERR_INVALID_ARG);
     CHECK(storage_copy_file(at("a"), big) == ESP_ERR_INVALID_ARG);
     CHECK(s_lock_depth == 0);
 }
 
-/* REQ-0024: cut the power after every possible number of file system changes, boot, look at the file */
+/* REQ-0024: cut the power after every possible number of file system changes, boot (also with a second power cut during the
+ * recovery), look at the file */
 static void test_power_cut(void)
 {
     bool saw_old = false, saw_new = false;
-    for (int leftover = 0; leftover < 2; leftover++) {
-        for (int ops = 0; ops < 8; ops++) {
+    for (int ops = 0; ops < 9; ops++) {
+        for (int again = 0; again < 7; again++) {
             put("p", "old");
-            if (leftover) {
-                put("p.old", "older");
-            }
             s_ops_left = ops;
             bool ok = storage_write_file(at("p"), "new", 3) == ESP_OK;
+            s_ops_left = again;
+            storage_recover_dir(s_dir);         /* must end without power, too */
             s_ops_left = -1;
             storage_recover_dir(s_dir);
             CHECK(has("p", "old") || has("p", "new"));
             CHECK(!ok || has("p", "new"));      /* what was reported as saved is saved */
-            CHECK(has("p.old", NULL));
+            CHECK(has("p.tmp", NULL));
             saw_old |= has("p", "old");
             saw_new |= has("p", "new");
         }
     }
     CHECK(saw_old && saw_new);
-    /* recovery itself without power must end */
-    put("q.old", "x");
-    s_ops_left = 0;
+    /* an entry that cannot be handled does not keep the others from being recovered */
+    CHECK(mkdir(at("d.tmp"), 0755) == 0);
+    put("q.tmp", "x");
     storage_recover_dir(s_dir);
-    s_ops_left = -1;
-    CHECK(has("q.old", "x") && has("q", NULL));
-    storage_recover_dir(s_dir);
-    CHECK(has("q", "x"));
+    CHECK(has("q", "x") && has("q.tmp", NULL));
+    CHECK(rmdir(at("d.tmp")) == 0);
     storage_recover_dir(at("nodir"));
 }
 
@@ -192,6 +228,18 @@ static void test_copy_remove(void)
     CHECK(storage_remove_tree(at("tree")) == ESP_FAIL);
     s_ops_left = -1;
     CHECK(storage_remove_tree(at("tree")) == ESP_OK && access(at("tree"), F_OK) != 0);
+    CHECK(storage_remove_tree(at("tree")) == ESP_OK);
+    /* everything but one entry; entries that cannot be deleted do not stop the rest */
+    CHECK(mkdir(at("tree"), 0755) == 0 && mkdir(at("tree/sub"), 0755) == 0);
+    put("tree/keep", "k");
+    put("tree/a", "1");
+    put("tree/z", "2");
+    s_undeletable = "/a";
+    CHECK(storage_clear_dir(at("tree"), "keep") == ESP_FAIL);
+    CHECK(has("tree/keep", "k") && has("tree/a", "1") && has("tree/z", NULL) && access(at("tree/sub"), F_OK) != 0);
+    s_undeletable = NULL;
+    CHECK(storage_clear_dir(at("tree"), "keep") == ESP_OK && has("tree/keep", "k") && has("tree/a", NULL));
+    CHECK(storage_clear_dir(at("nodir"), NULL) == ESP_OK);
     CHECK(storage_remove_tree(at("tree")) == ESP_OK);
     CHECK(has("a", "three"));       /* neighbours stay */
 }

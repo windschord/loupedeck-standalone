@@ -14,6 +14,8 @@
 static const script_host_t *s_host;
 static bvm *s_vm;
 static uint32_t s_budget_ms = 3000;
+static char s_abort_src[24];     /* where the last SCRIPT_VM_ABORTED script was running */
+static int s_abort_line;
 static volatile uint32_t s_deadline;   /* absolute now_ms() value; 0 = no deadline armed (read by the supervisor) */
 static uint32_t s_timeouts;      /* heartbeats that raised during the current call */
 static jmp_buf s_abort_jmp;      /* the top-level protected call: hard stop lands here */
@@ -194,12 +196,19 @@ static void obs_hook(bvm *vm, int event, ...)
     s_timeouts++;
     if (over > (int32_t)SCRIPT_VM_SOFT_GRACE_MS && s_abort_armed) {
         s_abort_armed = false;
+        s_abort_line = script_vm_caller(s_abort_src, sizeof(s_abort_src));
         longjmp(s_abort_jmp, 1);
     }
     be_raise(vm, "timeout_error", "script exceeded its time budget");
 }
 
 uint32_t script_vm_timeouts(void) { return s_timeouts; }
+
+int script_vm_abort_place(char *src, size_t len)
+{
+    snprintf(src, len, "%s", s_abort_src);
+    return s_abort_line;
+}
 
 /* A native function does not push an ip, so vm->ip still is the one of the Berry function that called it (see
  * repair_stack() and sourceinfo() in be_debug.c). */
@@ -218,7 +227,7 @@ int script_vm_caller(char *src, size_t len)
         }
         const bproto *p = ((bclosure *)var_toobj(cf->func))->proto;
         int pc = (int)(s_vm->ip - p->code) - 1;
-        if (!p->lineinfo || pc < 0 || pc >= p->codesize) {
+        if (!p->lineinfo || pc < -1 || pc >= p->codesize) {
             return 0;
         }
         if (len && p->source) {

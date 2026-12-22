@@ -12,7 +12,8 @@
 int config_history_ids(const char *dir, uint32_t *ids, int max);
 /** Path of version `id`; false if it does not fit. */
 bool config_history_path(const char *dir, uint32_t id, char *out, size_t len);
-/** Copy the file `src` (with its modification time) as a new version. *id: its number. ESP_ERR_NOT_FOUND: no src. */
+/** Copy the file `src` (with its modification time) as a new version. *id: its number.
+ * If the newest version already has this content, nothing is added. ESP_ERR_NOT_FOUND: no src. */
 esp_err_t config_history_add(const char *dir, const char *src, uint32_t *id);
 /** Delete the oldest versions until at most `keep` are left. */
 void config_history_prune(const char *dir, int keep);

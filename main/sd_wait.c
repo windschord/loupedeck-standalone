@@ -44,7 +44,7 @@ void sd_wait_for_card(storage_state_t state)
     uint16_t *buf = heap_caps_malloc(SD_MESSAGE_KEY_SIZE * SD_MESSAGE_KEY_SIZE * sizeof(uint16_t), MALLOC_CAP_8BIT);
     ESP_ERROR_CHECK(buf ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, LD_EVT_CONNECTED, on_connected, NULL));
-    ESP_LOGE(TAG, "%s: waiting for a card", state == STORAGE_UNREADABLE ? "SD card not readable (FAT32 needed)" : "no SD card");
+    ESP_LOGE(TAG, "%s: waiting for a card", state == STORAGE_UNREADABLE ? "SD card not readable (FAT32 needed)" : "no SD card, or it cannot be read");
     bool shown = false;
     for (;;) {
         for (int t = 0; t < CARD_POLL_MS; t += DRAW_POLL_MS) {

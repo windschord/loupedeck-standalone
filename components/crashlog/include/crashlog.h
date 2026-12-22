@@ -24,6 +24,8 @@ extern "C" {
 #define CRASH_LOG_LEN    160
 #define CRASH_INPUTS     12
 #define CRASH_REPORT_BYTES 12288
+#define CRASH_ID_MAX     999999
+#define CRASH_LOOP_S     60     /* the same crash within this uptime is a crash loop: counted, not recorded again */
 
 typedef enum {
     CRASH_NONE = 0,
@@ -33,6 +35,8 @@ typedef enum {
     CRASH_HANG,         /* a script hung repeatedly and was put into safe mode; no restart */
     CRASH_BROWNOUT,     /* supply voltage too low */
 } crash_kind_t;
+
+struct tskTaskControlBlock;     /* TaskHandle_t; this header is also used without FreeRTOS */
 
 /** One crash in NVS. Fixed layout: append only, and bump CRASH_SUMMARY_VERSION. */
 #define CRASH_SUMMARY_VERSION 1
@@ -53,6 +57,7 @@ typedef struct {
     uint32_t script_hash;       /* FNV-1a of main.be */
     uint32_t heap_int, heap_int_min, heap_psram, heap_vm;
     char detail[64];            /* abort/assert text, exception name or why the script was stopped */
+    uint32_t repeats;           /* crash loop: at least this many more times */
 } crash_summary_t;
 
 typedef struct {
@@ -64,9 +69,10 @@ typedef struct {
 /** Everything that is collected while running (RTC memory). */
 typedef struct {
     uint32_t magic;
-    uint32_t pending_id;        /* evaluated and in NVS, but not on the card yet (there was no card) */
+    uint32_t done;              /* evaluated at a boot: these are the remains of an old run */
+    uint32_t pending_id;        /* in NVS, but not on the card yet (there was no card) */
     crash_summary_t s;          /* live values; completed at the next boot */
-    uint32_t panic_valid;
+    uint32_t panic_valid;       /* 1: regs and stack are those of the crash */
     uint32_t regs[CRASH_REGS];
     uint32_t stack_addr, stack_words;
     uint32_t stack[CRASH_STACK_WORDS];
@@ -88,20 +94,24 @@ void crashlog_page(int page);
 void crashlog_input(const char *what, int id, int value);
 void crashlog_log(uint32_t t_ms, const char *line);
 
-/** The device is about to be restarted because of a script: the next boot records it. */
-void crashlog_stuck(const char *why);
+/** The device is about to be restarted because `task` is stuck in a script: the next boot records it. */
+void crashlog_stuck(const char *why, struct tskTaskControlBlock *task);
 /** A script was put into safe mode without a restart: record it now. Script task only (writes NVS and card). */
 void crashlog_hang(const char *why, const char *handler);
 
 /** Summaries from NVS, newest first. Returns the number written to out (<= CRASH_SLOTS). */
 int crashlog_list(crash_summary_t out[CRASH_SLOTS]);
-/** Path of the report of crash `id` on the card (it may have been deleted). */
-void crashlog_report_path(uint32_t id, char *out, size_t len);
+/** The report of crash `id` from the card, else what NVS knows. Returns the length, 0: unknown id. */
+size_t crashlog_report(uint32_t id, char *out, size_t len);
 
 /* ---- crash_report.c: pure, tested on the host ---- */
 const char *crash_kind_name(int kind);
 /** Complete the summary from what the RTC memory holds. reset_* : what the reset reason says. CRASH_NONE: no crash. */
 crash_kind_t crash_evaluate(crash_ctx_t *c, bool crash_reset, bool wdt_reset, bool brownout);
+/** True if b is a again, both soon after a boot. */
+bool crash_is_loop(const crash_summary_t *a, const crash_summary_t *b);
+/** The count of a crash loop is stored at 1, 10, 100, ...: a loop must not wear out the flash. */
+bool crash_store_count(uint32_t n);
 /** Human readable report; returns the length (truncated to len - 1). */
 size_t crash_format(const crash_ctx_t *c, char *out, size_t len);
 uint32_t crash_fnv(const char *s, size_t n);
