@@ -761,15 +761,10 @@ static esp_err_t h_test_action(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-static esp_err_t post_ld_event(int32_t id, const void *e, size_t n)
-{
-    return esp_event_post(LD_EVENT, id, e, n, pdMS_TO_TICKS(200));
-}
-
 /* REQ-0035: POST /api/press   body: {"key":0..14} or {"button":0..7}
  * Same as a tap on that key / round button of the device: whatever the active page (and the script) has assigned to it runs.
  * Unlike /api/actions/test the caller cannot say what to run, so this may be open without credentials. A round button pressed
- * here never counts for the physical password reset (ld_button_evt_t.remote). 200 = queued, not finished. */
+ * here never counts for the physical password reset (ld_button_evt_t.remote). 200 = queued, not finished; 503 = not pressed. */
 static esp_err_t h_press(httpd_req_t *req)
 {
     AUTH_GUARD_OPERATION(req, NULL);
@@ -794,18 +789,18 @@ static esp_err_t h_press(httpd_req_t *req)
     }
     esp_err_t r;
     if (is_key) {
-        ld_touch_evt_t e = { .phase = LD_TOUCH_START, .screen = LD_SCREEN_CENTER, .key = (int8_t)idx };
-        r = post_ld_event(LD_EVT_TOUCH, &e, sizeof(e));
-        if (r == ESP_OK) {
+        ld_touch_evt_t e = { .phase = LD_TOUCH_START, .screen = LD_SCREEN_CENTER, .key = (int8_t)idx, .remote = true };
+        r = esp_event_post(LD_EVENT, LD_EVT_TOUCH, &e, sizeof(e), pdMS_TO_TICKS(200));
+        if (r == ESP_OK) {      /* pressed: the release has to follow, and a retry would press again */
             e.phase = LD_TOUCH_END;
-            r = post_ld_event(LD_EVT_TOUCH, &e, sizeof(e));
+            esp_event_post(LD_EVENT, LD_EVT_TOUCH, &e, sizeof(e), pdMS_TO_TICKS(2000));
         }
     } else {
         ld_button_evt_t e = { .id = (uint8_t)(LD_ID_BUTTON_FIRST + idx), .pressed = true, .remote = true };
-        r = post_ld_event(LD_EVT_BUTTON, &e, sizeof(e));
+        r = esp_event_post(LD_EVENT, LD_EVT_BUTTON, &e, sizeof(e), pdMS_TO_TICKS(200));
         if (r == ESP_OK) {
             e.pressed = false;
-            r = post_ld_event(LD_EVT_BUTTON, &e, sizeof(e));
+            esp_event_post(LD_EVENT, LD_EVT_BUTTON, &e, sizeof(e), pdMS_TO_TICKS(2000));
         }
     }
     if (r != ESP_OK) {

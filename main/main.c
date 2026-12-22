@@ -183,7 +183,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         /* a generated page of keys (Spotify track list) consumes the touch: the configured key underneath must not fire */
         bool consumed = e->phase == LD_TOUCH_START && e->key >= 0 && services_vpage_touch(e->key);
         cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0 && !consumed) ? config_dup_key_action(-1, e->key) : NULL;
-        if (e->phase == LD_TOUCH_START && e->key >= 0) {
+        if (e->phase == LD_TOUCH_START && e->key >= 0 && !e->remote) {
             haptic_press();   /* key taps only; touches outside the key grid are not presses */
         }
         script_on_touch(e->key, e->phase);

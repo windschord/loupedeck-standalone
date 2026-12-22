@@ -167,7 +167,7 @@ static void do_reset(void)
     }
     memcpy(&s_auth, cand, sizeof(s_auth));   /* cleared in RAM regardless: the owner is physically present */
     if (!ops_open_write(false)) {
-        ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again at the next boot)");
+        ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again before the next password is set)");
     }
     s_creds_lost = false;
     unlock();
@@ -297,6 +297,15 @@ static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bo
     memcpy(neu->trusted_ip, s_auth.trusted_ip, sizeof(neu->trusted_ip));
     neu->trusted_next = s_auth.trusted_next;
     neu->ops_open = s_auth.ops_open;
+    if (require_unset) {    /* first password: an "open" that a reset could not erase must not come back at the next boot */
+        neu->ops_open = false;
+        if (!ops_open_write(false)) {
+            unlock();
+            auth_wipe(neu, sizeof(*neu));
+            free(neu);
+            return AUTH_E_IO;
+        }
+    }
     e = commit_locked(neu);            /* sessions are not copied: every session is dropped */
     if (e == AUTH_OK) {
         s_creds_lost = false;

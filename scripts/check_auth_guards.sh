@@ -20,5 +20,10 @@ BEGIN { n = split(operation, p, " "); for (i = 1; i <= n; i++) ok[p[i]] = 1 }
 infn && /AUTH_GUARD_OPERATION|AUTH_POLICY_OPERATION/ && !(name in ok) { print "handler " name " may not be opened without credentials"; bad = 1 }
 infn && /^}/ { infn = 0 }
 END { exit bad }' "$f"
+# ... and nothing outside the handlers may use it either: only require_auth() and the macro name the policy.
+n=$(grep -c 'AUTH_POLICY_OPERATION' "$f"); m=$(grep -c 'AUTH_GUARD_OPERATION' "$f")
+if [ "$n" != 2 ] || [ "$m" != 3 ]; then
+    echo "AUTH_POLICY_OPERATION / AUTH_GUARD_OPERATION used in an unexpected place ($n, $m lines; expected 2, 3)"; exit 1
+fi
 # each handler must also be registered, and every registered h_* must be one we looked at
 echo "auth guard check OK"

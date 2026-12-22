@@ -977,7 +977,7 @@ async function loadAccount(){try{const l=await api('/api/auth/tokens');const b=$
   td.appendChild(bt);tr.appendChild(td);b.appendChild(tr);});
  if(!l.length){const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=4;td.textContent='トークンはありません';tr.appendChild(td);b.appendChild(tr);}}
  catch(e){$('tokMsg').className='err';$('tokMsg').textContent=e.message;}}
-async function loadApiAuth(){try{const st=await api('/api/auth/status');$('apiAuth').checked=st.api_auth_required;$('apiAuth').disabled=false;}
+async function loadApiAuth(){try{const st=await api('/api/auth/status');$('apiAuth').checked=st.api_auth_required;$('apiAuth').disabled=false;$('apiAuthMsg').textContent='';}
  catch(e){$('apiAuth').disabled=true;$('apiAuthMsg').className='err';$('apiAuthMsg').textContent=e.message;}}
 $('apiAuth').onchange=async()=>{const c=$('apiAuth'),m=$('apiAuthMsg'),on=c.checked;m.textContent='';
  if(!on&&!confirm('同じ LAN の誰でも、認証なしで状態を見て、割り当て済みのキーと丸ボタンを押せるようになります。オフにしますか？')){c.checked=true;return;}

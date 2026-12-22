@@ -29,7 +29,7 @@
 | セッション限定 | `POST /api/auth/password`、`PUT /api/auth/settings`、`GET/POST /api/auth/tokens`、`DELETE /api/auth/tokens/{id}`、`POST /api/pc/pair`、`DELETE /api/pc` (PC エージェントのペアリング / 解除: API トークンでは PC リンクの接続先を変えられない。すでにペアリング済みなら `POST /api/pc/pair` は 409 で、先に解除が必要)、`POST /api/storage/format` (SD カードのペアリング記録も消えて PC リンクが解除されるので、解除と同じくセッション限定。消去を始めた後に一部が失敗しても RAM 上のペアリングは解除し、応答は 500 のまま) | パスワードのセッション (Bearer 不可) |
 | 保護 (セッション or Bearer) | **読み取りも含め上記以外すべて**: `GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/config/reset`、`GET /api/config/history` と `/api/config/history/*`、`POST /api/config/history/{id}/restore`、`GET /api/crashes` と `/api/crashes/*`、`POST /api/backup/secrets` と `/import`、`GET /api/services`、`POST /api/services/*`、`GET /api/pc`、`GET /api/pc/discover`、`GET /api/icons`、`GET/POST/DELETE /api/icons/*`、`GET/POST/DELETE /api/fonts/label.ttf`、`POST /api/actions/test` (`pc` アクションもここを通るので、認証なしでは PC へキー入力を送れない)、`GET /api/scripts`、`GET/PUT/DELETE /api/scripts/*`、`POST /api/scripts/reload`、`POST /api/scripts/safe_mode/clear`、`GET /api/scripts/log` | 認証必須 |
 
-読み取り専用の GET も保護する理由: 設定・スクリプト (HA のトークンなどが書かれ得る)・以前の設定・落ちた記録 (メモリの一部とスクリプトの行を含む)・IP・シリアル番号・ログが読めるため。公開するのは UI の HTML と最小限のヘルスチェックだけ。OTA (#33)・マクロ (#32) は未実装だが、追加時は保護 (`AUTH_GUARD`) を必須にする。`POST /api/storage/format` (セッション限定) は SD カードの `loupedeck/` フォルダの中身を消すが、**認証情報は NVS にあるので消えない** (パスワード・トークンは変わらず、未認証の初回設定も受け付けない。REQ-0109)。これはホストテストでは検証できないため、CI の `scripts/check_auth_storage.sh` が「`components/config` と `h_storage_format` が NVS の API や `auth` 名前空間を参照しないこと、NVS 消去は `main/main.c` と `components/auth` だけ」をソース検査し、実機では docs/TESTING.md の手順で確認する。
+読み取り専用の GET も保護する理由: 設定・スクリプト (HA のトークンなどが書かれ得る)・以前の設定・落ちた記録 (メモリの一部とスクリプトの行を含む)・IP・シリアル番号・ログが読めるため。公開するのは UI の HTML と最小限のヘルスチェックだけ (§2.1 の設定をオフにした時は、`GET /api/state` の一部も)。OTA (#33)・マクロ (#32) は未実装だが、追加時は保護 (`AUTH_GUARD`) を必須にする。`POST /api/storage/format` (セッション限定) は SD カードの `loupedeck/` フォルダの中身を消すが、**認証情報は NVS にあるので消えない** (パスワード・トークンは変わらず、未認証の初回設定も受け付けない。REQ-0109)。これはホストテストでは検証できないため、CI の `scripts/check_auth_storage.sh` が「`components/config` と `h_storage_format` が NVS の API や `auth` 名前空間を参照しないこと、NVS 消去は `main/main.c` と `components/auth` だけ」をソース検査し、実機では docs/TESTING.md の手順で確認する。
 
 エラー: 未認証 401、CSRF 403、Bearer で session 限定 403、設定済みへの setup 409、認証情報ファイル破損 503、ログイン待ち中 429 (`Retry-After`)。レスポンスは `Cache-Control: no-store`。
 
@@ -42,7 +42,7 @@
 | API | 内容 | 認証なしの時の違い |
 |---|---|---|
 | `GET /api/state` | IP、版、稼働時間、空きメモリ、ページ番号とページ数、保存日時、Loupedeck の接続・機種・ファームウェアの版、SD カードの状態 | シリアル番号と `storage.note` (設定の内容を引用し得る) を含めない。`authenticated` が `false` |
-| `POST /api/press` | `{"key":0〜14}` か `{"button":0〜7}`。今のページでそのキー・丸ボタンに割り当て済みの動作だけを実行する | なし |
+| `POST /api/press` | `{"key":0〜14}` か `{"button":0〜7}`。今のページでそのキー・丸ボタンに割り当て済みの動作 (アクション、スクリプトの `on_touch` / `on_button`、表示中の Spotify の曲リスト) だけを実行する | なし |
 
 * **`POST /api/actions/test` は開けない**: 実行する内容を呼び出し側が決められるので、任意の HTTP リクエスト、MQTT の送信、PC へのキー入力ができてしまう。`/api/press` は番号しか受け取らない。
 * **割り当てた動作は誰でも実行できる**: PC へのキー入力や家電の操作を割り当てていれば、同じ LAN の誰でもそれを起こせる。
@@ -51,6 +51,8 @@
 * 間違ったトークンを付けた要求は、オフの間も 401。期限切れの Cookie は「資格情報なし」と同じ扱い。Web UI は `/api/state` の `authenticated` を見て、セッションが切れたらログイン画面に戻る。
 * パスワードが未設定の間と、認証情報が破損している間は、設定によらず閉じる。物理リセット (§5) で必須に戻る。
 * `/api/press` で右端の丸ボタンを押しても、物理リセット (§5) と初回設定の再開には数えない (`ld_button_evt_t.remote`)。
+* `/api/press` は本体を振動させない。Loupedeck が未接続でも、起動から 60 秒以内の右端の丸ボタンでも、割り当てを実行する。回数の制限はないので、オフの間に大量に送られると本体の操作の取りこぼしが起き得る。
+* `PUT /api/auth/settings` は、パスワードが未設定なら 409、NVS に保存できなければ 503。必須に戻す時は、保存できなくてもその場では必須になる (再起動するとオフに戻るので、やり直す)。
 * 保存先は NVS の名前空間 `auth`、キー `ops_open` (オフの間だけ存在)。`rec` に入れないのは、この設定を知らない以前のファームウェアに戻した時に、レコードの破損と扱われてトークンまで失わないようにするため。`config.json` に入れないのは、トークンでの設定の保存・設定の復元・SD カードの差し替えで認証が外れないようにするため。
 
 ## 3. 保存と比較

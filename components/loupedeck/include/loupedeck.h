@@ -60,6 +60,7 @@ typedef struct {
     uint8_t screen;    /* ld_screen_t */
     int8_t key;        /* key index, -1 if not on the key grid */
     uint16_t x, y;     /* absolute screen coordinates */
+    bool remote;       /* from the REST API, not from the device: no vibration */
 } ld_touch_evt_t;
 
 typedef struct {

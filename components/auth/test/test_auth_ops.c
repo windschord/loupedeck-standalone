@@ -43,7 +43,11 @@ static void test_operation_policy(void)
         CHECK(D(AUTH_POLICY_OPERATION, false, NULL, NULL, true) == (open ? AUTH_ALLOW : AUTH_DENY_UNAUTH) && w.via == AUTH_VIA_NONE, "open=%d: anonymous GET", open);
         CHECK(D(AUTH_POLICY_OPERATION, true, NULL, NULL, true) == (open ? AUTH_ALLOW : AUTH_DENY_UNAUTH) && w.via == AUTH_VIA_NONE, "open=%d: anonymous POST", open);
         CHECK(D(AUTH_POLICY_OPERATION, true, NULL, NULL, false) == (open ? AUTH_DENY_CSRF : AUTH_DENY_UNAUTH), "open=%d: anonymous POST without the CSRF header", open);
-        CHECK(D(AUTH_POLICY_OPERATION, false, "ldsid=garbage", NULL, true) == (open ? AUTH_ALLOW : AUTH_DENY_UNAUTH) && w.via == AUTH_VIA_NONE, "open=%d: an expired cookie counts as anonymous", open);
+        CHECK(D(AUTH_POLICY_OPERATION, false, "ldsid=garbage", NULL, true) == (open ? AUTH_ALLOW : AUTH_DENY_UNAUTH) && w.via == AUTH_VIA_NONE, "open=%d: an unknown cookie counts as anonymous", open);
+        CHECK(auth_decide(&a, AUTH_POLICY_OPERATION, false, ck, NULL, true, now + AUTH_SESSION_MAX_MS + SEC, 50, &w) == (open ? AUTH_ALLOW : AUTH_DENY_UNAUTH) &&
+              w.via == AUTH_VIA_NONE, "open=%d: an expired session counts as anonymous", open);
+        auth_session_create(&a, now, sid);
+        snprintf(ck, sizeof(ck), "ldsid=%s", sid);
         /* everything else stays closed */
         CHECK(D(AUTH_POLICY_PROTECTED, false, NULL, NULL, true) == AUTH_DENY_UNAUTH, "open=%d: protected GET", open);
         CHECK(D(AUTH_POLICY_PROTECTED, true, NULL, NULL, true) == AUTH_DENY_UNAUTH, "open=%d: protected POST", open);

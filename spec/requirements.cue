@@ -368,7 +368,7 @@ requirements: [
 		}
 		verification: [
 			{kind: "test", ref: "components/auth/test/test_auth_ops.c::test_operation_policy"},
-			{kind: "review", ref: "scripts/check_auth_guards.sh が、公開する3つ以外の全ての Web ハンドラに認証の検査があることを CI で確認する"},
+			{kind: "review", ref: "scripts/check_auth_guards.sh が、公開する3つ以外の全ての Web ハンドラに認証の検査があることを CI で確認し、検査の区分が docs/AUTH.md の表と合うことをコードで確認する"},
 			{kind: "manual", ref: "実機で、ログアウトしたブラウザで / を開くとログイン画面だけが出ることと、認証なしの curl で GET /api/config、GET /api/state、POST /api/press が 401 になることを確認する", method: "device"},
 		]
 	},
@@ -484,19 +484,19 @@ requirements: [
 	{
 		id: "REQ-0027"
 		title: "内蔵フラッシュへ書き込まない"
-		statement: "システムは動作中に、スクリプトのセーフモードの印、落ちた理由の要点、状態の確認とボタン操作の認証をオフにする設定（いずれも NVS）以外を内蔵フラッシュに書き込んではならない"
+		statement: "システムは動作中に、スクリプトのセーフモードの印、落ちた理由の要点、パスワードと API トークンの記録、Spotify の連携情報（Client ID と refresh token）、状態の確認とボタン操作の認証をオフにする設定（いずれも NVS）以外を内蔵フラッシュに書き込んではならない"
 		type: "constraint"
 		status: "active"
 		priority: "must"
 		stories: ["US-006"]
 		depends_on: ["REQ-0016"]
 		rationale: {
-			why: "書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印と落ちた理由は SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない。認証の設定は、カードの差し替えや設定の復元で変わらないように NVS に置き、利用者が変えた時にしか書かない"
-			source: "Issue #29、2026-12-22 の所有者の決定"
-			decided_at: "2026-12-22"
+			why: "書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印と落ちた理由は SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない。パスワードと連携情報は、カードを抜かれても読まれないように内蔵フラッシュに残す。パスワードと API トークンの記録は、設定・変更・初期化した時などにだけ書く。Spotify の連携情報は、Spotify が新しい refresh token を返すと書くので、使っている間は普段1時間に1回ほどになる。認証をオフにする設定は、カードの差し替えや設定の復元で変わらないように NVS に置き、利用者が変えた時にしか書かない"
+			source: "Issue #29、2026-12-22 と 2026-12-23（パスワードと連携情報）の所有者の決定"
+			decided_at: "2026-12-23"
 		}
 		verification: [
-			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印、crashlog.c の要点、auth_service.c の認証の設定だけであることをコードで確認する"},
+			{kind: "review", ref: "components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印、crashlog.c の要点、パスワードと API トークンの記録、Spotify の連携情報、認証をオフにする設定だけであることをコードで確認する"},
 		]
 	},
 	{
@@ -637,7 +637,7 @@ requirements: [
 			{kind: "test", ref: "components/auth/test/test_auth_ops.c::test_operation_policy"},
 			{kind: "test", ref: "components/webui/test/test_webui_util.c::test_host_is_local"},
 			{kind: "review", ref: "scripts/check_auth_guards.sh が、認証をオフにできるハンドラを h_state と h_press だけに限ることを CI で確認する"},
-			{kind: "manual", ref: "実機で、アカウントタブの設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する", method: "device"},
+			{kind: "manual", ref: "実機で、アカウントタブの設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。認証なしの GET /api/state の応答に serial と note がなく、curl で Host ヘッダを evil.example に変えると 401 になることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する", method: "device"},
 		]
 	},
 	{
@@ -653,7 +653,7 @@ requirements: [
 			why: "既存の POST /api/actions/test は任意の HTTP リクエストや PC へのキー入力を呼び出し側が指定できるので、認証をオフにする対象にできないため。割り当て済みのボタンを押すだけの操作を分けて用意する"
 			source: "2026-12-23 の所有者の決定（認証をオフにした時に使えるのは状態の確認とボタン操作）"
 			decided_at: "2026-12-23"
-			tradeoff: "ダイヤルの回転と押し込みは対象外"
+			tradeoff: "ダイヤルの回転と押し込みは対象外。本体は振動しない。Loupedeck が未接続でも、起動から60秒以内の右端の丸ボタンでも、割り当てを実行する"
 		}
 		verification: [
 			{kind: "review", ref: "components/webui/webui.c の h_press が番号だけを受け取り、丸ボタンのイベントに remote を付け、main/main.c が remote のイベントを auth_service_button に渡さないことをコードで確認する"},
