@@ -58,11 +58,11 @@ bool storage_finish(FILE *f, bool ok);
 /**
  * Write `len` bytes to path.tmp, then overwrite `path` with it. A power failure at any moment leaves the old or the new
  * version, if storage_recover_dir() runs at the next boot. On failure `path` is normally unchanged; only if the card fails
- * while `path` is overwritten, it stays empty and path.tmp holds the new version until a retry works
+ * while `path` is overwritten, it is gone and path.tmp holds the new version until a retry works
  * (storage_interrupted()).
  */
 esp_err_t storage_write_file(const char *path, const void *data, size_t len);
-/** True if `path` is empty because overwriting it failed half-way and could not be repeated yet. */
+/** True if `path` is empty or gone because overwriting it failed half-way and could not be repeated yet. */
 bool storage_interrupted(const char *path);
 /** Delete a file written with these functions. ESP_ERR_NOT_FOUND: there was none. */
 esp_err_t storage_delete(const char *path);

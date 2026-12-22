@@ -76,8 +76,9 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
     *out = NULL;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
+        const bool missing = errno == ENOENT;
         snprintf(why, why_len, "%s", strerror(errno));
-        return errno == ENOENT ? LOAD_MISSING : LOAD_UNREADABLE;
+        return missing && !storage_interrupted(CONFIG_FILE_PATH) ? LOAD_MISSING : LOAD_UNREADABLE;
     }
     char *buf = malloc(CONFIG_MAX_BYTES + 2);
     if (!buf) {
@@ -148,16 +149,17 @@ static esp_err_t install_default(bool persist)
     return ESP_OK;
 }
 
-static bool taken_over(void)
+/* ESP_OK, ESP_ERR_NOT_FOUND or ESP_FAIL: cannot be read */
+static esp_err_t taken_over(void)
 {
     struct stat st;
-    return stat(TAKEN_OVER_PATH, &st) == 0 || errno != ENOENT;  /* in doubt do not overwrite the card with old data */
+    return stat(TAKEN_OVER_PATH, &st) == 0 ? ESP_OK : errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
 }
 
 static esp_err_t set_taken_over(void)
 {
     static const char text[] = "Settings in the internal flash (older firmware) are not read any more. Do not delete this file.\n";
-    esp_err_t err = taken_over() ? ESP_OK : storage_write_file(TAKEN_OVER_PATH, text, sizeof(text) - 1);
+    esp_err_t err = taken_over() == ESP_OK ? ESP_OK : storage_write_file(TAKEN_OVER_PATH, text, sizeof(text) - 1);
     if (err != ESP_OK) {
         storage_io_failed("writing " TAKEN_OVER_NAME);
     }
@@ -190,9 +192,11 @@ esp_err_t config_init(void)
     cJSON *root = NULL;
     char why[96] = "";
     load_result_t lr = load_file(&root, why, sizeof(why));
-    if (lr == LOAD_MISSING && !taken_over()) {
-        int skipped;
-        esp_err_t err = flash_migrate_to_card(&s_info.migrated, &skipped);
+    const esp_err_t before = lr == LOAD_MISSING ? taken_over() : ESP_OK;
+    if (before != ESP_OK) {
+        int skipped = 0;
+        /* if it is not known whether that was done already, neither copy old data nor give up on it */
+        esp_err_t err = before == ESP_FAIL ? ESP_FAIL : flash_migrate_to_card(&s_info.migrated, &skipped);
         if (err != ESP_OK) {
             /* Tried again at the next boot. A save would end that (the card then has a config.json), so it is refused. */
             s_info.migrated = false;
