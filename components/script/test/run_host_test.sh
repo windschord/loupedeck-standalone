@@ -42,7 +42,7 @@ build_variant() {
         [ "$t" = host_hardening ] && { pt="-pthread"; wf="-Wl,--wrap=free"; }
         cc -std=gnu99 -O1 -Wall -Wextra -Werror -DLD_BERRY_HOST -I"$conf" -I"$out/src" -I"$here/.." "$@" ${pt:+"$pt"} \
             "$here/$t.c" "$here/../script_vm.c" "$here/../script_mods.c" "$here/../script_alloc.c" \
-            "$here/../script_logbuf.c" "$here/../script_safe.c" "$out/$name"/*.o -lm ${wf:+"$wf"} -o "$out/$name/$t"
+            "$here/../script_logbuf.c" "$here/../script_safe.c" "$here/../script_data.c" "$out/$name"/*.o -lm ${wf:+"$wf"} -o "$out/$name/$t"
     done
 }
 

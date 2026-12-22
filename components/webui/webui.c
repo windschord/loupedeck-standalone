@@ -646,7 +646,7 @@ static esp_err_t h_test_action(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts, logs and crash reports. */
+/* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts and their saved values, logs, crash reports. */
 static esp_err_t h_storage_format(httpd_req_t *req)
 {
     CSRF_GUARD(req);
@@ -664,7 +664,10 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (!ok) {
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
+    storage_lock();
     esp_err_t r = config_storage_format();
+    script_data_clear();        /* also after an error: what is gone must not come back */
+    storage_unlock();
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }

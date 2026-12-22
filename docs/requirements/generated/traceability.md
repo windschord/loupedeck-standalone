@@ -41,6 +41,7 @@
 | US-006 | REQ-0029 | Web UI または POST /api/config/history/{番号}/restore で世代を選んだ時、システムはその設定を検証して保存し、戻す前の設定を履歴に残さなければならない。残す世代数の設定は戻す前の値を保たなければならない | manual:実機で Web UI の履歴から前の設定に戻し、キーの表示が変わることと、戻す前の設定が履歴に増えることを確認する |
 | US-006 | REQ-0030 | panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で再起動した時、システムは次の起動で、要点を NVS に直近4件、詳細とその時のスクリプトを SD カードに直近20件残さなければならない。詳細は、例外の種類と発生アドレス、レジスタ、スタックの一部、実行中のハンドラと組み込み関数とスクリプトの行番号、ファームウェアの版と ELF の識別子、空きメモリ、直前の操作とログを含まなければならない。起動の途中で落ちた時は要点だけでよい。同じ場所で起動のたびに落ち続ける時は、記録を増やさずに回数を残さなければならない | test:components/crashlog/test/test_crash.c::main, test:components/script/test/host_smoke.c::the script line of a native call is known, manual:実機で異常終了・ウォッチドッグ・スクリプトの停止不能を起こし、report.txt のアドレスを同じビルドの ELF で行番号に戻せることを確認する |
 | US-006 | REQ-0031 | システムはスクリプトの print とエラーを RAM にだけ持ち、落ちた時の記録に含める直前の行を除いて、SD カードに書き込んではならない | review:components/script で、スクリプトのログを SD カードに書く処理がないことを確認する |
+| US-006 | REQ-0032 | スクリプトが ld.save(名前, 値) を呼んで値が変わった時、システムは2秒以内ごとにまとめて SD カードの loupedeck/script-data.json に保存し、再起動とスクリプトの再読込の後も ld.load(名前) で返さなければならない。値が変わらない時は書き込んではならない。小数は有効6桁に丸めてよい。全ての名前と値の合計が 32KB を超える保存は、例外で断らなければならない。起動時にファイルを読み取れなかった時は、元のファイルを上書きしないように保存を例外で断らなければならない。全消去の後は、動いていたスクリプトが古い値を書き戻せないように、スクリプトを読み込み直すまで保存を例外で断らなければならない | test:components/script/test/host_smoke.c::test_saved_data, test:components/config/test/test_script_data.c::main, manual:実機で押すたびに数を増やして ld.save するスクリプトを動かし、3秒待って電源を入れ直しても続きの数から始まることを確認する |
 | US-007 | REQ-0010 | POST / PUT / DELETE を受けた時、システムは X-LD-Request: 1 ヘッダが無い場合、および Origin が Host と一致しない場合（Origin: null を含む）に 403 を返さなければならない | test:components/webui/test/test_webui_util.c::test_csrf |
 | US-007 | REQ-0011 | JSON ボディの括弧ネストが16段を超えた時、システムは 400 を返さなければならない。ボディ受信が無通信10秒を3回連続、または全体30秒（フォントは120秒）を超えた時は 408 を返して接続を閉じなければならない | test:components/config/test/test_config.c::config_json_parse_limited, test:components/webui/test/test_webui_util.c::test_read |
 | US-007 | REQ-0020 | システムは Web UI と REST API へのアクセスに認証を要求しなければならない | **未定義** |
@@ -53,4 +54,4 @@
 
 ## カバレッジ
 
-- 検証手段が定義された有効要求: 28/28（100%）
+- 検証手段が定義された有効要求: 29/29（100%）

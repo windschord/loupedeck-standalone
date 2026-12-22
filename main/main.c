@@ -275,6 +275,9 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
+    if (script_available()) {
+        script_data_load();     /* before the Web UI, which can start scripts */
+    }
     crashlog_start();
     char page[48];
     crashlog_page(config_active_page_info(page, sizeof(page)));     /* the event of config_init() came before that */
