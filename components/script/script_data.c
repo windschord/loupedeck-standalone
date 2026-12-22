@@ -59,16 +59,16 @@ script_data_result_t script_data_set(script_data_t *d, const char *name, const c
     return SCRIPT_DATA_OK;
 }
 
-char *script_data_get(const script_data_t *d, const char *name)
+script_data_result_t script_data_get(const script_data_t *d, const char *name, char **json)
 {
     const char *line, *next;
     const char *v = find(d, name, &line, &next);
-    char *out = v ? malloc((size_t)(next - v)) : NULL;
-    if (out) {
-        memcpy(out, v, (size_t)(next - v) - 1);
-        out[next - v - 1] = 0;
+    *json = v ? malloc((size_t)(next - v)) : NULL;
+    if (*json) {
+        memcpy(*json, v, (size_t)(next - v) - 1);
+        (*json)[next - v - 1] = 0;
     }
-    return out;
+    return v && !*json ? SCRIPT_DATA_NO_MEM : SCRIPT_DATA_OK;
 }
 
 char *script_data_text(const script_data_t *d)
@@ -93,13 +93,14 @@ char *script_data_text(const script_data_t *d)
     return out;
 }
 
-bool script_data_parse(script_data_t *d, const char *text)
+script_data_result_t script_data_parse(script_data_t *d, const char *text)
 {
     if (strncmp(text, "{\n", 2) != 0) {
-        return false;
+        return SCRIPT_DATA_DAMAGED;
     }
     const char *p = text + 2;
     bool more = false;          /* the line before ended with a comma */
+    script_data_result_t r = SCRIPT_DATA_OK;
     while (*p == '"') {
         const char *eol = strchr(p, '\n'), *quote = strchr(p + 1, '"');
         char name[SCRIPT_DATA_KEY_MAX + 1] = "";
@@ -110,23 +111,27 @@ bool script_data_parse(script_data_t *d, const char *text)
         const char *v = quote + 2, *end = eol;
         more = end > v && end[-1] == ',';
         end -= more;
-        char *json = end > v ? calloc(1, (size_t)(end - v) + 1) : NULL;
+        if (end <= v || !script_data_name_ok(name)) {
+            break;
+        }
+        char *json = calloc(1, (size_t)(end - v) + 1);
         if (!json) {
+            r = SCRIPT_DATA_NO_MEM;
             break;
         }
         memcpy(json, v, (size_t)(end - v));
-        bool ok = script_data_name_ok(name) && script_data_set(d, name, json) <= SCRIPT_DATA_SAME;
+        r = script_data_set(d, name, json);
         free(json);
-        p = ok ? eol + 1 : "";
-        if (!more) {
+        p = eol + 1;
+        if (!more || r > SCRIPT_DATA_SAME) {
             break;
         }
     }
-    if (!more && *p == '}' && p[1 + strspn(p + 1, "\r\n")] == 0) {
-        return true;
+    if (r <= SCRIPT_DATA_SAME && !more && *p == '}' && p[1 + strspn(p + 1, "\r\n")] == 0) {
+        return SCRIPT_DATA_OK;
     }
     script_data_free(d);
-    return false;
+    return r == SCRIPT_DATA_NO_MEM ? r : SCRIPT_DATA_DAMAGED;
 }
 
 void script_data_free(script_data_t *d)

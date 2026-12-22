@@ -564,7 +564,7 @@ static void json_apply(bvm *vm, const char *fn)
 static const char *data_name(bvm *vm, const char *use)
 {
     const char *name = to_str(vm, 1, use);
-    if (!script_data_name_ok(name)) {
+    if (!script_data_name_ok(name) || strlen(name) != (size_t)be_strlen(vm, 1)) {     /* "a\0b" is not "a" */
         be_raise(vm, "value_error", "ld.save / ld.load: the name must be 1..32 characters of A-Z a-z 0-9 _ . -");
     }
     return name;
@@ -590,6 +590,7 @@ static int m_save(bvm *vm)
     case SCRIPT_DATA_FULL:       be_raise(vm, "value_error", "ld.save: more than 32 KB in total"); break;
     case SCRIPT_DATA_NO_MEM:     be_raise(vm, "memory_error", "ld.save: out of memory"); break;
     case SCRIPT_DATA_UNREADABLE: be_raise(vm, "io_error", "ld.save: the saved values could not be read when the device started"); break;
+    case SCRIPT_DATA_DELETED:    be_raise(vm, "io_error", "ld.save: all stored data was deleted; reload the scripts"); break;
     default: break;
     }
     be_return_nil(vm);
@@ -612,7 +613,10 @@ static int m_load(bvm *vm)
     check_count(vm, 1, 2, USE);
     const bool has_default = be_top(vm) == 2;
     const char *name = data_name(vm, USE);
-    char *json = H->load(name);
+    char *json;
+    if (H->load(name, &json) != SCRIPT_DATA_OK) {
+        be_raise(vm, "memory_error", "ld.load: out of memory");     /* not the default: a script would save it over the value */
+    }
     /* the file may have been edited on a PC */
     if (json && script_json_depth(json, SCRIPT_JSON_MAX_DEPTH) <= SCRIPT_JSON_MAX_DEPTH) {
         if (!script_vm_defer_free(json)) {      /* not known to the GC: see m_http */

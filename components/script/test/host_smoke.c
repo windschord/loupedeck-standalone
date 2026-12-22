@@ -78,9 +78,9 @@ static int g_at;
 static void h_at(const char *src, int line) { g_at = src[0] ? line : g_at; }
 
 static script_data_t g_data;
-static int g_save_result;
+static int g_save_result, g_load_result;
 static int h_save(const char *n, const char *json) { return g_save_result ? g_save_result : (int)script_data_set(&g_data, n, json); }
-static char *h_load(const char *n) { return script_data_get(&g_data, n); }
+static int h_load(const char *n, char **json) { *json = NULL; return g_load_result ? g_load_result : (int)script_data_get(&g_data, n, json); }
 
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
@@ -123,7 +123,7 @@ static void test_saved_data(void)
     script_data_t copy = { 0 };
     expect("the file is one JSON value per line", text && strstr(text, "{\n\"count\":12,\n\"big\":9007199254740993,\n") == text
            && strstr(text, "]}\n}\n") && !strstr(text, "gone"));
-    expect("the file can be read back", script_data_parse(&copy, text) && copy.len == g_data.len
+    expect("the file can be read back", script_data_parse(&copy, text) == SCRIPT_DATA_OK && copy.len == g_data.len
            && memcmp(copy.lines, g_data.lines, copy.len) == 0);
     script_data_free(&g_data);
     g_data = copy;                  /* the restart */
@@ -140,11 +140,17 @@ static void test_saved_data(void)
            && script_data_set(&g_data, "nothing", NULL) == SCRIPT_DATA_SAME);
     expect("changed value", script_data_set(&g_data, "count", "120") == SCRIPT_DATA_OK
            && strstr(g_data.lines, "\"count\":120\n\"big\":") == g_data.lines);
-    expect("a name is not found inside another one", !script_data_get(&g_data, "coun") && !script_data_get(&g_data, "ount"));
+    char *none = NULL, *none2 = NULL;
+    expect("a name is not found inside another one", script_data_get(&g_data, "coun", &none) == SCRIPT_DATA_OK && !none
+           && script_data_get(&g_data, "ount", &none2) == SCRIPT_DATA_OK && !none2);
 
     /* limits and errors reach the script */
     expect("bad names", !run("ld.save('a b', 1)", err) && strstr(err, "value_error") && !run("ld.load('')", err)
            && !run("ld.save('123456789012345678901234567890123', 1)", err) && run("ld.save('12345678901234567890123456789012', 1)", err));
+    /* a NUL byte cannot be written in a literal, but it can be made */
+    expect("a name with a NUL byte is refused", run("import string\nn = 'count' + string.char(0) + 'b'\nassert(size(n) == 7)", err)
+           && !run("ld.save(n, 1)", err) && strstr(err, "value_error") && !run("ld.load(n)", err) && strstr(err, "value_error")
+           && !run("ld.save(n, nil)", err) && run("assert(ld.load('count') == 120)", err));
     expect("bad arguments", !run("ld.save('a')", err) && strstr(err, "type_error") && !run("ld.save(1, 1)", err)
            && !run("ld.save('f', def () end)", err) && strstr(err, "type_error"));
     expect("a cyclic value is refused", !run("var l = []\nl.push(l)\nld.save('l', l)", err) && strstr(err, "too deep"));
@@ -154,7 +160,12 @@ static void test_saved_data(void)
     expect("an unreadable file is not replaced", !run("ld.save('x', 1)", err) && strstr(err, "io_error"));
     g_save_result = SCRIPT_DATA_NO_MEM;
     expect("no memory", !run("ld.save('x', 1)", err) && strstr(err, "memory_error"));
+    g_save_result = SCRIPT_DATA_DELETED;
+    expect("all data was deleted", !run("ld.save('x', 1)", err) && strstr(err, "io_error") && strstr(err, "reload"));
     g_save_result = 0;
+    g_load_result = SCRIPT_DATA_NO_MEM;
+    expect("no memory is not the default", !run("ld.load('count', 0)", err) && strstr(err, "memory_error"));
+    g_load_result = 0;
 
     /* a value that was damaged on a PC: the default */
     script_data_set(&g_data, "odd", "{oops");
@@ -171,15 +182,16 @@ static void test_saved_data(void)
     };
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         script_data_t d = { 0 };
-        bool ok = script_data_parse(&d, t[i].text);
-        if (ok != t[i].ok || d.len != t[i].len) {
+        script_data_result_t r = script_data_parse(&d, t[i].text);
+        bool ok = r == SCRIPT_DATA_OK;
+        if (ok != t[i].ok || (!ok && r != SCRIPT_DATA_DAMAGED) || d.len != t[i].len) {
             printf("FAIL: data file %u: %d, %u bytes\n", (unsigned)i, ok, (unsigned)d.len);
             g_fail++;
         }
         script_data_free(&d);
     }
     script_data_t dup = { 0 };
-    expect("a repeated line does no harm", script_data_parse(&dup, "{\n\"a\":1,\n\"a\":1,\n\"a\":2\n}\n") && !strcmp(dup.lines, "\"a\":2\n"));
+    expect("a repeated line does no harm", script_data_parse(&dup, "{\n\"a\":1,\n\"a\":1,\n\"a\":2\n}\n") == SCRIPT_DATA_OK && !strcmp(dup.lines, "\"a\":2\n"));
     script_data_free(&dup);
     /* documented in the README */
     expect("reals keep 6 digits", run("ld.save('r', 1234567.891)\nassert(str(ld.load('r')) == '1.23457e+06')\nld.save('r', 3.0)\nassert(type(ld.load('r')) == 'int')", err));
