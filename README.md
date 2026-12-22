@@ -15,7 +15,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 
 * ボード: Waveshare **ESP32-P4-ETH** (内蔵EMAC + IP101 PHY, 16MB flash, PSRAM) を想定
 * Loupedeck Live を USB-A ホストポートに接続
-* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。回路図で確認すること (TODO: 未確認)。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
+* **重要: USB-A ポートの VBUS に 5V が供給されること。** ボードによっては USB 5V 出力が電源経路/ジャンパ/スイッチ経由になっている。手元の実機では、給電ハブなどを挟まず USB-A に直結して Loupedeck Live が動くことを確認した (2026-12-23、確認用PR #68 の版)。別のボードでは回路図で確認すること。電源は Ethernet PoE でなく USB-C 等から十分な電流 (Loupedeck + ボードで 1A 目安) を確保する。
 * USB ホストが P4 の High-Speed / Full-Speed どちらの OTG に結線されているか未確認 (VERIFY)。Loupedeck Live は FS デバイスのはず。
 * Ethernet のピン (Kconfig `Loupedeck-Standalone Ethernet`、`idf.py menuconfig`):
 
@@ -505,6 +505,8 @@ ld_vibrate(0x01);
 
 release-please が Conventional Commits からリリース用PR（ブランチ `release-please--branches--main`）を作り、そのPRをマージするとタグと GitHub Release が作られる。トークンは GITHUB_TOKEN を使うので、合鍵の管理はいらない。
 
+今はプレリリース（RC）として出している。最初の版は `0.1.0-rc.1` で、GitHub Release には Pre-release の印が付く（`release-please-config.json` の `initial-version`・`versioning: prerelease`・`prerelease`）。以後は、`fix:`・`feat:`・破壊的変更のどれでも `0.1.0-rc.2`、`0.1.0-rc.3` と RC の番号だけが上がる。RC を外して `0.1.0` を出すときは、`release-please-config.json` の `prerelease` を `false` にして `main` に入れる（リリース用PRの版が `0.1.0` になり、Pre-release の印も付かなくなる）。最後の RC のあとに `fix:`・`feat:` が1つもないと、設定を変えただけではリリース用PRが作られないので、そのときは設定を変えるコミットの本文の末尾に `Release-As: 0.1.0` を付ける。そのあと RC に戻すなら `prerelease` を `true` に戻す（`fix:` なら `0.1.1-rc.1`、`feat:` なら `0.2.0-rc.1` から始まる）。なお、`0.1.1-rc.N` のように末尾が 0 でない RC のあとに `feat:` や破壊的変更が入ると `0.2.0-rc.N` になり、RC の番号は 1 に戻らない。1 から始めたいときは `Release-As: 0.2.0-rc.1` を付ける。版は `version.txt` に書かれ、ファームウェアの版（Web UI の `/api/state` の `version`）になる。
+
 初回だけ、次の2つを設定する。
 
 - Settings > Actions > General > Workflow permissions で「Allow GitHub Actions to create and approve pull requests」を有効にする。
@@ -547,7 +549,7 @@ GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは�
 * ダイヤル横の画面 (#31): 座標計算 (`ld_side_slot`)・バー長/値の整形・設定検証・`ld.knob_*` の引数検証はホストテスト済み。**左右 60px の列が実機で指定位置 (x=0 / x=420) に出ること、ノブ ID と画面位置の対応 (1..3 が左列の上から、4..6 が右列の上から)、60x90 アイコンとバー/数字の見た目・可読性、複数 FRAMEBUFF 後の単一 DRAW での反映は実機未検証** (`hw-verify`、REQ-0028)。
 * ラベル描画 (LVGL) はホスト上でも実機上でも**画像を目視確認していない** (ビルドのみ確認)。PSRAM 上の LVGL/TTF のメモリ使用量・描画時間も未計測。
 * 堅牢化 (`fix/hardening`) の実機未検証項目: USB 切断/`CDC_ACM_HOST_ERROR`/ack 連続失敗時の自動再接続、遅延 ack の誤マッチ防止、`/api/actions/test` のワーカー待ち、`.bad` 退避、TTF アップロード時のパーサ検証 (PSRAM/スタック消費) はホストでは検証できず、実機で確認が必要。
-* 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS) と VBUS、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
+* 主な VERIFY: CDC-ACM インターフェース番号と 256000bps ライン設定の要否、DTR/RTS、P4 の USB OTG (HS/FS)、複数 FRAMEBUFF 後の単一 DRAW、126〜255 バイトペイロードのフレーム形式、Ethernet ピン。
 
 ## ロードマップ
 
