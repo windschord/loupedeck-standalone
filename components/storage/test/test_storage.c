@@ -331,13 +331,23 @@ static void test_autosave(void)
     storage_autosave_mark(&b);
     CHECK(!storage_autosave_run() && has("auto", "three"));
     s_texts = 0;
-    CHECK(!storage_autosave_run() && s_texts == 1);
+    s_value = "four";
+    storage_autosave_mark(&a);
+    CHECK(storage_autosave_run() && s_texts == 1 && has("auto", "four"));   /* a is not held up by b */
+    for (int i = 1; i < STORAGE_AUTOSAVE_RETRY; i++) {
+        CHECK(storage_autosave_run() && s_texts == 1);
+    }
+    CHECK(!storage_autosave_run() && s_texts == 2);
     storage_autosave_forget();
     s_value = NULL;                 /* no memory */
     storage_autosave_mark(&a);
-    CHECK(!storage_autosave_run() && has("auto", "three"));
-    s_value = "three";
-    CHECK(storage_autosave_run() && has("auto", "three"));
+    CHECK(!storage_autosave_run() && has("auto", "four"));
+    storage_autosave_forget();
+    /* content that was read at boot */
+    a.last = strdup("five");
+    s_value = "five";
+    storage_autosave_mark(&a);
+    CHECK(storage_autosave_run() && has("auto", "four"));
     storage_autosave_forget();
     CHECK(unlink(path) == 0);
 }

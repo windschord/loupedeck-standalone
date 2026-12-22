@@ -135,9 +135,13 @@ static uint32_t h_now(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
+static char g_saved[256];
+static int h_save(const char *n, const char *json) { (void)n; snprintf(g_saved, sizeof(g_saved), "%s", json ? json : ""); return 0; }
+static char *h_load(const char *n) { (void)n; return g_saved[0] ? strdup(g_saved) : NULL; }
+
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
-    NULL, NULL, NULL,
+    NULL, h_save, h_load,
 };
 
 static void reset(void)
@@ -274,6 +278,8 @@ static void test_alloc_free_recursion(void)
     expect("json.dump of a self-referencing map is refused", r == -1 && strstr(g_err, "nesting too deep"));
     r = run("import json\ndef f() var l = [1]\nfor i: 0 .. 30 l = [l] end\nreturn json.dump(l) end\nld.log(f())\n");
     expect("json.dump of a 32-deep list works", r == 0 && strstr(g_log, "[[[[["));
+    r = run("import json\nvar s=[1] for i:1..31 s=[s] end ld.save('s', s) print(json.dump(ld.load('s')))");
+    expect("ld.save / ld.load of a 32-deep list work", r == 0 && strstr(g_log, "[[[[["));
     r = run("import json\ndef f() var l = [1]\nfor i: 0 .. 31 l = {'a': l} end\nreturn json.dump(l) end\nf()\n");
     expect("json.dump of a 33-deep structure is refused", r == -1 && strstr(g_err, "nesting too deep"));
     /* shared sub-lists: 28 levels of [x, x] have depth 29 but 2^28 root-to-leaf paths; refused by the work budget, fast */
@@ -588,6 +594,13 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "ld.tick('x')", "type_error" },
     { "ld.millis(1)", "type_error" },
     { "ld.include()", "type_error" },
+    { "ld.save()", "type_error" },
+    { "ld.save('a')", "type_error" },
+    { "ld.save('a b', 1)", "value_error" },
+    { "ld.save('a', ld.save)", "type_error" },
+    { "ld.load()", "type_error" },
+    { "ld.load(1)", "type_error" },
+    { "ld.load('a', 1, 2)", "type_error" },
     { "ld.include(1)", "type_error" },
     { "net.http()", "type_error" },
     { "net.http('GET')", "type_error" },

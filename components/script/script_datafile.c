@@ -58,7 +58,6 @@ static esp_err_t read_file(char **out)
 /* REQ-0033 */
 void script_data_load(void)
 {
-    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
     char *text;
     esp_err_t err = read_file(&text);
     if (err == ESP_OK && text && !script_data_parse(&s_data, text)) {
@@ -74,6 +73,7 @@ void script_data_load(void)
         s_unreadable = true;    /* ld.save() is refused until the next boot: it would replace what may still be fine */
     }
     storage_autosave_add(&s_file);
+    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);      /* last: from now on other tasks may use the data */
 }
 
 script_data_result_t script_data_store(const char *name, const char *json)

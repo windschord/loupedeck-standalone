@@ -275,6 +275,9 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
+    if (script_available()) {
+        script_data_load();     /* before the Web UI, which can start scripts */
+    }
     crashlog_start();
     char page[48];
     crashlog_page(config_active_page_info(page, sizeof(page)));     /* the event of config_init() came before that */
@@ -295,7 +298,6 @@ void app_main(void)
      * that calls ld.vibrate() at top level would otherwise take a mutex that ld_init() has not created yet. */
     if (script_available()) {
         script_logfile_start();
-        script_data_load();     /* also if main.be is not started now: it can be from the Web UI */
         config_storage_info_t si;
         config_storage_info(&si);
         if (si.migrate_failed) {    /* REQ-0026: main.be may be there without the files and settings it needs */

@@ -22,6 +22,10 @@ bool storage_autosave_run(void)
     bool ok = true;
     storage_lock();
     for (storage_autosave_t *a = s_files; a; a = a->next) {
+        if (a->wait > 0) {
+            a->wait--;
+            continue;
+        }
         if (!__atomic_exchange_n(&a->dirty, false, __ATOMIC_ACQ_REL)) {     /* before text(): a later change marks it again */
             continue;
         }
@@ -39,6 +43,7 @@ bool storage_autosave_run(void)
             free(a->last);
             a->last = NULL;     /* it is not known what the file holds now */
             storage_autosave_mark(a);
+            a->wait = STORAGE_AUTOSAVE_RETRY;
             ok = false;
         }
     }
@@ -52,6 +57,7 @@ void storage_autosave_forget(void)
     for (storage_autosave_t *a = s_files; a; a = a->next) {
         free(a->last);
         a->last = NULL;
+        a->wait = 0;
         __atomic_store_n(&a->dirty, false, __ATOMIC_RELEASE);
     }
     storage_unlock();

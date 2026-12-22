@@ -27,6 +27,7 @@ static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
 static config_state_t s_state = { .brightness = -1 };   /* active page and overlays; guarded by s_lock */
 static bool s_state_loaded;     /* s_state.page comes from the card: keep it when the first config is installed */
+static int s_saved_page = -1;   /* the page on the card at boot */
 static config_storage_info_t s_info;
 
 /* Why the running config is not the one on the card, i.e. what the next save would destroy. */
@@ -45,7 +46,11 @@ static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invali
 static char *state_text(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    char *t = config_state_print(&s_state);
+    config_state_t s = s_state;
+    if (s_info.degraded && s_saved_page >= 0) {
+        s.page = s_saved_page;      /* the default config of an emergency must not replace the page of the real one */
+    }
+    char *t = config_state_print(&s);
     xSemaphoreGive(s_lock);
     return t;
 }
@@ -58,20 +63,24 @@ static void state_changed(void) { storage_autosave_mark(&s_state_file); }
 static void state_load(void)
 {
     struct stat st;
-    FILE *f = stat(CONFIG_STATE_PATH, &st) == 0 && st.st_size > 0 && st.st_size <= STATE_MAX_BYTES
-                  ? fopen(CONFIG_STATE_PATH, "rb") : NULL;
-    if (!f) {
+    if (stat(CONFIG_STATE_PATH, &st) != 0) {
         return;
     }
-    char *buf = calloc(1, (size_t)st.st_size + 1);
-    if (buf && fread(buf, 1, (size_t)st.st_size, f) == (size_t)st.st_size) {
-        s_state_loaded = config_state_parse(buf, &s_state);
-    }
-    if (!s_state_loaded) {
+    const size_t size = st.st_size > 0 && st.st_size <= STATE_MAX_BYTES ? (size_t)st.st_size : 0;
+    FILE *f = size ? fopen(CONFIG_STATE_PATH, "rb") : NULL;
+    char *buf = f ? calloc(1, size + 1) : NULL;
+    s_state.page = -1;
+    if (buf && fread(buf, 1, size, f) == size && config_state_parse(buf, &s_state)) {
+        s_state_loaded = true;
+        s_saved_page = s_state.page;
+        s_state_file.last = buf;    /* drawing the same again needs no write */
+    } else {
         ESP_LOGW(TAG, "%s cannot be used: starting without it", CONFIG_STATE_PATH);
+        free(buf);
     }
-    free(buf);
-    fclose(f);
+    if (f) {
+        fclose(f);
+    }
 }
 
 /* ---------------------------------------------------------------- storage */
@@ -144,14 +153,14 @@ static void swap_in(cJSON *root)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     cJSON *old = s_root;
     s_root = root;
-    const bool resume = s_state_loaded && s_state.page < cJSON_GetArraySize(cJSON_GetObjectItem(root, "pages"));
+    const bool resume = s_state_loaded && s_state.page >= 0 && s_state.page < cJSON_GetArraySize(cJSON_GetObjectItem(root, "pages"));
     if (!resume) {
         const cJSON *ap = cJSON_GetObjectItem(root, "active_page");
         s_state.page = cJSON_IsNumber(ap) ? (int)ap->valuedouble : 0;
     }
     s_state_loaded = false;
     xSemaphoreGive(s_lock);
-    if (old) {              /* not at boot: the default config of an emergency must not replace the saved page */
+    if (old) {
         state_changed();
     }
     cJSON_Delete(old);
@@ -326,6 +335,7 @@ esp_err_t config_storage_format(void)
         storage_io_failed(STORAGE_DATA_DIR);    /* go on: what could be deleted is gone, so start over in any case */
     }
     storage_autosave_forget();
+    s_saved_page = -1;
     clear_overlays();
     make_dirs();
     memset(&s_info, 0, sizeof(s_info));

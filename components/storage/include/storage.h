@@ -82,6 +82,7 @@ esp_err_t storage_remove_tree(const char *dir);
  * STORAGE_AUTOSAVE_MS, and only if the content is really different, so that the card does not wear out faster than needed. */
 
 #define STORAGE_AUTOSAVE_MS 2000
+#define STORAGE_AUTOSAVE_RETRY 15       /* e.g. card full: do not hammer it */
 
 typedef struct storage_autosave {
     const char *path;
@@ -90,7 +91,8 @@ typedef struct storage_autosave {
     char *(*text)(void);
     /* private */
     bool dirty;
-    char *last;                     /* what was written last; NULL: unknown */
+    char *last;                     /* what the file holds (malloc'd; may be set before storage_autosave_add()); NULL: unknown */
+    int wait;                       /* passes left until a failed write is tried again */
     struct storage_autosave *next;
 } storage_autosave_t;
 
@@ -98,7 +100,8 @@ typedef struct storage_autosave {
 void storage_autosave_add(storage_autosave_t *a);
 /** The content has changed. Never blocks. */
 void storage_autosave_mark(storage_autosave_t *a);
-/** Write the marked files now. False: one could not be written; it stays marked. */
+/** Write the marked files now. False: one could not be written; it is tried again after STORAGE_AUTOSAVE_RETRY calls, the
+ *  other files are not affected. */
 bool storage_autosave_run(void);
 /** The files were deleted: do not write a content again that was marked before, but any content marked from now on. */
 void storage_autosave_forget(void);

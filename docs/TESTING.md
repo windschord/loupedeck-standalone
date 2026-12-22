@@ -100,9 +100,10 @@ scripts/host_coverage.sh [出力先]               # loupedeck+script + gcovr (p
 | テスト | 対象 | 内容 |
 |---|---|---|
 | `components/config/test/test_config.c` (約 360 チェック) | `config_validate.c` (config.c から純粋部分を分離), `config_state.c`, `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置パーサ、`config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited`、`state.json` の往復と壊れた内容 |
+| `components/config/test/test_script_data.c` | `script_datafile.c` | `script-data.json` がない・壊れている・読めない時の起動、`.bad` への写し、読めないファイルを上書きしないこと、全消去の後の保存 |
 | `components/crashlog/test/test_crash.c` | `crash_report.c` | どの再起動を記録するか、壊れた RTC メモリでも安全なこと、報告に必要な項目が全て入ること、最大の報告が収まること、直前の操作とログの順序、同じ場所で落ち続ける時に記録を増やさない判定 |
 | `components/config/test/test_history.c` | `config_history.c` | 世代の追加・番号・並び順・日時、上限を超えた分と上限を下げた時の削除、履歴でないファイルを消さないこと、番号の上限、最新の世代と同じ内容は増やさないこと |
 | `components/storage/test/test_storage.c` | `storage_fs.c`, `storage_autosave.c`, `sd_message.c` | FatFs と同じく同期するまでファイルの大きさが 0 のままになるラッパーで、ファイルの置き換えとその復旧を途中のどこで止めても、最後の復旧後に旧版か新版の完全なファイルが残ること。空きが足りない時とカードが途中で壊れた時に旧版か新版が残ること。コピーとフォルダ削除の失敗。よく変わるファイルを変わった時だけ書き、失敗したら書き直すこと。SD カードなし/読めない時のキー画像: どのキーに文字が出るか (4x3 と 5x3)、バッファ外に書かないこと、文字を置けないグリッド |
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
 
-未テスト (実機/ESP-IDF が必要): `crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`script_logfile.c`、`config.c` の保存経路 (`.bad` 退避、読めない時の RAM 運用、全消去)、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+未テスト (実機/ESP-IDF が必要): `crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`script_logfile.c`、`config.c` の保存経路 (前回のページから始めるかと、`main.be` が変わった時に表示を消すこと、`.bad` 退避、読めない時の RAM 運用、全消去)、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。

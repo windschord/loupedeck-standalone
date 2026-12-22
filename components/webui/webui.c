@@ -665,10 +665,10 @@ static esp_err_t h_storage_format(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
     esp_err_t r = config_storage_format();
+    script_data_clear();        /* also after an error: a part of the files is gone, and none is to come back */
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
     }
-    script_data_clear();
     request_redraw();
     return send_json(req, "200 OK", "{\"ok\":true}");
 }

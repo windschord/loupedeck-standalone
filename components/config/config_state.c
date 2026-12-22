@@ -4,7 +4,8 @@
 #include <string.h>
 #include "config_state.h"
 
-/* ---- printing: by hand, because a cJSON tree of all keys would take ~100 KB of small blocks in the internal RAM ---- */
+/* ---- printing: by hand, because it happens all the time, and a cJSON tree of all keys takes ~100 KB of small blocks in the
+ * internal RAM (parsing does that once, at boot) ---- */
 
 typedef struct {
     char *p;            /* NULL: out of memory */

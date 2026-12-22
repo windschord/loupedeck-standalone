@@ -115,7 +115,7 @@ bool script_data_parse(script_data_t *d, const char *text)
             break;
         }
         memcpy(json, v, (size_t)(end - v));
-        bool ok = script_data_name_ok(name) && script_data_set(d, name, json) == SCRIPT_DATA_OK;
+        bool ok = script_data_name_ok(name) && script_data_set(d, name, json) <= SCRIPT_DATA_SAME;
         free(json);
         p = ok ? eol + 1 : "";
         if (!more) {

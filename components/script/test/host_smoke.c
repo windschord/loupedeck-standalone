@@ -178,6 +178,11 @@ static void test_saved_data(void)
         }
         script_data_free(&d);
     }
+    script_data_t dup = { 0 };
+    expect("a repeated line does no harm", script_data_parse(&dup, "{\n\"a\":1,\n\"a\":1,\n\"a\":2\n}\n") && !strcmp(dup.lines, "\"a\":2\n"));
+    script_data_free(&dup);
+    /* documented in the README */
+    expect("reals keep 6 digits", run("ld.save('r', 1234567.891)\nassert(str(ld.load('r')) == '1.23457e+06')\nld.save('r', 3.0)\nassert(type(ld.load('r')) == 'int')", err));
     script_data_free(&g_data);
 }
 

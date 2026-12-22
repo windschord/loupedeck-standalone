@@ -525,9 +525,9 @@ static void dump_guard(bvm *vm, int idx)
 {
     int budget = JSON_DUMP_MAX_NODES;
     switch (dump_check(vm, idx, 1, SCRIPT_JSON_MAX_DEPTH, &budget)) {
-    case DUMP_TOO_DEEP:     be_raise(vm, "value_error", "json.dump: nesting too deep"); break;
-    case DUMP_TOO_BIG:      be_raise(vm, "value_error", "json.dump: structure too large"); break;
-    case DUMP_UNSUPPORTED:  be_raise(vm, "value_error", "json.dump: only lists, maps and scalars can be dumped"); break;
+    case DUMP_TOO_DEEP:     be_raise(vm, "value_error", "json.dump / ld.save: nesting too deep"); break;
+    case DUMP_TOO_BIG:      be_raise(vm, "value_error", "json.dump / ld.save: structure too large"); break;
+    case DUMP_UNSUPPORTED:  be_raise(vm, "value_error", "json.dump / ld.save: only lists, maps and scalars can be dumped"); break;
     default: break;
     }
 }
