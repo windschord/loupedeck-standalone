@@ -6,12 +6,16 @@
 #include "berry.h"
 #include "be_vm.h"      /* vm->gc.status: see vm_delete_quiet() */
 #include "be_exec.h"    /* be_throw(): see stack_trap() */
+#include "be_string.h"  /* str(), be_stack_base(): see script_vm_caller() */
+#include "be_vector.h"
 #include "script_alloc.h"
 #include "script_vm.h"
 
 static const script_host_t *s_host;
 static bvm *s_vm;
 static uint32_t s_budget_ms = 3000;
+static char s_abort_src[24];     /* where the last SCRIPT_VM_ABORTED script was running */
+static int s_abort_line;
 static volatile uint32_t s_deadline;   /* absolute now_ms() value; 0 = no deadline armed (read by the supervisor) */
 static uint32_t s_timeouts;      /* heartbeats that raised during the current call */
 static jmp_buf s_abort_jmp;      /* the top-level protected call: hard stop lands here */
@@ -185,6 +189,11 @@ static void obs_hook(bvm *vm, int event, ...)
     if (event != BE_OBS_VM_HEARTBEAT || !s_deadline || !s_host) {
         return;
     }
+    if (s_host->at) {
+        char src[24];
+        int line = script_vm_caller(src, sizeof(src));
+        s_host->at(src, line);
+    }
     int32_t over = (int32_t)(s_host->now_ms() - s_deadline);
     if (over <= 0) {
         return;
@@ -192,12 +201,51 @@ static void obs_hook(bvm *vm, int event, ...)
     s_timeouts++;
     if (over > (int32_t)SCRIPT_VM_SOFT_GRACE_MS && s_abort_armed) {
         s_abort_armed = false;
+        s_abort_line = script_vm_caller(s_abort_src, sizeof(s_abort_src));
         longjmp(s_abort_jmp, 1);
     }
     be_raise(vm, "timeout_error", "script exceeded its time budget");
 }
 
 uint32_t script_vm_timeouts(void) { return s_timeouts; }
+
+int script_vm_abort_place(char *src, size_t len)
+{
+    snprintf(src, len, "%s", s_abort_src);
+    return s_abort_line;
+}
+
+/* A native function does not push an ip, so vm->ip still is the one of the Berry function that called it (see
+ * repair_stack() and sourceinfo() in be_debug.c). */
+int script_vm_caller(char *src, size_t len)
+{
+    if (len) {
+        src[0] = 0;
+    }
+    if (!s_vm || !s_vm->cf || !s_vm->ip) {
+        return 0;
+    }
+    const bcallframe *base = be_stack_base(&s_vm->callstack);
+    for (const bcallframe *cf = s_vm->cf; cf >= base; cf--) {
+        if (!cf->func || !var_isclosure(cf->func)) {
+            continue;
+        }
+        const bproto *p = ((bclosure *)var_toobj(cf->func))->proto;
+        int pc = (int)(s_vm->ip - p->code) - 1;
+        if (!p->lineinfo || pc < -1 || pc >= p->codesize) {
+            return 0;
+        }
+        if (len && p->source) {
+            snprintf(src, len, "%s", str(p->source));
+        }
+        int i = 0;
+        while (i < p->nlineinfo - 1 && pc > (int)p->lineinfo[i].endpc) {
+            i++;
+        }
+        return p->lineinfo[i].linenumber;
+    }
+    return 0;
+}
 
 /* Berry runs `deinit` destructors of every live instance while the VM is deleted. A script-defined deinit could
  * loop or raise (an exception with no handler aborts the firmware), so teardown must not run script code: setting
@@ -233,6 +281,7 @@ static void stack_trap(int in_gc)
     if (in_gc) {
         if (s_abort_armed) {
             s_abort_armed = false;
+            s_abort_line = script_vm_caller(s_abort_src, sizeof(s_abort_src));
             longjmp(s_abort_jmp, 1);
         }
         return;
@@ -327,6 +376,8 @@ static bool discard_if_gc_halted(void)
 static int guarded(int (*fn)(void *), void *ctx)
 {
     volatile int r;
+    s_abort_src[0] = 0;
+    s_abort_line = 0;
     s_abort_armed = true;
     if (setjmp(s_abort_jmp) == 0) {
         r = fn(ctx);

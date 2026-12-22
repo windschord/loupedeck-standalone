@@ -21,6 +21,7 @@
 #include "script.h"
 #include "webui.h"
 #include "storage.h"
+#include "crashlog.h"
 #include "sd_wait.h"
 
 static const char *TAG = "main";
@@ -60,13 +61,16 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     (void)arg; (void)base;
     switch (id) {
     case LD_EVT_CONNECTED:
+        crashlog_input("usb", 0, 1);
         ui_notify(UI_REDRAW | UI_FORCE);
         break;
     case LD_EVT_DISCONNECTED:
         ESP_LOGW(TAG, "Loupedeck disconnected");
+        crashlog_input("usb", 0, 0);
         break;
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
+        crashlog_input("button", e->id, e->pressed);
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
         /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
          * hook is queued (the script task may switch the page right after and, on the other core, before this thread
@@ -89,6 +93,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
     case LD_EVT_KNOB: {
         const ld_knob_evt_t *e = data;
+        crashlog_input("knob", e->id, e->delta);
         int n = e->delta < 0 ? -e->delta : e->delta;
         if (n > 4) {
             n = 4;
@@ -105,6 +110,9 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     }
     case LD_EVT_TOUCH: {
         const ld_touch_evt_t *e = data;
+        if (e->phase != LD_TOUCH_MOVE) {
+            crashlog_input("touch", e->key, e->phase);
+        }
         cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0) ? config_dup_key_action(-1, e->key) : NULL;
         script_on_touch(e->key, e->phase);
         run_action(act);
@@ -128,6 +136,7 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
          * page (or renamed it). */
         char name[48];
         int idx = config_active_page_info(name, sizeof(name));
+        crashlog_page(idx);
         if (id == CONFIG_EVT_PAGE_CHANGED || idx != s_notified_page || strcmp(name, s_notified_name) != 0) {
             script_on_page(name, idx);
         }
@@ -224,6 +233,7 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+    crashlog_boot();    /* first: how did the previous run end? */
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
     /* REQ-0022: nothing else starts without the card */
@@ -265,6 +275,9 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     }
+    crashlog_start();
+    char page[48];
+    crashlog_page(config_active_page_info(page, sizeof(page)));     /* the event of config_init() came before that */
     err = netif_eth_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ethernet: %s (continuing without network)", esp_err_to_name(err));

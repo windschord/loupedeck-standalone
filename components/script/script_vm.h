@@ -25,6 +25,10 @@ void script_vm_set_budget(uint32_t ms);
 bool script_vm_open(void);
 void script_vm_close(void);
 bool script_vm_is_open(void);
+/** Source file and line that is calling a native function right now. Only valid inside that call. 0 = unknown. */
+int script_vm_caller(char *src, size_t len);
+/** Where the script was that the last SCRIPT_VM_ABORTED stopped; returns the line. */
+int script_vm_abort_place(char *src, size_t len);
 
 /** Returned by script_vm_run / script_vm_call when the script ignored the timeout and the VM was discarded. */
 #define SCRIPT_VM_ABORTED (-2)

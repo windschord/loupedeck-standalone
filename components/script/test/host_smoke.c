@@ -25,7 +25,14 @@ static void rec(const char *fmt, ...)
     strncat(g_calls, ";", sizeof(g_calls) - strlen(g_calls) - 1);
 }
 
-static int h_label(int p, int k, const char *t) { rec("label(%d,%d,%s)", p, k, t); return 0; }
+static int h_label(int p, int k, const char *t)
+{
+    char src[24];
+    int line = script_vm_caller(src, sizeof(src));      /* REQ-0030: where a crash in here would be reported */
+    rec("label(%d,%d,%s)", p, k, t);
+    rec("at(%s:%d)", src, line);
+    return 0;
+}
 static int h_bg(int p, int k, uint8_t r, uint8_t g, uint8_t b) { rec("bg(%d,%d,%02x%02x%02x)", p, k, r, g, b); return 0; }
 static int h_redraw(int k) { rec("redraw(%d)", k); return 0; }
 static int h_btn(int id, uint8_t r, uint8_t g, uint8_t b) { rec("btn(%d,%02x%02x%02x)", id, r, g, b); return 0; }
@@ -66,8 +73,12 @@ static uint32_t h_now(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
+static int g_at;
+static void h_at(const char *src, int line) { g_at = src[0] ? line : g_at; }
+
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
+    h_at,
 };
 
 static void expect(const char *what, int cond)
@@ -122,6 +133,9 @@ int main(void)
     expect("http + json + label/bg/redraw", strstr(g_calls, "http(POST,http://h/vol,{\"d\":1},1,X-Key=abc)")
            && strstr(g_calls, "label(-1,3,Vol 42)") && strstr(g_calls, "bg(-1,3,102030)") && strstr(g_calls, "redraw(3)")
            && strstr(g_log, "vol 42"));
+    expect("the script line of a native call is known", strstr(g_calls, "at(main.be:7)") != NULL);
+    char src[8] = "x";
+    expect("no script line outside a call", script_vm_caller(src, 0) >= 0);
 
     reset();
     script_arg_t b[2] = { { SA_INT, { .i = 4 } }, { SA_BOOL, { .b = 1 } } };
@@ -153,7 +167,9 @@ int main(void)
                        "def spin2() while true try while true end except .. end end end\n";   /* swallows timeout_error: see host_hardening.c */
     script_vm_run("l.be", loop, strlen(loop), err, sizeof(err));
     uint32_t t0 = h_now();
+    g_at = 0;
     int r = script_vm_call("spin", NULL, 0, err, sizeof(err));
+    expect("a running script reports its line without a native call", g_at == 1);
     uint32_t dt = h_now() - t0;
     expect("infinite loop aborted by budget", r == -1 && strstr(err, "timeout_error") && dt < 2000);
     printf("      (aborted after %u ms)\n", dt);
