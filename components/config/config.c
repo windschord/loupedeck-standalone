@@ -5,17 +5,21 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utime.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "freertos/task.h"
 #include "config.h"
+#include "config_history.h"
 #include "flash_migrate.h"
 #include "storage.h"
 
 static const char *TAG = "config";
 
 ESP_EVENT_DEFINE_BASE(CONFIG_EVENT);
+
+#define TIME_PLAUSIBLE 1577836800   /* 2020-01-01: files written without a known time carry an earlier date */
 
 static SemaphoreHandle_t s_lock;
 static cJSON *s_root;
@@ -51,7 +55,7 @@ static int s_bright_ov = -1;
 static cJSON *make_default(void)
 {
     static const char def[] =
-        "{\"brightness\":6,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\","
+        "{\"brightness\":6,\"history\":10,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\","
         "\"keys\":[{\"index\":0,\"bg\":\"#0050A0\",\"label\":\"Page 2\",\"action\":{\"type\":\"page\",\"page\":1}},"
         "{\"index\":1,\"bg\":\"#A03000\",\"label\":\"HTTP\",\"action\":{\"type\":\"http\",\"method\":\"GET\",\"url\":\"http://example.com/\"}}],"
         "\"knobs\":[],\"buttons\":[{\"index\":0,\"color\":\"#FF0000\"}]},"
@@ -168,7 +172,8 @@ static esp_err_t set_taken_over(void)
 
 static void make_dirs(void)
 {
-    static const char *const dirs[] = { STORAGE_DATA_DIR, CONFIG_ICON_DIR, CONFIG_FONT_DIR, CONFIG_SCRIPT_DIR };
+    static const char *const dirs[] = { STORAGE_DATA_DIR, CONFIG_ICON_DIR, CONFIG_FONT_DIR, CONFIG_SCRIPT_DIR,
+                                       CONFIG_HISTORY_DIR };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
         if (mkdir(dirs[i], 0755) != 0 && errno != EEXIST) {
             storage_io_failed(dirs[i]);
@@ -320,12 +325,61 @@ static esp_err_t keep_old_before_save(char *err, size_t err_len)
     return ESP_OK;
 }
 
-esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
+static int history_keep(const cJSON *root)
 {
-    cJSON *j = config_json_parse_limited(text, err, err_len);
-    if (!j) {
-        return ESP_ERR_INVALID_ARG;
+    const cJSON *h = cJSON_GetObjectItem(root, "history");
+    return cJSON_IsNumber(h) ? (int)h->valuedouble : CONFIG_HISTORY_DEFAULT;
+}
+
+/* Save `text`, the serialised `j`, and park the version it replaces in the history. */
+static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char *err, size_t err_len)
+{
+    s_info.history_failed = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool same = !s_info.degraded && s_root && cJSON_Compare(j, s_root, true);
+    xSemaphoreGive(s_lock);
+    if (same) {
+        return ESP_OK;      /* "save" without a change: do not push a real version out of the history */
     }
+    /* else config.json is not a version to go back to */
+    const bool to_history = s_save_mode == SAVE_NORMAL && !s_info.degraded && !storage_interrupted(CONFIG_FILE_PATH);
+    esp_err_t r = keep_old_before_save(err, err_len);
+    if (r != ESP_OK) {
+        return r;
+    }
+    int keep = history_keep(j);
+    uint32_t id = 0;
+    if (keep > 0 && to_history) {
+        esp_err_t e = config_history_add(CONFIG_HISTORY_DIR, CONFIG_FILE_PATH, &id);
+        if (e != ESP_OK && e != ESP_ERR_NOT_FOUND) {
+            /* The new settings matter more than the old ones: go on (if the card is gone, the save fails as well). */
+            ESP_LOGW(TAG, "previous config not added to the history: %s", esp_err_to_name(e));
+            s_info.history_failed = true;
+        }
+    }
+    r = save_text(text);
+    if (r != ESP_OK) {
+        SET_ERR("saving to the SD card failed");
+        char path[STORAGE_PATH_MAX];
+        /* normally config.json is unchanged and must not be in the history as well; if it was interrupted half-way, the save
+         * is finished at the next boot */
+        if (id && !storage_interrupted(CONFIG_FILE_PATH) &&
+            config_history_path(CONFIG_HISTORY_DIR, id, path, sizeof(path))) {
+            unlink(path);
+        }
+        return r;
+    }
+    if (now > 0) {
+        const struct utimbuf t = { .actime = now, .modtime = now };
+        utime(CONFIG_FILE_PATH, &t);
+    }
+    config_history_prune(CONFIG_HISTORY_DIR, keep);
+    return ESP_OK;
+}
+
+/* Takes ownership of j. */
+static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
+{
     if (config_validate(j, err, err_len) != ESP_OK) {
         cJSON_Delete(j);
         return ESP_ERR_INVALID_ARG;
@@ -335,13 +389,9 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
         cJSON_Delete(j);
         return ESP_ERR_NO_MEM;
     }
-    esp_err_t r = keep_old_before_save(err, err_len);
-    if (r == ESP_OK) {
-        r = save_text(t);
-        if (r != ESP_OK) {
-            SET_ERR("saving to the SD card failed");
-        }
-    }
+    storage_lock();     /* two saves at once must not take the same history number */
+    esp_err_t r = save_version(t, j, now, err, err_len);
+    storage_unlock();
     free(t);
     if (r != ESP_OK) {
         cJSON_Delete(j);
@@ -355,6 +405,81 @@ esp_err_t config_set_from_text(const char *text, char *err, size_t err_len)
     }
     swap_in(j);
     return ESP_OK;
+}
+
+esp_err_t config_set_from_text(const char *text, time_t now, char *err, size_t err_len)
+{
+    cJSON *j = config_json_parse_limited(text, err, err_len);
+    return j ? set_from_json(j, now, err, err_len) : ESP_ERR_INVALID_ARG;
+}
+
+/* ---------------------------------------------------------------- history */
+
+int config_history_list(config_version_t *out, int max)
+{
+    uint32_t *ids = calloc(max > 0 ? (size_t)max : 1, sizeof(*ids));
+    if (!ids) {
+        return 0;
+    }
+    storage_lock();
+    int n = config_history_ids(CONFIG_HISTORY_DIR, ids, max);
+    for (int i = 0; i < n; i++) {
+        char path[STORAGE_PATH_MAX];
+        struct stat st;
+        out[i].id = ids[i];
+        bool ok = config_history_path(CONFIG_HISTORY_DIR, ids[i], path, sizeof(path)) && stat(path, &st) == 0;
+        out[i].time = ok && st.st_mtime > TIME_PLAUSIBLE ? st.st_mtime : 0;
+    }
+    storage_unlock();
+    free(ids);
+    return n;
+}
+
+char *config_history_text(uint32_t id)
+{
+    char path[STORAGE_PATH_MAX];
+    if (!config_history_path(CONFIG_HISTORY_DIR, id, path, sizeof(path))) {
+        return NULL;
+    }
+    char *buf = malloc(CONFIG_MAX_BYTES + 1);
+    storage_lock();
+    FILE *f = buf ? fopen(path, "rb") : NULL;
+    size_t n = f ? fread(buf, 1, CONFIG_MAX_BYTES, f) : 0;
+    bool ok = f && !ferror(f) && n > 0;
+    if (f) {
+        fclose(f);
+    }
+    storage_unlock();
+    if (!ok) {
+        free(buf);
+        return NULL;
+    }
+    buf[n] = 0;
+    return buf;
+}
+
+/* REQ-0029: go back to a previous version */
+esp_err_t config_history_restore(uint32_t id, time_t now, char *err, size_t err_len)
+{
+    char *text = config_history_text(id);
+    if (!text) {
+        SET_ERR("no such version");
+        return ESP_ERR_NOT_FOUND;
+    }
+    cJSON *j = config_json_parse_limited(text, err, err_len);
+    free(text);
+    if (!j) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Keep today's limit: a version with a smaller one would delete the history that is being browsed. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cJSON *keep = cJSON_Duplicate(cJSON_GetObjectItem(s_root, "history"), true);
+    xSemaphoreGive(s_lock);
+    cJSON_DeleteItemFromObject(j, "history");
+    if (keep) {
+        cJSON_AddItemToObject(j, "history", keep);
+    }
+    return set_from_json(j, now, err, err_len);
 }
 
 char *config_to_text(void)

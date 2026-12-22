@@ -131,7 +131,7 @@ static void run_cases(const vcase_t *c, size_t n)
     }
 }
 
-/* REQ-0005 */
+/* REQ-0005, REQ-0028 */
 static void test_validate(void)
 {
     config_set_action_validator(NULL);
@@ -148,6 +148,11 @@ static void test_validate(void)
         { "brightness -1", "{\"brightness\":-1,\"pages\":[{\"name\":\"A\"}]}", false, "brightness" },
         { "brightness 11", "{\"brightness\":11,\"pages\":[{\"name\":\"A\"}]}", false, "brightness" },
         { "brightness string", "{\"brightness\":\"5\",\"pages\":[{\"name\":\"A\"}]}", false, "brightness" },
+        { "history 0", "{\"history\":0,\"pages\":[{\"name\":\"A\"}]}", true, NULL },
+        { "history 100", "{\"history\":100,\"pages\":[{\"name\":\"A\"}]}", true, NULL },
+        { "history 101", "{\"history\":101,\"pages\":[{\"name\":\"A\"}]}", false, "history" },
+        { "history -1", "{\"history\":-1,\"pages\":[{\"name\":\"A\"}]}", false, "history" },
+        { "history string", "{\"history\":\"10\",\"pages\":[{\"name\":\"A\"}]}", false, "history" },
         { "brightness null", "{\"brightness\":null,\"pages\":[{\"name\":\"A\"}]}", false, "brightness" },
         { "mqtt ok", "{\"mqtt\":{\"uri\":\"mqtt://h:1883\"},\"pages\":[{\"name\":\"A\"}]}", true, NULL },
         { "mqtt empty obj", "{\"mqtt\":{},\"pages\":[{\"name\":\"A\"}]}", true, NULL },
@@ -206,7 +211,7 @@ static void test_validate(void)
         { "button color number", "{\"pages\":[{\"name\":\"A\",\"buttons\":[{\"index\":1,\"color\":1}]}]}", false, "bad index/color" },
         { "button action not object", "{\"pages\":[{\"name\":\"A\",\"buttons\":[{\"index\":1,\"action\":[]}]}]}", false, "action must be an object" },
         { "default-like config",
-          "{\"brightness\":6,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\",\"keys\":[{\"index\":0,\"bg\":\"#0050A0\",\"label\":\"Page 2\","
+          "{\"brightness\":6,\"history\":10,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\",\"keys\":[{\"index\":0,\"bg\":\"#0050A0\",\"label\":\"Page 2\","
           "\"action\":{\"type\":\"page\",\"page\":1}}],\"knobs\":[],\"buttons\":[{\"index\":0,\"color\":\"#FF0000\"}]},{\"name\":\"Second\",\"keys\":[],\"knobs\":[],\"buttons\":[]}]}", true, NULL },
     };
     run_cases(cases, sizeof(cases) / sizeof(cases[0]));

@@ -47,6 +47,10 @@
   <h3>設定全体 (JSON)</h3>
   <div class="row"><label>brightness 0-10 <input id="bright" type="number" min="0" max="10" style="width:60px"></label>
    <label>MQTT URI <input id="mqtt" size="24" placeholder="mqtt://host:1883"></label></div>
+  <h3>設定の履歴</h3>
+  <div class="row"><label>残す世代数 0-100 <input id="histKeep" type="number" min="0" max="100" style="width:60px"></label></div>
+  <p style="color:#888;margin:4px 0">保存するたびに、前の設定が1世代ずつ残る。</p>
+  <div id="hist"></div>
  </div>
  <div class="panel">
   <h3>選択キー: <span id="selName">-</span></h3>
@@ -96,8 +100,9 @@
 const $=id=>document.getElementById(id);
 let cfg={pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0}, pg=0, sel=-1, icons=[];
 const iconCache={};
+function noHist(r){return r.history===false?' (前の設定は履歴に残せませんでした。SDカードの空きを確認してください)':'';}
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
-async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1'},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
+async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign({'X-LD-Request':'1'},opt.method?{'X-LD-Time':String(Math.floor(Date.now()/1000))}:{},opt.headers);/* CSRF guard: custom header forces a CORS preflight */const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
  if(!r.ok)throw new Error((j&&j.error)||r.status);return j;}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
@@ -121,7 +126,7 @@ function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('action').value=k&&k.action?JSON.stringify(k.action,null,1):'';}
 function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
- s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
+ s.value=pg;$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('histKeep').value=cfg.history??10;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';}
 async function loadIcons(){try{icons=await api('/api/icons');}catch(e){icons=[];}
  const s=$('icon');const cur=s.value;s.innerHTML='<option value="">(なし)</option>';icons.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});s.value=cur;}
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;fillPages();fillForm();drawGrid();};
@@ -130,6 +135,8 @@ const utf8len=v=>new TextEncoder().encode(v).length;
 const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
 $('label').oninput=lbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
+$('histKeep').onchange=e=>{if(e.target.value.trim()===''){e.target.value=cfg.history??10;return;}   /* empty is not 0: that would delete the history */
+ const v=Math.max(0,Math.min(100,Math.round(+e.target.value)||0));e.target.value=v;cfg.history=v;};
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
 $('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[],buttons:[]});pg=cfg.pages.length-1;fillPages();drawGrid();};
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;fillPages();drawGrid();}};
@@ -144,7 +151,15 @@ $('apply').onclick=()=>{if(sel<0)return;let a;const t=$('action').value.trim();
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
 $('test').onclick=async()=>{try{await api('/api/actions/test',{method:'POST',body:$('action').value});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}};
 $('save').onclick=async()=>{try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
- await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました');}catch(e){msg('保存失敗: '+e.message,1);}};
+ const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});msg('保存しました'+noHist(r),r.history===false);loadHist();}catch(e){msg('保存失敗: '+e.message,1);}};
+async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e){return;}
+ const box=$('hist');box.textContent=l.length?'':'(まだありません)';
+ l.forEach(v=>{const r=document.createElement('div');r.className='row';r.style.margin='2px 0';const s=document.createElement('span');
+  s.textContent=(v.time?new Date(v.time*1000).toLocaleString('ja-JP'):'日時不明')+' に保存した設定';
+  const b=document.createElement('button');b.textContent='この設定に戻す';b.onclick=()=>restoreHist(v.id,s.textContent);r.append(s,b);box.appendChild(r);});}
+async function restoreHist(id,name){if(!confirm(name+'に戻しますか？\n今の設定は履歴に残ります。画面で編集中の内容は消えます。'))return;
+ try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});cfg=await api('/api/config');pg=0;sel=-1;fillPages();fillForm();drawGrid();msg('設定を戻しました'+noHist(r),r.history===false);loadHist();}catch(e){msg('戻せませんでした: '+e.message,1);}}
+loadHist();
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
  try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};

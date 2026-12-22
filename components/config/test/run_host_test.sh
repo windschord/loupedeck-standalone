@@ -9,6 +9,11 @@ mkdir -p "$out"
 flags=""
 [ "${COVERAGE:-0}" = 1 ] && flags="$flags --coverage -O0"
 [ "${SANITIZE:-0}" = 1 ] && flags="$flags -fsanitize=address,undefined -fno-sanitize-recover=all -g"
+# shellcheck disable=SC2086
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/.." -I"$here/../../storage/include" \
+   "$here/test_history.c" "$here/../config_history.c" "$here/../../storage/storage_fs.c" \
+   "$here/../../storage/test/storage_stubs.c" -o "$out/test_history"
+"$out/test_history"
 cj=${CJSON_DIR:-}
 [ -z "$cj" ] && [ -f "${IDF_PATH:-/opt/esp-idf}/components/json/cJSON/cJSON.c" ] && cj=${IDF_PATH:-/opt/esp-idf}/components/json/cJSON
 if [ -n "$cj" ]; then
