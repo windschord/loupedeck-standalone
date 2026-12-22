@@ -348,6 +348,8 @@ static bool icon_path_from_uri(httpd_req_t *req, char *path, size_t len, char *n
     return true;
 }
 
+#define NAME_CLASH "a file exists whose name differs only in upper/lower case"
+
 static esp_err_t h_post_icon(httpd_req_t *req)
 {
     CSRF_GUARD(req);
@@ -357,6 +359,9 @@ static esp_err_t h_post_icon(httpd_req_t *req)
     }
     if (req->content_len != CONFIG_ICON_BYTES) {
         return send_error(req, "400 Bad Request", "body must be exactly 16200 bytes (90x90 RGB565 LE)");
+    }
+    if (storage_name_clash(path)) {
+        return send_error(req, "409 Conflict", NAME_CLASH);
     }
     size_t n = 0;
     webui_read_result_t rr;
@@ -662,6 +667,9 @@ static esp_err_t h_put_script(httpd_req_t *req)
     }
     esp_err_t r = script_store_write(name, body, n);
     free(body);
+    if (r == ESP_ERR_INVALID_STATE) {
+        return send_error(req, "409 Conflict", NAME_CLASH);
+    }
     if (r != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "writing to the SD card failed (full?)");
     }
