@@ -59,8 +59,9 @@ static esp_err_t card_power_cycle(void)
     return ESP_OK;
 }
 
-/* FR_NO_FILESYSTEM alone does not prove that there is no FAT: f_mount() also returns it if the first partition could not be
- * read and the others do not exist. True if the sectors it looked at can be read. */
+/* FatFs takes any boot sector without FAT for a partition table, follows the four addresses in it and returns the result of
+ * the last one: a read error of the first partition can end as FR_NO_FILESYSTEM, and garbage addresses in an exFAT or NTFS
+ * boot sector as FR_DISK_ERR. True if every sector on the card that it looked at can be read. */
 static bool sectors_readable(sdmmc_card_t *card)
 {
     uint8_t *b = malloc(card->csd.sector_size);
@@ -71,10 +72,9 @@ static bool sectors_readable(sdmmc_card_t *card)
         if (e[4] == 0xEE) {
             ESP_LOGW(TAG, "GPT partition table: only MBR (or no partition table) is supported");
         }
-        lba[i] = e[4] ? e[8] | e[9] << 8 | e[10] << 16 | (uint32_t)e[11] << 24 : 0;
+        lba[i] = e[8] | e[9] << 8 | e[10] << 16 | (uint32_t)e[11] << 24;    /* like FatFs: whatever the type is */
     }
     for (int i = 0; ok && i < 4; i++) {
-        /* an address beyond the card is garbage in a boot sector without a partition table, not a read error */
         ok = lba[i] == 0 || lba[i] >= (uint32_t)card->csd.capacity || sdmmc_read_sectors(card, b, lba[i], 1) == ESP_OK;
     }
     free(b);
@@ -98,8 +98,15 @@ static esp_err_t mount_fat(sdmmc_card_t *card, FRESULT *res)
     esp_err_t err = esp_vfs_fat_register_cfg(&conf, &fs);
     if (err == ESP_OK) {
         *res = f_mount(fs, drv, 1);     /* never f_mkfs(): the card may hold data of the user */
-        if (*res == FR_NO_FILESYSTEM) {
-            *res = sectors_readable(card) ? f_mount(fs, drv, 1) : FR_DISK_ERR;
+        if (*res == FR_NO_FILESYSTEM || *res == FR_DISK_ERR) {
+            if (!sectors_readable(card)) {
+                *res = FR_DISK_ERR;
+            } else {
+                *res = f_mount(fs, drv, 1);     /* it may have been a glitch */
+                if (*res == FR_DISK_ERR) {
+                    *res = FR_NO_FILESYSTEM;
+                }
+            }
         }
         if (*res == FR_OK) {
             return ESP_OK;
