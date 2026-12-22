@@ -64,6 +64,8 @@ bool storage_finish(FILE *f, bool ok);
 esp_err_t storage_write_file(const char *path, const void *data, size_t len);
 /** True if `path` is empty or gone because overwriting it failed half-way and could not be repeated yet. */
 bool storage_interrupted(const char *path);
+/** True if a file exists whose name differs from that of `path` only in upper/lower case: for FAT it is the same file. */
+bool storage_name_clash(const char *path);
 /** Delete a file written with these functions. ESP_ERR_NOT_FOUND: there was none. */
 esp_err_t storage_delete(const char *path);
 /** Finish the storage_write_file() calls in `dir` that a power failure interrupted. Call once at boot. */

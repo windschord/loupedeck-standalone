@@ -192,6 +192,10 @@ static void test_replace(void)
     CHECK(storage_delete(at("d")) == ESP_OK && has("d", NULL) && has("d.tmp", NULL));
     CHECK(storage_delete(at("d")) == ESP_ERR_NOT_FOUND);
 
+    put("Lib.be", "1");
+    CHECK(storage_name_clash(at("lib.be")) && !storage_name_clash(at("Lib.be")) && !storage_name_clash(at("li.be")));
+    CHECK(!storage_name_clash("nodir") && !storage_name_clash(at("nodir/x")));
+
     /* a file the caller could not write completely is left empty */
     FILE *f = fopen(at("part"), "wb");
     CHECK(f && fwrite("abc", 1, 3, f) == 3 && !storage_finish(f, false) && has("part", ""));

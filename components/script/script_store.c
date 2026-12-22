@@ -37,6 +37,9 @@ esp_err_t script_store_write(const char *name, const char *data, size_t len)
     }
     char path[80];
     path_of(name, path, sizeof(path));
+    if (storage_name_clash(path)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t err = storage_write_file(path, data, len);
     if (err != ESP_OK) {
         storage_io_failed("saving a script");

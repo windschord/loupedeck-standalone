@@ -4,6 +4,7 @@
 #include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "storage.h"
@@ -115,6 +116,27 @@ bool storage_interrupted(const char *path)
 static bool settle(const char *tmp, const char *path)
 {
     return !pending(tmp, path) || apply_tmp(tmp, path, false) == ESP_OK;
+}
+
+bool storage_name_clash(const char *path)
+{
+    const char *name = strrchr(path, '/');
+    char dir[STORAGE_PATH_MAX];
+    if (!name || snprintf(dir, sizeof(dir), "%.*s", (int)(name - path), path) >= (int)sizeof(dir)) {
+        return false;
+    }
+    bool clash = false;
+    storage_lock();
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && !clash && (e = readdir(d)) != NULL) {
+        clash = strcasecmp(e->d_name, name + 1) == 0 && strcmp(e->d_name, name + 1) != 0;
+    }
+    if (d) {
+        closedir(d);
+    }
+    storage_unlock();
+    return clash;
 }
 
 esp_err_t storage_delete(const char *path)
