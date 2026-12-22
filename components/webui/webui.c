@@ -167,14 +167,14 @@ static esp_err_t h_put_config(httpd_req_t *req)
     if (!body) {
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
-    char err[192] = "";
+    char err[256] = "";
     esp_err_t r = config_set_from_text(body, err, sizeof(err));
     free(body);
     if (r == ESP_ERR_INVALID_ARG) {
         return send_error(req, "400 Bad Request", err);
     }
     if (r != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", err[0] ? err : "save failed");
+        return send_error(req, r == ESP_ERR_INVALID_STATE ? "409 Conflict" : "500 Internal Server Error", err[0] ? err : "save failed");
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
