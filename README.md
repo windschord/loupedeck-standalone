@@ -320,7 +320,7 @@ ld_vibrate(0x01);
 
 release-please が Conventional Commits からリリース用PR（ブランチ `release-please--branches--main`）を作り、そのPRをマージするとタグと GitHub Release が作られる。トークンは GITHUB_TOKEN を使うので、合鍵の管理はいらない。
 
-今はプレリリース（RC）として出している。最初の版は `0.1.0-rc.1` で、GitHub Release には Pre-release の印が付く（`release-please-config.json` の `initial-version`・`versioning: prerelease`・`prerelease`）。以後は、`fix:`・`feat:`・破壊的変更のどれでも `0.1.0-rc.2`、`0.1.0-rc.3` と RC の番号だけが上がる。RC を外して `0.1.0` を出すときは、`release-please-config.json` の `prerelease` を `false` にして `main` に入れる（リリース用PRの版が `0.1.0` になり、Pre-release の印も付かなくなる）。そのあと RC に戻すなら `prerelease` を `true` に戻す（`fix:` なら `0.1.1-rc.1`、`feat:` なら `0.2.0-rc.1` から始まる）。版は `version.txt` に書かれ、ファームウェアの版（Web UI の `/api/state` の `version`）になる。
+今はプレリリース（RC）として出している。最初の版は `0.1.0-rc.1` で、GitHub Release には Pre-release の印が付く（`release-please-config.json` の `initial-version`・`versioning: prerelease`・`prerelease`）。以後は、`fix:`・`feat:`・破壊的変更のどれでも `0.1.0-rc.2`、`0.1.0-rc.3` と RC の番号だけが上がる。RC を外して `0.1.0` を出すときは、`release-please-config.json` の `prerelease` を `false` にして `main` に入れる（リリース用PRの版が `0.1.0` になり、Pre-release の印も付かなくなる）。最後の RC のあとに `fix:`・`feat:` が1つもないと、設定を変えただけではリリース用PRが作られないので、そのときは設定を変えるコミットの本文の末尾に `Release-As: 0.1.0` を付ける。そのあと RC に戻すなら `prerelease` を `true` に戻す（`fix:` なら `0.1.1-rc.1`、`feat:` なら `0.2.0-rc.1` から始まる）。なお、`0.1.1-rc.N` のように末尾が 0 でない RC のあとに `feat:` や破壊的変更が入ると `0.2.0-rc.N` になり、RC の番号は 1 に戻らない。1 から始めたいときは `Release-As: 0.2.0-rc.1` を付ける。版は `version.txt` に書かれ、ファームウェアの版（Web UI の `/api/state` の `version`）になる。
 
 初回だけ、次の2つを設定する。
 
