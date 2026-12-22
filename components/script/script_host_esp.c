@@ -352,7 +352,7 @@ static void h_set_tick(int ms) { script_set_tick_ms(ms); }
 static uint32_t h_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static int h_save(const char *name, const char *json) { return NATIVE("ld.save", (int)script_data_store(name, json)); }
-static char *h_load(const char *name) { return NATIVE("ld.load", script_data_fetch(name)); }
+static int h_load(const char *name, char **json) { return NATIVE("ld.load", (int)script_data_fetch(name, json)); }
 
 /* REQ-0030: a crash outside of native calls */
 static void h_at(const char *src, int line) { crashlog_native(NULL, line ? src : NULL, line); }

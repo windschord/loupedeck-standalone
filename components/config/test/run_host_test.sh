@@ -30,6 +30,6 @@ cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" 
 "$out/test_config"
 # shellcheck disable=SC2086
 cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../../script" -I"$here/../../script/include" -I"$here/../../storage/include" $cjflags \
-   "$here/test_script_data.c" "$here/../../script/script_data.c" "$here/../../storage/storage_fs.c" \
+   "$here/test_script_data.c" "$here/../../storage/storage_fs.c" \
    "$here/../../storage/test/storage_stubs.c" -o "$out/test_script_data"
 "$out/test_script_data"

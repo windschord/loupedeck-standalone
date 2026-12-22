@@ -13,6 +13,7 @@ void script_native_leave(void);
 
 /* ld.save() / ld.load(), script_datafile.c */
 script_data_result_t script_data_store(const char *name, const char *json);     /* json NULL: delete */
-char *script_data_fetch(const char *name);                                      /* malloc'd; NULL: not there */
+script_data_result_t script_data_fetch(const char *name, char **json);          /* see script_data_get() */
+void script_data_new_vm(void);          /* the running script is gone: ld.save() works again after script_data_clear() */
 
 extern const script_host_t SCRIPT_ESP_HOST;

@@ -507,6 +507,7 @@ static void do_reload(bool autoload_allowed)
         s_dirty = true;   /* overlays are gone but the redraw request was not delivered: retry */
     }
     script_set_tick_ms(CONFIG_LDP_SCRIPT_TICK_MS);
+    script_data_new_vm();       /* before main.be is read: if it is deleted from here on, ld.save() is refused again */
     if (!script_vm_open()) {
         strlcpy(s_reload_err, "cannot create Berry VM (out of memory)", sizeof(s_reload_err));
         script_log("ERROR: %s", s_reload_err);

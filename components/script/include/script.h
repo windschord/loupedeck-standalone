@@ -27,7 +27,8 @@ esp_err_t script_init(void);
 bool script_available(void);
 /** Read what scripts have saved with ld.save(). Call after config_init(), before anything can run a script. */
 void script_data_load(void);
-/** Forget it (all stored data was deleted). */
+/** After an attempt to delete all stored data, with storage_lock() held: if script-data.json is gone, forget the values and
+ *  refuse ld.save() until the scripts are loaded again. */
 void script_data_clear(void);
 /** Load main.be from SCRIPT_DIR (asynchronously). Call after config_init(). */
 esp_err_t script_start(void);

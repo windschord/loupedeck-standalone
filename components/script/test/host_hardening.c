@@ -137,7 +137,7 @@ static uint32_t h_now(void)
 
 static char g_saved[256];
 static int h_save(const char *n, const char *json) { (void)n; snprintf(g_saved, sizeof(g_saved), "%s", json ? json : ""); return 0; }
-static char *h_load(const char *n) { (void)n; return g_saved[0] ? strdup(g_saved) : NULL; }
+static int h_load(const char *n, char **json) { (void)n; *json = g_saved[0] ? strdup(g_saved) : NULL; return 0; }
 
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,

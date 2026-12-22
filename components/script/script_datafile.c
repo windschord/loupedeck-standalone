@@ -18,8 +18,9 @@
 static StaticSemaphore_t s_lock_buf;
 static SemaphoreHandle_t s_lock;        /* NULL: not loaded yet */
 static script_data_t s_data;
-static bool s_unreadable;
-static bool s_dirty;                    /* guarded by s_lock */
+static bool s_unreadable, s_no_writer;  /* saving is refused: see script_data_load() */
+static bool s_deleted;                  /* saving is refused: see script_data_clear() */
+static bool s_dirty;                    /* these and s_data are guarded by s_lock */
 
 #define WRITE_MS 2000                   /* several ld.save() in a row make one write */
 #define RETRY_MS 30000                  /* e.g. card full: do not hammer it */
@@ -97,12 +98,14 @@ void script_data_load(void)
 {
     char *text;
     esp_err_t err = read_file(&text);
-    if (err == ESP_OK && text && !script_data_parse(&s_data, text)) {
+    script_data_result_t r = err == ESP_OK && text ? script_data_parse(&s_data, text) : SCRIPT_DATA_OK;
+    if (r == SCRIPT_DATA_DAMAGED) {
         err = storage_copy_file(DATA_PATH, DATA_BAD_PATH);
         script_log("ERROR: script-data.json is damaged: starting without saved values (%s)",
                    err == ESP_OK ? "the file is kept as script-data.json.bad" : "it could not be copied to .bad");
-    } else if (err != ESP_OK) {
-        script_log("ERROR: script-data.json could not be read");
+    } else if (err != ESP_OK || r != SCRIPT_DATA_OK) {
+        err = ESP_FAIL;         /* no memory: the file is fine */
+        script_log("ERROR: script-data.json could not be read%s", r == SCRIPT_DATA_NO_MEM ? " (no memory)" : "");
     }
     free(text);
     if (err != ESP_OK) {
@@ -111,40 +114,56 @@ void script_data_load(void)
     }
     s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);      /* from now on other tasks may use the data */
     if (xTaskCreate(write_task, "script_data", 6144, NULL, 1, NULL) != pdPASS) {
-        script_log("ERROR: no memory for the writer task: ld.save() is not stored on the card");
+        s_no_writer = true;
+        script_log("ERROR: no memory for the writer task: ld.save() is refused until the next start");
     }
 }
 
 script_data_result_t script_data_store(const char *name, const char *json)
 {
-    if (!s_lock || s_unreadable) {
+    if (!s_lock) {
         return SCRIPT_DATA_UNREADABLE;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    script_data_result_t r = script_data_set(&s_data, name, json);
+    script_data_result_t r = s_deleted ? SCRIPT_DATA_DELETED : s_unreadable ? SCRIPT_DATA_UNREADABLE :
+                             s_no_writer ? SCRIPT_DATA_NO_MEM : script_data_set(&s_data, name, json);
     s_dirty |= r == SCRIPT_DATA_OK;
     xSemaphoreGive(s_lock);
     return r;
 }
 
-char *script_data_fetch(const char *name)
+script_data_result_t script_data_fetch(const char *name, char **json)
 {
+    *json = NULL;
     if (!s_lock) {
-        return NULL;
+        return SCRIPT_DATA_OK;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    char *json = script_data_get(&s_data, name);
+    script_data_result_t r = script_data_get(&s_data, name, json);
     xSemaphoreGive(s_lock);
-    return json;
+    return r;
 }
 
+/* The caller holds storage_lock(), so write_pending() is not in the middle of a write. */
 void script_data_clear(void)
+{
+    struct stat st;
+    if (!s_lock || stat(DATA_PATH, &st) == 0 || errno != ENOENT || storage_interrupted(DATA_PATH)) {
+        return;     /* the deletion failed before it: go on with the values, and do not replace a file that could not be read */
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    script_data_free(&s_data);
+    s_unreadable = false;
+    s_dirty = false;
+    s_deleted = true;       /* the running script still has the old values in its variables: it must not save them again */
+    xSemaphoreGive(s_lock);
+}
+
+void script_data_new_vm(void)
 {
     if (s_lock) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        script_data_free(&s_data);
-        s_unreadable = false;
-        s_dirty = true;
+        s_deleted = false;
         xSemaphoreGive(s_lock);
     }
 }

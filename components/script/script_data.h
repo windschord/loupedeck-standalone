@@ -20,16 +20,17 @@ typedef struct {
 } script_data_t;
 
 typedef enum { SCRIPT_DATA_OK = 0, SCRIPT_DATA_SAME /* it already had that value */, SCRIPT_DATA_FULL, SCRIPT_DATA_NO_MEM,
-               SCRIPT_DATA_UNREADABLE /* the file could not be read at boot: refuse to replace it */ } script_data_result_t;
+               SCRIPT_DATA_UNREADABLE /* the file could not be read at boot: refuse to replace it */,
+               SCRIPT_DATA_DELETED /* all data was deleted while this script was running */, SCRIPT_DATA_DAMAGED } script_data_result_t;
 
 /* 1..32 of A-Z a-z 0-9 _ . - */
 bool script_data_name_ok(const char *name);
 /* json: one line; NULL: delete. The name must be valid. */
 script_data_result_t script_data_set(script_data_t *d, const char *name, const char *json);
-/* malloc'd copy of the JSON text; NULL: not there (or no memory) */
-char *script_data_get(const script_data_t *d, const char *name);
+/* *json: malloc'd copy of the JSON text, NULL if it is not there. SCRIPT_DATA_OK or _NO_MEM. */
+script_data_result_t script_data_get(const script_data_t *d, const char *name, char **json);
 /* The whole file (malloc'd; NULL: no memory) */
 char *script_data_text(const script_data_t *d);
-/* The opposite, into an empty *d. False: not in the format above, or no memory. */
-bool script_data_parse(script_data_t *d, const char *text);
+/* The opposite, into an empty *d. SCRIPT_DATA_OK, _DAMAGED (not in the format above) or _NO_MEM; *d stays empty then. */
+script_data_result_t script_data_parse(script_data_t *d, const char *text);
 void script_data_free(script_data_t *d);
