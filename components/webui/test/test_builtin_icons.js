@@ -35,7 +35,8 @@ const select = { opts: ['', 'builtin:play'], v: '', get value() { return this.v;
 setIcon(select, 'builtin:play'); assert(select.value === 'builtin:play' && select.opts.length === 2);
 setIcon(select, 'builtin:from-a-newer-firmware'); assert(select.value === 'builtin:from-a-newer-firmware' && select.opts.length === 3);
 setIcon(select, ''); assert(select.value === '' && select.opts.length === 3);
-assert(!/\$\('k?icon'\)\.value=/.test(html), 'only setIcon() sets the icon lists');
+assert(!/\$\('k?icon'\)\.value=(?!'')/.test(html), 'only setIcon() sets the icon lists');
+for (const id of ['icon', 'kicon']) assert(new RegExp("method:'DELETE'[^\\n]*\\$\\('" + id + "'\\)\\.value='';await loadIcons\\(\\)").test(html), id + ': a deleted icon does not stay selected');
 
 assert(read('www/icons.js').includes('Copyright (c) 2026 Lucide Icons') && read('www/icons.js').includes('Copyright (c) 2013-present Cole Bemis'), 'licence notice');
 console.log('builtin icons: ' + names.length + ' icons OK');

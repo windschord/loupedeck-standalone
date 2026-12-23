@@ -1071,6 +1071,12 @@ static void poll_once(void)
     }
     if (svc_io_lock(&SPOTIFY, POLL_IO_WAIT_MS) != ESP_OK) {
         poll_kick();   /* an operation is running: try again in a moment (not a failure) */
+        CACHE_LOCK();
+        const bool stale = s_np_valid && !np_recent();
+        CACHE_UNLOCK();
+        if (stale) {
+            state_lost();
+        }
         return;
     }
     spotify_np_t before, after;
@@ -1085,6 +1091,7 @@ static void poll_once(void)
     svc_io_unlock(&SPOTIFY);
     CACHE_LOCK();
     spotify_poll_done(&s_poll, mono_ms(), e == ESP_OK, ra == -2 ? 0 : (ra > 0 ? ra : 30));   /* 429 without a usable header: 30 s */
+    had = had && s_np_shown_valid;   /* a redraw during the request may have found the old state too old, and shown "--" */
     bool changed = e == ESP_OK && (!had || np_changed(&before, &after));
     if (changed) {
         s_np_shown = after;
