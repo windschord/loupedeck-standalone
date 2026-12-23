@@ -54,7 +54,7 @@ ip_input_t ip_screen_button(ip_screen_t *m, uint8_t id, bool pressed, uint64_t n
         return IP_INPUT_PASS;
     }
     if (!m->down) {
-        return IP_INPUT_SWALLOW;    /* its press was not seen, or belonged to the password reset */
+        return IP_INPUT_SWALLOW;    /* it opened the screen, or its press was not seen or belonged to the password reset */
     }
     if (now_ms - m->press_ms >= IP_SCREEN_HOLD_MS) {
         open_screen(m, now_ms);     /* released before the timer ran */
@@ -101,7 +101,6 @@ void ip_screen_tick(ip_screen_t *m, uint64_t now_ms)
 {
     if (m->down && now_ms - m->press_ms >= IP_SCREEN_HOLD_MS) {
         open_screen(m, now_ms);
-        m->dead_buttons |= 1u << IP_SCREEN_BUTTON_ID;   /* still held: its release does nothing */
     } else if (m->open && now_ms - m->open_ms >= IP_SCREEN_SHOW_MS) {
         m->open = false;
     }

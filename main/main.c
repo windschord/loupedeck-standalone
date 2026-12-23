@@ -292,7 +292,8 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     }
     ip_view_t ip;
     ip_screen_ui_view(setup_pending(), &ip);
-    s_setup_shown = ip.setup;
+    ip_cell_t probe;
+    s_setup_shown = ip.setup && ip_view_cell(&ip, 0, info.key_cols, info.key_rows, &probe);     /* a smaller grid shows nothing */
     int bright = config_brightness();
     if (bright == 0 && (ip.open || ip.setup)) {
         bright = 6;     /* the default: the address must be readable whatever is configured */
