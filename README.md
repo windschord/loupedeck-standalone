@@ -132,7 +132,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
   * このファームウェアにない名前は、設定を拒否せずにアイコンなしで表示する。
   * `pc` アクションのキーとダイヤルは、PC エージェントとつながるまで灰色になる (内蔵アイコンでないキーは、これまでどおり `NOT PAIRED` / `OFFLINE` と出る)。
 * **オン・オフを切り替えるキー**: `"toggle": true` を書くと、今の状態をキーに出す。オンは `icon_color` で塗りつぶし、オフは背景色のまま。状態が届いていない間は、どちらでもない `--` を出す。状態は次から届く。
-  * Spotify の `play_pause` (Playing / Paused)、`shuffle` (On / Off)、`repeat` (All / One / Off)。プレーヤーの状態を約 30 秒取得できない時と、連携を解除した時は `--` に戻る。
+  * Spotify の `play_pause` (Playing / Paused)、`shuffle` (On / Off)、`repeat` (All / One / Off)。最後に取得できた時から 30 秒以内に次の状態を取得できない (または、できる見込みがない) 時と、連携を解除した時は `--` に戻る。
   * `pc` の `media` / `mute`: PC エージェントが知らせるミュートの状態。
   * それ以外 (照明など): スクリプトの `ld.key_state()`。スクリプトが渡した状態は、上の 2 つより優先し、次に渡すか、スクリプトを読み込み直すまで残る。元の機器と連絡が取れなくなった時は、スクリプトから `nil` を渡すこと。
   * 画像のアイコンを設定したキーには状態を出さない。

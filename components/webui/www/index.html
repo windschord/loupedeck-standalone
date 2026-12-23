@@ -752,7 +752,7 @@ $('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName'
   await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
   delete sideCache[n+'.rgb565'];await loadIcons();setIcon($('kicon'),n+'.rgb565');msg('アップロード完了');drawKnobs();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
-$('kdelIcon').onclick=async()=>{const n=$('kicon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete sideCache[n];delete iconCache[n];await loadIcons();msg('削除しました');drawKnobs();drawGrid();}catch(e){msg(e.message,1);}};
+$('kdelIcon').onclick=async()=>{const n=$('kicon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete sideCache[n];delete iconCache[n];$('kicon').value='';await loadIcons();msg('削除しました');drawKnobs();drawGrid();}catch(e){msg(e.message,1);}};
 $('save').onclick=async()=>{if(cfg.unloaded)return msg('設定を読み込めていないので保存できません。画面を開き直してください',1);
  try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
  const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});afterSave(r.saved_at);msg(r.changed===false?'変更がないので、書き込みませんでした':'保存しました'+noHist(r),r.history===false);}catch(e){msg('保存失敗: '+e.message,1);}};
@@ -781,7 +781,7 @@ $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').val
   await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
   delete iconCache[n+'.rgb565'];await loadIcons();setIcon($('icon'),n+'.rgb565');msg('アップロード完了');drawGrid();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
-$('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
+$('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];$('icon').value='';await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
 /* ---- services: schema (GET /api/services) drives the action forms, the dial editor and the 連携 tab ---- */
 async function svcLoad(){try{svcSet(await api('/api/services'));}catch(e){svcSet([]);}}
 const svcPost=(id,what,body)=>api('/api/services/'+id+'/'+what,Object.assign({method:'POST'},body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
