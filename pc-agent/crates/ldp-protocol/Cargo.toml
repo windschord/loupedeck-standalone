@@ -1,0 +1,20 @@
+[package]
+name = "ldp-protocol"
+description = "Loupedeck PC agent wire protocol (envelope, canonicalization, HMAC, replay cache)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+hkdf = "0.13.0"
+hmac = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+x25519-dalek = "3"
