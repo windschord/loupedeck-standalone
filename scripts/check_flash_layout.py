@@ -49,7 +49,10 @@ def main():
     if len(sys.argv) > 1:
         build = sys.argv[1]
         with open(os.path.join(build, "flasher_args.json"), encoding="utf-8") as f:
-            files = json.load(f)["flash_files"]
+            args = json.load(f)
+        files = args["flash_files"]
+        if any("erase" in a for a in args.get("write_flash_args", [])):
+            bad.append(f"idf.py flash が全体を消去します: {args['write_flash_args']}")
         if not files:
             bad.append("flasher_args.json に書き込むファイルがありません")
         for offset, name in files.items():

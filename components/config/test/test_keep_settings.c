@@ -113,7 +113,7 @@ static void test_flash_again(void)
     boot();
     CHECK(running(default_page()) && !s_info.degraded && slurp(CONFIG_FILE_PATH));     /* empty card: the demo is stored */
     CHECK(config_set_from_text(MINE, 1766366000, err, sizeof(err)) == ESP_OK);         /* ... and changed */
-    char *saved = slurp(CONFIG_FILE_PATH);
+    char *saved = strdup(slurp(CONFIG_FILE_PATH));
     g_flash_has_old = true;                     /* must not matter any more */
     for (int i = 0; i < 3; i++) {
         boot();
@@ -121,6 +121,7 @@ static void test_flash_again(void)
         CHECK(!s_info.degraded && !s_info.migrated && !s_info.config_recovered);
     }
     CHECK(g_flash_reads == 1);
+    free(saved);
 }
 
 /* An older firmware (or one where a component did not start) does not accept the settings; then the right one is back. */
@@ -156,6 +157,27 @@ static void test_save_replaces(void)
     CHECK(!s_info.degraded && running("Next") && holds(CONFIG_BAD_PATH, MINE));
     boot();
     CHECK(running("Next") && !s_info.config_recovered && holds(CONFIG_BAD_PATH, MINE));
+    /* REQ-0028: also in the history. This firmware refuses to go back to it, the other one does. */
+    config_version_t v[4];
+    CHECK(config_history_list(v, 4) == 1);
+    CHECK(config_history_restore(v[0].id, 0, err, sizeof(err)) == ESP_ERR_INVALID_ARG && running("Next"));
+    g_knows_pc = true;
+    boot();
+    CHECK(config_history_restore(v[0].id, 0, err, sizeof(err)) == ESP_OK && running("Mine"));
+}
+
+/* "Back to the defaults" on a firmware that does not accept the settings */
+static void test_reset(void)
+{
+    char err[96];
+    new_card();
+    boot();
+    put(CONFIG_FILE_PATH, MINE);
+    g_knows_pc = false;
+    boot();
+    CHECK(config_reset_to_default(0, err, sizeof(err)) == ESP_OK && !s_info.degraded && running(default_page()));
+    config_version_t v[4];
+    CHECK(config_history_list(v, 4) == 1 && holds(CONFIG_BAD_PATH, MINE));
 }
 
 /* .bad cannot be written: nothing changes, and the save tries again */
@@ -172,6 +194,8 @@ static void test_no_copy(void)
     CHECK(rmdir(CONFIG_BAD_PATH) == 0);
     CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK);
     CHECK(holds(CONFIG_BAD_PATH, "{broken") && running("Next") && s_info.bad_saved && !s_info.invalid_kept);
+    config_version_t v[4];
+    CHECK(config_history_list(v, 4) == 0);      /* not a version to go back to */
 }
 
 /* REQ-0026: settings that are still in the internal flash */
@@ -216,6 +240,7 @@ int main(void)
     test_flash_again();
     test_other_firmware();
     test_save_replaces();
+    test_reset();
     test_no_copy();
     test_from_flash();
     test_seed_script();

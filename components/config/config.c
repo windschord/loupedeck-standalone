@@ -32,6 +32,8 @@ static config_storage_info_t s_info;
  * in .bad as well needs nothing special: SAVE_NORMAL.) */
 static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invalid and not in .bad */,
               SAVE_REFUSED /* the settings in the flash are not copied yet */ } s_save_mode;
+/* config.json is a complete JSON document that only this firmware does not accept: a version to go back to (REQ-0028) */
+static bool s_rejected;
 
 /* Exists once the settings of an older firmware were taken over from the flash, or there were none. From then on the flash
  * is never looked at again: it would bring back old or deleted data. */
@@ -100,6 +102,7 @@ typedef enum { LOAD_MISSING, LOAD_UNREADABLE, LOAD_INVALID, LOAD_OK } load_resul
 static load_result_t load_file(cJSON **out, char *why, size_t why_len)
 {
     *out = NULL;
+    s_rejected = false;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
         const bool missing = errno == ENOENT;
@@ -130,6 +133,7 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
             *out = j;
             r = LOAD_OK;
         } else {
+            s_rejected = j != NULL;
             cJSON_Delete(j);
         }
     }
@@ -276,7 +280,8 @@ esp_err_t config_init(void)
         return install_default(false);
     case LOAD_INVALID:
         s_info.config_recovered = true;
-        s_info.bad_saved = storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
+        s_info.bad_saved = config_same_content(CONFIG_FILE_PATH, CONFIG_BAD_PATH) ||    /* from the previous boot */
+                           storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
         ESP_LOGW(TAG, "stored config invalid (%s); copy in %s: %s; running with default config in RAM", why, CONFIG_BAD_PATH,
                  s_info.bad_saved ? "saved" : "FAILED");
         note("config.json invalid", why);
@@ -328,6 +333,7 @@ esp_err_t config_storage_format(bool *erased)
     make_dirs();
     memset(&s_info, 0, sizeof(s_info));
     s_save_mode = SAVE_NORMAL;
+    s_rejected = false;
     if (err != ESP_OK) {
         note("some of the stored data could not be deleted", NULL);
     }
@@ -384,7 +390,8 @@ static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char
         return ESP_OK;      /* "save" without a change: do not push a real version out of the history */
     }
     /* else config.json is not a version to go back to */
-    const bool to_history = s_save_mode == SAVE_NORMAL && !s_info.degraded && !storage_interrupted(CONFIG_FILE_PATH);
+    const bool to_history = ((s_save_mode == SAVE_NORMAL && !s_info.degraded) || s_rejected) &&
+                            !storage_interrupted(CONFIG_FILE_PATH);
     esp_err_t r = keep_old_before_save(err, err_len);
     if (r != ESP_OK) {
         return r;
@@ -445,6 +452,7 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
         return r;
     }
     s_info.degraded = false;
+    s_rejected = false;
     if (s_save_mode == SAVE_KEEP_OLD) {
         s_save_mode = SAVE_NORMAL;      /* replaced: never copy the new config.json to .bad */
         s_info.invalid_kept = false;
