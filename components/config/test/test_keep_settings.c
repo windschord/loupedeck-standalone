@@ -133,6 +133,10 @@ static void test_other_firmware(void)
     g_knows_pc = false;
     for (int i = 0; i < 2; i++) {
         boot();
+        const struct utimbuf old = { 1000000000, 1000000000 };
+        struct stat st;
+        CHECK(stat(CONFIG_BAD_PATH, &st) == 0 && (st.st_mtime == old.modtime) == (i > 0));     /* written once only */
+        CHECK(utime(CONFIG_BAD_PATH, &old) == 0);
         CHECK(running(default_page()));
         CHECK(s_info.degraded && s_info.config_recovered && s_info.bad_saved && !s_info.invalid_kept);
         CHECK(holds(CONFIG_FILE_PATH, MINE) && holds(CONFIG_BAD_PATH, MINE));
@@ -178,6 +182,27 @@ static void test_reset(void)
     CHECK(config_reset_to_default(0, err, sizeof(err)) == ESP_OK && !s_info.degraded && running(default_page()));
     config_version_t v[4];
     CHECK(config_history_list(v, 4) == 1 && holds(CONFIG_BAD_PATH, MINE));
+    char *kept = config_history_text(v[0].id);
+    CHECK(kept && strcmp(kept, MINE) == 0);
+    free(kept);
+}
+
+/* The save fails (config.json.tmp cannot be written), then works: the settings are in the history once */
+static void test_save_fails(void)
+{
+    char err[96];
+    config_version_t v[4];
+    new_card();
+    boot();
+    put(CONFIG_FILE_PATH, MINE);
+    g_knows_pc = false;
+    boot();
+    CHECK(mkdir(CONFIG_FILE_PATH STORAGE_TMP_SUFFIX, 0755) == 0);
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_FAIL);
+    CHECK(s_info.degraded && holds(CONFIG_FILE_PATH, MINE) && config_history_list(v, 4) == 0);
+    CHECK(rmdir(CONFIG_FILE_PATH STORAGE_TMP_SUFFIX) == 0);
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK);
+    CHECK(running("Next") && config_history_list(v, 4) == 1 && holds(CONFIG_BAD_PATH, MINE));
 }
 
 /* .bad cannot be written: nothing changes, and the save tries again */
@@ -241,6 +266,7 @@ int main(void)
     test_other_firmware();
     test_save_replaces();
     test_reset();
+    test_save_fails();
     test_no_copy();
     test_from_flash();
     test_seed_script();
