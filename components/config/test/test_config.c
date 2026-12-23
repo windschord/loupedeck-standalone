@@ -85,11 +85,19 @@ static void test_builtin_icon_refs(void)
     cJSON_AddStringToObject(k, "icon_color", "#4ADE80");
     config_knob_from_json(k, &d);
     CHECK(d.icon_r == 0x4a && d.icon_g == 0xde && d.icon_b == 0x80 && d.label_r == 0x11, "icon_color");
+    /* REQ-0041: the amount is shown while it is known, and only then */
+    CHECK(!d.has_value, "no amount yet");
     knob_overlay_t o;
     memset(&o, 0, sizeof(o));
     config_knob_overlay_show(&o, "\xEF\x80\xA8", true, 68, 0, 100);
     config_knob_apply_overlay(&o, &d);
+    CHECK(d.has_value && d.value == 68 && d.vmin == 0 && d.vmax == 100, "amount for the number and the bar");
     CHECK(!strcmp(d.base_label, "Volume") && strcmp(d.label, "Volume"), "the configured label is still known under a dial");
+    config_knob_overlay_show(&o, "\xEF\x80\xA8\n--", false, 0, 0, 0);
+    config_knob_disp_init(&d);
+    config_knob_from_json(k, &d);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(!d.has_value, "the amount is not known any more");
     cJSON_Delete(k);
 }
 
