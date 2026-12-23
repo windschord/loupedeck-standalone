@@ -409,6 +409,16 @@ static void test_saved_at(void)
     cJSON_Delete(j);
     cJSON_Delete(old);
 
+    /* the key written in another case on a PC */
+    old = cJSON_Parse("{\"b\":1,\"Saved_At\":1766366000}");
+    j = cJSON_Parse("{\"b\":1}");
+    CHECK(config_stamp_saved(j, old, T2) && config_saved_at_of(j) == T1, "unchanged, key in another case");
+    cJSON_Delete(j);
+    j = cJSON_Parse("{\"b\":2}");
+    CHECK(!config_stamp_saved(j, old, T2) && config_saved_at_of(j) == T2, "changed, key in another case");
+    cJSON_Delete(j);
+    cJSON_Delete(old);
+
     /* sent twice */
     old = cJSON_Parse("{\"b\":1,\"saved_at\":1766000000}");
     j = cJSON_Parse("{\"b\":2,\"saved_at\":1700000000,\"Saved_At\":1700000001,\"saved_at\":6}");
