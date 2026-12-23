@@ -1,4 +1,4 @@
-// Tests for the login / first-setup button in www/index.html (REQ-0020): it cannot be pressed again until the device answers, it looks
+// Tests for the login / first-setup button in www/index.html (the login of REQ-0020): it cannot be pressed again until the device answers, it looks
 // disabled meanwhile, and it can be pressed again after an error. No DOM library: the handler runs against small stand-ins.
 // Usage: node test_auth_ui.js
 'use strict';
@@ -33,11 +33,11 @@ for (const [mode, fields, url] of [['login', LOGIN, '/api/auth/login'], ['setup'
     assert.strictEqual(s.started(), 1);
     assert.strictEqual(s.go.disabled, false);
   });
-  t(mode + ': enabled again after an error, and the next press is sent', async () => {
+  for (const err of ['wrong password', 'Failed to fetch']) t(mode + ': enabled again after "' + err + '", and the next press is sent', async () => {
     const s = screen(mode, fields), done = s.go.click();
-    s.answer.fail('Failed to fetch'); await done;
+    s.answer.fail(err); await done;
     assert.strictEqual(s.go.disabled, false);
-    assert.strictEqual(s.$('authMsg').textContent, 'Failed to fetch');
+    assert.strictEqual(s.$('authMsg').textContent, err);
     assert.strictEqual(s.started(), 0);
     const again = s.go.click();
     assert.strictEqual(s.calls.length, 2);
@@ -55,13 +55,14 @@ t('an input error sends nothing and leaves the button enabled', async () => {
 });
 t('a disabled button looks disabled, also with the pointer on it', () => {
   // button:hover and button:disabled have the same specificity, so the later rule wins.
-  const css = between('<style>', '</style>'), hover = css.indexOf('button:hover{'), dis = css.match(/button:disabled\{([^}]*)\}/);
-  assert(dis, 'no button:disabled rule');
-  assert(hover >= 0 && dis.index > hover, 'button:disabled must come after button:hover');
-  const opacity = /(?:^|;)opacity:([\d.]+)/.exec(dis[1]);
-  assert(opacity && Number(opacity[1]) <= 0.6, 'not dimmed');
-  assert(/(?:^|;)background:/.test(dis[1]), 'the hover background would stay');
-  assert(/(?:^|;)cursor:not-allowed/.test(dis[1]));
+  const css = between('<style>', '</style>'), rule = sel => new RegExp('(?:^|[\\s}])button:' + sel + '\\s*\\{([^}]*)\\}').exec(css);
+  const prop = (r, name) => { const m = new RegExp('(?:^|;)\\s*' + name + '\\s*:\\s*([^;]+)').exec(r[1]); return m && m[1].trim(); };
+  const hover = rule('hover'), dis = rule('disabled');
+  assert(hover && dis, 'button:hover / button:disabled rule not found');
+  assert(dis.index > hover.index, 'button:disabled must come after button:hover');
+  assert(Number(prop(dis, 'opacity') || 1) <= 0.6, 'not dimmed');
+  assert(prop(dis, 'background') && prop(dis, 'background') !== prop(hover, 'background'), 'the hover background would stay');
+  assert.strictEqual(prop(dis, 'cursor'), 'not-allowed');
 });
 
 (async () => {
