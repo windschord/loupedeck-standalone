@@ -53,6 +53,8 @@ typedef struct {
     uint8_t fg[3], bg[3];
 } script_knob_label_t;
 
+#define SCRIPT_KEY_STATE_MAX 15
+
 typedef struct {
     /* page < 0: the active page */
     int (*label)(int page, int key, const char *text);
@@ -85,6 +87,8 @@ typedef struct {
     /* side screens next to the knobs (60x90, knob hardware id 1..6); page < 0: the active page. Runtime overlay only. */
     int (*knob_label)(int page, int knob, const script_knob_label_t *ov);
     int (*knob_value)(int page, int knob, double value, double vmin, double vmax);
+    /* state of an on/off key: 1 on, 0 off, -1 unknown; text (<= SCRIPT_KEY_STATE_MAX bytes, may be NULL) is shown instead of On / Off */
+    int (*key_state)(int page, int key, int state, const char *text);
 } script_host_t;
 
 #ifdef __cplusplus

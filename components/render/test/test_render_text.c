@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "render_text.h"
+#include "builtin_icons.h"
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -124,6 +125,40 @@ int main(void)
     CHECK(!rt_is_symbol_line("\xEF\x80\xA8" "a"), "mixed");
     CHECK(!rt_is_symbol_line("\xFF"), "invalid");
     CHECK(rt_first_line_len("ab\ncd") == 2 && rt_first_line_len("abc") == 3 && rt_first_line_len(NULL) == 0, "first line");
+
+    /* the line a service dial puts above its text */
+    bool sym;
+    CHECK(!strcmp(rt_skip_symbol_line("\xEF\x80\xA8\nSong", &sym), "Song") && sym, "symbol line left out");
+    CHECK(!rt_skip_symbol_line("\xEF\x80\xA8", &sym)[0] && sym, "nothing but the symbol");
+    CHECK(!strcmp(rt_skip_symbol_line("Vol\n5", &sym), "Vol\n5") && !sym, "text stays");
+    CHECK(!rt_skip_symbol_line("", NULL)[0], "empty text");
+    CHECK(!strcmp(rt_skip_symbol_line(longw, &sym), longw) && !sym, "long first line");
+
+    CHECK(rt_dark_text_on(0xfb, 0xbf, 0x24) && rt_dark_text_on(0x4a, 0xde, 0x80) && rt_dark_text_on(255, 255, 255), "black on light colours");
+    CHECK(!rt_dark_text_on(0, 0, 0) && !rt_dark_text_on(0x1d, 0x40, 0xaf) && !rt_dark_text_on(0x90, 0, 0), "white on dark colours");
+
+    /* REQ-0040: built-in icons */
+    CHECK(BUILTIN_ICON_COUNT > 50, "icons");
+    for (int i = 0; i < BUILTIN_ICON_COUNT; i++) {
+        const builtin_icon_t *ic = &BUILTIN_ICONS[i];
+        CHECK(i == 0 || strcmp(BUILTIN_ICONS[i - 1].name, ic->name) < 0, "sorted");
+        CHECK(builtin_icon_find(ic->name) == ic, "every icon is found");
+        static uint8_t px[BUILTIN_ICON_LARGE * BUILTIN_ICON_LARGE];
+        for (int large = 0; large < 2; large++) {
+            const int size = large ? BUILTIN_ICON_LARGE : BUILTIN_ICON_SMALL;
+            builtin_icon_expand(large ? ic->large : ic->small, size, px);
+            int opaque = 0;
+            for (int p = 0; p < size * size; p++) {
+                opaque += px[p] == 255;
+            }
+            CHECK(opaque > size && opaque < size * size / 2, "an icon is neither empty nor a block");
+        }
+    }
+    CHECK(!builtin_icon_find(NULL) && !builtin_icon_find("") && !builtin_icon_find("zzz") && !builtin_icon_find("a"), "unknown names");
+    const uint8_t mask[2] = { 0x0f, 0x81 };
+    uint8_t four[4];
+    builtin_icon_expand(mask, 2, four);
+    CHECK(four[0] == 0 && four[1] == 255 && four[2] == 136 && four[3] == 17, "high nibble first");
 
     if (fails) {
         printf("%d FAILED\n", fails);

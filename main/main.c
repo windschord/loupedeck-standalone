@@ -289,6 +289,14 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             if (k.present) {
                 /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon) */
                 cJSON *act = config_dup_key_action(-1, i);
+                if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
+                    char text[sizeof(k.state_text)];
+                    const int on = services_key_state(act, text, sizeof(text));
+                    if (on >= 0) {
+                        k.state = on ? CONFIG_STATE_ON : CONFIG_STATE_OFF;
+                        strlcpy(k.state_text, text, sizeof(k.state_text));
+                    }
+                }
                 has_face = act && services_key_face(act, !k.label[0] && !k.icon[0], img, &f);
                 cJSON_Delete(act);
             }

@@ -26,6 +26,9 @@ typedef struct {
  *  without an icon (the key keeps its label). play_pause shows pause while playing and play otherwise; shuffle / repeat are ON when
  *  active and DIM when off. */
 bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out);
+/** What an on/off key for `op` shows: 1 on, 0 off, -1 not known (no player state) or not an op that switches something. text (cap
+ *  bytes) gets the ASCII text for it, "" when -1. */
+int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char *text, size_t cap);
 /** The op's face depends on the player state (the poll must run while such a key is displayed). */
 bool spotify_op_needs_state(const char *op);
 /** caption: "none" | "title" | "artist" (anything else = none). */
@@ -89,6 +92,9 @@ void spotify_poll_begin(spotify_poll_t *p);
 bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed);
 /** Record a finished poll. retry_after_s > 0 (HTTP 429) delays the next poll at least that long (capped). */
 void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_after_s);
+/** So many polls in a row failed (SPOTIFY_FAILS_LOST, about half a minute) that the last known state must not be shown any more. */
+#define SPOTIFY_FAILS_LOST 3
+bool spotify_poll_lost(const spotify_poll_t *p);
 /** A command was sent: poll again after delay_ms (earlier forces stay). */
 void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms);
 /** Milliseconds until the next poll may run (0 = now), for the poller's sleep. needed false: a long sleep. */

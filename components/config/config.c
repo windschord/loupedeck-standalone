@@ -40,11 +40,6 @@ static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invali
 #define SET_ERR(...) do { if (err && err_len) snprintf(err, err_len, __VA_ARGS__); } while (0)
 
 /* ---- runtime overlays (never persisted); guarded by s_lock ---- */
-typedef struct {
-    bool has_label, has_bg;
-    uint8_t r, g, b;
-    char label[48];
-} key_overlay_t;
 /* side screens: per page and knob id (1..6); knob_overlay_t is in config_internal.h */
 #define KNOB_SLOTS CONFIG_KNOB_SLOTS
 static knob_overlay_t *s_nov;                /* [CONFIG_MAX_PAGES][KNOB_SLOTS], allocated lazily */
@@ -670,58 +665,12 @@ void config_mqtt_uri(char *out, size_t len)
 
 bool config_get_key(int page, int key_index, config_key_t *out)
 {
-    memset(out, 0, sizeof(*out));
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int rp = page < 0 ? s_active_page : page;
     const key_overlay_t *ov = (s_kov && rp >= 0 && rp < CONFIG_MAX_PAGES && key_index >= 0 && key_index <= CONFIG_MAX_KEY_INDEX)
                                   ? &KOV(rp, key_index) : NULL;
-    const cJSON *k = find_idx(cJSON_GetObjectItem(page_at(page), "keys"), key_index);
-    if (k) {
-        out->present = true;
-        uint8_t r = 0, g = 0, b = 0;
-        const cJSON *bg = cJSON_GetObjectItem(k, "bg");
-        if (cJSON_IsString(bg)) {
-            config_parse_color(bg->valuestring, &r, &g, &b);
-        }
-        out->bg565 = config_rgb565(r, g, b);
-        const cJSON *ic = cJSON_GetObjectItem(k, "icon");
-        if (cJSON_IsString(ic)) {
-            strlcpy(out->icon, ic->valuestring, sizeof(out->icon));
-        }
-        const cJSON *lb = cJSON_GetObjectItem(k, "label");
-        if (cJSON_IsString(lb)) {
-            strlcpy(out->label, lb->valuestring, sizeof(out->label));
-        }
-        out->label_r = out->label_g = out->label_b = 0xff;
-        out->label_size = CONFIG_LABEL_MEDIUM;
-        out->label_pos = CONFIG_LABEL_CENTER;
-        const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
-        if (cJSON_IsString(lc)) {
-            config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
-        }
-        const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
-        if (cJSON_IsString(ls)) {
-            config_label_size_parse(ls->valuestring, &out->label_size);
-        }
-        const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
-        if (cJSON_IsString(lp)) {
-            config_label_pos_parse(lp->valuestring, &out->label_pos);
-        }
-    }
-    if (ov && (ov->has_label || ov->has_bg)) {
-        if (!out->present) { /* overlay on an unconfigured key */
-            out->present = true;
-            out->label_r = out->label_g = out->label_b = 0xff;
-            out->label_size = CONFIG_LABEL_MEDIUM;
-            out->label_pos = CONFIG_LABEL_CENTER;
-        }
-        if (ov->has_label) {
-            strlcpy(out->label, ov->label, sizeof(out->label));
-        }
-        if (ov->has_bg) {
-            out->bg565 = config_rgb565(ov->r, ov->g, ov->b);
-        }
-    }
+    config_key_from_json(find_idx(cJSON_GetObjectItem(page_at(page), "keys"), key_index), out);
+    config_key_apply_overlay(ov, out);
     xSemaphoreGive(s_lock);
     return out->present;
 }
@@ -889,6 +838,19 @@ esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, u
         o->r = r;
         o->g = g;
         o->b = b;
+    }
+    xSemaphoreGive(s_lock);
+    return o ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_overlay_key_state(int page, int key_index, config_key_state_t state, const char *text)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    key_overlay_t *o = overlay_slot(page, key_index);
+    if (o) {
+        o->has_state = true;
+        o->state = (uint8_t)state;
+        snprintf(o->state_text, sizeof(o->state_text), "%s", text ? text : "");
     }
     xSemaphoreGive(s_lock);
     return o ? ESP_OK : ESP_ERR_INVALID_ARG;

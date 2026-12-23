@@ -55,6 +55,27 @@ bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spot
     return true;
 }
 
+/* REQ-0042 */
+int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char *text, size_t cap)
+{
+    const char *t = "";
+    int on = -1;
+    if (op && np_valid && np && np->active) {
+        if (!strcmp(op, "play_pause")) {
+            on = np->is_playing;
+            t = on ? "Playing" : "Paused";
+        } else if (!strcmp(op, "shuffle")) {
+            on = np->shuffle;
+            t = on ? "On" : "Off";
+        } else if (!strcmp(op, "repeat")) {
+            on = strcmp(np->repeat, "off") != 0;
+            t = !on ? "Off" : !strcmp(np->repeat, "track") ? "One" : "All";
+        }
+    }
+    snprintf(text, cap, "%s", t);
+    return on;
+}
+
 void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which, char *out, size_t cap)
 {
     if (!out || cap == 0) {
@@ -318,6 +339,11 @@ static int64_t until_due(const spotify_poll_t *p, int64_t now)
 bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed)
 {
     return p && needed && until_due(p, now_ms) <= 0;
+}
+
+bool spotify_poll_lost(const spotify_poll_t *p)
+{
+    return p && p->fails >= SPOTIFY_FAILS_LOST;
 }
 
 void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_after_s)

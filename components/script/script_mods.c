@@ -127,6 +127,24 @@ static int m_bg(bvm *vm)
     return ret_bool(vm, H->bg(page, key, r, g, b) == 0);
 }
 
+/* ld.key_state(key, on [, text [, page]]) : on true / false / nil (= not known) */
+static int m_key_state(bvm *vm)
+{
+    static const char USE[] = "ld.key_state(key:int, on:bool|nil [, text:string (<= 15 bytes) [, page:int]])";
+    check_count(vm, 2, 4, USE);
+    int key = to_int(vm, 1, USE);
+    if (!be_isbool(vm, 2) && !be_isnil(vm, 2)) {
+        be_raise(vm, "type_error", USE);
+    }
+    int state = be_isnil(vm, 2) ? -1 : be_tobool(vm, 2);
+    const char *text = present(vm, 3) ? to_str(vm, 3, USE) : NULL;
+    if (text && strlen(text) > SCRIPT_KEY_STATE_MAX) {
+        be_raise(vm, "value_error", USE);
+    }
+    int page = opt_int(vm, 4, -1, USE);
+    return ret_bool(vm, H->key_state(page, key, state, text) == 0);
+}
+
 /* real-valued argument: int or real (nan is rejected: value_error) */
 static double to_real(bvm *vm, int idx, const char *use)
 {
@@ -313,6 +331,7 @@ static int m_load(bvm *vm);
 static const bntvmodobj_t ld_attrs[] = {
     be_native_module_function("label", m_label),
     be_native_module_function("bg", m_bg),
+    be_native_module_function("key_state", m_key_state),
     be_native_module_function("knob_label", m_knob_label),
     be_native_module_function("knob_value", m_knob_value),
     be_native_module_function("redraw", m_redraw),

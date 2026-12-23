@@ -4,7 +4,7 @@
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 f="${WEBUI_C:-$here/components/webui/webui.c}"
-public="h_index h_health h_auth_status"
+public="h_index h_icons_js h_health h_auth_status"
 awk -v public="$public" '
 BEGIN { n = split(public, p, " "); for (i = 1; i <= n; i++) ok[p[i]] = 1 }
 /^static esp_err_t h_[a-z0-9_]+\(httpd_req_t \*req\)$/ { name = $3; sub(/\(.*/, "", name); line = 0; found = 0; infn = 1; next }

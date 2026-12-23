@@ -39,6 +39,101 @@ static void test_color(void)
           config_rgb565(0, 0xfc, 0) == 0x07e0 && config_rgb565(0, 0, 0xf8) == 0x001f, "rgb565 packing");
 }
 
+/* ------------------------------------------------------------------ REQ-0040, REQ-0042: built-in icons, on/off keys */
+static bool page_ok(const char *kind, const char *entry)
+{
+    char text[400], err[128];
+    snprintf(text, sizeof(text), "{\"pages\":[{\"name\":\"P\",\"%s\":[{\"index\":1,%s}]}]}", kind, entry);
+    cJSON *j = cJSON_Parse(text);
+    const bool ok = j && config_validate(j, err, sizeof(err)) == ESP_OK;
+    cJSON_Delete(j);
+    return ok;
+}
+
+static void test_builtin_icon_refs(void)
+{
+    CHECK(!strcmp(config_icon_builtin("builtin:skip-back"), "skip-back") && config_icon_ref_valid("builtin:skip-back"), "built-in icon");
+    CHECK(config_icon_builtin("builtin:12345678901234567890123456789012") && !config_icon_builtin("builtin:123456789012345678901234567890123"),
+          "32 characters at most");
+    static const char *const bad[] = { "builtin:", "builtin:A", "builtin:a.b", "builtin:a b", "builtin:../x", "Builtin:a", "a.rgb565", "", NULL };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(!config_icon_builtin(bad[i]), "no built-in icon: '%s'", bad[i] ? bad[i] : "(null)");
+    }
+    CHECK(config_icon_ref_valid("a.rgb565") && !config_icon_ref_valid("builtin:") && !config_icon_ref_valid("x") && !config_icon_ref_valid(NULL),
+          "file or built-in icon");
+    CHECK(!config_icon_name_valid("builtin:copy"), "never a file name");
+
+    static const char *const both[] = { "keys", "knobs" };
+    for (int i = 0; i < 2; i++) {
+        CHECK(page_ok(both[i], "\"icon\":\"builtin:copy\",\"icon_color\":\"#60A5FA\""), "%s: built-in icon", both[i]);
+        CHECK(page_ok(both[i], "\"icon\":\"builtin:from-a-newer-firmware\""), "%s: an unknown name is kept", both[i]);
+        CHECK(!page_ok(both[i], "\"icon\":\"builtin:No\""), "%s: bad name", both[i]);
+        CHECK(!page_ok(both[i], "\"icon_color\":\"red\"") && !page_ok(both[i], "\"icon_color\":5"), "%s: bad icon_color", both[i]);
+    }
+    CHECK(page_ok("keys", "\"toggle\":true") && page_ok("keys", "\"toggle\":false") && !page_ok("keys", "\"toggle\":1"), "toggle is a bool");
+
+    config_knob_label_ov_t ov = { .icon = "builtin:copy" };
+    CHECK(config_knob_label_valid(&ov), "side screen overlay");
+    cJSON *k = cJSON_Parse("{\"label\":\"Volume\",\"icon\":\"builtin:volume-2\",\"label_color\":\"#112233\"}");
+    config_knob_disp_t d;
+    config_knob_disp_init(&d);
+    CHECK(d.icon_r == 255 && d.icon_g == 255 && d.icon_b == 255, "white by default");
+    config_knob_from_json(k, &d);
+    CHECK(d.icon_r == 0x11 && d.icon_g == 0x22 && d.icon_b == 0x33, "the icon takes the label colour");
+    cJSON_AddStringToObject(k, "icon_color", "#4ADE80");
+    config_knob_from_json(k, &d);
+    CHECK(d.icon_r == 0x4a && d.icon_g == 0xde && d.icon_b == 0x80 && d.label_r == 0x11, "icon_color");
+    knob_overlay_t o;
+    memset(&o, 0, sizeof(o));
+    config_knob_overlay_show(&o, "\xEF\x80\xA8", true, 68, 0, 100);
+    config_knob_apply_overlay(&o, &d);
+    CHECK(!strcmp(d.base_label, "Volume") && strcmp(d.label, "Volume"), "the configured label is still known under a dial");
+    cJSON_Delete(k);
+}
+
+static void test_key_state(void)
+{
+    config_key_t k;
+    config_key_from_json(NULL, &k);
+    CHECK(!k.present && k.state == CONFIG_STATE_NONE, "no entry");
+    cJSON *j = cJSON_Parse("{\"index\":1,\"bg\":\"#102030\",\"label\":\"Light\",\"icon\":\"builtin:lightbulb\",\"label_size\":\"large\",\"label_pos\":\"top\"}");
+    config_key_from_json(j, &k);
+    CHECK(k.present && !strcmp(k.label, "Light") && !strcmp(k.icon, "builtin:lightbulb") && k.bg565 == config_rgb565(0x10, 0x20, 0x30) &&
+          k.label_r == 255 && k.icon_b == 255 && k.label_size == CONFIG_LABEL_LARGE && k.label_pos == CONFIG_LABEL_TOP, "fields");
+    CHECK(k.state == CONFIG_STATE_NONE, "an ordinary key has no state");
+    cJSON_AddFalseToObject(j, "toggle");
+    config_key_from_json(j, &k);
+    CHECK(k.state == CONFIG_STATE_NONE, "toggle false");
+    cJSON_DeleteItemFromObject(j, "toggle");
+    cJSON_AddTrueToObject(j, "toggle");
+    config_key_from_json(j, &k);
+    CHECK(k.state == CONFIG_STATE_UNKNOWN && !k.state_text[0], "an on/off key starts with an unknown state, not with off");
+
+    key_overlay_t o;
+    memset(&o, 0, sizeof(o));
+    config_key_apply_overlay(NULL, &k);
+    config_key_apply_overlay(&o, &k);
+    CHECK(k.state == CONFIG_STATE_UNKNOWN && !strcmp(k.label, "Light"), "empty overlay changes nothing");
+    o.has_state = true;
+    o.state = CONFIG_STATE_ON;
+    strcpy(o.state_text, "60%");
+    config_key_apply_overlay(&o, &k);
+    CHECK(k.state == CONFIG_STATE_ON && !strcmp(k.state_text, "60%") && !strcmp(k.label, "Light"), "state overlay");
+    o.state = CONFIG_STATE_UNKNOWN;
+    o.state_text[0] = 0;
+    config_key_apply_overlay(&o, &k);
+    CHECK(k.state == CONFIG_STATE_UNKNOWN && !k.state_text[0], "back to unknown");
+    memset(&o, 0, sizeof(o));
+    o.has_label = o.has_bg = true;
+    strcpy(o.label, "X");
+    o.r = 0xf8;
+    config_key_from_json(NULL, &k);
+    config_key_apply_overlay(&o, &k);
+    CHECK(k.present && !strcmp(k.label, "X") && k.bg565 == 0xf800 && k.label_r == 255 && k.icon_r == 255 && k.label_size == CONFIG_LABEL_MEDIUM &&
+          k.label_pos == CONFIG_LABEL_CENTER && k.state == CONFIG_STATE_NONE, "overlay on an unconfigured key");
+    cJSON_Delete(j);
+}
+
 /* ------------------------------------------------------------------ names */
 static void test_icon_names(void)
 {
@@ -684,6 +779,8 @@ int main(void)
 {
     test_color();
     test_icon_names();
+    test_builtin_icon_refs();
+    test_key_state();
     test_script_names();
     test_label_enums();
     test_bar_parse();

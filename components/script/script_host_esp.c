@@ -52,6 +52,16 @@ static int h_bg(int page, int key, uint8_t r, uint8_t g, uint8_t b)
     return e == ESP_OK ? 0 : -1;
 }
 
+static int h_key_state(int page, int key, int state, const char *text)
+{
+    config_key_state_t st = state < 0 ? CONFIG_STATE_UNKNOWN : state ? CONFIG_STATE_ON : CONFIG_STATE_OFF;
+    esp_err_t e = NATIVE("ld.key_state", config_overlay_key_state(page, key, st, text));
+    if (e == ESP_OK) {
+        script_mark_dirty();
+    }
+    return e == ESP_OK ? 0 : -1;
+}
+
 static int h_knob_label(int page, int knob, const script_knob_label_t *ov)
 {
     config_knob_label_ov_t o = { .label = ov->text, .icon = ov->icon, .has_fg = ov->has_fg, .has_bg = ov->has_bg };
@@ -559,5 +569,5 @@ const script_host_t SCRIPT_ESP_HOST = {
     .http = h_http, .mqtt = h_mqtt, .wol = h_wol, .read_script = h_read_script, .set_tick = h_set_tick, .now_ms = h_now, .at = h_at,
     .save = h_save, .load = h_load,
     .spotify_now_playing = h_spotify_now_playing, .spotify_cmd = h_spotify_cmd,
-    .knob_label = h_knob_label, .knob_value = h_knob_value,
+    .knob_label = h_knob_label, .knob_value = h_knob_value, .key_state = h_key_state,
 };

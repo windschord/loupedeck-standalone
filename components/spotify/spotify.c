@@ -977,10 +977,20 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     return true;
 }
 
+static int sp_key_state(const svc_service_t *s, const char *op, char *text, size_t cap)
+{
+    (void)s;
+    CACHE_LOCK();
+    const spotify_np_t np = s_np;
+    const bool valid = s_np_valid && s_np_gen == services_link_gen(&SPOTIFY);
+    CACHE_UNLOCK();
+    return spotify_op_state(op, valid, &np, text, cap);
+}
+
 /* ---- the worker: now-playing poll + track list commands ---- */
 
-/* Does anything on screen depend on the player state? A key of the active page with a state-dependent face, a "track" dial, or the
- * track list page. Scanned every NEEDS_SCAN_MS (a few small config copies). */
+/* Does anything on screen depend on the player state? A key of the active page with a state-dependent face, a "track" or "volume" dial, or
+ * the track list page. Scanned every NEEDS_SCAN_MS (a few small config copies). */
 static bool display_needs_state(void)
 {
     if (tl_active()) {
@@ -999,7 +1009,7 @@ static bool display_needs_state(void)
         const cJSON *m;
         cJSON_ArrayForEach(m, cJSON_GetObjectItem(d, "modes")) {
             const cJSON *id = cJSON_GetObjectItem(m, "mode");
-            need = need || (cJSON_IsString(id) && !strcmp(id->valuestring, "track"));
+            need = need || (cJSON_IsString(id) && (!strcmp(id->valuestring, "track") || !strcmp(id->valuestring, "volume")));
         }
         cJSON_Delete(d);
     }
@@ -1009,7 +1019,22 @@ static bool display_needs_state(void)
 static bool np_changed(const spotify_np_t *a, const spotify_np_t *b)
 {
     return a->active != b->active || a->is_playing != b->is_playing || a->shuffle != b->shuffle || strcmp(a->repeat, b->repeat) ||
-           strcmp(a->title, b->title) || strcmp(a->artist, b->artist) || strcmp(a->art, b->art) || strcmp(a->track_uri, b->track_uri);
+           strcmp(a->title, b->title) || strcmp(a->artist, b->artist) || strcmp(a->art, b->art) || strcmp(a->track_uri, b->track_uri) ||
+           a->volume != b->volume;
+}
+
+/* REQ-0041, REQ-0042: the player cannot be asked any more, so what is on the screen may be wrong: show it as not known. The next answer
+ * brings it back. */
+static void state_lost(void)
+{
+    CACHE_LOCK();
+    const bool shown = s_np_shown_valid;
+    s_np_valid = false;
+    s_np_shown_valid = false;
+    CACHE_UNLOCK();
+    if (shown) {
+        ui_changed();
+    }
 }
 
 static void poll_once(void)
@@ -1020,6 +1045,7 @@ static void poll_once(void)
         CACHE_LOCK();
         spotify_poll_done(&s_poll, mono_ms(), true, 0);   /* no IP yet: not a failure; spotify_network_ready() kicks the poll */
         CACHE_UNLOCK();
+        state_lost();
         return;
     }
     if (!st.linked || !st.client_id_set) {
@@ -1049,9 +1075,12 @@ static void poll_once(void)
         s_np_shown = after;
         s_np_shown_valid = true;
     }
+    const bool lost = spotify_poll_lost(&s_poll);
     CACHE_UNLOCK();
     if (changed) {
         ui_changed();
+    } else if (lost) {
+        state_lost();
     }
 }
 
@@ -1437,6 +1466,7 @@ static const svc_service_t SPOTIFY = {
     .dial_apply = sp_dial_apply,
     .dial_view = sp_dial_view,
     .key_face = sp_key_face,
+    .key_state = sp_key_state,
     .vpage = &TL_VPAGE,
 };
 

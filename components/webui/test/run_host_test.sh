@@ -17,3 +17,5 @@ if command -v node >/dev/null 2>&1; then node "$here/test_action_form.js"; else 
 if command -v node >/dev/null 2>&1; then node "$here/test_backup_ui.js"; else echo "node not found: skipping test_backup_ui.js"; fi
 # Login screen button (handler and style in www/index.html); skipped when node is not installed.
 if command -v node >/dev/null 2>&1; then node "$here/test_auth_ui.js"; else echo "node not found: skipping test_auth_ui.js"; fi
+# Built-in icons (www/icons.js and the functions of www/index.html that use it); skipped when node is not installed.
+if command -v node >/dev/null 2>&1; then node "$here/test_builtin_icons.js"; else echo "node not found: skipping test_builtin_icons.js"; fi
