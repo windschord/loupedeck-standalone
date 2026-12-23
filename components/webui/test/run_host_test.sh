@@ -15,3 +15,5 @@ cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/.." "$here/test_webui_util.c
 if command -v node >/dev/null 2>&1; then node "$here/test_action_form.js"; else echo "node not found: skipping test_action_form.js"; fi
 # Backup-file pure functions (embedded in www/index.html); skipped when node is not installed.
 if command -v node >/dev/null 2>&1; then node "$here/test_backup_ui.js"; else echo "node not found: skipping test_backup_ui.js"; fi
+# Login screen button (handler and style in www/index.html); skipped when node is not installed.
+if command -v node >/dev/null 2>&1; then node "$here/test_auth_ui.js"; else echo "node not found: skipping test_auth_ui.js"; fi
