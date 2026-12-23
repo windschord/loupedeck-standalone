@@ -58,7 +58,7 @@ extern "C" {
 #define CONFIG_HISTORY_DIR   STORAGE_DATA_DIR "/history"
 #define CONFIG_HISTORY_DEFAULT 10
 #define CONFIG_HISTORY_MAX   100
-#define CONFIG_BAD_PATH      CONFIG_FILE_PATH ".bad"  /* last invalid config.json, kept when defaults replace it */
+#define CONFIG_BAD_PATH      CONFIG_FILE_PATH ".bad"  /* copy of the last invalid config.json */
 
 ESP_EVENT_DECLARE_BASE(CONFIG_EVENT);
 typedef enum {
@@ -117,18 +117,19 @@ typedef struct {
     bool unchanged;           /* the last save had nothing new, so nothing was written */
     bool history_failed;      /* the last save could not keep the previous version (card full) */
     bool config_recovered;    /* config.json was invalid or unreadable: running on the defaults */
-    bool bad_saved;           /* ... and the invalid file was kept as config.json.bad */
-    bool invalid_kept;        /* ... it could not be copied to .bad (or not be read at all) and is still config.json: the
-                               * next save tries again, then overwrites it */
+    bool bad_saved;           /* ... and there is a copy of the invalid file in config.json.bad. It also stays config.json until
+                               * the next save (while degraded), so that a firmware that accepts it uses it again */
+    bool invalid_kept;        /* ... it could not be copied to .bad (or not be read at all): the next save tries again, then
+                               * overwrites it */
     char note[96];            /* last problem, human readable ("" if none) */
 } config_storage_info_t;
 
 /**
  * Load (or create the default) config from the card, which storage_mount() has mounted. Posts CONFIG_EVT_RELOADED. If the
- * card has never been used by this firmware, the data of an older firmware is first copied from the internal flash. An
- * invalid config.json is copied to config.json.bad before the defaults are written. If config.json cannot be read or the
- * flash cannot be copied, the defaults are used in RAM only (config_storage_info().degraded); a save then keeps the old
- * file as config.json.bad if it can, or is refused until the flash was copied.
+ * card has never been used by this firmware, the data of an older firmware is first copied from the internal flash. The
+ * defaults are written only if there is no config.json. If config.json is invalid (it is then copied to config.json.bad) or
+ * cannot be read, or the flash cannot be copied, the defaults are used in RAM only (config_storage_info().degraded); a save
+ * then keeps the old file as config.json.bad if it can, or is refused until the flash was copied.
  */
 esp_err_t config_init(void);
 /** Before config_init(): true = do not copy the PC pairing when the data of an older firmware is taken over from the flash. */

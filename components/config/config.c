@@ -28,7 +28,8 @@ static int s_active_page;
 static uint32_t s_cfg_gen;                   /* bumped (under s_lock) together with every config swap; read with config_generation() */
 static config_storage_info_t s_info;
 
-/* Why the running config is not the one on the card, i.e. what the next save would destroy. */
+/* Why the running config is not the one on the card, i.e. what the next save would destroy. (An invalid config.json that is
+ * in .bad as well needs nothing special: SAVE_NORMAL.) */
 static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invalid and not in .bad */,
               SAVE_REFUSED /* the settings in the flash are not copied yet */ } s_save_mode;
 
@@ -220,7 +221,7 @@ void config_skip_old_pairing(bool skip)
     s_skip_old_pairing = skip;
 }
 
-/* REQ-0006: move a broken config to .bad / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
+/* REQ-0006: keep a config that this firmware does not accept / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
 esp_err_t config_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
@@ -276,15 +277,16 @@ esp_err_t config_init(void)
     case LOAD_INVALID:
         s_info.config_recovered = true;
         s_info.bad_saved = storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
-        ESP_LOGW(TAG, "stored config invalid (%s); kept as %s (%s), using default", why, CONFIG_BAD_PATH,
-                 s_info.bad_saved ? "saved" : "COPY FAILED");
+        ESP_LOGW(TAG, "stored config invalid (%s); copy in %s: %s; running with default config in RAM", why, CONFIG_BAD_PATH,
+                 s_info.bad_saved ? "saved" : "FAILED");
         note("config.json invalid", why);
         if (!s_info.bad_saved) {
             s_save_mode = SAVE_KEEP_OLD;    /* tried again before the first save */
             s_info.invalid_kept = true;
-            return install_default(false);
         }
-        break;
+        /* Do not write the defaults over it: another firmware version (flashed back or forward) may well accept the file, and
+         * a type can be missing just because its component did not start (no memory). Only a save by the user replaces it. */
+        return install_default(false);
     default:
         ESP_LOGI(TAG, "no stored config; creating default");
         break;

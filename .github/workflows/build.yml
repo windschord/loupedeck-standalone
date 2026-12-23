@@ -55,6 +55,8 @@ jobs:
             echo "::error::libc stub linked (unimplemented syscall)"
             exit 1
           fi
+      - name: Flashing must not touch the stored settings (NVS, littlefs)
+        run: python3 scripts/check_flash_layout.py build
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt

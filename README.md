@@ -40,7 +40,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 
   [Waveshare の回路図](https://files.waveshare.com/wiki/ESP32-P4-ETH/ESP32-P4-ETH-datasheet.pdf)で確認した値。カード検出ピンは配線されていない。実機でマウントできることを確認した (2026-12-23、PR #68 の版)。
 * チップリビジョン: ESP32-P4 rev v3.x のみ対応 (rev v1.x は非対応、2026-12-18 決定)。実機の Waveshare ESP32-P4-ETH は rev v3.2。ESP-IDF 6.0.1 の既定の最小リビジョン (`CONFIG_ESP32P4_REV_MIN_301`) をそのまま使い、`CONFIG_ESP32P4_SELECTS_REV_LESS_V3` / `REV_MIN_100` は設定しない。
-* `CONFIG_LDP_TEST_DEFAULTS` (既定は無効。実機確認用のブランチだけ `sdkconfig.defaults` で有効にする): 初期値に実機確認用のデータを入れる。キー12個 (K0〜K11、ノブとは連動しない) とノブ6個、下部ボタン8個のテスト用 config.json と、SD カードに `loupedeck/scripts/main.be` が無いときに書き込まれるテストスクリプト (既存の `main.be` がこのテストスクリプトの旧版、つまり先頭のヘッダコメント行が同じで内容が異なる場合は、起動時に最新版へ上書きする。ヘッダが違うユーザー自身のスクリプトには触れない)。
+* `CONFIG_LDP_TEST_DEFAULTS` (既定は無効。実機確認用のブランチだけ `sdkconfig.defaults` で有効にする): 初期値に実機確認用のデータを入れる。キー12個 (K0〜K11、ノブとは連動しない) とノブ6個、下部ボタン8個のテスト用 config.json と、SD カードに `loupedeck/scripts/main.be` が無いときに書き込まれるテストスクリプト (既に `main.be` があれば、中身がこのテストスクリプトの以前のものでも上書きしない。最新のテストスクリプトにしたい時は `main.be` を消してから再起動する)。
   * キーに触れると緑になり、タッチ回数を表示する。
   * ノブは回すと値を一番近いキーに表示し、押すと 0 に戻る。
   * 下部ボタンは押すと LED の色が変わり、短く振動する。
@@ -56,6 +56,23 @@ idf.py set-target esp32p4
 idf.py build                   # 初回は managed components をレジストリから取得
 idf.py -p /dev/ttyUSBx flash monitor
 ```
+
+### 書き込み直した時に残るもの
+
+設定は SD カードにあり、`idf.py flash` が書くのは内蔵フラッシュのブートローダー・パーティション表・アプリの領域だけなので、書き込み直しても変えた設定は残る。初期設定 (デモの画面) を書くのは、カードに `config.json` がない時、「既定に戻す」、全消去の時だけ。
+
+| 場面 | 設定・アイコン・フォント・スクリプト・`ld.save` の値 (SD カード) | パスワード・API トークン・Spotify などの連携情報 (NVS) |
+|---|---|---|
+| `idf.py flash` で書き込み直す | 残る | 残る |
+| `idf.py erase-flash`、`--erase-all` 付きの書き込み、`idf.py merge-bin` で 1 つにまとめた `.bin` (既定の raw 形式) の書き込み | 残る | **消える** (初回設定と連携のやり直しになる) |
+| 古いファームウェアに戻すなどして、設定がそのファームウェアで不正と判定される | 残る。初期設定で動くが `config.json` は変えず、元のファームウェアを書き込み直すと元に戻る。その間に Web UI で保存した時だけ置き換わり、元の設定は `config.json.bad` に残る | 残る |
+| 設定を SD カードに置く前のファームウェアに戻す | カードの内容は残るが使われず、内蔵フラッシュの古い設定で動く。戻すとカードの設定に戻る | 残る |
+| 別の SD カードを挿す、カードを初期化する | そのカードには設定がないので初期設定になる (内蔵フラッシュに以前の設定があれば、それを写す)。元のカードを挿せば戻る | 残る |
+| NVS を使えない状態で起動した (空きページなし、新しい形式で書かれている) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
+
+* ふだんの書き込みでは全消去をしない。必要な時は先に Web UI の「バックアップ」で連携情報も含めて保存しておく (パスワードと API トークンは入らないので、設定し直す)。
+* 不正な設定を残す動きは、2026-12-23 より後のファームウェアから。それより前のファームウェアでは、初期設定が `config.json` に書かれ、元の設定は `config.json.bad` に残る。戻すには、カードを PC に挿して `config.json.bad` を `config.json` に写す。
+* `partitions.csv` の `nvs` と `littlefs` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
 
 managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `espressif/usb`, `espressif/ip101`, `espressif/usb_host_cdc_acm`, `espressif/mdns`, `espressif/esp_jpeg`, `joltwallet/littlefs`, `lvgl/lvgl`。版の固定は次の節。
 パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
@@ -470,7 +487,7 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 * **以前のファームウェアからの引き継ぎ**: 初めて使うカードで `config.json` がなく、内蔵フラッシュ (LittleFS) に以前の設定がある場合は、設定・アイコン・フォント・スクリプト・PC エージェントとのペアリング (一度でも解除か全消去をした機器では写さない) をカードに写してから起動する。フラッシュ側は読むだけで変えない。カードに既にある同じ名前のファイルは上書きしない。写せなかった場合は初期設定を RAM 上だけで使い (`main.be` は自動で動かさない)、次の起動でやり直す。それまで設定の保存は 409 で断る (引き継ぎを諦めるなら全消去する)。引き継ぎはカードごとに 1 回だけなので、後で古い内容が戻ることはない。FAT は大文字と小文字を区別しないため、`Lib.be` と `lib.be` のように大文字・小文字だけが違うファイルは片方だけ写す。登録する時も、大文字・小文字だけが違う名前が既にあれば 409 で断る。
 * **スクリプトのデータ**: `script-data.json` は、形が崩れていれば `script-data.json.bad` に写してから空で始め、読み取れなければ (メモリ不足も含む) 上書きしないように、次の起動か全消去まで `ld.save` を `io_error` で断る。PC で編集する時は 1 行に 1 つの形を保つ。
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
-* **設定が不正** (パース/検証失敗) の場合、旧ファイルを `config.json.bad` に退避 (最新の 1 つだけ保持) してから初期設定を書く。退避できない場合と、読み取りエラーの場合はファイルを変えず、初期設定を RAM 上だけで使う (`config_invalid_kept=true`。Web UI に警告を出す)。Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
+* **設定が不正** (パース/検証失敗) の場合、`config.json.bad` に写し (最新の 1 つだけ保持)、`config.json` は変えずに初期設定を RAM 上だけで使う (`degraded=true`、`config_bad_saved=true`。Web UI に警告を出す)。その設定を使えるファームウェアで起動すれば元に戻り、Web UI で保存した時に初めて置き換わる。`config.json.bad` に写せない場合と、読み取りエラーの場合は `config_invalid_kept=true` になり、Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
 * **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルと NVS は残る。パスワードでログインしたセッションだけが行える。
 
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"migrated":false,"note":""}`
