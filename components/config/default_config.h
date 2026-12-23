@@ -2,7 +2,8 @@
  * REQ-0043: the settings of a card without a config.json, and what "既定に戻す" installs: a demo that shows what the device can do.
  * Page 1 Home, 2 Music (Spotify), 3 PC (PC agent; the shortcuts are those of macOS), 4 House (MQTT examples).
  * Everything that needs an address is an example that reaches nothing: there is no MQTT broker, and the MAC address is a made-up
- * locally administered one. Checked by the host tests of config (valid, known icons, a label on every key), spotify and pclink (actions).
+ * locally administered one. Checked by the host tests of config (valid, known icons, a label on every key), spotify and pclink (their
+ * actions; not mqtt, wol and page).
  */
 #pragma once
 
@@ -97,3 +98,40 @@ static const char DEFAULT_CONFIG[] =
         KNOB2(3, "blinds", DEMO_AMBER, "Blinds", MQTT("blinds/position", "+10"), MQTT("blinds/position", "-10")) ","
         DIAL_VOLUME(4) "," DIAL_TRACK(5) "," KNOB_PAGE(6)
     "]}]}";
+
+/* only for the text above */
+#undef DEMO_GREEN
+#undef DEMO_BLUE
+#undef DEMO_AMBER
+#undef DEMO_RED
+#undef DEMO_GREY
+#undef SPOTIFY
+#undef HOTKEY
+#undef PC_MEDIA
+#undef MQTT
+#undef WAKE_PC
+#undef PAGE
+#undef KEY_
+#undef KEY
+#undef TOGGLE
+#undef KNOB_
+#undef KNOB
+#undef KNOB2
+#undef DIAL
+#undef DIAL_VOLUME
+#undef DIAL_TRACK
+#undef KNOB_ZOOM
+#undef KNOB_SCROLL
+#undef KNOB_TABS
+#undef KNOB_PAGE
+#undef KEY_COPY
+#undef KEY_PASTE
+#undef KEY_UNDO
+#undef KEY_LOCK
+#undef KEY_PREV
+#undef KEY_PLAY
+#undef KEY_NEXT
+#undef KEY_SHUFFLE
+#undef KEY_LIGHT
+#undef KEY_FAN
+#undef KEY_WAKE
