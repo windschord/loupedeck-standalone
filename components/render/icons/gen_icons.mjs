@@ -23,8 +23,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.resolve('package.json'));   /* packages of the current directory */
 const { Resvg } = require('@resvg/resvg-js');
 const dir = path.dirname(require.resolve('lucide-static/package.json'));
-const content = n => fs.readFileSync(path.join(dir, `icons/${n}.svg`), 'utf8').replace(/<!--[\s\S]*?-->/g, '')
-  .replace(/^\s*<svg[\s\S]*?>/, '').replace(/<\/svg>\s*$/, '').replace(/\s+/g, ' ').replace(/> </g, '><').trim();
+/* only the shapes are taken, nothing else of the file (comment, <svg>, anything unexpected) */
+const content = n => fs.readFileSync(path.join(dir, `icons/${n}.svg`), 'utf8')
+  .match(/<(?:path|rect|circle|line|polyline|polygon|ellipse)\s[^<>]*\/>/g).map(s => s.replace(/\s+/g, ' ')).join('');
 
 /* alpha of the icon as 4 bit per pixel, two pixels per byte, high nibble first */
 function mask(n, size) {

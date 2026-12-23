@@ -51,6 +51,7 @@ policy:
     - components/crashlog/test
     - components/storage/test
     - components/webui/test
+    - components/spotify/test
     - components/auth/test/test_auth_ops.c
   # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）
   trace_exclude: []
