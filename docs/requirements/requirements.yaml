@@ -290,7 +290,7 @@ requirements:
         ref: components/script/test/host_smoke.c::no file io / no os module
   - id: REQ-0018
     title: 警告ゼロのファームウェアビルド
-    statement: システムは ESP-IDF v5.4.1 / esp32p4 で、自前コンポーネントを -Wall -Wextra -Werror（未使用関数・未使用変数・非推奨宣言を含む）でビルドでき、自前ソースに警告が出てはならない
+    statement: システムは ESP-IDF v6.0.1 / esp32p4 で、自前コンポーネントを -Wall -Wextra -Werror（未使用関数・未使用変数・非推奨宣言を含む）でビルドでき、自前ソースに警告が出てはならない
     type: constraint
     status: active
     priority: must
@@ -464,7 +464,7 @@ requirements:
         method: device
   - id: REQ-0027
     title: 内蔵フラッシュへ書き込まない
-    statement: システムは動作中に、スクリプトのセーフモードの印、落ちた理由の要点、パスワードと API トークンの記録、Spotify の連携情報（Client ID と refresh token）、状態の確認とボタン操作の認証をオフにする設定（いずれも NVS）以外を内蔵フラッシュに書き込んではならない
+    statement: システムは動作中に、スクリプトのセーフモードの印、落ちた理由の要点、パスワードと API トークンの記録、Spotify の連携情報（Client ID と refresh token）、状態の確認とボタン操作の認証をオフにする設定、以前の PC 連携を解除済みにした印（いずれも NVS）以外を内蔵フラッシュに書き込んではならない
     type: constraint
     status: active
     priority: must
@@ -473,12 +473,12 @@ requirements:
     depends_on:
       - REQ-0016
     rationale:
-      why: 書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印と落ちた理由は SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない。パスワードと連携情報は、カードを抜かれても読まれないように内蔵フラッシュに残す。パスワードと API トークンの記録は、設定・変更・初期化した時などにだけ書く。Spotify の連携情報は、Spotify が新しい refresh token を返すと書くので、使っている間は普段1時間に1回ほどになる。認証をオフにする設定は、カードの差し替えや設定の復元で変わらないように NVS に置き、利用者が変えた時にしか書かない
+      why: 書き込みによる内蔵フラッシュの劣化を避けるため。セーフモードの印と落ちた理由は SD カードが不調でも残る必要があり、落ちた時と解除した時にしか書かない。パスワードと連携情報は、カードを抜かれても読まれないように内蔵フラッシュに残す。パスワードと API トークンの記録は、設定・変更・初期化した時などにだけ書く。Spotify の連携情報は、Spotify が新しい refresh token を返すと書くので、使っている間は普段1時間に1回ほどになる。認証をオフにする設定は、カードの差し替えや設定の復元で変わらないように NVS に置き、利用者が変えた時にしか書かない。以前の PC 連携を解除済みにした印は、内蔵フラッシュに残っている以前のペアリングを、カードへ写し直さないように残し、1回しか書かない
       source: 'Issue #29、2026-12-22 と 2026-12-23（パスワードと連携情報）の所有者の決定'
       decided_at: "2026-12-23"
     verification:
       - kind: review
-        ref: components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印、crashlog.c の要点、パスワードと API トークンの記録、Spotify の連携情報、認証をオフにする設定だけであることをコードで確認する
+        ref: components と main で LittleFS・NVS・esp_partition への書き込みが script_task.c のセーフモードの印、crashlog.c の要点、パスワードと API トークンの記録、Spotify の連携情報、認証をオフにする設定、以前の PC 連携を解除済みにした印だけであることをコードで確認する
   - id: REQ-0028
     title: 設定の世代履歴
     statement: 変更された設定を保存した時、システムは置き換えられる前の設定を SD カードに1世代として残し、設定の history（0〜100、既定10）を超えた古い世代を削除しなければならない。内容が変わらない保存では世代を増やしてはならない。カードの空きが足りず前の設定を残せない時は、新しい設定の保存を優先し、残せなかったことを利用者に知らせなければならない
