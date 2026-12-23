@@ -26,4 +26,16 @@ assert.deepStrictEqual(iconFields('', '#ff0000', '#ffffff'), {});
 assert.deepStrictEqual(iconFields('a.rgb565', '#ff0000', '#ffffff'), { icon: 'a.rgb565' });
 assert.deepStrictEqual(iconFields('builtin:play', '#ff0000', '#ffffff'), { icon: 'builtin:play', icon_color: '#ff0000' });
 assert.deepStrictEqual(iconFields('builtin:play', '#ffffff', '#ffffff'), { icon: 'builtin:play' });
+assert.deepStrictEqual(iconFields('', '#ff0000', '#ffffff', true), { icon_color: '#ff0000', toggle: true }, 'the colour for "on" without an icon');
+assert(!('toggle' in iconFields('builtin:play', '#ff0000', '#ffffff', false)));
+
+// setIcon(): a name that is not in the list is kept (a <select> ignores such a value)
+const setIcon = new Function('document', html.match(/function setIcon\([^\n]*/)[0] + ';return setIcon;')({ createElement: () => ({}) });
+const select = { opts: ['', 'builtin:play'], v: '', get value() { return this.v; }, set value(x) { this.v = this.opts.includes(x) ? x : ''; }, appendChild(o) { this.opts.push(o.value); } };
+setIcon(select, 'builtin:play'); assert(select.value === 'builtin:play' && select.opts.length === 2);
+setIcon(select, 'builtin:from-a-newer-firmware'); assert(select.value === 'builtin:from-a-newer-firmware' && select.opts.length === 3);
+setIcon(select, ''); assert(select.value === '' && select.opts.length === 3);
+assert(!/\$\('k?icon'\)\.value=/.test(html), 'only setIcon() sets the icon lists');
+
+assert(read('www/icons.js').includes('Copyright (c) 2026 Lucide Icons') && read('www/icons.js').includes('Copyright (c) 2013-present Cole Bemis'), 'licence notice');
 console.log('builtin icons: ' + names.length + ' icons OK');

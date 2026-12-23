@@ -158,7 +158,7 @@
   <label>アイコン (内蔵アイコンの文字は、下に小さく1行で出ます)
    <select id="icon"><option value="">(なし)</option></select>
   </label>
-  <div class="row"><label>内蔵アイコンの色 <input id="icolor" type="color" value="#ffffff"></label></div>
+  <div class="row"><label>内蔵アイコンと、オンの時の色 <input id="icolor" type="color" value="#ffffff"></label></div>
   <div class="row"><label><input id="ktoggle" type="checkbox"> オン・オフを切り替えるキー (今の状態を表示する)</label></div>
   <p class="hint">状態は Spotify の再生・シャッフル・リピート、PC のミュート、またはスクリプトの <code>ld.key_state()</code> から届きます。届いていない間は「--」と表示します。</p>
   <div class="row">
@@ -283,15 +283,17 @@ const builtinName=v=>typeof v==='string'&&v.startsWith('builtin:')?v.slice(8):''
 /* '' for anything that is not a built-in icon or not a colour: the result is used as HTML */
 function builtinSvg(v,size,color){const n=builtinName(v);if(!n||!Object.prototype.hasOwnProperty.call(BUILTIN_ICONS,n)||!/^#[0-9a-fA-F]{6}$/.test(color))return '';
  return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="'+color+'" color="'+color+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+BUILTIN_ICONS[n]+'</svg>';}
-/* fields of a key / knob entry from the icon inputs: icon_color only for a built-in icon, and only if it differs from the text colour */
-function iconFields(icon,color,labelColor){const o={};if(icon)o.icon=icon;if(builtinName(icon)&&color!==labelColor)o.icon_color=color;return o;}
+/* fields of a key / knob entry from the icon inputs: icon_color only where it is used (a built-in icon, an on/off key), and only if it differs from the text colour */
+function iconFields(icon,color,labelColor,toggle){const o={};if(icon)o.icon=icon;if((builtinName(icon)||toggle)&&color!==labelColor)o.icon_color=color;if(toggle)o.toggle=true;return o;}
 /* ==ICON-PURE-END== */
 /* preview of a key / side screen with a built-in icon; toggle: laid out like an on/off key whose state is not known */
 function builtinView(k,size,toggle){const d=document.createElement('div');d.className='bi'+(toggle?' tg':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
  const line=t=>{const l=document.createElement('div');l.textContent=t;l.style.color=k.label_color||'#fff';d.appendChild(l);};if(toggle)line('--');if(k.label)line(k.label);return d;}
 /* the icon list: none, the files on the card, the built-in icons */
 function iconOptions(s,files){const cur=s.value;s.innerHTML='<option value="">(なし)</option>';const add=(p,v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;p.appendChild(o);};
- files.forEach(n=>add(s,n,n));const g=document.createElement('optgroup');g.label='内蔵アイコン';Object.keys(BUILTIN_ICONS).forEach(n=>add(g,'builtin:'+n,n));s.appendChild(g);s.value=cur;}
+ files.forEach(n=>add(s,n,n));const g=document.createElement('optgroup');g.label='内蔵アイコン';Object.keys(BUILTIN_ICONS).forEach(n=>add(g,'builtin:'+n,n));s.appendChild(g);setIcon(s,cur);}
+/* an icon that is not in the list (a file that is gone, a built-in icon of a newer firmware) stays selectable: "反映" must not drop it */
+function setIcon(s,v){s.value=v;if(v&&s.value!==v){const o=document.createElement('option');o.value=v;o.textContent=v+' (この機器にない)';s.appendChild(o);s.value=v;}}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
@@ -672,14 +674,14 @@ function dialSet(d){const r=dialToForm(d);dialRaw=null;if(r.ok)dialM=r.m;else{di
 function fillKnob(){const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
  if(!on)return;$('kSelName').textContent=ksel+' ('+KNOB_TAG[ksel]+')';
  $('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';
- $('kbg').value=(k&&k.bg)||'#000000';$('klabel').value=(k&&k.label)||'';klbl();$('kicon').value=(k&&k.icon)||'';
+ $('kbg').value=(k&&k.bg)||'#000000';$('klabel').value=(k&&k.label)||'';klbl();setIcon($('kicon'),(k&&k.icon)||'');
  $('klcolor').value=(k&&k.label_color)||'#ffffff';$('klsize').value=(k&&k.label_size)||'small';$('klpos').value=(k&&k.label_pos)||'center';
  $('kicolor').value=(k&&(k.icon_color||k.label_color))||'#ffffff';
  $('kbar').value=(k&&k.bar)||'horizontal';$('krepeat').value=(k&&k.repeat)||'step';
  for(const f of ['cw','ccw','press'])afKnob[f].set(k&&k[f]);
  dialSet(k&&k.dial);}
 function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
- $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();$('icon').value=(k&&k.icon)||'';
+ $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();setIcon($('icon'),(k&&k.icon)||'');
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('icolor').value=(k&&(k.icon_color||k.label_color))||'#ffffff';$('ktoggle').checked=!!(k&&k.toggle);
  afKey.set(k&&k.action);}
@@ -720,7 +722,7 @@ $('apply').onclick=()=>{if(sel<0)return;const ar=afKey.get(true);
  const k={index:sel,bg:$('bg').value};const l=$('label').value;
  if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
  if(l){k.label=l;
-  if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}Object.assign(k,iconFields($('icon').value,$('icolor').value,k.label_color||'#ffffff'));if($('ktoggle').checked)k.toggle=true;if(a)k.action=a;
+  if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}Object.assign(k,iconFields($('icon').value,$('icolor').value,k.label_color||'#ffffff',$('ktoggle').checked));if(a)k.action=a;
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
  msg('キーに反映 (未保存)');drawGrid();};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
@@ -748,7 +750,7 @@ $('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName'
   const d=x.getImageData(0,0,60,90).data;const out=new Uint8Array(10800);
   for(let i=0;i<5400;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}
   await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
-  delete sideCache[n+'.rgb565'];await loadIcons();$('kicon').value=n+'.rgb565';msg('アップロード完了');drawKnobs();}
+  delete sideCache[n+'.rgb565'];await loadIcons();setIcon($('kicon'),n+'.rgb565');msg('アップロード完了');drawKnobs();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
 $('kdelIcon').onclick=async()=>{const n=$('kicon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete sideCache[n];delete iconCache[n];await loadIcons();msg('削除しました');drawKnobs();drawGrid();}catch(e){msg(e.message,1);}};
 $('save').onclick=async()=>{if(cfg.unloaded)return msg('設定を読み込めていないので保存できません。画面を開き直してください',1);
@@ -777,7 +779,7 @@ $('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').val
   const d=x.getImageData(0,0,90,90).data;const out=new Uint8Array(16200);
   for(let i=0;i<8100;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}
   await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
-  delete iconCache[n+'.rgb565'];await loadIcons();$('icon').value=n+'.rgb565';msg('アップロード完了');drawGrid();}
+  delete iconCache[n+'.rgb565'];await loadIcons();setIcon($('icon'),n+'.rgb565');msg('アップロード完了');drawGrid();}
  catch(e){msg('アップロード失敗: '+e.message,1);}};
 $('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
 /* ---- services: schema (GET /api/services) drives the action forms, the dial editor and the 連携 tab ---- */

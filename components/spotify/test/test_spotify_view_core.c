@@ -292,14 +292,23 @@ static void test_poll(void)
 
     /* REQ-0042: when the state counts as unknown again */
     memset(&p, 0, sizeof(p));
-    CHECK(!spotify_poll_lost(&p) && !spotify_poll_lost(NULL), "nothing failed");
-    spotify_poll_done(&p, 1000, false, 0);
-    spotify_poll_done(&p, 2000, false, 0);
-    CHECK(!spotify_poll_lost(&p), "two failures: a hiccup");
-    spotify_poll_done(&p, 3000, false, 30);
-    CHECK(spotify_poll_lost(&p), "three failures");
-    spotify_poll_done(&p, 4000, true, 0);
-    CHECK(!spotify_poll_lost(&p), "an answer");
+    CHECK(!spotify_poll_lost(&p, 0) && !spotify_poll_lost(NULL, 0), "nothing failed");
+    spotify_poll_done(&p, 100000, true, 0);
+    CHECK(!spotify_poll_lost(&p, 200000), "an answer (nothing asked since)");
+    spotify_poll_done(&p, 105000, false, 0);   /* next one at 115 s */
+    CHECK(!spotify_poll_lost(&p, 105000), "a hiccup");
+    spotify_poll_done(&p, 115000, false, 0);   /* next one at 135 s: the answer would be 35 s old */
+    CHECK(spotify_poll_lost(&p, 115000), "no answer within 30 s");
+    spotify_poll_done(&p, 135000, true, 0);
+    CHECK(!spotify_poll_lost(&p, 135000), "an answer");
+    spotify_poll_done(&p, 140000, false, 10);
+    CHECK(!spotify_poll_lost(&p, 140000), "429 with a short wait");
+    spotify_poll_done(&p, 150000, false, 300);
+    CHECK(spotify_poll_lost(&p, 150000), "429 with a long wait: not known from the start of the wait");
+    memset(&p, 0, sizeof(p));
+    spotify_poll_done(&p, 1000, true, 0);
+    spotify_poll_done(&p, 32000, false, 0);
+    CHECK(spotify_poll_lost(&p, 32000), "a request that took too long");
 }
 
 int main(void)

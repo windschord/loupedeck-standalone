@@ -1387,6 +1387,25 @@ static bool key_has_pc_action(int idx, bool *mute)
     return r;
 }
 
+/* Without the agent the knob does nothing: it has "pc" actions and nothing else */
+static bool knob_is_pc_only(int knob_id)
+{
+    cJSON *dial = config_dup_knob_dial(-1, knob_id);
+    bool pc = false, other = dial != NULL;
+    cJSON_Delete(dial);
+    static const config_knob_act_t evts[] = { CONFIG_KNOB_CW, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS };
+    for (size_t i = 0; i < sizeof(evts) / sizeof(evts[0]) && !other; i++) {
+        cJSON *a = config_dup_knob_action(-1, knob_id, evts[i]);
+        if (a) {
+            const bool is_pc = str_is(a, "type", "pc");
+            pc = pc || is_pc;
+            other = !is_pc;
+        }
+        cJSON_Delete(a);
+    }
+    return pc && !other;
+}
+
 void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
 {
     if (!s_lock || idx < 0) {
@@ -1413,11 +1432,14 @@ void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
         return;
     }
     bool mute;
+    if (st == PCLINK_CONNECTED && k->state != CONFIG_STATE_UNKNOWN) {
+        return;   /* nothing to add: do not copy the action for every redraw */
+    }
     if (!key_has_pc_action(idx, &mute)) {
         return;
     }
     if (st == PCLINK_CONNECTED) {
-        if (mute && muted && k->state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042 */
+        if (mute && muted) {   /* REQ-0042 */
             k->state = muted == '1' ? CONFIG_STATE_ON : CONFIG_STATE_OFF;
         }
     } else if (config_icon_builtin(k->icon)) {
@@ -1447,9 +1469,7 @@ void pclink_apply_side(int knob_id, config_knob_disp_t *d, uint16_t *scratch)
     UNLOCK(s_lock);
     if (!got) {
         if (!reachable && config_icon_builtin(d->icon)) {
-            cJSON *a = config_dup_knob_action(-1, knob_id, CONFIG_KNOB_CW);
-            d->dimmed = str_is(a, "type", "pc");
-            cJSON_Delete(a);
+            d->dimmed = knob_is_pc_only(knob_id);
         }
         return;
     }

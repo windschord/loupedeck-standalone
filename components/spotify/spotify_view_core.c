@@ -341,9 +341,13 @@ bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed)
     return p && needed && until_due(p, now_ms) <= 0;
 }
 
-bool spotify_poll_lost(const spotify_poll_t *p)
+bool spotify_poll_lost(const spotify_poll_t *p, int64_t now_ms)
 {
-    return p && p->fails >= SPOTIFY_FAILS_LOST;
+    if (!p || !p->fails) {
+        return false;
+    }
+    const int64_t wait = until_due(p, now_ms);
+    return now_ms + (wait > 0 ? wait : 0) - p->ok_ms >= SPOTIFY_STATE_MAX_AGE_MS;
 }
 
 void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_after_s)
@@ -359,6 +363,7 @@ void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_aft
     if (ok) {
         p->fails = 0;
         p->backoff_until_ms = 0;
+        p->ok_ms = p->last_ms;
         return;
     }
     if (p->fails < 30) {

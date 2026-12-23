@@ -78,6 +78,7 @@ char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
 #define SPOTIFY_RETRY_AFTER_MAX_S 300
 typedef struct {
     int64_t last_ms;                    /* last poll (0 = never) */
+    int64_t ok_ms;                      /* last poll that got an answer */
     int64_t force_ms;                   /* 0 = none; else poll at the first opportunity at/after this time */
     int64_t backoff_until_ms;           /* 429: nothing before this time */
     int fails;                          /* consecutive failures */
@@ -92,9 +93,10 @@ void spotify_poll_begin(spotify_poll_t *p);
 bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed);
 /** Record a finished poll. retry_after_s > 0 (HTTP 429) delays the next poll at least that long (capped). */
 void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_after_s);
-/** So many polls in a row failed (SPOTIFY_FAILS_LOST, about half a minute) that the last known state must not be shown any more. */
-#define SPOTIFY_FAILS_LOST 3
-bool spotify_poll_lost(const spotify_poll_t *p);
+/** How long an answer may be shown as the state of the player. */
+#define SPOTIFY_STATE_MAX_AGE_MS 30000
+/** The last poll failed, and the last answer is too old to be shown, or will be before the next poll (back-off, a long Retry-After). */
+bool spotify_poll_lost(const spotify_poll_t *p, int64_t now_ms);
 /** A command was sent: poll again after delay_ms (earlier forces stay). */
 void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms);
 /** Milliseconds until the next poll may run (0 = now), for the poller's sleep. needed false: a long sleep. */

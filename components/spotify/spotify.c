@@ -44,6 +44,7 @@ static StaticSemaphore_t s_cache_lock_buf;   /* static: spotify_init() cannot fa
 static spotify_np_t s_np;
 static bool s_np_valid;
 static int64_t s_np_us;
+static int64_t s_np_read_us;    /* when s_np was read from Spotify (s_np_us also moves with a volume change) */
 static uint32_t s_np_gen;                    /* services_link_gen() when s_np was read: a cache of an older link is never used */
 static spotify_playlist_t *s_pl;             /* PSRAM, SPOTIFY_PLAYLISTS_MAX entries (allocated on the first fetch) */
 static int s_npl = -1;                       /* -1 = not loaded */
@@ -168,7 +169,7 @@ static esp_err_t fetch_state(spotify_np_t *out)
     CACHE_LOCK();
     s_np = np;
     s_np_valid = true;
-    s_np_us = esp_timer_get_time();
+    s_np_us = s_np_read_us = esp_timer_get_time();
     s_np_gen = gen;
     CACHE_UNLOCK();
     if (out) {
@@ -977,12 +978,26 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     return true;
 }
 
+/* REQ-0041, REQ-0042: is s_np recent enough to be shown as the state / volume of now? No after a while on a page that does not poll; the
+ * next poll then redraws even if nothing changed. CACHE_LOCK held. */
+static bool np_recent(void)
+{
+    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
+        return false;
+    }
+    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
+        return true;
+    }
+    s_np_shown_valid = false;
+    return false;
+}
+
 static int sp_key_state(const svc_service_t *s, const char *op, char *text, size_t cap)
 {
     (void)s;
     CACHE_LOCK();
     const spotify_np_t np = s_np;
-    const bool valid = s_np_valid && s_np_gen == services_link_gen(&SPOTIFY);
+    const bool valid = np_recent();
     CACHE_UNLOCK();
     return spotify_op_state(op, valid, &np, text, cap);
 }
@@ -1028,7 +1043,7 @@ static bool np_changed(const spotify_np_t *a, const spotify_np_t *b)
 static void state_lost(void)
 {
     CACHE_LOCK();
-    const bool shown = s_np_shown_valid;
+    const bool shown = s_np_shown_valid || s_np_valid;   /* a dial or a script may have read it again */
     s_np_valid = false;
     s_np_shown_valid = false;
     CACHE_UNLOCK();
@@ -1075,7 +1090,7 @@ static void poll_once(void)
         s_np_shown = after;
         s_np_shown_valid = true;
     }
-    const bool lost = spotify_poll_lost(&s_poll);
+    const bool lost = spotify_poll_lost(&s_poll, mono_ms());
     CACHE_UNLOCK();
     if (changed) {
         ui_changed();
@@ -1385,7 +1400,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             strlcpy(out->text, "--", sizeof(out->text));
         }
     } else if (is_mode(m, "volume")) {
-        if (s_np_valid && s_np.active && s_np.volume >= 0) {
+        if (np_recent() && s_np.active && s_np.volume >= 0) {
             out->has_value = true;
             out->value = spotify_volume_step(s_np.volume, pending * cfg_int(m, cfg, "step"));
             out->vmin = 0;

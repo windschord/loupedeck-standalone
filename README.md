@@ -126,15 +126,15 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 * `haptic`: 押したときの振動 (省略可。**既定はオン**: `haptic` キー自体が無い場合や `enabled` を省略した場合もオン、`enabled: false` を明示したときだけオフ)。オンのとき、キーのタップ (タッチ開始)・ノブの押し込み・下のボタンを**押した瞬間**に振動する (離したとき・ノブの回転では鳴らない。キー外のタッチも対象外)。`strength` は `short`/`medium`/`long` (= `ld.vibrate` のパターン 1/10/15、既定 `short`)。保存後、次の操作からすぐ反映される。Web UI の「押したときの振動」チェックボックスと「強さ」で設定できる。
 * キー `index`: 0..14 (機種によらず同じ範囲で検証する。Live が使うのは 0..11 で行優先 4x3、Live S は 0..14)。キーは**タップ(タッチ開始)**で `action` を実行。
 * キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
-* **内蔵アイコン**: `icon` に `"builtin:<名前>"` (例 `"builtin:skip-back"`) を書くと、ファームウェアに入っている 85 個のアイコン ([Lucide](https://lucide.dev)、ISC / MIT、`components/render/icons/`) を表示する。SD カードにファイルは要らない。名前は Web UI のアイコンの一覧 (「内蔵アイコン」) で選べる。キーとダイヤル横の画面の両方で使える。
+* **内蔵アイコン**: `icon` に `"builtin:<名前>"` (例 `"builtin:skip-back"`) を書くと、ファームウェアに入っている 84 個のアイコン ([Lucide](https://lucide.dev)、ISC / MIT、`components/render/icons/`) を表示する。SD カードにファイルは要らない。名前は Web UI のアイコンの一覧 (「内蔵アイコン」) で選べる。キーとダイヤル横の画面の両方で使える。
   * `icon_color` (`#RRGGBB`、省略時は `label_color`): アイコンの色。
   * キーではアイコンの下にラベルを小さい字の 1 行で出す (長ければ `...`)。`label_size` / `label_pos` は使わない。
   * このファームウェアにない名前は、設定を拒否せずにアイコンなしで表示する。
   * `pc` アクションのキーとダイヤルは、PC エージェントとつながるまで灰色になる (内蔵アイコンでないキーは、これまでどおり `NOT PAIRED` / `OFFLINE` と出る)。
 * **オン・オフを切り替えるキー**: `"toggle": true` を書くと、今の状態をキーに出す。オンは `icon_color` で塗りつぶし、オフは背景色のまま。状態が届いていない間は、どちらでもない `--` を出す。状態は次から届く。
-  * Spotify の `play_pause` (Playing / Paused)、`shuffle` (On / Off)、`repeat` (All / One / Off)。プレーヤーの状態を続けて取得できない時と、連携を解除した時は `--` に戻る。
+  * Spotify の `play_pause` (Playing / Paused)、`shuffle` (On / Off)、`repeat` (All / One / Off)。プレーヤーの状態を約 30 秒取得できない時と、連携を解除した時は `--` に戻る。
   * `pc` の `media` / `mute`: PC エージェントが知らせるミュートの状態。
-  * それ以外 (照明など): スクリプトの `ld.key_state()`。スクリプトが渡した状態は、上の 2 つより優先する。
+  * それ以外 (照明など): スクリプトの `ld.key_state()`。スクリプトが渡した状態は、上の 2 つより優先し、次に渡すか、スクリプトを読み込み直すまで残る。元の機器と連絡が取れなくなった時は、スクリプトから `nil` を渡すこと。
   * 画像のアイコンを設定したキーには状態を出さない。
 * ノブ `index` はハードウェアID: 1=TL, 2=CL, 3=BL, 4=TR, 5=CR, 6=BR。`cw`/`ccw` は回転、`press` は押し込み。
   * `repeat` (省略可): `"step"` (既定) = 1 回の回転イベントが複数コマ (`|delta|` > 1) のとき `cw`/`ccw` を**コマ数だけ繰り返し実行**する / `"once"` = イベントごとに 1 回だけ実行する。暴走防止のため 1 イベントあたり最大 10 回。`press` には影響しない。Berry の `on_knob(id, delta)` には常に実際の `delta` が渡る。

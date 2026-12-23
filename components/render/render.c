@@ -809,7 +809,7 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(CONFIG_LABEL_MEDIUM), NULL);
         text = clean;
     }
-    const builtin_icon_t *ic = icon_src || !sf->present ? NULL : builtin_icon_find(config_icon_builtin(sf->icon));
+    const builtin_icon_t *ic = icon_src || !sf->present || (sf->symbol && !sf->side) ? NULL : builtin_icon_find(config_icon_builtin(sf->icon));
     const bool state_key = sf->present && !sf->side && !icon_src && !sf->symbol && sf->state != CONFIG_STATE_NONE;
     if (!sf->side && (ic || state_key)) {
         rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(CONFIG_LABEL_SMALL), NULL);
