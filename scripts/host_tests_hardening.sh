@@ -15,3 +15,4 @@ out=${1:-$(mktemp -d)}
 "$root/components/spotify/test/run_host_test.sh" "$out/spotify"
 "$root/components/render/test/run_host_test.sh" "$out/render"
 "$root/components/backup/test/run_host_test.sh" "$out/backup"
+"$root/components/ipscreen/test/run_host_test.sh" "$out/ipscreen"

@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
-          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|storage|crashlog|auth|pclink|services|spotify|backup|berry/port))/" ; then
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|storage|crashlog|auth|pclink|services|spotify|backup|ipscreen|berry/port))/" ; then
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi

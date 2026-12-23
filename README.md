@@ -62,6 +62,15 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 
 起動後、DHCP で IP を取得し、`http://loupedeck-standalone.local/` (mDNS) で Web UI にアクセスできる。
 
+### 本体で IP アドレスを確かめる
+
+**左端の丸ボタンを 3 秒押し続ける**と、キー上に IP アドレスとホスト名が出る (設定の内容によらない)。長押しではページの切り替えもスクリプトの `on_button` も動かない。キー・丸ボタン・ダイヤルのどれかを押すか、30 秒たつと元の表示に戻る。戻すために押した操作の割り当ては動かず、表示中はダイヤルを回しても何も起きない。
+
+* IP アドレスがない時は、代わりに「IPアドレスを取得中です」「LANケーブルを挿してください」「有線LANを使えません」(Ethernet を初期化できなかった) のどれかが出る。状態が変われば表示も変わる。
+* パスワードが未設定の間 (初回と、パスワードの初期化の後) は、長押ししなくてもセットアップコードの上下のキーに出る。その間、隠れているキー 0〜11 を押しても割り当ては動かない。
+* 表示はそばにいる人にも見える。パスワードと API トークンは出さない。`brightness` が 0 でも、表示中は 6 の明るさになる。
+* `POST /api/press` では開かない。SD カードがない時は Ethernet を起動しないので使えない。
+
 > **ホスト名について**: mDNS / DHCP のホスト名は `idf.py menuconfig` → `Loupedeck-Standalone Ethernet` → `LDP_HOSTNAME` (既定 `loupedeck-standalone`) で決まる。カスタムのホスト名を使う場合や、古い `sdkconfig` (旧名称 `loupedeck-p4` など) を引き継いでビルドする場合は、**ビルド・書き込みの前に** `LDP_HOSTNAME` を確認/変更すること。`sdkconfig` に保存済みの値が優先されるため、既定値を変えても反映されず、上記 URL で接続できないことがある (その場合は `idf.py menuconfig` で直すか `sdkconfig` を削除して `idf.py set-target esp32p4` からやり直す)。
 
 > **既存の `sdkconfig` について**: `sdkconfig.defaults` の値は、すでに `sdkconfig` に保存されている設定を上書きしない (ESP-IDF の仕様)。ESP-IDF や `sdkconfig.defaults` を更新した後に古い `sdkconfig` を使い回すと、新しい既定値が反映されないことがある。既存の `sdkconfig` があるチェックアウトでは、**ビルドの前に** `sdkconfig` を削除してから `idf.py set-target esp32p4` を実行すること (`LDP_HOSTNAME` などの手元の設定は `idf.py menuconfig` で入れ直す)。
@@ -73,6 +82,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 | `main/` | `app_main`: NVS, event loop, 各コンポーネント初期化、イベント配線、UIタスク |
 | `components/loupedeck/` | USBホスト + CDC-ACM、ハンドシェイク、0x82フレーミング、RX再構成、API、イベント |
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
+| `components/ipscreen/` | 本体の画面での IP アドレスの確認: 左端の丸ボタンの長押しの判定と、キーごとの表示内容 |
 | `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、電源断に耐えるファイルの置き換え、カードがない時のキー表示 |
 | `components/config/` | `config.json` の読込・検証・保存、内蔵フラッシュからの引き継ぎ |
 | `components/crashlog/` | 落ちた理由の記録: RTC メモリに手がかりを置き、次の起動で NVS と SD カードに残す |
@@ -143,6 +153,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
   * `bar`: 値を表示するときの形 (`none` = 数字だけ / `horizontal` = 下に横バー (既定) / `vertical` = 右端に縦バー)。値そのものは Berry の `ld.knob_value()` で渡す (設定ファイルには書かない)。
   * ページを切り替えると、ダイヤル横の表示もそのページの内容に切り替わる。再描画は変化した枠だけ (キーと同じ署名方式)。
 * **下の丸ボタン (8 個) はページ切替専用**: ボタン `i` (0..7) を押すと、ページ `i` (0 始まり) が存在すればそのページへ切り替える (`page` アクションと同じ実行時の切替で、保存しない)。ページが無いボタンを押しても何もしない (ログのみ)。9 ページ目以降には丸ボタンでは行けない (キーの `page` アクションで切り替える)。
+  * **左端のボタン (0) だけは、離した時に切り替わる**。3 秒の長押しは IP アドレスの表示に使う (「[本体で IP アドレスを確かめる](#本体で-ip-アドレスを確かめる)」)。ほかのボタンは押した時に切り替わる。
   * LED: ページが存在するボタンはそのページの色で点灯する。**アクティブなページのボタンは全輝度、それ以外は 25% に減光** (各チャンネル。点灯チャンネルは暗い色でも消えないよう最低 16 を保つ)。ページが無いボタンは**消灯** (`#000000`)。ページ切替・設定保存・スクリプト再読込・Loupedeck 再接続のたびに更新される。
   * ページの `button_color` (`#RRGGBB`, 省略可): そのページのボタンの色。省略時はページ番号ごとの固定パレット: 0=白 `#FFFFFF`, 1=赤 `#FF0000`, 2=緑 `#00C800`, 3=青 `#0064FF`, 4=黄 `#FFC800`, 5=紫 `#C800FF`, 6=シアン `#00C8C8`, 7=橙 `#FF6400`。Web UI のページ設定で色を選べる (8 個のボタンのプレビュー付き)。
   * 旧 `buttons[]` (`index`/`color`/`action`) は後方互換のため検証には通るが、**アクションも色も無視される**。Web UI では編集できない。
@@ -237,7 +248,7 @@ end
 
 | 関数 | 呼ばれるとき |
 |---|---|
-| `on_button(id, pressed)` | 丸ボタン `id` 0..7 の押下/離上 |
+| `on_button(id, pressed)` | 丸ボタン `id` 0..7 の押下/離上。左端 (`id` 0) は 3 秒より前に離した時に、`true` と `false` が続けて届く (3 秒の長押しは IP アドレスの表示になり、届かない)。押していた時間を測る処理や、押している間だけの動作には `id` 1..6 を使う |
 | `on_knob(id, delta)` | ノブ回転 (`id` 1..6 = ハードウェア ID, `delta` は符号付き) |
 | `on_knob_press(id, pressed)` | ノブ押し込み |
 | `on_touch(key, kind)` | `kind` = `"start"`/`"move"`/`"end"`、`key` はキー番号 (キー外は -1) |

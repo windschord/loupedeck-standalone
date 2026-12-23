@@ -34,3 +34,6 @@
 | 未確認 | REQ-0034 | manual(実機で、アカウントタブの設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。認証なしの GET /api/state の応答に serial と note がなく、curl で Host ヘッダを evil.example に変えると 401 になることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する, device) 未確認 |
 | 検証手段の確認 | REQ-0035 | review(components/webui/webui.c の h_press が番号だけを受け取り、丸ボタンのイベントに remote を付け、main/main.c が remote のイベントを auth_service_button に渡さないことをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0035 | manual(実機で、POST /api/press の key と button で、割り当てたアクションの実行とページの切り替えが起きることを確認する。起動から60秒以内に button 7 を送り続けても、パスワードの初期化が始まらないことを確認する, device) 未確認 |
+| 検証手段の確認 | REQ-0036 | review(main/main.c が、remote の押下（POST /api/press）を ip_screen_ui_button と ip_screen_ui_touch に渡さず、押した時と同じ動作をすぐに実行することをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0036 | manual(実機で左端の丸ボタンを3秒押し続け、ページとスクリプトの表示が変わらずに IP アドレスとホスト名が出ること、そのアドレスで Web UI を開けること、キー・丸ボタン・ダイヤルのどれを押しても割り当てが動かずに戻ること、30秒で戻ることを確認する。短く押すと1ページ目に切り替わることと、右端の丸ボタンの長押しでパスワードを初期化できることも確認する。LAN ケーブルを抜くと案内に変わり、挿し直すと取得中を経て IP アドレスが出ることを確認する, device) 未確認 |
+| 未確認 | REQ-0036 | manual(実機でパスワードを初期化し、セットアップコードの上下に IP アドレスとホスト名が出ることと、パスワードを設定すると元のキー表示に戻ることを確認する, device) 未確認 |
