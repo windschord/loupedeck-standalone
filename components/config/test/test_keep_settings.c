@@ -33,11 +33,11 @@ esp_err_t flash_migrate_to_card(bool *found, int *skipped, bool pairing)
     return g_flash_fails ? ESP_FAIL : *found ? storage_write_file(CONFIG_FILE_PATH, old, sizeof(old) - 1) : ESP_OK;
 }
 
-static bool g_knows_pc = true;      /* false: a firmware without the "pc" action */
+static bool g_knows_later = true;   /* false: a firmware without the action type "later" */
 static esp_err_t validator(const cJSON *a, char *err, size_t err_len)
 {
     const cJSON *t = cJSON_GetObjectItem(a, "type");
-    if (cJSON_IsString(t) && strcmp(t->valuestring, "pc") == 0 && !g_knows_pc) {
+    if (cJSON_IsString(t) && strcmp(t->valuestring, "later") == 0 && !g_knows_later) {
         snprintf(err, err_len, "unknown action type");
         return ESP_ERR_INVALID_ARG;
     }
@@ -47,7 +47,7 @@ static esp_err_t validator(const cJSON *a, char *err, size_t err_len)
 /* ---- helpers */
 static char *slurp(const char *path)    /* static buffer; NULL: no such file */
 {
-    static char b[4][4096];
+    static char b[4][32768];
     static int next;
     char *p = b[next++ % 4];
     FILE *f = fopen(path, "rb");
@@ -84,7 +84,7 @@ static void new_card(void)
     CHECK(storage_remove_tree(STORAGE_DATA_DIR) == ESP_OK);
     g_flash_has_old = g_flash_fails = false;
     g_flash_reads = 0;
-    g_knows_pc = true;
+    g_knows_later = true;
 }
 
 static bool running(const char *page)       /* name of the first page of the running config */
@@ -102,7 +102,7 @@ static const char *default_page(void)
     return name;
 }
 
-static const char MINE[] = "{\"pages\":[{\"name\":\"Mine\",\"keys\":[{\"index\":0,\"action\":{\"type\":\"pc\"}}]}]}";
+static const char MINE[] = "{\"pages\":[{\"name\":\"Mine\",\"keys\":[{\"index\":0,\"action\":{\"type\":\"later\"}}]}]}";
 static const char NEXT[] = "{\"pages\":[{\"name\":\"Next\"}]}";
 
 /* ---- tests */
@@ -130,7 +130,7 @@ static void test_rejected(void)
     new_card();
     boot();
     put(CONFIG_FILE_PATH, MINE);
-    g_knows_pc = false;
+    g_knows_later = false;
     for (int i = 0; i < 2; i++) {
         boot();
         const struct utimbuf old = { 1000000000, 1000000000 };
@@ -141,7 +141,7 @@ static void test_rejected(void)
         CHECK(s_info.degraded && s_info.config_recovered && s_info.bad_saved && !s_info.invalid_kept);
         CHECK(holds(CONFIG_FILE_PATH, MINE) && holds(CONFIG_BAD_PATH, MINE));
     }
-    g_knows_pc = true;
+    g_knows_later = true;
     boot();
     CHECK(running("Mine") && !s_info.degraded && !s_info.config_recovered);
     CHECK(holds(CONFIG_FILE_PATH, MINE));
@@ -154,7 +154,7 @@ static void test_save_replaces(void)
     new_card();
     boot();
     put(CONFIG_FILE_PATH, MINE);
-    g_knows_pc = false;
+    g_knows_later = false;
     boot();
     CHECK(config_set_from_text(MINE, 0, err, sizeof(err)) == ESP_ERR_INVALID_ARG && holds(CONFIG_FILE_PATH, MINE));
     CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK);
@@ -165,7 +165,7 @@ static void test_save_replaces(void)
     config_version_t v[4];
     CHECK(config_history_list(v, 4) == 1);
     CHECK(config_history_restore(v[0].id, 0, err, sizeof(err)) == ESP_ERR_INVALID_ARG && running("Next"));
-    g_knows_pc = true;
+    g_knows_later = true;
     boot();
     CHECK(config_history_restore(v[0].id, 0, err, sizeof(err)) == ESP_OK && running("Mine"));
 }
@@ -177,7 +177,7 @@ static void test_reset(void)
     new_card();
     boot();
     put(CONFIG_FILE_PATH, MINE);
-    g_knows_pc = false;
+    g_knows_later = false;
     boot();
     CHECK(config_reset_to_default(0, err, sizeof(err)) == ESP_OK && !s_info.degraded && running(default_page()));
     config_version_t v[4];
@@ -195,7 +195,7 @@ static void test_save_fails(void)
     new_card();
     boot();
     put(CONFIG_FILE_PATH, MINE);
-    g_knows_pc = false;
+    g_knows_later = false;
     boot();
     CHECK(mkdir(CONFIG_FILE_PATH STORAGE_TMP_SUFFIX, 0755) == 0);
     CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_FAIL);
