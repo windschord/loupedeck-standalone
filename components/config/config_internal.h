@@ -16,6 +16,19 @@ typedef struct {
     double value, vmin, vmax;
 } knob_overlay_t;
 
+/* Runtime overlay of one key; guarded by config.c's lock. */
+typedef struct {
+    bool has_label, has_bg, has_state;
+    uint8_t r, g, b;
+    uint8_t state;              /* config_key_state_t */
+    char state_text[16];
+    char label[48];
+} key_overlay_t;
+
+/** The configured fields of the "keys" entry `k` (NULL: out->present = false), then the overlay on top (ov may be NULL). */
+void config_key_from_json(const cJSON *k, config_key_t *out);
+void config_key_apply_overlay(const key_overlay_t *ov, config_key_t *out);
+
 /** Value overlay arguments: not NaN, vmax > vmin, span <= 1e300 (so (value - vmin) / (vmax - vmin) cannot overflow). */
 bool config_knob_value_valid(double value, double vmin, double vmax);
 /** Label overlay arguments: ov non-NULL, label <= 47 bytes, icon "" or a valid icon file name. */

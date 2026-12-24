@@ -87,6 +87,9 @@ bool svc_image_cached(const char *url);
 /** What the service of a configured key action wants that key to show (symbol / album art / caption). action: the key's action
  *  object; plain: the key has no label / icon of its own. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
 bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
+/** State of a configured key action for an on/off key: 1 on, 0 off, -1 not known or not something a service switches. text (cap bytes)
+ *  gets what to show instead of "On" / "Off" ("" = nothing special). */
+int services_key_state(const cJSON *action, char *text, size_t cap);
 /** A service page of keys (Spotify track list) is shown instead of the active config page. */
 bool services_vpage_active(void);
 bool services_vpage_key(int idx, uint16_t *img, svc_face_t *out);
