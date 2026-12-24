@@ -240,7 +240,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
 static uint16_t *pc_scratch;   /* ui task only */
-static uint16_t s_side_art[SVC_SIDE_ART_PIXELS];   /* ui task only */
+static uint16_t *s_side_art;   /* ui task only, SVC_SIDE_ART_PIXELS */
 _Static_assert(SVC_SIDE_ART == RENDER_SIDE_ART, "the services fit the picture to what the renderer draws");
 
 /* REQ-0012: redraw only the keys that changed */
@@ -341,9 +341,11 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             strlcpy(own, d.label, sizeof(own));
             pclink_apply_side(id, &d, pc_scratch);
             svc_side_face_t sf;
-            if (!d.image565 && !strcmp(own, d.label) && services_side_face(id, d.bg565, img, s_side_art, &sf)) {   /* not under what the PC shows */
+            const bool builtin = config_icon_builtin(d.icon) != NULL;
+            /* not under what the PC shows or a picture of the user's */
+            if (!d.image565 && !strcmp(own, d.label) && (!d.icon[0] || builtin) && services_side_face(id, d.bg565, img, s_side_art, &sf)) {
                 d.choosing = sf.choosing;
-                d.art = sf.art;
+                d.art = sf.art && (sf.sig || !builtin);   /* nothing to show: the icon stays */
                 d.art565 = sf.has_image ? s_side_art : NULL;
                 d.art_gen = sf.sig;
             }
@@ -464,7 +466,8 @@ static void ui_task(void *arg)
     (void)arg;
     uint16_t *buf = heap_caps_malloc(RENDER_KEY_PIXELS * sizeof(uint16_t), MALLOC_CAP_8BIT);
     uint16_t *img = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* cover art of one key at a time */
-    if (!buf || !img) {
+    s_side_art = heap_caps_malloc(SVC_SIDE_ART_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf || !img || !s_side_art) {
         ESP_LOGE(TAG, "no memory for key buffers");
         vTaskDelete(NULL);
     }

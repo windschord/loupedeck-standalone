@@ -106,16 +106,21 @@ static StaticSemaphore_t s_side_mx_buf;
 
 static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
 {
-    if (d->page != config_active_page()) {
-        return;   /* shown again when its page is */
-    }
+    const bool active = d->page == config_active_page();
     xSemaphoreTake(s_side_mx, portMAX_DELAY);
     side_t *o = &s_side[d->knob];
+    if (!active) {   /* shown again when its page is */
+        if (o->page == d->page) {
+            o->page = -1;   /* not what it was any more */
+        }
+        xSemaphoreGive(s_side_mx);
+        return;
+    }
     o->page = d->page;
     o->svc = d->svc;
     o->choosing = choosing;
-    o->art = v->art;
-    strlcpy(o->url, v->art ? v->art_url : "", sizeof(o->url));
+    o->art = v->art && (choosing || d->st.n == 1);   /* a dial with several modes shows which one it is in (its symbol) */
+    strlcpy(o->url, o->art ? v->art_url : "", sizeof(o->url));
     xSemaphoreGive(s_side_mx);
 }
 
@@ -143,7 +148,7 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
     out->choosing = o.choosing;
     out->art = o.art;
     if (o.art && o.url[0]) {
-        out->has_image = (o.choosing ? svc_image_get_first : svc_image_get)(o.svc, o.url, work) &&
+        out->has_image = (o.choosing ? svc_image_get_choosing(o.svc, o.url, work, knob) : svc_image_get(o.svc, o.url, work)) &&
                          svc_img_fit_rgb565(work, SVC_FACE_W, SVC_FACE_H, img, SVC_SIDE_ART, SVC_SIDE_ART);
         out->sig = fnv(o.url);
     }

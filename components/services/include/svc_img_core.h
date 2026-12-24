@@ -41,7 +41,7 @@ typedef struct {
 typedef struct {
     uint64_t key;
     const void *owner;               /* the service that asked */
-    bool first;                      /* somebody is choosing by this picture */
+    int chooser;                     /* > 0: this knob is choosing by the picture; 0 = nobody is */
     char url[SVC_IMG_URL_MAX];
 } svc_imgq_job_t;
 /** Pictures waiting to be fetched, in this order. */
@@ -49,10 +49,10 @@ typedef struct {
     svc_imgq_job_t j[SVC_IMGQ_MAX];
     int n;
 } svc_imgq_t;
-/** Ask for a picture (url: see svc_img_url_ok()). first: before all others, and an earlier `first` one that still waits is dropped (the
- *  choice went on; what is still on the screen asks again with the next redraw). true = the queue changed: wake the worker; false = it waits
+/** Ask for a picture (url: see svc_img_url_ok()). chooser > 0: before all others, and the picture the same
+ *  chooser asked for before is dropped if it still waits (the choice went on). true = the queue changed: wake the worker; false = it waits
  *  already, or the queue is full. */
-bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, bool first);
+bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser);
 bool svc_imgq_take(svc_imgq_t *q, svc_imgq_job_t *out);
 
 /** Index of the slot holding key, or -1. */

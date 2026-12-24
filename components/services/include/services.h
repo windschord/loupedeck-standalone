@@ -80,8 +80,8 @@ esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadli
  *  the cache. Otherwise false and a background fetch is queued (once; a failed URL is retried after a minute), run under
  *  `owner`'s io lock, and a redraw is requested when it arrives. Never blocks on the network. */
 bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out);
-/** svc_image_get() for the picture of a candidate that is being chosen: fetched before all others that wait. */
-bool svc_image_get_first(const svc_service_t *owner, const char *url, uint16_t *out);
+/** svc_image_get() for the picture of a candidate that knob (> 0) is choosing: fetched before all others that wait, once the knob rests. */
+bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_t *out, int knob);
 /** Cached? (no copy, no fetch) */
 bool svc_image_cached(const char *url);
 
@@ -98,7 +98,7 @@ typedef struct {
     bool choosing;                   /* a candidate that is not chosen yet: pressing the knob decides */
     bool art;                        /* the text belongs to a picture: leave the place for it even while it is not there yet */
     bool has_image;                  /* img was filled: SVC_SIDE_ART square, RGB565 LE, rounded corners on bg565 */
-    uint32_t sig;                    /* changes whenever the picture does */
+    uint32_t sig;                    /* changes whenever the picture does; 0 = the text has none */
 } svc_side_face_t;
 /** work: SVC_FACE_PIXELS buffer, img: SVC_SIDE_ART_PIXELS buffer. false = no service dial, or nothing but its text. Never blocks on the
  *  network. */

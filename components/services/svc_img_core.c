@@ -158,32 +158,30 @@ static void imgq_remove(svc_imgq_t *q, int i)
     memmove(&q->j[i], &q->j[i + 1], sizeof(q->j[0]) * (size_t)(q->n - i));
 }
 
-bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, bool first)
+bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser)
 {
     for (int i = 0; i < q->n; i++) {
-        if (q->j[i].key == key) {
-            if (!first || q->j[i].first) {
-                return false;
-            }
-            imgq_remove(q, i);   /* waits behind others: goes to the front below */
-            break;
+        if (q->j[i].key == key && (!chooser || q->j[i].chooser)) {
+            return false;
         }
     }
-    if (first && q->n > 0 && q->j[0].first) {
-        imgq_remove(q, 0);
+    for (int i = q->n - 1; chooser && i >= 0; i--) {   /* what it waited for before, and this picture behind the others */
+        if (q->j[i].chooser == chooser || q->j[i].key == key) {
+            imgq_remove(q, i);
+        }
     }
     if (q->n == SVC_IMGQ_MAX) {
-        if (!first) {
+        if (!chooser) {
             return false;
         }
         q->n--;   /* the last one asks again, too */
     }
-    const int at = first ? 0 : q->n;
+    const int at = chooser ? 0 : q->n;
     memmove(&q->j[at + 1], &q->j[at], sizeof(q->j[0]) * (size_t)(q->n - at));
     q->n++;
     q->j[at].key = key;
     q->j[at].owner = owner;
-    q->j[at].first = first;
+    q->j[at].chooser = chooser;
     snprintf(q->j[at].url, sizeof(q->j[at].url), "%s", url);
     return true;
 }

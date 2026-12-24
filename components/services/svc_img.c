@@ -36,6 +36,8 @@ static svc_imgc_slot_t s_slot[IMG_SLOTS];
 static uint16_t *s_pix[IMG_SLOTS];         /* PSRAM, SVC_FACE_PIXELS each, allocated on first use of the slot */
 static uint32_t s_clock;
 static svc_imgq_t s_q;
+static int64_t s_put_us;                   /* when s_q last changed */
+#define IMG_SETTLE_US (250 * 1000LL)       /* a knob that turns on does not start a download (it holds the service's io lock) at every step */
 static uint64_t s_inflight;                /* key being fetched (0 = none) */
 static struct { uint64_t key; int64_t until_us; } s_fail[IMG_FAILS];
 static int s_fail_next;
@@ -181,6 +183,13 @@ static void run_job(const svc_imgq_job_t *j, uint16_t *work)
     }
 }
 
+/* s_mx held: how long to leave the first job alone, 0 = take it now. */
+static int64_t settle_us(void)
+{
+    const int64_t left = s_q.n > 0 && s_q.j[0].chooser ? s_put_us + IMG_SETTLE_US - esp_timer_get_time() : 0;
+    return left > 0 ? left : 0;
+}
+
 /* How long the worker may sleep: a pending redraw, the next retry deadline, or a failed work-buffer allocation with jobs waiting. */
 static TickType_t worker_wait(const uint16_t *work)
 {
@@ -196,6 +205,11 @@ static TickType_t worker_wait(const uint16_t *work)
     }
     if (!work && s_q.n > 0) {
         TickType_t t = pdMS_TO_TICKS(IMG_WORK_RETRY_MS);
+        w = t < w ? t : w;
+    }
+    const int64_t settle = work ? settle_us() : 0;
+    if (settle) {
+        TickType_t t = pdMS_TO_TICKS(settle / 1000) + 1;
         w = t < w ? t : w;
     }
     xSemaphoreGive(s_mx);
@@ -233,7 +247,7 @@ static void worker(void *arg)
             }
             xSemaphoreTake(s_mx, portMAX_DELAY);
             static svc_imgq_job_t j;   /* this task only; not on its stack */
-            bool have = work && svc_imgq_take(&s_q, &j);
+            bool have = work && !settle_us() && svc_imgq_take(&s_q, &j);
             if (have) {
                 s_inflight = j.key;
             }
@@ -255,7 +269,7 @@ static void worker(void *arg)
     }
 }
 
-static bool image_get(const svc_service_t *owner, const char *url, uint16_t *out, bool first)
+static bool image_get(const svc_service_t *owner, const char *url, uint16_t *out, int chooser)
 {
     if (!s_mx || !owner || !out || !svc_img_url_ok(url)) {
         return false;
@@ -271,7 +285,8 @@ static bool image_get(const svc_service_t *owner, const char *url, uint16_t *out
         xSemaphoreGive(s_mx);
         return true;
     }
-    if (s_inflight != key && s_enabled && !failed_recently(key, now) && svc_imgq_put(&s_q, key, owner, url, first)) {
+    if (s_inflight != key && s_enabled && !failed_recently(key, now) && svc_imgq_put(&s_q, key, owner, url, chooser)) {
+        s_put_us = now;
         wake = true;
         if (!s_task && xTaskCreate(worker, "svc_img", 8192, NULL, 3, &s_task) != pdPASS) {
             s_task = NULL;
@@ -288,12 +303,12 @@ static bool image_get(const svc_service_t *owner, const char *url, uint16_t *out
 
 bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
 {
-    return image_get(owner, url, out, false);
+    return image_get(owner, url, out, 0);
 }
 
-bool svc_image_get_first(const svc_service_t *owner, const char *url, uint16_t *out)
+bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_t *out, int knob)
 {
-    return image_get(owner, url, out, true);
+    return image_get(owner, url, out, knob);
 }
 
 void svc_img_init(void)
