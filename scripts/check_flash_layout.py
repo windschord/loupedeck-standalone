@@ -18,10 +18,10 @@ KEEP = ("nvs", "littlefs")
 
 
 def number(text):
-    m = re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)([KM]?)", text)
+    m = re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)([KMkm]?)", text)
     if not m:
         raise ValueError(f"数値として読めません: {text!r}")
-    return int(m[1], 0) * {"": 1, "K": 1024, "M": 1024 * 1024}[m[2]]
+    return int(m[1], 0) * {"": 1, "K": 1024, "M": 1024 * 1024}[m[2].upper()]
 
 
 def partitions(path):

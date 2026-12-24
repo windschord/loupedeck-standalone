@@ -11,8 +11,10 @@
 #include "storage.h"
 #undef STORAGE_DATA_DIR
 #define STORAGE_DATA_DIR "card"
-#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 38)
+#if defined(__GLIBC__)
+#if !__GLIBC_PREREQ(2, 38)
 static size_t strlcpy(char *d, const char *s, size_t n) { return (size_t)snprintf(d, n, "%s", s); }
+#endif
 #endif
 #include "../config.c"
 #include "../../script/script_store.c"
@@ -106,6 +108,7 @@ static const char MINE[] = "{\"pages\":[{\"name\":\"Mine\",\"keys\":[{\"index\":
 static const char NEXT[] = "{\"pages\":[{\"name\":\"Next\"}]}";
 
 /* ---- tests */
+/* REQ-0037: the same firmware again changes nothing */
 static void test_flash_again(void)
 {
     char err[96];
