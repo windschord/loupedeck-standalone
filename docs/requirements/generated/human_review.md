@@ -34,3 +34,7 @@
 | 未確認 | REQ-0034 | manual(実機で、アカウントタブの設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。認証なしの GET /api/state の応答に serial と note がなく、curl で Host ヘッダを evil.example に変えると 401 になることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する, device) 未確認 |
 | 検証手段の確認 | REQ-0035 | review(components/webui/webui.c の h_press が番号だけを受け取り、丸ボタンのイベントに remote を付け、main/main.c が remote のイベントを auth_service_button に渡さないことをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0035 | manual(実機で、POST /api/press の key と button で、割り当てたアクションの実行とページの切り替えが起きることを確認する。起動から60秒以内に button 7 を送り続けても、パスワードの初期化が始まらないことを確認する, device) 未確認 |
+| 未確認 | REQ-0040 | acceptance(実機で、Web UI の一覧から内蔵アイコンを選んで色を付け、キーとダイヤル横の画面を見る, device) 未確認 |
+| 未確認 | REQ-0041 | acceptance(実機で Spotify を再生し、音量のダイヤルを回す。次に、スマホなど別の機器で音量を変える, device) 未確認 |
+| 未確認 | REQ-0042 | acceptance(実機で、Spotify の再生のキーをオン・オフを切り替えるキーに設定し、再生、一時停止、Spotify との連携の解除を順に行う, device) 未確認 |
+| 未確認 | REQ-0043 | acceptance(設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する, device) 未確認 |

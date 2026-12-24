@@ -44,6 +44,7 @@ static StaticSemaphore_t s_cache_lock_buf;   /* static: spotify_init() cannot fa
 static spotify_np_t s_np;
 static bool s_np_valid;
 static int64_t s_np_us;
+static int64_t s_np_read_us;    /* when s_np was read from Spotify (s_np_us also moves with a volume change) */
 static uint32_t s_np_gen;                    /* services_link_gen() when s_np was read: a cache of an older link is never used */
 static spotify_playlist_t *s_pl;             /* PSRAM, SPOTIFY_PLAYLISTS_MAX entries (allocated on the first fetch) */
 static int s_npl = -1;                       /* -1 = not loaded */
@@ -168,7 +169,7 @@ static esp_err_t fetch_state(spotify_np_t *out)
     CACHE_LOCK();
     s_np = np;
     s_np_valid = true;
-    s_np_us = esp_timer_get_time();
+    s_np_us = s_np_read_us = esp_timer_get_time();
     s_np_gen = gen;
     CACHE_UNLOCK();
     if (out) {
@@ -977,10 +978,34 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     return true;
 }
 
+/* REQ-0041, REQ-0042: is s_np recent enough to be shown as the state / volume of now? No after a while on a page that does not poll; the
+ * next poll then redraws even if nothing changed. CACHE_LOCK held. */
+static bool np_recent(void)
+{
+    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
+        return false;
+    }
+    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
+        return true;
+    }
+    s_np_shown_valid = false;
+    return false;
+}
+
+static int sp_key_state(const svc_service_t *s, const char *op, char *text, size_t cap)
+{
+    (void)s;
+    CACHE_LOCK();
+    const spotify_np_t np = s_np;
+    const bool valid = np_recent();
+    CACHE_UNLOCK();
+    return spotify_op_state(op, valid, &np, text, cap);
+}
+
 /* ---- the worker: now-playing poll + track list commands ---- */
 
-/* Does anything on screen depend on the player state? A key of the active page with a state-dependent face, a "track" dial, or the
- * track list page. Scanned every NEEDS_SCAN_MS (a few small config copies). */
+/* Does anything on screen depend on the player state? A key of the active page with a state-dependent face, a "track" or "volume" dial, or
+ * the track list page. Scanned every NEEDS_SCAN_MS (a few small config copies). */
 static bool display_needs_state(void)
 {
     if (tl_active()) {
@@ -999,7 +1024,7 @@ static bool display_needs_state(void)
         const cJSON *m;
         cJSON_ArrayForEach(m, cJSON_GetObjectItem(d, "modes")) {
             const cJSON *id = cJSON_GetObjectItem(m, "mode");
-            need = need || (cJSON_IsString(id) && !strcmp(id->valuestring, "track"));
+            need = need || (cJSON_IsString(id) && (!strcmp(id->valuestring, "track") || !strcmp(id->valuestring, "volume")));
         }
         cJSON_Delete(d);
     }
@@ -1009,7 +1034,22 @@ static bool display_needs_state(void)
 static bool np_changed(const spotify_np_t *a, const spotify_np_t *b)
 {
     return a->active != b->active || a->is_playing != b->is_playing || a->shuffle != b->shuffle || strcmp(a->repeat, b->repeat) ||
-           strcmp(a->title, b->title) || strcmp(a->artist, b->artist) || strcmp(a->art, b->art) || strcmp(a->track_uri, b->track_uri);
+           strcmp(a->title, b->title) || strcmp(a->artist, b->artist) || strcmp(a->art, b->art) || strcmp(a->track_uri, b->track_uri) ||
+           a->volume != b->volume;
+}
+
+/* REQ-0041, REQ-0042: the player cannot be asked any more, so what is on the screen may be wrong: show it as not known. The next answer
+ * brings it back. */
+static void state_lost(void)
+{
+    CACHE_LOCK();
+    const bool shown = s_np_shown_valid || s_np_valid;   /* a dial or a script may have read it again */
+    s_np_valid = false;
+    s_np_shown_valid = false;
+    CACHE_UNLOCK();
+    if (shown) {
+        ui_changed();
+    }
 }
 
 static void poll_once(void)
@@ -1020,6 +1060,7 @@ static void poll_once(void)
         CACHE_LOCK();
         spotify_poll_done(&s_poll, mono_ms(), true, 0);   /* no IP yet: not a failure; spotify_network_ready() kicks the poll */
         CACHE_UNLOCK();
+        state_lost();
         return;
     }
     if (!st.linked || !st.client_id_set) {
@@ -1030,6 +1071,12 @@ static void poll_once(void)
     }
     if (svc_io_lock(&SPOTIFY, POLL_IO_WAIT_MS) != ESP_OK) {
         poll_kick();   /* an operation is running: try again in a moment (not a failure) */
+        CACHE_LOCK();
+        const bool stale = s_np_valid && !np_recent();
+        CACHE_UNLOCK();
+        if (stale) {
+            state_lost();
+        }
         return;
     }
     spotify_np_t before, after;
@@ -1044,14 +1091,18 @@ static void poll_once(void)
     svc_io_unlock(&SPOTIFY);
     CACHE_LOCK();
     spotify_poll_done(&s_poll, mono_ms(), e == ESP_OK, ra == -2 ? 0 : (ra > 0 ? ra : 30));   /* 429 without a usable header: 30 s */
+    had = had && s_np_shown_valid;   /* a redraw during the request may have found the old state too old, and shown "--" */
     bool changed = e == ESP_OK && (!had || np_changed(&before, &after));
     if (changed) {
         s_np_shown = after;
         s_np_shown_valid = true;
     }
+    const bool lost = spotify_poll_lost(&s_poll, mono_ms());
     CACHE_UNLOCK();
     if (changed) {
         ui_changed();
+    } else if (lost) {
+        state_lost();
     }
 }
 
@@ -1356,7 +1407,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             strlcpy(out->text, "--", sizeof(out->text));
         }
     } else if (is_mode(m, "volume")) {
-        if (s_np_valid && s_np.active && s_np.volume >= 0) {
+        if (np_recent() && s_np.active && s_np.volume >= 0) {
             out->has_value = true;
             out->value = spotify_volume_step(s_np.volume, pending * cfg_int(m, cfg, "step"));
             out->vmin = 0;
@@ -1437,6 +1488,7 @@ static const svc_service_t SPOTIFY = {
     .dial_apply = sp_dial_apply,
     .dial_view = sp_dial_view,
     .key_face = sp_key_face,
+    .key_state = sp_key_state,
     .vpage = &TL_VPAGE,
 };
 

@@ -1344,20 +1344,34 @@ esp_err_t services_register(const svc_service_t *s)
 
 /* ---------------------------------------------------------------- key faces / generated pages */
 
+/* The service and op of a {"type":"service",..} action, else NULL. */
+static const svc_service_t *action_service(const cJSON *action, const char **op)
+{
+    const cJSON *type = cJSON_GetObjectItem(action, "type");
+    const cJSON *sv = cJSON_GetObjectItem(action, "service");
+    const cJSON *o = cJSON_GetObjectItem(action, "op");
+    if (!cJSON_IsString(type) || strcmp(type->valuestring, "service") != 0 || !cJSON_IsString(sv) || !cJSON_IsString(o)) {
+        return NULL;
+    }
+    *op = o->valuestring;
+    return svc_find(sv->valuestring);
+}
+
 bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out)
 {
     memset(out, 0, sizeof(*out));
-    const cJSON *type = cJSON_GetObjectItem(action, "type");
-    if (!cJSON_IsString(type) || strcmp(type->valuestring, "service") != 0) {
-        return false;
-    }
-    const cJSON *sv = cJSON_GetObjectItem(action, "service");
-    const cJSON *op = cJSON_GetObjectItem(action, "op");
-    const svc_service_t *s = cJSON_IsString(sv) ? svc_find(sv->valuestring) : NULL;
-    if (!s || !s->key_face || !cJSON_IsString(op)) {
-        return false;
-    }
-    return s->key_face(s, op->valuestring, action, plain, img, out);
+    const char *op = NULL;
+    const svc_service_t *s = action_service(action, &op);
+    return s && s->key_face && s->key_face(s, op, action, plain, img, out);
+}
+
+/* REQ-0042 */
+int services_key_state(const cJSON *action, char *text, size_t cap)
+{
+    text[0] = 0;
+    const char *op = NULL;
+    const svc_service_t *s = action_service(action, &op);
+    return s && s->key_state ? s->key_state(s, op, text, cap) : -1;
 }
 
 static const svc_vpage_t *vpage_active(void)

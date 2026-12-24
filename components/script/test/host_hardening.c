@@ -127,6 +127,11 @@ static int h_read(const char *n, char **buf, size_t *len)
     *len = strlen(src);
     return 0;
 }
+static int h_key_state(int p, int k, int st, const char *text)
+{
+    rec("key_state(%d,%d,%d,%s)", p, k, st, text ? text : "<null>");
+    return k >= 0 && k <= 14 ? 0 : -1;
+}
 static int h_knob_label(int p, int k, const script_knob_label_t *o)
 {
     rec("knob_label(%d,%d,%s,fg=%s%02x%02x%02x,bg=%s%02x%02x%02x,icon=%s)", p, k, o->text ? o->text : "<null>",
@@ -155,7 +160,7 @@ static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
     NULL, h_save, h_load,
     NULL, NULL,   /* no Spotify host: the module must raise instead of crashing */
-    h_knob_label, h_knob_value,
+    h_knob_label, h_knob_value, h_key_state,
 };
 
 static void reset(void)
@@ -585,6 +590,13 @@ static const struct { const char *src, *kind; } BAD_ARGS[] = {
     { "ld.label(3, 'x', 'p')", "type_error" },
     { "ld.label(3, 'x', 1, 2)", "type_error" },
     { "ld.label(99999999999, 'x')", "value_error" },
+    { "ld.key_state(1)", "type_error" },
+    { "ld.key_state('a', true)", "type_error" },
+    { "ld.key_state(1, 1)", "type_error" },
+    { "ld.key_state(1, true, 5)", "type_error" },
+    { "ld.key_state(1, true, '1234567890123456')", "value_error" },
+    { "ld.key_state(1, true, 'x', 'a')", "type_error" },
+    { "ld.key_state(1, true, 'x', 0, 0)", "type_error" },
     { "ld.knob_label()", "type_error" },
     { "ld.knob_label(1)", "type_error" },
     { "ld.knob_label('a', 'b')", "type_error" },

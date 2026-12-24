@@ -32,6 +32,8 @@ static const char *TAG = "webui";
 
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
+extern const char icons_js_start[] asm("_binary_icons_js_start");
+extern const char icons_js_end[] asm("_binary_icons_js_end");
 
 #define JSON_MAX_BODY CONFIG_MAX_BYTES
 
@@ -244,6 +246,14 @@ static esp_err_t h_index(httpd_req_t *req)
     /* ファーム更新後に古い Web UI がキャッシュから表示されないようにする */
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1); /* -1: appended NUL */
+}
+
+/* The built-in icons as SVG, for the page (nothing of the owner in it: public like the page itself). */
+static esp_err_t h_icons_js(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/javascript; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, icons_js_start, icons_js_end - icons_js_start - 1); /* -1: appended NUL */
 }
 
 static esp_err_t h_get_config(httpd_req_t *req)
@@ -1830,6 +1840,7 @@ esp_err_t webui_start(void)
     }
     const httpd_uri_t uris[] = {
         { .uri = "/",                   .method = HTTP_GET,    .handler = h_index },
+        { .uri = "/icons.js",           .method = HTTP_GET,    .handler = h_icons_js },
         { .uri = "/api/health",         .method = HTTP_GET,    .handler = h_health },
         { .uri = "/api/auth/status",    .method = HTTP_GET,    .handler = h_auth_status },
         { .uri = "/api/auth/setup",     .method = HTTP_POST,   .handler = h_auth_setup },

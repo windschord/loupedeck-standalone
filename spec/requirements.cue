@@ -664,4 +664,116 @@ requirements: [
 			{kind: "manual", ref: "実機で、POST /api/press の key と button で、割り当てたアクションの実行とページの切り替えが起きることを確認する。起動から60秒以内に button 7 を送り続けても、パスワードの初期化が始まらないことを確認する", method: "device"},
 		]
 	},
+	{
+		id:         "REQ-0040"
+		title:      "内蔵アイコン"
+		statement:  "システムは、ファームウェアに内蔵したアイコンを、キーとダイヤル横の画面に設定した色で表示しなければならない。内蔵アイコンは Web UI の一覧から選べ、SD カードにファイルがなくても表示できなければならない。設定がファームウェアの知らない名前を指す時は、設定を拒否せず、アイコンなしで表示しなければならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-004"]
+		depends_on: ["REQ-0012"]
+		rationale: {
+			why:        "画像を用意してアップロードしなくても、キーの役割をアイコンと色で見分けられるようにするため"
+			source:     "2026-12-23 の所有者の決定（見本6案のうち、暗い地に色つきアイコンの案をベースにする）"
+			decided_at: "2026-12-23"
+			tradeoff:   "知らない名前を受け入れるのは、新しいファームウェアの設定を古いファームウェアに戻した時に、設定全体を失わないため。アイコンの下の文字は小さい字の1行に固定し、大きさと位置の設定は使わない"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/config/test/test_config.c::test_builtin_icon_refs"
+		}, {
+			kind: "test"
+			ref:  "components/render/test/test_render_text.c::builtin_icon_find"
+		}, {
+			kind: "test"
+			ref:  "components/webui/test/test_builtin_icons.js"
+		}, {
+			kind:       "acceptance"
+			ref:        "実機で、Web UI の一覧から内蔵アイコンを選んで色を付け、キーとダイヤル横の画面を見る"
+			observable: "選んだアイコンが、選んだ色で表示される"
+			method:     "device"
+		}]
+	},
+	{
+		id:         "REQ-0041"
+		title:      "ダイヤル横の画面の量のバー"
+		statement:  "内蔵アイコンを設定したダイヤルで、音量のように大小のある量を扱う時、システムは、実際の量が分かっている間、ダイヤル横の画面にアイコンと一緒に量の数字とバーを表示しなければならない。量が分からない間は、数字もバーも表示してはならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-004"]
+		depends_on: ["REQ-0040"]
+		rationale: {
+			why:        "音量が今どのくらいかを、回す前にひと目で分かるようにするため"
+			source:     "2026-12-23 の所有者の決定（音量は、見本の案3のように実際のバーを表示する）"
+			decided_at: "2026-12-23"
+			tradeoff:   "量が分かるのは、Spotify の音量のダイヤルと、スクリプトが ld.knob_value() で渡した値だけ。PC の音量は PC エージェントが値を送らないため、バーを表示しない"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/config/test/test_config.c::test_builtin_icon_refs"
+		}, {
+			kind:       "acceptance"
+			ref:        "実機で Spotify を再生し、音量のダイヤルを回す。次に、スマホなど別の機器で音量を変える"
+			observable: "ダイヤル横の画面のバーと数字が、どちらの時も実際の音量に合う"
+			method:     "device"
+		}]
+	},
+	{
+		id:         "REQ-0042"
+		title:      "オン・オフを切り替えるキーの状態の表示"
+		statement:  "オン・オフを切り替えると設定したキーについて、システムは今の状態をキーの色と文字で表示しなければならない。状態が届いていない間と、状態の送り手とつながらなくなった後は、オンともオフとも表示してはならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-004", "US-005"]
+		depends_on: ["REQ-0012"]
+		rationale: {
+			why:        "照明や再生が今どうなっているかを、押す前に分かるようにするため。古い状態や推測を本当の状態のように見せない"
+			source:     "2026-12-23 の所有者の決定（トグルのボタンは見本の案3を取り入れる。状態が届いていない間はどちらとも出さない）"
+			decided_at: "2026-12-23"
+			tradeoff:   "状態が分かるのは、Spotify の再生・シャッフル・リピート、PC エージェントが知らせるミュート、スクリプトが ld.key_state() で渡した状態。スクリプトが渡した状態は、スクリプトが変えるまで残るので、送り手とつながらなくなったことはスクリプトが知らせる。Spotify の状態は、最後に取得できてから30秒以内に次の状態を取得できる見込みがなければ、分からないものとして扱う"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/config/test/test_config.c::test_key_state"
+		}, {
+			kind: "test"
+			ref:  "components/spotify/test/test_spotify_view_core.c::test_op_state"
+		}, {
+			kind: "test"
+			ref:  "components/script/test/host_smoke.c::key_state"
+		}, {
+			kind:       "acceptance"
+			ref:        "実機で、Spotify の再生のキーをオン・オフを切り替えるキーに設定し、再生、一時停止、Spotify との連携の解除を順に行う"
+			observable: "再生中は色で塗られて Playing、一時停止中は Paused、解除した後は -- と表示される"
+			method:     "device"
+		}]
+	},
+	{
+		id:         "REQ-0043"
+		title:      "最初から入っている設定"
+		statement:  "設定ファイルのない SD カードで起動した時と「既定に戻す」を行った時、システムは、内蔵アイコンとラベルを付けたキーとダイヤルの例を持つ設定を入れなければならない。使える設定ファイルがカードにある時は、起動時にその設定を変えてはならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-004"]
+		depends_on: ["REQ-0040", "REQ-0042"]
+		rationale: {
+			why:        "最初に見る画面で、実際に使う時の形と、できることが分かるようにするため。これまでの初期設定は文字だけのキー3つだった"
+			source:     "2026-12-23 の所有者の要望（デモのデータにアイコンを設定し、実際に使えそうな UI に変える）"
+			decided_at: "2026-12-23"
+			tradeoff:   "照明や PC の起動は、つなぐ先を書くまで何も起こさない例。ラベルは、内蔵フォントに日本語がないため英語。PC のショートカットは macOS のもの"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/config/test/test_config.c::test_default_config"
+		}, {
+			kind:       "acceptance"
+			ref:        "設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する"
+			observable: "1回目は、アイコンとラベルの付いたキーが並ぶ。2回目は、自分の設定のまま表示される"
+			method:     "device"
+		}]
+	},
 ]

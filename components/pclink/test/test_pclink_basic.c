@@ -15,6 +15,8 @@
 #include "pl_ui.h"
 #include "pl_ws.h"
 #include "test_util.h"
+#include "cJSON.h"
+#include "../../config/default_config.h"
 
 int g_checks, g_fail;
 
@@ -789,6 +791,38 @@ static void test_review_hardening(void)
     }
     const char *comment[] = { "ctrl", "/" }, *zoom[] = { "ctrl", "=" }, *mix[] = { "ctrl", "ab" };
     CHECK(pl_valid_hotkey(comment, 2) && pl_valid_hotkey(zoom, 2) && !pl_valid_hotkey(mix, 2));
+
+    /* REQ-0043: every "pc" action of the settings the firmware starts with */
+    static const char *const fields[] = { "action", "cw", "ccw", "press" };
+    cJSON *dc = cJSON_Parse(DEFAULT_CONFIG);
+    const cJSON *page, *entry, *key;
+    int found = 0;
+    cJSON_ArrayForEach(page, cJSON_GetObjectItem(dc, "pages")) {
+        for (int k = 0; k < 2; k++) {
+            cJSON_ArrayForEach(entry, cJSON_GetObjectItem(page, k ? "knobs" : "keys")) {
+                for (int f = 0; f < 4; f++) {
+                    const cJSON *a = cJSON_GetObjectItem(entry, fields[f]);
+                    const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(a, "type"));
+                    if (!type || strcmp(type, "pc")) {
+                        continue;
+                    }
+                    found++;
+                    const char *names[7];
+                    size_t n = 0;
+                    cJSON_ArrayForEach(key, cJSON_GetObjectItem(a, "keys")) {
+                        if (n < 7) {
+                            names[n++] = cJSON_GetStringValue(key);
+                        }
+                    }
+                    const char *cmd = cJSON_GetStringValue(cJSON_GetObjectItem(a, "cmd"));
+                    CHECK(!strcmp(cmd, "media") ? pl_valid_media(cJSON_GetStringValue(cJSON_GetObjectItem(a, "action")))
+                                                : !strcmp(cmd, "hotkey") && pl_valid_hotkey(names, n));
+                }
+            }
+        }
+    }
+    CHECK(found > 20);
+    cJSON_Delete(dc);
 
     /* UTF-8: cut on a character boundary */
     const char *jp = "\xe5\xa4\xaa\xe9\x83\x8e\xe3\x81\xae\xe3\x83\x87\xe3\x82\xb9\xe3\x82\xaf\xe3\x83\x88\xe3\x83\x83\xe3\x83\x97\xe3\x83\x91\xe3\x82\xbd\xe3\x82\xb3\xe3\x83\xb3";  /* 13 chars, 39 bytes */
