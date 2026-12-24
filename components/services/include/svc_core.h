@@ -282,7 +282,7 @@ typedef struct {
     bool press;
     uint8_t n_press;             /* press: how many presses this entry stands for */
     int delta;
-    uint64_t at;                 /* time of the last input this entry stands for */
+    uint64_t at;                 /* time of the last press (rotation) this entry stands for */
 } svc_inq_evt_t;
 typedef struct {
     svc_inq_evt_t e[SVC_INQ_LEN];

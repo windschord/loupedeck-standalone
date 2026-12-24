@@ -414,7 +414,7 @@ static void task(void *arg)
                 for (int n = 0; n < ev.n_press; n++) {
                     bool idle = svc_dial_press_idle(&d->st);
                     if (idle && svc_inq_action_late(&ev, now_ms())) {
-                        ESP_LOGW(TAG, "late press of knob %d ignored", d->knob);
+                        ESP_LOGW(TAG, "late press of knob %d ignored (%d)", d->knob, ev.n_press - n);
                         break;
                     }
                     bool acted = idle && press_action(d);
@@ -428,7 +428,8 @@ static void task(void *arg)
                     }
                 }
             } else if (ev.delta) {
-                d->failed = false;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046) */
+                d->err_until = 0;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046). "failed" stays
+                                       set, so the screen is redrawn below even when the rotation changes nothing */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
             }
         }

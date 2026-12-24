@@ -527,6 +527,12 @@ static void test_inq(void)
     svc_inq_push(&q, 0, 1, true, 0, 1000);
     svc_inq_push(&q, 0, 1, true, 0, 1500);
     CHECK(svc_inq_pop(&q, &e) && e.at == 1500 && !svc_inq_action_late(&e, 1500) && !svc_inq_action_late(&e, 3499) && svc_inq_action_late(&e, 3500), "late press");
+    svc_inq_push(&q, 0, 1, true, 0, 0xFFFFFF00ull);   /* across 2^32 ms */
+    CHECK(svc_inq_pop(&q, &e) && !svc_inq_action_late(&e, 0x100000010ull) && svc_inq_action_late(&e, 0xFFFFFF00ull + 2000), "late press across 2^32");
+    for (int i = 0; i < 300; i++) {   /* the counter never wraps */
+        svc_inq_push(&q, 0, 1, true, 0, 100);
+    }
+    CHECK(q.n == 2 && svc_inq_pop(&q, &e) && e.n_press == 255 && svc_inq_pop(&q, &e) && e.n_press == 45, "300 presses = 255 + 45");
     /* consecutive rotations are summed, presses counted; a press is an ordering boundary */
     svc_inq_push(&q, 0, 1, false, 2, 100);
     svc_inq_push(&q, 0, 1, false, -5, 100);
