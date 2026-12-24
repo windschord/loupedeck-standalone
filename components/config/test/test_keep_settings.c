@@ -1,4 +1,4 @@
-/* Flashing a firmware again must not replace the settings on the card (REQ-0006, REQ-0024): config.c at boot, with the card as
+/* Flashing a firmware again must not replace the settings on the card (REQ-0037, REQ-0006, REQ-0024): config.c at boot, with the card as
  * a temporary folder. "Another firmware" is one whose action validator accepts other types. The script store is here for the
  * seeding of the test script. */
 #include <errno.h>
@@ -116,12 +116,19 @@ static void test_flash_again(void)
     boot();
     CHECK(running(default_page()) && !s_info.degraded && slurp(CONFIG_FILE_PATH));     /* empty card: the demo is stored */
     CHECK(config_set_from_text(MINE, 1766366000, err, sizeof(err)) == ESP_OK);         /* ... and changed */
+    static const char *const files[] = { CONFIG_ICON_DIR "/a.png", CONFIG_FONT_PATH, CONFIG_SCRIPT_DIR "/main.be", STORAGE_DATA_DIR "/script-data.json" };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        put(files[i], files[i]);
+    }
     char *saved = strdup(slurp(CONFIG_FILE_PATH));
     g_flash_has_old = true;                     /* must not matter any more */
     for (int i = 0; i < 3; i++) {
         boot();
         CHECK(running("Mine") && holds(CONFIG_FILE_PATH, saved) && holds(CONFIG_BAD_PATH, NULL));
         CHECK(!s_info.degraded && !s_info.migrated && !s_info.config_recovered);
+        for (size_t j = 0; j < sizeof(files) / sizeof(files[0]); j++) {
+            CHECK(holds(files[j], files[j]));
+        }
     }
     CHECK(g_flash_reads == 1);
     free(saved);

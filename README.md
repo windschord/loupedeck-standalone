@@ -74,6 +74,7 @@ idf.py -p /dev/ttyUSBx flash monitor
 * 不正な設定を残す動きは、2026-12-23 より後のファームウェアから。それより前のファームウェアでは、初期設定が `config.json` に書かれ、元の設定は `config.json.bad` に残る。戻すには、カードを PC に挿して `config.json.bad` を `config.json` に写す。
 * 確認用のファームウェア (`CONFIG_LDP_TEST_DEFAULTS`) が作った `main.be` は、通常のファームウェアを書き込み直しても残って動く。要らなければ「スクリプト」タブで消す。
 * `ld.save` の値は、どのファームウェアも同じ形式で読み書きするので残る (`script-data.json` が壊れている時の扱いは「保存先と config.json の保護」)。
+* `ld.save` の値・パスワード・API トークン・連携情報の形式を変えるファームウェアを作る時は、元のデータを失わないようにしてから変換する処理を必ず付ける (REQ-0037)。アイコン・フォント・スクリプトは変えない。
 * `partitions.csv` の `nvs` と `littlefs` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
 
 managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `espressif/usb`, `espressif/ip101`, `espressif/usb_host_cdc_acm`, `espressif/mdns`, `espressif/esp_jpeg`, `joltwallet/littlefs`, `lvgl/lvgl`。版の固定は次の節。
