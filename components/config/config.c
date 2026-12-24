@@ -15,6 +15,7 @@
 #include "flash_migrate.h"
 #include "storage.h"
 #include "config_internal.h"
+#include "default_config.h"
 
 static const char *TAG = "config";
 
@@ -68,16 +69,10 @@ static cJSON *make_default(void)
         "{\"index\":3,\"bg\":\"#206020\",\"label\":\"P2-K3\",\"label_size\":\"medium\"}],"
         "\"knobs\":[{\"index\":1,\"label\":\"P2-N1\",\"bg\":\"#602000\",\"bar\":\"horizontal\"}]}]}"
         ;
-#else
-    static const char def[] =
-        "{\"brightness\":6,\"history\":10,\"active_page\":0,\"mqtt\":{\"uri\":\"\"},\"pages\":[{\"name\":\"Home\","
-        "\"keys\":[{\"index\":0,\"bg\":\"#0050A0\",\"label\":\"Page 2\",\"action\":{\"type\":\"page\",\"page\":1}},"
-        "{\"index\":1,\"bg\":\"#A03000\",\"label\":\"HTTP\",\"action\":{\"type\":\"http\",\"method\":\"GET\",\"url\":\"http://example.com/\"}}],"
-        "\"knobs\":[]},"
-        "{\"name\":\"Second\",\"keys\":[{\"index\":0,\"bg\":\"#00A050\",\"label\":\"Back\",\"action\":{\"type\":\"page\",\"page\":0}}],"
-        "\"knobs\":[]}]}";
-#endif
     return cJSON_Parse(def);
+#else
+    return cJSON_Parse(DEFAULT_CONFIG);
+#endif
 }
 
 static esp_err_t save_text(const char *text)

@@ -7,6 +7,8 @@
 #include <string.h>
 #include "config.h"
 #include "../config_internal.h"
+#include "../default_config.h"
+#include "../../render/include/builtin_icons.h"
 #include "../../script/script_store.c" /* script_name_valid() (the rest of the file only needs libc + cJSON) */
 
 static int g_fail, g_checks;
@@ -783,12 +785,56 @@ static void test_page_buttons(void)
     }
 }
 
+/* ------------------------------------------------------------------ REQ-0043: the settings of a card without a config.json */
+/* An icon this firmware has, a label, and an action: nothing on the first screen is empty or a bare word */
+static void default_entry(const cJSON *e, const char *page, const char *kind)
+{
+    const int index = cJSON_GetObjectItem(e, "index")->valueint;
+    const cJSON *action = cJSON_GetObjectItem(e, "action");
+    if (action && !strcmp(kind, "keys") && cJSON_IsString(cJSON_GetObjectItem(action, "op")) &&
+        !strcmp(cJSON_GetObjectItem(action, "op")->valuestring, "now_playing")) {
+        return; /* draws the cover and the title itself */
+    }
+    const char *icon = cJSON_GetStringValue(cJSON_GetObjectItem(e, "icon"));
+    const char *name = icon ? config_icon_builtin(icon) : NULL;
+    CHECK(name && builtin_icon_find(name), "%s %s %d: unknown icon '%s'", page, kind, index, icon ? icon : "(null)");
+    const char *label = cJSON_GetStringValue(cJSON_GetObjectItem(e, "label"));
+    CHECK(label && *label, "%s %s %d: no label", page, kind, index);
+    const bool does = action || cJSON_GetObjectItem(e, "dial") || (cJSON_GetObjectItem(e, "cw") && cJSON_GetObjectItem(e, "ccw"));
+    CHECK(does, "%s %s %d: does nothing", page, kind, index);
+}
+
+static void test_default_config(void)
+{
+    char err[128] = "";
+    cJSON *j = cJSON_Parse(DEFAULT_CONFIG);
+    CHECK(j && config_validate(j, err, sizeof(err)) == ESP_OK, "the default settings are valid: %s", err);
+    const cJSON *p, *e;
+    int pages = 0;
+    cJSON_ArrayForEach(p, cJSON_GetObjectItem(j, "pages")) {
+        const char *page = cJSON_GetStringValue(cJSON_GetObjectItem(p, "name"));
+        pages++;
+        CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(p, "knobs")) == 6, "%s: a use for every knob", page);
+        cJSON_ArrayForEach(e, cJSON_GetObjectItem(p, "keys")) {
+            default_entry(e, page, "keys");
+        }
+        cJSON_ArrayForEach(e, cJSON_GetObjectItem(p, "knobs")) {
+            default_entry(e, page, "knobs");
+        }
+    }
+    CHECK(pages == 4 && cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(j, "pages"), 0), "keys")) == 12,
+          "4 pages, and a full first one");
+    CHECK(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(j, "mqtt"), "uri")), ""), "connects to nothing by itself");
+    cJSON_Delete(j);
+}
+
 int main(void)
 {
     test_color();
     test_icon_names();
     test_builtin_icon_refs();
     test_key_state();
+    test_default_config();
     test_script_names();
     test_label_enums();
     test_bar_parse();

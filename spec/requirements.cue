@@ -751,4 +751,29 @@ requirements: [
 			method:     "device"
 		}]
 	},
+	{
+		id:         "REQ-0043"
+		title:      "最初から入っている設定"
+		statement:  "設定ファイルのない SD カードで起動した時と「既定に戻す」を行った時、システムは、内蔵アイコンとラベルを付けたキーとダイヤルの例を持つ設定を入れなければならない。使える設定ファイルがカードにある時は、起動時にその設定を変えてはならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-004"]
+		depends_on: ["REQ-0040", "REQ-0042"]
+		rationale: {
+			why:        "最初に見る画面で、実際に使う時の形と、できることが分かるようにするため。これまでの初期設定は文字だけのキー3つだった"
+			source:     "2026-12-23 の所有者の要望（デモのデータにアイコンを設定し、実際に使えそうな UI に変える）"
+			decided_at: "2026-12-23"
+			tradeoff:   "照明や PC の起動は、つなぐ先を書くまで何も起こさない例。ラベルは、内蔵フォントに日本語がないため英語。PC のショートカットは macOS のもの"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/config/test/test_config.c::test_default_config"
+		}, {
+			kind:       "acceptance"
+			ref:        "設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する"
+			observable: "1回目は、アイコンとラベルの付いたキーが並ぶ。2回目は、自分の設定のまま表示される"
+			method:     "device"
+		}]
+	},
 ]

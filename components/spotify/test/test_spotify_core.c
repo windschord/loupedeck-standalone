@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "spotify_core.h"
+#include "../../config/default_config.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -32,6 +33,33 @@ static void setup(void)
     char err[128] = "";
     svc_registry_reset();
     CHECK(svc_registry_add(&sp, err, sizeof(err)) == 0, "spotify definition is a valid service: %s", err);
+}
+
+/* REQ-0043: every Spotify key and dial of the settings the firmware starts with */
+static void test_default_config(void)
+{
+    static const char *const kinds[] = { "keys", "knobs" };
+    cJSON *j = cJSON_Parse(DEFAULT_CONFIG);
+    const cJSON *p, *e;
+    char err[128];
+    int n = 0;
+    cJSON_ArrayForEach(p, cJSON_GetObjectItem(j, "pages")) {
+        for (int k = 0; k < 2; k++) {
+            cJSON_ArrayForEach(e, cJSON_GetObjectItem(p, kinds[k])) {
+                const cJSON *a = cJSON_GetObjectItem(e, "action"), *d = cJSON_GetObjectItem(e, "dial");
+                if (cJSON_GetObjectItem(a, "service")) {
+                    n++;
+                    CHECK(svc_validate_action(a, err, sizeof(err)), "default key: %s", err);
+                }
+                if (d) {
+                    n++;
+                    CHECK(svc_validate_dial(d, err, sizeof(err)), "default dial: %s", err);
+                }
+            }
+        }
+    }
+    CHECK(n > 15, "found them: %d", n);
+    cJSON_Delete(j);
 }
 
 static bool act(const char *json, char *err, size_t n)
@@ -408,6 +436,7 @@ static void test_cand(void)
 int main(void)
 {
     setup();
+    test_default_config();
     for (int i = 0; i < SPOTIFY_NMODES; i++) {   /* side screen head line: a symbol (U+E000..F8FF, 3 UTF-8 bytes), never Japanese */
         const unsigned char *ic = (const unsigned char *)SPOTIFY_MODES[i].icon;
         CHECK(ic && strlen((const char *)ic) == 3 && ic[0] == 0xEF, "mode %s has a symbol icon", SPOTIFY_MODES[i].id);

@@ -26,6 +26,7 @@
 | US-004 | REQ-0040 | システムは、ファームウェアに内蔵したアイコンを、キーとダイヤル横の画面に設定した色で表示しなければならない。内蔵アイコンは Web UI の一覧から選べ、SD カードにファイルがなくても表示できなければならない。設定がファームウェアの知らない名前を指す時は、設定を拒否せず、アイコンなしで表示しなければならない | test:components/config/test/test_config.c::test_builtin_icon_refs, test:components/render/test/test_render_text.c::builtin_icon_find, test:components/webui/test/test_builtin_icons.js, acceptance:実機で、Web UI の一覧から内蔵アイコンを選んで色を付け、キーとダイヤル横の画面を見る |
 | US-004 | REQ-0041 | 内蔵アイコンを設定したダイヤルで、音量のように大小のある量を扱う時、システムは、実際の量が分かっている間、ダイヤル横の画面にアイコンと一緒に量の数字とバーを表示しなければならない。量が分からない間は、数字もバーも表示してはならない | test:components/config/test/test_config.c::test_builtin_icon_refs, acceptance:実機で Spotify を再生し、音量のダイヤルを回す。次に、スマホなど別の機器で音量を変える |
 | US-004 | REQ-0042 | オン・オフを切り替えると設定したキーについて、システムは今の状態をキーの色と文字で表示しなければならない。状態が届いていない間と、状態の送り手とつながらなくなった後は、オンともオフとも表示してはならない | test:components/config/test/test_config.c::test_key_state, test:components/spotify/test/test_spotify_view_core.c::test_op_state, test:components/script/test/host_smoke.c::key_state, acceptance:実機で、Spotify の再生のキーをオン・オフを切り替えるキーに設定し、再生、一時停止、Spotify との連携の解除を順に行う |
+| US-004 | REQ-0043 | 設定ファイルのない SD カードで起動した時と「既定に戻す」を行った時、システムは、内蔵アイコンとラベルを付けたキーとダイヤルの例を持つ設定を入れなければならない。使える設定ファイルがカードにある時は、起動時にその設定を変えてはならない | test:components/config/test/test_config.c::test_default_config, acceptance:設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する |
 | US-005 | REQ-0014 | システムは SD カードの loupedeck/scripts/main.be を専用タスクで実行し、on_button / on_knob / on_touch / on_tick 等のハンドラと ld / net モジュールを提供しなければならない | test:components/script/test/host_smoke.c::main, manual:実機でスクリプトを実行し ld / net の効果を確認する |
 | US-005 | REQ-0015 | スクリプトのハンドラが時間予算（既定3000ms）を超えた時、システムは timeout_error を投げ、握り潰して回り続ける場合は VM を強制停止して破棄しなければならない。VM のヒープは上限（既定2048KB）で制限しなければならない | test:components/script/test/host_hardening.c::main |
 | US-005 | REQ-0030 | panic・ウォッチドッグ・スクリプトの停止不能・電圧低下で再起動した時、システムは次の起動で、要点を NVS に直近4件、詳細とその時のスクリプトを SD カードに直近20件残さなければならない。詳細は、例外の種類と発生アドレス、レジスタ、スタックの一部、実行中のハンドラと組み込み関数とスクリプトの行番号、ファームウェアの版と ELF の識別子、空きメモリ、直前の操作とログを含まなければならない。起動の途中で落ちた時は要点だけでよい。同じ場所で起動のたびに落ち続ける時は、記録を増やさずに回数を残さなければならない | test:components/crashlog/test/test_crash.c::main, test:components/script/test/host_smoke.c::the script line of a native call is known, manual:実機で異常終了・ウォッチドッグ・スクリプトの停止不能を起こし、report.txt のアドレスを同じビルドの ELF で行番号に戻せることを確認する |
@@ -62,4 +63,4 @@
 
 ## カバレッジ
 
-- 検証手段が定義された有効要求: 37/37（100%）
+- 検証手段が定義された有効要求: 38/38（100%）
