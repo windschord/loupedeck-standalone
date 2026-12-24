@@ -866,6 +866,11 @@ bool svc_inq_action_late(const svc_inq_evt_t *e, uint64_t now)
     return due(now, e->at + SVC_INQ_ACTION_MAX_AGE_MS);
 }
 
+bool svc_inq_press_stale(const svc_inq_evt_t *e, const svc_dial_t *d, uint32_t gen)
+{
+    return !d->cand_pending && e->gen != gen;
+}
+
 int svc_inq_drop_presses(svc_inq_t *q, int page, int knob)
 {
     int kept = 0, dropped = 0;
