@@ -312,14 +312,16 @@ typedef struct {
     bool press;
     uint8_t n_press;             /* press: how many presses this entry stands for */
     int delta;
-    uint64_t at;                 /* time of the last press or rotation this entry stands for */
+    uint64_t at;                 /* presses: time of the first one, the others came within SVC_INQ_PRESS_MERGE_MS; rotation: of the last tick */
+    uint32_t gen;                /* config_generation() when it was made */
 } svc_inq_evt_t;
 typedef struct {
     svc_inq_evt_t e[SVC_INQ_LEN];
     int head, n;
 } svc_inq_t;
+#define SVC_INQ_PRESS_MERGE_MS 200
 /** false only when the event could not be kept (queue full and the tail is not mergeable). */
-bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now);
+bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now, uint32_t gen);
 bool svc_inq_pop(svc_inq_t *q, svc_inq_evt_t *out);
 /** A press that waited longer than this behind another request no longer runs the knob's own action: a light must not switch long
  *  after the press (REQ-0049). */
