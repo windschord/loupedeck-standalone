@@ -434,6 +434,13 @@ static void test_dial(void)
     CHECK(d.cand_pending && svc_dial_wait_ms(&d, 110200) == 5000, "still there after a slow failure");
     r.fail = false;
     CHECK(svc_dial_press(&d, &cb, false, 110300) == SVC_DIAL_COMMIT && r.n_apply == 3 && r.applies[2] == 2 && r.applies[1] == 2, "second press applies the same item");
+    /* REQ-0046: a press that was made before the candidate appeared (it waited behind a request) does not choose it */
+    svc_dial_rotate(&d, &cb, 1, 110310);
+    svc_dial_shown(&d, 118000);
+    CHECK(svc_dial_press_blind(&d, 117999) && !svc_dial_press_blind(&d, 118000) && svc_dial_wait_ms(&d, 118000) == 5000, "blind press");
+    svc_dial_tick(&d, &cb, 123000);
+    CHECK(!svc_dial_press_blind(&d, 100) && !d.cand_pending, "no candidate: the press means something else");
+    svc_dial_shown(&d, 124000);
     svc_dial_touch(&d, 110400);
     CHECK(svc_dial_wait_ms(&d, 110400) == -1, "touch without a candidate does nothing");
     /* empty list: rotation ignored */
@@ -521,7 +528,7 @@ static void test_dial(void)
 }
 
 /* REQ-0047: a list that has to be loaded for each choice */
-static struct { bool need, ok; int asked, run; bool loading_seen; } g_prep;
+static struct { bool need, ok, skip; int asked, run; bool loading_seen; } g_prep;
 static bool c_prepare(void *c, int m, bool run)
 {
     (void)m;
@@ -532,6 +539,9 @@ static bool c_prepare(void *c, int m, bool run)
     }
     g_prep.run++;
     g_prep.loading_seen = g_d->loading && r->changed > 0;
+    if (g_prep.skip) {
+        return false;   /* did not get to it: the old list is still there */
+    }
     r->count = g_prep.ok ? 3 : 0;
     g_prep.need = !g_prep.ok;
     return true;
@@ -572,6 +582,27 @@ static void test_dial_prepare(void)
     g_prep.ok = true;
     svc_dial_rotate(&d, &cb, 1, 500 + SVC_DIAL_REENTER_MS);
     CHECK(g_prep.run == 4 && d.cand_pending, "then it is tried again");
+    /* the 3 s count from the end of the attempt; a list that could not be replaced (busy) is not offered */
+    svc_dial_cancel(&d, &cb);
+    g_prep.need = g_prep.skip = true;
+    svc_dial_rotate(&d, &cb, 1, 10000);
+    CHECK(g_prep.run == 5 && r.count == 3 && !d.cand_pending && d.cand == -1, "never a candidate from the list of something else");
+    svc_dial_shown(&d, 18000);
+    svc_dial_rotate(&d, &cb, 1, 18000 + SVC_DIAL_REENTER_MS - 1);
+    CHECK(g_prep.run == 5 && !d.cand_pending, "3 s from the end of a slow attempt");
+    g_prep.skip = false;
+    svc_dial_rotate(&d, &cb, 1, 18000 + SVC_DIAL_REENTER_MS);
+    CHECK(g_prep.run == 6 && d.cand_pending, "loaded at last");
+    svc_dial_cancel(&d, &cb);
+    g_prep.need = g_prep.skip = true;
+    svc_dial_rotate(&d, &cb, 1, 21500);
+    g_prep.need = false;   /* another dial has loaded it meanwhile */
+    svc_dial_rotate(&d, &cb, 1, 21600);
+    CHECK(d.cand_pending, "a list that arrived another way is used at once");
+    /* the list disappears under a candidate */
+    r.count = 0;
+    svc_dial_rotate(&d, &cb, 1, 22000);
+    CHECK(!d.cand_pending && d.cand == -1 && r.n_apply == 0, "candidate dropped with its list");
 
     const svc_mode_t none = { "a", "A", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_NONE }, par = { "b", "B", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_PARENT },
                      chi = { "c", "C", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_CHILD };

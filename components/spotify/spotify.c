@@ -1024,6 +1024,10 @@ static int sp_key_state(const svc_service_t *s, const char *op, char *text, size
 static spotify_songs_t s_songs;               /* s_cache_lock; a loader also holds the io lock and checks that the list is still the same one */
 static char s_songs_art[SVC_IMG_URL_MAX];     /* album cover (io lock) */
 static int64_t s_songs_ms;                    /* when it was read */
+static int64_t s_songs_retry_ms;              /* after a failed request: no other one before this time */
+static char s_applied_ctx[SPOTIFY_URI_MAX];   /* the list a dial started last, and when: Spotify reports the old one for a moment */
+static int64_t s_applied_ms;
+#define APPLIED_TRUST_MS 3000
 
 /* s_cache_lock held: forget the recorded candidate of a binding when it was shown under another link generation. */
 static void cand_expire(int knob)
@@ -1061,6 +1065,11 @@ static bool song_target(int knob, char *ctx, char *name, size_t name_cap, bool *
         *browsed = true;
         return true;
     }
+    if (s_applied_ctx[0] && mono_ms() - s_applied_ms < APPLIED_TRUST_MS) {
+        strlcpy(ctx, s_applied_ctx, SPOTIFY_URI_MAX);
+        svc_utf8_copy(name, name_cap, s_applied);
+        return true;
+    }
     if (np_recent() && s_np.active && s_np.context_uri[0]) {
         strlcpy(ctx, s_np.context_uri, SPOTIFY_URI_MAX);
         return true;
@@ -1092,6 +1101,10 @@ static esp_err_t songs_load_page(void)
         }
     }
     if (e != ESP_OK) {
+        const int ra = __atomic_load_n(&s_ra429, __ATOMIC_ACQUIRE);
+        CACHE_LOCK();
+        s_songs_retry_ms = mono_ms() + spotify_retry_ms(ra == -2 ? 0 : ra);
+        CACHE_UNLOCK();
         return e;
     }
     CACHE_LOCK();
@@ -1124,11 +1137,15 @@ static int songs_prepare(int knob, bool run)
     if (!s_songs.t) {
         s_songs.t = heap_caps_malloc(sizeof(*s_songs.t) * SPOTIFY_SONGS_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
-    const bool mem = s_songs.t != NULL;
+    const bool mem = s_songs.t != NULL, wait = mono_ms() < s_songs_retry_ms;
     spotify_songs_reset(&s_songs, "", "", gen);   /* a failure below leaves no list of something else behind */
     CACHE_UNLOCK();
     if (!mem) {
+        svc_set_error(&SPOTIFY, "曲の一覧を読むためのメモリが足りません");
         return ESP_ERR_NO_MEM;
+    }
+    if (wait) {
+        return ESP_FAIL;   /* the last request failed a moment ago (its reason is still shown in the Web UI) */
     }
     if (!has) {
         esp_err_t e = fetch_state(NULL);
@@ -1228,6 +1245,8 @@ static int songs_apply(int knob, int idx)
         if (s_songs.name[0]) {
             strlcpy(s_applied, s_songs.name, sizeof(s_applied));
         }
+        strlcpy(s_applied_ctx, ctx, sizeof(s_applied_ctx));
+        s_applied_ms = mono_ms();
         if (!whole && s_np_valid) {   /* show it at once; the poll that follows brings the real state */
             strlcpy(s_np.title, t.title, sizeof(s_np.title));
             strlcpy(s_np.artist, t.artist, sizeof(s_np.artist));
@@ -1367,6 +1386,7 @@ static void link_changed(void)
     s_ndev = -1;
     s_nnames = 0;
     s_applied[0] = 0;
+    s_applied_ctx[0] = 0;
     spotify_songs_reset(&s_songs, "", "", g);
     for (int k = 0; k < SVC_DIAL_KEYS; k++) {
         spotify_cand_set(s_cand, SVC_DIAL_KEYS, k, NULL);
@@ -1615,6 +1635,8 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
             if (e == ESP_OK) {
                 CACHE_LOCK();
                 strlcpy(s_applied, name, sizeof(s_applied));
+                strlcpy(s_applied_ctx, uri, sizeof(s_applied_ctx));
+                s_applied_ms = mono_ms();
                 s_np_valid = false;
                 CACHE_UNLOCK();
             }
@@ -1663,7 +1685,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             if (knob >= 0 && knob < SVC_DIAL_KEYS) {
                 s_cand_gen[knob] = s_songs.gen;
             }
-            read_on = spotify_songs_near_end(&s_songs, cand);
+            read_on = spotify_songs_near_end(&s_songs, cand, mono_ms() < s_songs_retry_ms);
         } else {
             strlcpy(out->text, "--", sizeof(out->text));
         }
@@ -1700,7 +1722,9 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         if (cand >= 0 && l) {
             char norm[SPOTIFY_URI_MAX];
             const char *nm = NULL;
+            bool known = false;
             if (fixed_norm(cfg, cand, norm, sizeof(norm)) == 0) {
+                known = true;
                 for (int i = 0; i < s_nnames; i++) {
                     if (!strcmp(s_names[i].uri, norm)) {
                         nm = s_names[i].name;
@@ -1708,7 +1732,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
                 }
             }
             svc_utf8_copy(out->text, sizeof(out->text), nm ? nm : "?");
-            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, norm);   /* the song dial of this page chooses from it */
+            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, known ? norm : NULL);   /* the song dial of this page chooses from it */
             if (knob >= 0 && knob < SVC_DIAL_KEYS) {
                 s_cand_gen[knob] = services_link_gen(&SPOTIFY);
             }

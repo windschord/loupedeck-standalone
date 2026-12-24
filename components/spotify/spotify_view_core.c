@@ -351,10 +351,16 @@ int spotify_songs_find(const spotify_songs_t *l, const char *track_uri)
     return -1;
 }
 
-bool spotify_songs_near_end(spotify_songs_t *l, int idx)
+bool spotify_songs_near_end(spotify_songs_t *l, int idx, bool blocked)
 {
-    l->want = l->more && !l->unavailable && idx >= l->n - SPOTIFY_SONGS_AHEAD;
+    l->want = !blocked && l->more && !l->unavailable && idx >= l->n - SPOTIFY_SONGS_AHEAD;
     return l->want;
+}
+
+int spotify_retry_ms(int retry_after_s)
+{
+    int s = retry_after_s < 0 ? 30 : retry_after_s < 3 ? 3 : retry_after_s;
+    return (s > SPOTIFY_RETRY_AFTER_MAX_S ? SPOTIFY_RETRY_AFTER_MAX_S : s) * 1000;
 }
 
 bool spotify_songs_missing(const char *json)

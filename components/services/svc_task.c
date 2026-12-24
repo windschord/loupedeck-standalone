@@ -224,7 +224,7 @@ static bool cb_prepare(void *ctx, int mode, bool run)
         return d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], false) > 0;
     }
     d->failed = false;
-    if (svc_io_lock(d->svc, IO_WAIT_MS) != ESP_OK) {
+    if (svc_io_lock(d->svc, ENTER_WAIT_MS) != ESP_OK) {   /* every knob waits meanwhile: rather an error, and another tick tries again */
         mark_failed(d, -1);
         return false;
     }
@@ -268,6 +268,8 @@ static uint32_t cfg_sig(const cJSON *cfg)
 static void unbind(dial_t *d)
 {
     if (d->bound) {
+        svc_view_t v;   /* the service forgets the candidate this dial showed: another dial may be choosing from it */
+        d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[d->st.cur], d->mcfg[d->st.cur], -1, 0, &v);
         config_overlay_knob_reset(d->page, d->knob);
         config_request_redraw();
     }
@@ -452,6 +454,9 @@ static void task(void *arg)
             svc_dial_cb_t cb = cb_for(d);
             if (ev.press) {
                 for (int n = 0; n < ev.n_press; n++) {
+                    if (svc_dial_press_blind(&d->st, ev.at)) {
+                        break;
+                    }
                     bool idle = svc_dial_press_idle(&d->st);
                     if (idle && svc_inq_action_late(&ev, now_ms())) {
                         ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
@@ -474,8 +479,8 @@ static void task(void *arg)
                 d->err_until = 0;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046). "failed" stays
                                        set, so the screen is redrawn below even when the rotation changes nothing */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
+                svc_dial_shown(&d->st, now_ms());   /* loading the list may have taken a while */
                 if (d->st.cand_pending) {
-                    svc_dial_touch(&d->st, now_ms());   /* loading the list may have taken a while */
                     relate(d, false);
                 }
             }

@@ -704,6 +704,28 @@ void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
     cb->changed(cb->ctx);
 }
 
+/* A new choice starts: load the list it is made from when that is needed. false: there is none (yet). REQ-0047 */
+static bool dial_load(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
+{
+    if (!cb->prepare(cb->ctx, d->cur, false)) {
+        d->prep_failed = false;
+        return true;
+    }
+    if (d->prep_failed && !due(now, d->enter_at + SVC_DIAL_REENTER_MS)) {
+        return false;
+    }
+    d->loading = true;
+    d->enter_at = now;
+    cb->changed(cb->ctx);
+    cb->prepare(cb->ctx, d->cur, true);
+    d->loading = false;
+    d->prep_ran = true;
+    /* still wanted = it did not get to it (busy, replaced config): the list that is there is not the one asked for */
+    d->prep_failed = cb->prepare(cb->ctx, d->cur, false) || cb->count(cb->ctx, d->cur) <= 0;
+    cb->changed(cb->ctx);
+    return !d->prep_failed;
+}
+
 void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t now)
 {
     if (delta == 0) {
@@ -719,15 +741,8 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t
         }
         return;
     }
-    if (!d->cand_pending && cb->prepare && (!d->prep_failed || due(now, d->enter_at + SVC_DIAL_REENTER_MS)) &&
-        cb->prepare(cb->ctx, d->cur, false)) {
-        d->loading = true;
-        d->enter_at = now;
-        cb->changed(cb->ctx);
-        cb->prepare(cb->ctx, d->cur, true);
-        d->loading = false;
-        d->prep_failed = cb->count(cb->ctx, d->cur) <= 0;
-        cb->changed(cb->ctx);
+    if (!d->cand_pending && cb->prepare && !dial_load(d, cb, now)) {
+        return;
     }
     int n = cb->count(cb->ctx, d->cur);
     if (n <= 0 && due(now, d->enter_at + SVC_DIAL_REENTER_MS)) {   /* the list never loaded (offline at boot?): try again */
@@ -737,6 +752,9 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t
         cb->changed(cb->ctx);
     }
     if (n <= 0) {
+        if (d->cand_pending) {
+            svc_dial_cancel(d, cb);   /* the list is gone */
+        }
         return;
     }
     if (d->cand < 0 || d->cand >= n) {
@@ -800,6 +818,23 @@ void svc_dial_touch(svc_dial_t *d, uint64_t now)
     if (d->cand_pending) {
         d->cancel_at = now + d->flush_ms[d->cur];
     }
+}
+
+void svc_dial_shown(svc_dial_t *d, uint64_t now)
+{
+    if (d->prep_ran) {
+        d->enter_at = now;
+        d->prep_ran = false;
+    }
+    if (d->cand_pending) {
+        d->shown_at = now;
+        svc_dial_touch(d, now);
+    }
+}
+
+bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at)
+{
+    return d->cand_pending && at < d->shown_at;
 }
 
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
