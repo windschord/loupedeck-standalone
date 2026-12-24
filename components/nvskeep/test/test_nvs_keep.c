@@ -750,6 +750,47 @@ static void test_copy_stays(void)
     g_deleted = false;
 }
 
+/* It can neither be erased nor marked as used, and reading fails for a while too: then nvs must not take changes */
+static void boot_not_writable(void)
+{
+    nvs_keep_result_t r;
+    const esp_err_t err = nvs_keep_init(&r);
+    g->read_from = g->read_to = 0;
+    if (err != ESP_OK) {
+        _exit(0);       /* the device restarts */
+    }
+    const bool marked = memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0;
+    CHECK(r == NVS_KEEP_READ_ONLY ? !writable() : !marked);
+}
+static void test_copy_stays_unmarked(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->ops;
+    int reads = 0;
+    for (int back = 0; back <= reads && back < 1500; back += 3) {
+        for (int len = 0; len < 3; len++) {
+            again("copy stays, unmarked", back, len);
+            g->fail_from = n - 3;
+            g->fail_to = 1000000;
+            g->fail_on = 'b';
+            g->read_on = 'n';
+            if (back > 0) {
+                g->read_from = reads - back;
+                g->read_to = g->read_from + (len == 0 ? 1 : len == 1 ? 30 : 200);
+            }
+            in_child(boot_not_writable);
+            if (back == 0) {
+                reads = g->reads;
+            }
+            flash_ok();
+            in_child(boot_last);
+            CHECK(keep_blank());
+        }
+    }
+    CHECK(reads > 100);
+}
+
 /* A marked copy that is not what was written: never used over what is in nvs */
 static void test_damaged_copy(void)
 {
@@ -808,7 +849,7 @@ int main(int argc, char **argv)
     static void (*const tests[])(void) = {
         test_normal, test_repair, test_power_cut, test_errors, test_put_back, test_wrong_writes, test_read_errors, test_no_memory,
         test_other_firmware, test_other_firmware_errors, test_damaged_copy, test_read_only, test_newer_version,
-        test_partly_erased, test_copy_stays,
+        test_partly_erased, test_copy_stays, test_copy_stays_unmarked,
     };
     const int n = sizeof(tests) / sizeof(tests[0]), only = argc > 1 ? atoi(argv[1]) : -1;
     if (only >= n) {

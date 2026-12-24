@@ -26,7 +26,7 @@ cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" 
 c++ $flags "$out/test.o" "$out/nvs_keep.o" $objs -o "$out/test_nvs_keep"
 n=0
 pids=""
-while [ $n -lt 15 ]; do     # the tests of main()
+while [ $n -lt 16 ]; do     # the tests of main()
     "$out/test_nvs_keep" $n > "$out/$n.log" 2>&1 &
     pids="$pids $!"
     n=$((n + 1))

@@ -404,15 +404,15 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
     if (ok && now != NVS_UNUSABLE) {
         nvs_flash_deinit_partition(KEEP_LABEL);
         if (!copy_drop() && !done_set(true)) {      /* what is deleted from now on would come back at the next boot */
-            nvs_flash_deinit();
-            if (open_read_only(s_nvs, result) == ESP_OK) {
-                return ESP_OK;
-            }
-            uint32_t n;
-            if (!reopen() || !entries_all(NVS_LABEL, NULL, &n) || n < s_entries) {
+            for (int i = 0; i < 3; i++) {
                 nvs_flash_deinit();
-                return open_read_only(s_keep, result);
+                if (open_read_only(s_nvs, result) == ESP_OK) {
+                    return ESP_OK;
+                }
+                reopen();       /* the library may have to tidy up first */
             }
+            nvs_flash_deinit();
+            return open_read_only(s_keep, result);
         }
         ESP_LOGW(TAG, "NVS had no free page: repaired, all entries are back");
         *result = NVS_KEEP_REPAIRED;
