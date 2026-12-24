@@ -125,7 +125,7 @@ static void test_flash_again(void)
 }
 
 /* An older firmware (or one where a component did not start) does not accept the settings; then the right one is back. */
-static void test_other_firmware(void)
+static void test_rejected(void)
 {
     new_card();
     boot();
@@ -263,7 +263,7 @@ int main(void)
         return 1;
     }
     test_flash_again();
-    test_other_firmware();
+    test_rejected();
     test_save_replaces();
     test_reset();
     test_save_fails();

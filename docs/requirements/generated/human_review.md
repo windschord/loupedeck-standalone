@@ -7,7 +7,7 @@
 | 未確認 | REQ-0001 | manual(実機に Loupedeck Live を接続し GET /api/state の接続状態を確認する, device) 未確認 |
 | 未確認 | REQ-0003 | manual(実機で Loupedeck を抜き差しし、再接続後にキー表示が復帰することを確認する, device) 未確認 |
 | 未確認 | REQ-0004 | manual(実機でキー操作を行い、HTTP / MQTT / WoL / page の各アクションの外部への効果を確認する, device) 未確認 |
-| 未確認 | REQ-0006 | manual(実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する, device) 未確認 |
+| 未確認 | REQ-0006 | manual(実機で config.json を壊して起動し、config.json.bad に写ること、config.json が変わらないことと、/api/state の storage を確認する, device) 未確認 |
 | 未確認 | REQ-0008 | manual(実機を LAN に接続し http://loupedeck-standalone.local/ の表示を確認する, device) 未確認 |
 | 未確認 | REQ-0009 | manual(実機で curl により各エンドポイントの応答を確認する, device) 未確認 |
 | 未確認 | REQ-0012 | acceptance(実機で設定したラベル・アイコン・背景色のキー表示を目視する, device) 未確認 |
