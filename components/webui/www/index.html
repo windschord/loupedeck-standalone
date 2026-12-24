@@ -897,8 +897,21 @@ window.addEventListener('beforeunload',e=>{if(scrDirty()){e.preventDefault();e.r
 async function pollLog(){if(locked)return;try{const r=await api('/api/scripts/log?since='+scrLogNext);scrLogNext=r.next;const p=$('scrLog');
  if(r.lines.length){const nb=p.scrollTop+p.clientHeight>=p.scrollHeight-8;
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
+/* ==STORAGE-MSG-BEGIN== */
+/* What to tell about the settings on the SD card (GET /api/state "storage"); null: nothing. repeat: at every poll, else once. */
+function storageMsg(st){const note=st.note?' ('+st.note+')':'',f=st.config_newer_format,o=st.config_converted_from;
+ const kept='ここで保存すると新しい設定に置き換わり、元の設定は「設定の履歴」と ';
+ if(st.degraded&&f)return{id:'newer',bad:1,repeat:1,text:'SDカードの設定は、このファームウェアより新しい形式 (形式 '+f+') なので、初期設定で動いています。元の設定は壊れておらず、config.json にそのまま残っています。新しいファームウェアを書き込むと元に戻ります。ここで保存すると新しい設定に置き換わり、元の設定は config.json.format-'+f+' に残ります'};
+ if(st.degraded)return{id:'degraded',bad:1,repeat:1,text:'SDカードの設定を使えないため、初期設定で動いています'+note+(st.config_invalid_kept?'。元の設定は SD カードに残っています。保存すると config.json.bad への退避を試し、だめなら上書きします (上書きできない時は理由を表示します)':st.config_bad_saved?'。元の設定は SD カードの config.json に残っていて、控えが config.json.bad にあります。再起動しても同じ表示が出る時は、設定が壊れているか、このファームウェアが知らない内容を含んでいます。'+kept+'config.json.bad に残ります (JSON として読めない時と、履歴を残す数が 0 の時は config.json.bad だけ)':'')};
+ if(o&&st.config_convert_failed)return{id:'converted',bad:1,text:'古い形式 (形式 '+o+') の設定を新しい形式に変換して使っていますが、SDカードに書き込めませんでした。元の設定は変わっておらず、次の起動でもう一度変換します'+note};
+ if(o)return{id:'converted',bad:0,text:'古い形式 (形式 '+o+') の設定を、新しい形式に変換しました。元の設定は config.json.format-'+o+' に残っています'};
+ if(st.migrated)return{id:'migrated',bad:!!st.note,text:'内蔵フラッシュの設定をSDカードに写しました'+note};
+ if(st.config_recovered)return{id:'recovered',bad:1,text:'config.json を読み込めなかったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':' (旧ファイルは退避できず、保存で上書きしました)')};
+ return null;}
+/* ==STORAGE-MSG-END== */
+const told={};
 async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');if(!s.authenticated){checkAuth();return;}/* the API may be open without a login, this page is not */const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);
- const st=s.storage||{};if(st.degraded)msg('SDカードの設定を使えないため、初期設定で動いています ('+(st.note||'')+')'+(st.config_invalid_kept?'。元の設定は SD カードに残っています。保存すると config.json.bad への退避を試し、だめなら上書きします (上書きできない時は理由を表示します)':st.config_bad_saved?'。元の設定は SD カードの config.json に残っていて、控えが config.json.bad にあります。再起動しても同じ表示が出る時は、設定が壊れているか、このファームウェアが知らない内容を含んでいます。ここで保存すると新しい設定に置き換わり、元の設定は「設定の履歴」と config.json.bad に残ります (壊れている時と、履歴を残す数が 0 の時は config.json.bad だけ)':''),1);else if(st.migrated&&!window.told){window.told=1;msg('内蔵フラッシュの設定をSDカードに写しました'+(st.note?' ('+st.note+')':''),!!st.note);}else if(st.config_recovered&&!window.warnedRec){window.warnedRec=1;msg('config.json を読み込めなかったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':' (旧ファイルは退避できず、保存で上書きしました)'),1);}}catch(e){$('state').textContent='offline';}}
+ const m=storageMsg(s.storage||{});if(m&&(m.repeat||!told[m.id])){told[m.id]=1;msg(m.text,m.bad);}}catch(e){$('state').textContent='offline';}}
 /* ---- authentication: setup / login / logout / password / tokens (docs/AUTH.md) ---- */
 let locked=true, authMode='', appStarted=false;
 /* ==BACKUP-PURE-BEGIN== */

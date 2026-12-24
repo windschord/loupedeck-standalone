@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "freertos/task.h"
 #include "config.h"
+#include "config_format.h"
 #include "config_history.h"
 #include "flash_migrate.h"
 #include "storage.h"
@@ -32,9 +33,13 @@ static config_storage_info_t s_info;
 /* Why the running config is not the one on the card, i.e. what the next save would destroy. (An invalid config.json that is
  * in .bad as well needs nothing special: SAVE_NORMAL.) */
 static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invalid and not in .bad */,
+              SAVE_KEEP_FORMAT /* config.json has another format and is not in its config.json.format-N yet */,
               SAVE_REFUSED /* the settings in the flash are not copied yet */ } s_save_mode;
 /* config.json is a complete JSON document that only this firmware does not accept: a version to go back to (REQ-0028) */
 static bool s_rejected;
+static int s_file_format;                    /* the format of the config.json that load_file() has read; 0: broken */
+static int s_format = CONFIG_FORMAT;         /* the host tests change these two */
+static const config_step_t *s_steps = config_steps;
 
 /* Exists once the settings of an older firmware were taken over from the flash, or there were none. From then on the flash
  * is never looked at again: it would bring back old or deleted data. */
@@ -78,6 +83,17 @@ static cJSON *make_default(void)
 #endif
 }
 
+/* The built-in config is always written for the current format, so it must not be converted. */
+static cJSON *numbered_default(void)
+{
+    cJSON *root = make_default();
+    if (root && !config_set_format(root, s_format)) {
+        cJSON_Delete(root);
+        root = NULL;
+    }
+    return root;
+}
+
 static esp_err_t save_text(const char *text)
 {
     esp_err_t err = storage_write_file(CONFIG_FILE_PATH, text, strlen(text));
@@ -87,12 +103,36 @@ static esp_err_t save_text(const char *text)
     return err;
 }
 
-typedef enum { LOAD_MISSING, LOAD_UNREADABLE, LOAD_INVALID, LOAD_OK } load_result_t;
+/* REQ-0038, REQ-0039: a config.json of another format is kept as it was, one file per format (the last one) */
+static esp_err_t keep_format_file(void)
+{
+    char path[STORAGE_PATH_MAX];
+    snprintf(path, sizeof(path), CONFIG_FILE_PATH ".format-%d", s_file_format);
+    if (config_same_content(CONFIG_FILE_PATH, path)) {
+        return ESP_OK;
+    }
+    esp_err_t err = storage_copy_file(CONFIG_FILE_PATH, path);
+    if (err != ESP_OK) {
+        storage_io_failed("keeping config.json of another format");
+    }
+    return err;
+}
+
+esp_err_t config_check(cJSON *j, char *err, size_t err_len)
+{
+    int from;
+    esp_err_t r = config_convert(j, s_format, s_steps, &from, err, err_len);
+    return r == ESP_OK ? config_validate(j, err, err_len) : r;
+}
+
+/* LOAD_OLD: valid after the conversion, which is only in RAM yet */
+typedef enum { LOAD_MISSING, LOAD_UNREADABLE, LOAD_INVALID, LOAD_NEWER, LOAD_OLD, LOAD_OK } load_result_t;
 
 static load_result_t load_file(cJSON **out, char *why, size_t why_len)
 {
     *out = NULL;
     s_rejected = false;
+    s_file_format = 0;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
         const bool missing = errno == ENOENT;
@@ -119,10 +159,13 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
         snprintf(why, why_len, "file larger than %d bytes", CONFIG_MAX_BYTES);
     } else {
         cJSON *j = config_json_parse_limited(buf, why, why_len);
-        if (j && config_validate(j, why, why_len) == ESP_OK) {
+        s_file_format = j ? config_format_of(j) : 0;
+        esp_err_t e = j ? config_check(j, why, why_len) : ESP_FAIL;
+        if (e == ESP_OK) {
             *out = j;
-            r = LOAD_OK;
+            r = s_file_format < s_format ? LOAD_OLD : LOAD_OK;
         } else {
+            r = e == ESP_ERR_NOT_SUPPORTED ? LOAD_NEWER : LOAD_INVALID;
             s_rejected = j != NULL;
             cJSON_Delete(j);
         }
@@ -157,10 +200,32 @@ static void note(const char *what, const char *detail)
     snprintf(s_info.note, sizeof(s_info.note), "%s%s%s", what, detail && detail[0] ? ": " : "", detail ? detail : "");
 }
 
+/* REQ-0038: put the converted settings on the card, but only after the file they come from was kept. If that fails, config.json
+ * stays as it is and the next boot converts it again. */
+static void store_converted(cJSON *root)
+{
+    s_info.converted_from = s_file_format;
+    struct stat st;
+    const bool have_time = stat(CONFIG_FILE_PATH, &st) == 0;
+    char *t = cJSON_PrintUnformatted(root);
+    bool ok = keep_format_file() == ESP_OK;
+    s_save_mode = ok ? SAVE_NORMAL : SAVE_KEEP_FORMAT;
+    ok = ok && t && strlen(t) <= CONFIG_MAX_BYTES && save_text(t) == ESP_OK;
+    free(t);
+    if (!ok) {
+        s_info.convert_failed = true;
+        note("the converted settings could not be stored", NULL);
+    } else if (have_time) {     /* when these settings were saved, for the history */
+        const struct utimbuf u = { .actime = st.st_mtime, .modtime = st.st_mtime };
+        utime(CONFIG_FILE_PATH, &u);
+    }
+    ESP_LOGW(TAG, "config.json converted from format %d to %d%s", s_info.converted_from, s_format, ok ? "" : ", NOT STORED");
+}
+
 /* Install the default config in RAM and, if `persist`, on the card. */
 static esp_err_t install_default(bool persist)
 {
-    cJSON *root = make_default();
+    cJSON *root = numbered_default();
     if (!root) {
         return ESP_ERR_NO_MEM;
     }
@@ -215,7 +280,7 @@ void config_skip_old_pairing(bool skip)
     s_skip_old_pairing = skip;
 }
 
-/* REQ-0006: keep a config that this firmware does not accept / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
+/* REQ-0006: keep a config that is broken / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
 esp_err_t config_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
@@ -257,9 +322,19 @@ esp_err_t config_init(void)
         set_taken_over();           /* the card has a config.json or the flash has none; if this fails, the next boot does it */
     }
     switch (lr) {
+    case LOAD_OLD:
+        store_converted(root);
+        swap_in(root);
+        return ESP_OK;
     case LOAD_OK:
         swap_in(root);
         return ESP_OK;
+    case LOAD_NEWER:    /* REQ-0039: written by a newer firmware. It is not broken: do not touch it. */
+        s_save_mode = SAVE_KEEP_FORMAT;
+        s_info.newer_format = s_file_format;
+        ESP_LOGW(TAG, "config.json: %s; left as it is, running with default config in RAM", why);
+        note("config.json", why);
+        return install_default(false);
     case LOAD_UNREADABLE:
         /* The file may be fine (I/O error, no memory): do not replace it now, and keep it when the user saves. */
         s_save_mode = SAVE_KEEP_OLD;
@@ -279,8 +354,9 @@ esp_err_t config_init(void)
             s_save_mode = SAVE_KEEP_OLD;    /* tried again before the first save */
             s_info.invalid_kept = true;
         }
-        /* Do not write the defaults over it: another firmware version (flashed back or forward) may well accept the file, and
-         * a type can be missing just because its component did not start (no memory). Only a save by the user replaces it. */
+        /* Do not write the defaults over it: a type can be missing just because its component did not start (no memory), and
+         * files from before there were format numbers can hold types that this firmware does not know. Only a save by the user
+         * replaces it. */
         return install_default(false);
     default:
         ESP_LOGI(TAG, "no stored config; creating default");
@@ -336,13 +412,21 @@ esp_err_t config_storage_format(bool *erased)
 }
 
 /* While degraded, the running config is not what the card (or the flash) holds. Settings that are still in the flash
- * must not be given up by saving; an old config.json is kept as .bad if possible (REQ-0006). */
+ * must not be given up by saving; a broken config.json is kept as .bad if possible (REQ-0006), one of another format always. */
 static esp_err_t keep_old_before_save(char *err, size_t err_len)
 {
     if (s_save_mode == SAVE_REFUSED) {
         SET_ERR("the settings in the internal flash are not on the SD card yet; restart the device to try again, "
                 "or delete all stored data to start over");
         return ESP_ERR_INVALID_STATE;
+    }
+    if (s_save_mode == SAVE_KEEP_FORMAT) {      /* here it is known that the file is good, so it is not given up */
+        if (keep_format_file() != ESP_OK) {
+            SET_ERR("config.json (format %d) could not be copied to config.json.format-%d (SD card full?); free some space and "
+                    "save again, or delete all stored data to start over", s_file_format, s_file_format);
+            return ESP_ERR_INVALID_STATE;
+        }
+        s_save_mode = SAVE_NORMAL;
     }
     if (s_save_mode == SAVE_KEEP_OLD) {
         storage_recover_dir(STORAGE_DATA_DIR);      /* the version to keep may still wait in config.json.tmp */
@@ -380,7 +464,7 @@ static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char
         return ESP_OK;      /* "save" without a change: do not push a real version out of the history */
     }
     /* else config.json is not a version to go back to */
-    const bool to_history = ((s_save_mode == SAVE_NORMAL && !s_info.degraded) || s_rejected) &&
+    const bool to_history = ((s_save_mode != SAVE_KEEP_OLD && !s_info.degraded) || s_rejected) &&
                             !storage_interrupted(CONFIG_FILE_PATH);
     esp_err_t r = keep_old_before_save(err, err_len);
     if (r != ESP_OK) {
@@ -419,13 +503,13 @@ static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char
 /* Takes ownership of j. */
 static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
 {
-    if (config_validate(j, err, err_len) != ESP_OK) {
+    if (config_check(j, err, err_len) != ESP_OK) {      /* may come from a version or a backup of an older format */
         cJSON_Delete(j);
         return ESP_ERR_INVALID_ARG;
     }
     storage_lock();     /* two saves at once must not take the same history number */
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_info.unchanged = config_stamp_saved(j, s_info.degraded ? NULL : s_root, now);
+    s_info.unchanged = config_stamp_saved(j, s_info.degraded || s_info.convert_failed ? NULL : s_root, now);
     xSemaphoreGive(s_lock);
     char *t = cJSON_PrintUnformatted(j);
     esp_err_t r = ESP_ERR_NO_MEM;
@@ -441,7 +525,8 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
         cJSON_Delete(j);
         return r;
     }
-    s_info.degraded = false;
+    s_info.degraded = s_info.convert_failed = false;
+    s_info.newer_format = 0;
     s_rejected = false;
     if (s_save_mode == SAVE_KEEP_OLD) {
         s_save_mode = SAVE_NORMAL;      /* replaced: never copy the new config.json to .bad */
@@ -528,6 +613,10 @@ esp_err_t config_history_restore(uint32_t id, time_t now, char *err, size_t err_
     if (!j) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (config_check(j, err, err_len) != ESP_OK) {      /* also converts it, before the current "history" is put in */
+        cJSON_Delete(j);
+        return ESP_ERR_INVALID_ARG;
+    }
     keep_history_limit(j);
     return set_from_json(j, now, err, err_len);
 }
@@ -543,7 +632,7 @@ time_t config_saved_at(void)
 /* Same path as PUT /api/config: a failed save is reported and leaves the current config untouched, unlike install_default(). */
 esp_err_t config_reset_to_default(time_t now, char *err, size_t err_len)
 {
-    cJSON *j = make_default();
+    cJSON *j = numbered_default();
     if (!j) {
         SET_ERR("out of memory");
         return ESP_ERR_NO_MEM;
