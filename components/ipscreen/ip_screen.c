@@ -28,7 +28,7 @@ static void open_screen(ip_screen_t *m, uint64_t now_ms)
     m->open_ms = now_ms;
 }
 
-/* REQ-0036: a completed hold runs only this screen, and so does the press that closes it */
+/* REQ-0036: the press that closes the screen does nothing else; everything else keeps its normal work */
 ip_input_t ip_screen_button(ip_screen_t *m, uint8_t id, bool pressed, uint64_t now_ms)
 {
     const uint32_t bit = id < 32 ? 1u << id : 0;
@@ -39,29 +39,23 @@ ip_input_t ip_screen_button(ip_screen_t *m, uint8_t id, bool pressed, uint64_t n
             m->dead_buttons |= bit;
             return IP_INPUT_SWALLOW;
         }
-        if (id != IP_SCREEN_BUTTON_ID) {
-            return IP_INPUT_PASS;
+        if (id == IP_SCREEN_BUTTON_ID) {
+            m->down = true;
+            m->press_ms = now_ms;
         }
-        m->down = true;
-        m->press_ms = now_ms;
-        return IP_INPUT_SWALLOW;
+        return IP_INPUT_PASS;
     }
     if (m->dead_buttons & bit) {
         m->dead_buttons &= ~bit;
         return IP_INPUT_SWALLOW;
     }
-    if (id != IP_SCREEN_BUTTON_ID) {
-        return IP_INPUT_PASS;
+    if (id == IP_SCREEN_BUTTON_ID && m->down) {
+        m->down = false;
+        if (now_ms - m->press_ms >= IP_SCREEN_HOLD_MS) {
+            open_screen(m, now_ms);     /* released before the timer ran */
+        }
     }
-    if (!m->down) {
-        return IP_INPUT_SWALLOW;    /* it opened the screen, or its press was not seen or belonged to the password reset */
-    }
-    if (now_ms - m->press_ms >= IP_SCREEN_HOLD_MS) {
-        open_screen(m, now_ms);     /* released before the timer ran */
-        return IP_INPUT_SWALLOW;
-    }
-    m->down = false;
-    return IP_INPUT_CLICK;
+    return IP_INPUT_PASS;
 }
 
 ip_input_t ip_screen_touch(ip_screen_t *m, uint8_t touch_id, ip_touch_t phase, bool covered)

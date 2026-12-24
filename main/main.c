@@ -118,30 +118,6 @@ _Static_assert((int)IP_TOUCH_START == LD_TOUCH_START && (int)IP_TOUCH_MOVE == LD
 #define SETUP_KEYS 12   /* keys 0..11 are hidden while the setup code and the address are shown */
 static volatile bool s_setup_shown;     /* written by the ui task */
 
-/* The work assigned to a button or dial press / release. */
-static void button_input(uint8_t id, bool pressed)
-{
-    const bool is_button = id >= LD_ID_BUTTON_FIRST && id <= LD_ID_BUTTON_LAST;
-    const bool is_knob = id >= LD_ID_KNOB_FIRST && id <= LD_ID_KNOB_LAST;
-    /* script hooks get press AND release; configured actions only fire on press. Both run. */
-    /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
-     * hook is queued (the script task may switch the page right after and, on the other core, before this thread
-     * continues). */
-    cJSON *act = NULL;
-    const bool dial = pressed && is_knob && services_dial_press(id);   /* press cycles the dial's modes */
-    if (pressed && is_button) {
-        act = page_button_action(id - LD_ID_BUTTON_FIRST);
-    } else if (pressed && is_knob && !dial) {
-        act = config_dup_knob_action(-1, id, CONFIG_KNOB_PRESS);
-    }
-    if (is_button) {
-        script_on_button(id - LD_ID_BUTTON_FIRST, pressed);
-    } else if (is_knob) {
-        script_on_knob_press(id, pressed);
-    }
-    run_action(act);
-}
-
 /* REQ-0004: run the configured action for key / knob / button input */
 static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -167,17 +143,34 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
             ip_screen_ui_taken(e->pressed);
             break;
         }
-        if (e->pressed && !e->remote) {
-            haptic_press();
+        if (!e->remote) {
+            if (e->pressed) {
+                haptic_press();
+            }
+            /* REQ-0036: only the device itself opens and closes the IP address screen; the API has no way to hold a button */
+            if (ip_screen_ui_button(e->id, e->pressed) == IP_INPUT_SWALLOW) {
+                break;
+            }
         }
-        /* REQ-0036: only the device itself opens and closes the IP address screen; the API has no way to hold a button */
-        const ip_input_t in = e->remote ? IP_INPUT_PASS : ip_screen_ui_button(e->id, e->pressed);
-        if (in == IP_INPUT_PASS) {
-            button_input(e->id, e->pressed);
-        } else if (in == IP_INPUT_CLICK) {
-            button_input(e->id, true);
-            button_input(e->id, false);
+        /* script hooks get press AND release; configured actions only fire on press. Both run. */
+        /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
+         * hook is queued (the script task may switch the page right after and, on the other core, before this thread
+         * continues). */
+        cJSON *act = NULL;
+        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
+        if (e->pressed && !dial) {
+            if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
+                act = page_button_action(e->id - LD_ID_BUTTON_FIRST);
+            } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
+                act = config_dup_knob_action(-1, e->id, CONFIG_KNOB_PRESS);
+            }
         }
+        if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
+            script_on_button(e->id - LD_ID_BUTTON_FIRST, e->pressed);
+        } else if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
+            script_on_knob_press(e->id, e->pressed);
+        }
+        run_action(act);
         break;
     }
     case LD_EVT_KNOB: {

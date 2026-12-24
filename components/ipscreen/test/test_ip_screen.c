@@ -24,27 +24,31 @@ static void test_short_press(void)
 {
     ip_screen_t m;
     ip_screen_reset(&m);
-    /* nothing runs on the press; the release runs both */
-    CHECK(ip_screen_button(&m, BTN, true, 1000) == IP_INPUT_SWALLOW);
+    /* the press and the release both run, when they happen */
+    CHECK(ip_screen_button(&m, BTN, true, 1000) == IP_INPUT_PASS);
     ip_screen_tick(&m, 1000 + IP_SCREEN_HOLD_MS - 1);
     CHECK(!m.open);
-    CHECK(ip_screen_button(&m, BTN, false, 1000 + IP_SCREEN_HOLD_MS - 1) == IP_INPUT_CLICK);
+    CHECK(ip_screen_button(&m, BTN, false, 1000 + IP_SCREEN_HOLD_MS - 1) == IP_INPUT_PASS);
     CHECK(!m.open);
     /* the timer of that press runs late: no effect, also not on the next press */
     ip_screen_tick(&m, 1000 + IP_SCREEN_HOLD_MS);
     CHECK(!m.open);
-    CHECK(ip_screen_button(&m, BTN, true, 5000) == IP_INPUT_SWALLOW);
-    ip_screen_tick(&m, 5000 + 100);
+    CHECK(ip_screen_button(&m, BTN, true, 20000) == IP_INPUT_PASS);
+    ip_screen_tick(&m, 20000 + 100);
     CHECK(!m.open);
-    CHECK(ip_screen_button(&m, BTN, false, 5200) == IP_INPUT_CLICK);
-    /* the other buttons and the dials work at once, also while the button is held */
-    CHECK(ip_screen_button(&m, BTN, true, 6000) == IP_INPUT_SWALLOW);
-    CHECK(ip_screen_button(&m, OTHER, true, 6100) == IP_INPUT_PASS);
-    CHECK(ip_screen_button(&m, OTHER, false, 6200) == IP_INPUT_PASS);
-    CHECK(ip_screen_button(&m, DIAL, true, 6300) == IP_INPUT_PASS);
+    CHECK(ip_screen_button(&m, BTN, false, 20200) == IP_INPUT_PASS);
+    /* the other buttons and the dials work as usual, also while the button is held */
+    CHECK(ip_screen_button(&m, BTN, true, 21000) == IP_INPUT_PASS);
+    CHECK(ip_screen_button(&m, OTHER, true, 21100) == IP_INPUT_PASS);
+    CHECK(ip_screen_button(&m, OTHER, false, 21200) == IP_INPUT_PASS);
+    CHECK(ip_screen_button(&m, DIAL, true, 21300) == IP_INPUT_PASS);
     CHECK(ip_screen_rotate(&m) == IP_INPUT_PASS);
     CHECK(ip_screen_touch(&m, 0, IP_TOUCH_START, false) == IP_INPUT_PASS);
-    CHECK(ip_screen_button(&m, BTN, false, 6400) == IP_INPUT_CLICK);
+    CHECK(ip_screen_button(&m, BTN, false, 21400) == IP_INPUT_PASS);
+    /* holding another button never opens it */
+    ip_screen_button(&m, OTHER, true, 30000);
+    ip_screen_tick(&m, 30000 + IP_SCREEN_HOLD_MS);
+    CHECK(!m.open);
 }
 
 static void test_hold(void)
@@ -54,15 +58,15 @@ static void test_hold(void)
     ip_screen_button(&m, BTN, true, 1000);
     ip_screen_button(&m, OTHER, true, 1100);
     ip_screen_tick(&m, 1000 + IP_SCREEN_HOLD_MS);
-    CHECK(m.open);
-    /* the release after the hold runs nothing and leaves the screen open; a press that already ran gets its release */
-    CHECK(ip_screen_button(&m, BTN, false, 9000) == IP_INPUT_SWALLOW);
-    CHECK(ip_screen_button(&m, OTHER, false, 9100) == IP_INPUT_PASS);
+    CHECK(m.open);      /* while the button is still held */
+    /* the presses already ran, so their releases do too (a script can measure the time); the screen stays */
+    CHECK(ip_screen_button(&m, BTN, false, 12000) == IP_INPUT_PASS);
+    CHECK(ip_screen_button(&m, OTHER, false, 12100) == IP_INPUT_PASS);
     CHECK(m.open);
     /* released after the hold, before the timer ran */
     ip_screen_reset(&m);
     ip_screen_button(&m, BTN, true, 1000);
-    CHECK(ip_screen_button(&m, BTN, false, 1000 + IP_SCREEN_HOLD_MS) == IP_INPUT_SWALLOW);
+    CHECK(ip_screen_button(&m, BTN, false, 1000 + IP_SCREEN_HOLD_MS) == IP_INPUT_PASS);
     CHECK(m.open);
     /* time is up */
     ip_screen_tick(&m, 1000 + IP_SCREEN_HOLD_MS + IP_SCREEN_SHOW_MS - 1);
@@ -75,20 +79,20 @@ static void test_close(void)
 {
     static const uint8_t ids[] = { BTN, OTHER, DIAL, 0x0e };
     for (size_t i = 0; i < sizeof(ids); i++) {
-        ip_screen_t m = opened(5000);
+        ip_screen_t m = opened(15000);
         CHECK(m.open);
         CHECK(ip_screen_rotate(&m) == IP_INPUT_SWALLOW);
         CHECK(m.open);
-        CHECK(ip_screen_button(&m, ids[i], true, 6000) == IP_INPUT_SWALLOW);
+        CHECK(ip_screen_button(&m, ids[i], true, 16000) == IP_INPUT_SWALLOW);
         CHECK(!m.open);
-        ip_screen_tick(&m, 6000 + IP_SCREEN_HOLD_MS);      /* closing with the same button held does not open it again */
+        ip_screen_tick(&m, 16000 + IP_SCREEN_HOLD_MS);      /* closing with the same button held does not open it again */
         CHECK(!m.open);
-        CHECK(ip_screen_button(&m, ids[i], false, 9500) == IP_INPUT_SWALLOW);
+        CHECK(ip_screen_button(&m, ids[i], false, 26500) == IP_INPUT_SWALLOW);
         /* back to normal */
-        CHECK(ip_screen_button(&m, ids[i], true, 10000) == (ids[i] == BTN ? IP_INPUT_SWALLOW : IP_INPUT_PASS));
-        CHECK(ip_screen_button(&m, ids[i], false, 10100) == (ids[i] == BTN ? IP_INPUT_CLICK : IP_INPUT_PASS));
+        CHECK(ip_screen_button(&m, ids[i], true, 27000) == IP_INPUT_PASS);
+        CHECK(ip_screen_button(&m, ids[i], false, 27100) == IP_INPUT_PASS);
     }
-    ip_screen_t m = opened(5000);
+    ip_screen_t m = opened(15000);
     CHECK(ip_screen_touch(&m, 200, IP_TOUCH_START, false) == IP_INPUT_SWALLOW);
     CHECK(!m.open);
     CHECK(ip_screen_touch(&m, 200, IP_TOUCH_MOVE, false) == IP_INPUT_SWALLOW);
@@ -100,23 +104,25 @@ static void test_close(void)
 
 static void test_lost_events(void)
 {
-    ip_screen_t m = opened(5000);
-    ip_screen_button(&m, OTHER, true, 6000);
-    CHECK(ip_screen_button(&m, OTHER, true, 7000) == IP_INPUT_PASS);    /* the release got lost */
-    CHECK(ip_screen_button(&m, OTHER, false, 7100) == IP_INPUT_PASS);
-    CHECK(ip_screen_button(&m, BTN, false, 7200) == IP_INPUT_SWALLOW);  /* a release without a press */
+    ip_screen_t m = opened(15000);
+    ip_screen_button(&m, OTHER, true, 16000);
+    CHECK(ip_screen_button(&m, OTHER, true, 17000) == IP_INPUT_PASS);    /* the release got lost */
+    CHECK(ip_screen_button(&m, OTHER, false, 17100) == IP_INPUT_PASS);
+    CHECK(ip_screen_button(&m, BTN, false, 17200) == IP_INPUT_PASS);     /* a release without a press opens nothing */
+    CHECK(!m.open);
     /* unplugged while held: nothing opens afterwards */
-    ip_screen_button(&m, BTN, true, 8000);
+    ip_screen_button(&m, BTN, true, 18000);
     ip_screen_reset(&m);
-    ip_screen_tick(&m, 8000 + IP_SCREEN_HOLD_MS);
+    ip_screen_tick(&m, 18000 + IP_SCREEN_HOLD_MS);
     CHECK(!m.open);
-    CHECK(ip_screen_button(&m, BTN, false, 12000) == IP_INPUT_SWALLOW);
+    CHECK(ip_screen_button(&m, BTN, false, 29000) == IP_INPUT_PASS);
+    CHECK(!m.open);
     /* the password reset took over */
-    ip_screen_button(&m, BTN, true, 20000);
+    ip_screen_button(&m, BTN, true, 40000);
     ip_screen_taken(&m, false);
-    ip_screen_tick(&m, 20000 + IP_SCREEN_HOLD_MS);
+    ip_screen_tick(&m, 40000 + IP_SCREEN_HOLD_MS);
     CHECK(!m.open);
-    m = opened(5000);
+    m = opened(15000);
     ip_screen_taken(&m, false);
     CHECK(m.open);
     ip_screen_taken(&m, true);

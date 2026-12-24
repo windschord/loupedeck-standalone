@@ -2,8 +2,8 @@
  * IP address screen on the Loupedeck keys (REQ-0036), pure logic, tested on the host: which input opens and closes it, and what
  * every key shows. ip_screen_ui.h connects it to the timers and the network state.
  *
- *   open:  hold the leftmost round button for IP_SCREEN_HOLD_MS. That button therefore does its normal work (page switch, script
- *          hook) only when it is released before that: a completed hold runs nothing but this screen.
+ *   open:  hold the leftmost round button for IP_SCREEN_HOLD_MS. The button does its normal work (page switch, script hook) as
+ *          well: on the press and on the release, like the other round buttons.
  *   close: any press of a key, button or dial (which then does nothing else), or IP_SCREEN_SHOW_MS. Turning a dial does nothing.
  *   setup: while no password is set, the rows above and below the setup code show the address without any input.
  */
@@ -16,13 +16,13 @@ extern "C" {
 #endif
 
 #define IP_SCREEN_BUTTON_ID 0x07    /* LD_ID_BUTTON_FIRST: the leftmost of the eight round buttons */
-#define IP_SCREEN_HOLD_MS   3000u
+#define IP_SCREEN_HOLD_MS   10000u
 #define IP_SCREEN_SHOW_MS   30000u
 
 /* ---- input ---- */
 
 typedef struct {
-    bool down;                  /* the button is held and has done nothing yet */
+    bool down;                  /* the button is held and has not opened the screen yet */
     bool open;
     uint64_t press_ms;
     uint64_t open_ms;
@@ -33,7 +33,6 @@ typedef struct {
 typedef enum {
     IP_INPUT_PASS = 0,          /* handle it as usual */
     IP_INPUT_SWALLOW,           /* do nothing */
-    IP_INPUT_CLICK,             /* the release of a short press: handle the press and the release now */
 } ip_input_t;
 
 typedef enum { IP_TOUCH_START = 0, IP_TOUCH_MOVE, IP_TOUCH_END } ip_touch_t;
