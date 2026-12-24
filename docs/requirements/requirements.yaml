@@ -84,7 +84,7 @@ requirements:
         ref: components/config/test/test_config.c::config_validate
   - id: REQ-0006
     title: 壊れた設定の控え
-    statement: 保存された設定が壊れている時（JSON として読めない、または REQ-0038 の変換の後でも検証を通らない。新しすぎる形式は REQ-0039）、システムは config.json を同じフォルダの config.json.bad に写し、config.json は変えずに、初期設定を RAM 上だけで使って起動し、storage.config_recovered で報告しなければならない。config.json を置き換えるのは、利用者が保存・復元・初期化をした時だけとする。写せなかった時と、読み取りエラーで中身が分からない時は、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に写すのを再試行し、それでも失敗したら警告のうえ上書きしてよい。前の保存が途中で切れ、完全な設定が config.json.tmp にしかない時は、上書きせず保存を断る）
+    statement: 保存された設定が壊れている時（JSON として読めない、大きすぎる、形式の番号が正しくない、REQ-0038 の変換ができない、または変換の後でも検証を通らない。新しすぎる形式は REQ-0039）、システムは config.json を同じフォルダの config.json.bad に写し、config.json は変えずに、初期設定を RAM 上だけで使って起動し、storage.config_recovered で報告しなければならない。config.json を置き換えるのは、利用者が保存・復元・初期化をした時だけとする。写せなかった時と、読み取りエラーで中身が分からない時は、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に写すのを再試行し、それでも失敗したら警告のうえ上書きしてよい。前の保存が途中で切れ、完全な設定が config.json.tmp にしかない時は、上書きせず保存を断る）
     type: functional
     status: active
     priority: must
@@ -682,7 +682,7 @@ requirements:
       why: ファームウェアの更新で設定の形式が変わっても、古い形式の設定は壊れているのではないので、作り直さずに使い続けられるようにするため
       source: 2026-12-24 の所有者の決定（古い形式は、元のファイルを控えてから自動で新しい形式に変換して使う）
       decided_at: "2026-12-24"
-      tradeoff: 控えは形式の番号ごとに最新の1つだけ。番号のない設定は形式を変えないので、起動時には書き直さず、次に保存した時に番号が付く
+      tradeoff: 控えは形式の番号ごとに最新の1つだけ。番号のない設定は形式を変えないので、起動時には書き直さず、次に内容を変えて保存した時に番号が付く。変換した設定をカードに書けなかった時は、内容を変えない保存でも書き込み、日時も変わる
     verification:
       - kind: test
         ref: components/config/test/test_format.c::main
@@ -693,7 +693,7 @@ requirements:
       - kind: test
         ref: components/config/test/test_keep_settings.c::test_convert_not_stored
       - kind: manual
-        ref: 実機で、番号のない config.json のカードを挿して起動し、設定がそのまま使え、保存すると format が書かれることを確認する。形式の番号を上げたファームウェアを作った時は、前の形式のカードで起動し、設定が使えることと、config.json.format-<番号> に元のファイルがあることを確認する
+        ref: 実機で、番号のない config.json のカードを挿して起動し、設定がそのまま使え、何か1つ変えて保存すると format が書かれることを確認する。形式の番号を上げたファームウェアを作った時は、前の形式のカードで起動し、設定が使えることと、config.json.format-<番号> に元のファイルがあることを確認する
         method: device
   - id: REQ-0039
     title: 新しすぎる形式の設定を残す

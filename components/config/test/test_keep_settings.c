@@ -296,6 +296,9 @@ static void test_older_format(void)
     CHECK(running("Two Mine") && !s_info.degraded && s_info.converted_from == 1 && !s_info.convert_failed);
     CHECK(holds(KEPT(1), MINE) && stored_format(3) && holds(CONFIG_BAD_PATH, NULL));
     CHECK(stat(CONFIG_FILE_PATH, &st) == 0 && st.st_mtime == when.modtime);
+    put(CONFIG_FILE_PATH, MINE);                /* power failure after the copy, before the converted file: once more */
+    boot();
+    CHECK(running("Two Mine") && s_info.converted_from == 1 && holds(KEPT(1), MINE) && stored_format(3));
     boot();                                     /* once only */
     CHECK(running("Two Mine") && s_info.converted_from == 0);
     /* a backup or version of the old format is converted as well, one that is too new is refused */
