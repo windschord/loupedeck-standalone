@@ -440,7 +440,7 @@ static void test_partly_erased(void)
     in_child(boot_any);
     const int erase = g->nvs_erased;
     for (int part = 1; part < 48; part++) {
-        for (int kind = 0; kind < 3; kind++) {
+        for (int kind = 0; kind < 5; kind++) {
             again("partly erased", part, kind);
             g->cut_at = erase;
             g->cut_part = part;
@@ -448,6 +448,14 @@ static void test_partly_erased(void)
             flash_ok();
             if (kind == 1) {        /* the last sector was not quite erased yet, or is something else than a page */
                 memset(g->nvs + part / 8 * SECTOR, 0x5a, 64);
+            }
+            if (kind >= 3) {        /* a page with some bits erased, in one entry or everywhere but in the header */
+                uint8_t *page = g->nvs + (part + 7) / 8 * SECTOR;
+                for (int i = 32; page < g->nvs + NVS_SECTORS * SECTOR && i < SECTOR; i++) {
+                    if (kind == 4 || (i >= 64 + part % 8 * 32 && i < 96 + part % 8 * 32)) {
+                        page[i] |= kind == 3 ? 0xff : (uint8_t)(i * 37 + part);
+                    }
+                }
             }
             if (kind == 2) {        /* and this time nvs cannot be written */
                 g->fail_to = 1000000;

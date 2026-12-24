@@ -297,7 +297,8 @@ typedef enum {
     NVS_NEWER,      /* ESP_ERR_NVS_NEW_VERSION_FOUND */
 } nvs_now_t;
 
-/* Is there nothing in nvs that is not in the copy too? So it is until the repair writes entries: as it was, or partly erased.
+/* Is there nothing in nvs that is not in the copy too? So it is until the repair writes entries: as it was, or partly erased,
+ * which only sets bits. Whatever writes to NVS clears bits: also deleting an entry does.
  * Adding to what is left of a partly erased nvs could mix up the namespaces, whose numbers are in one of its sectors. */
 static bool nvs_nothing_new(bool *nothing)
 {
@@ -311,11 +312,9 @@ static bool nvs_nothing_new(bool *nothing)
         if (at % SECTOR == 0) {     /* the header of a page: state, then 24 bytes and their CRC. The library uses no other page */
             used = b[0] != UINT32_MAX && b[7] == esp_rom_crc32_le(UINT32_MAX, (const uint8_t *)&b[1], 24);
         }
-        bool blank = true;
-        for (size_t i = 0; i < sizeof(b) / sizeof(b[0]); i++) {
-            blank = blank && b[i] == UINT32_MAX;
+        for (size_t i = 0; used && i < sizeof(b) / sizeof(b[0]); i++) {
+            *nothing = *nothing && (b[i] & c[i]) == c[i];
         }
-        *nothing = !used || blank || memcmp(b, c, sizeof(b)) == 0;
     }
     return true;
 }
