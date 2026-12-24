@@ -408,6 +408,7 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddNumberToObject(st, "config_newer_format", si.newer_format);        /* 0: no; see config.h for these three */
     cJSON_AddNumberToObject(st, "config_converted_from", si.converted_from);
     cJSON_AddBoolToObject(st, "config_convert_failed", si.convert_failed);
+    cJSON_AddBoolToObject(st, "migrate_failed", si.migrate_failed);     /* they are still only there */
     cJSON_AddBoolToObject(st, "migrated", si.migrated); /* settings copied from the internal flash at this boot */
     if (known) {
         cJSON_AddStringToObject(st, "note", si.note);   /* free text: may quote the settings */
@@ -1679,6 +1680,9 @@ static esp_err_t h_config_validate(httpd_req_t *req)
     char err[128] = "";
     esp_err_t r = config_check_text(body, err, sizeof(err));
     free(body);
+    if (r == ESP_ERR_NO_MEM) {
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
     if (r != ESP_OK) {
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid config");
     }

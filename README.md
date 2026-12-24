@@ -424,7 +424,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | PUT | `/api/auth/settings` | `{"api_auth_required":bool}`。`false` で `GET /api/state` と `POST /api/press` だけ認証なしで使えるようにする (既定は `true`)。要ログイン (トークン不可) |
 | GET / POST / DELETE | `/api/auth/tokens`, `/api/auth/tokens/{id}` | API トークンの一覧 / 発行 `{"name"}` (トークンは応答に 1 回だけ) / 無効化。要ログイン (トークン不可) |
 | GET / PUT | `/api/config` | 設定の取得 / 検証して保存 (不正なら 400 + `{"error"}`、以前のフラッシュの設定をまだ引き継げていない時は 409)。保存後に画面を再描画。保存の応答は `{"ok":true,"history":true,"changed":true,"saved_at":1766366000}` で、内容が同じで書き込まなかった時は `changed` が `false`、カードの空きが足りず前の設定を履歴に残せなかった時は `history` が `false` |
-| POST | `/api/config/validate` | 設定 JSON の検証だけ (`PUT` の予行。保存しない)。`{"ok":true}` または 400 `{"error"}` |
+| POST | `/api/config/validate` | 設定 JSON の検証だけ (`PUT` の予行。保存しない)。`{"ok":true}` または 400 `{"error"}` (メモリ不足で検証できない時は 503) |
 | POST | `/api/config/prepare` | 設定を置き換える前の準備だけをする (今の `config.json` を控える必要があれば控える。設定は変えない)。`{"ok":true}`、または保存を断る時と同じ 409。復元で、ほかのものを書く前に使う |
 | POST | `/api/config/reset` | ボディ `{"confirm":"RESET"}` 必須。キー設定を初期設定に戻す。戻す前の設定は履歴に残り、`history` の値は変わらない。応答と 409 は `PUT /api/config` と同じ (アイコン・スクリプト・フォント・連携・パスワードは変わらない) |
 | GET | `/api/config/history` | 以前の設定の一覧 (新しい順)。`[{"id":12,"time":1766366000}]`。`time` は保存日時 (UNIX 秒、不明なら 0) |
@@ -478,7 +478,7 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 
 ### リクエストの制限
 
-* 設定の大きさは 32KB まで。ファームウェアが自分で足す `format` と `saved_at` は数えない (数えると、一度受け付けた設定が、保存し直しやバックアップからの復元で断られることがある)。
+* 設定の大きさは 32KB まで。ファームウェアが自分で決める項目 (`format`、`saved_at`、履歴から戻す時に今の値を引き継ぐ `history`) は数えない (数えると、一度受け付けた設定が、保存し直しやバックアップからの復元で断られることがある)。
 * JSON ボディ (`/api/config`, `/api/actions/test`, `/api/storage/format`) と起動時に読む `config.json` は、パース前に括弧のネスト深さを反復的に走査し、**16 段を超えると 400** (深いネストによる httpd スタック枯渇対策)。文字列内の括弧は数えない。httpd タスクのスタックは 16KB。
 * ボディ受信は、無通信 (10 秒) が連続 3 回、またはボディ全体が 30 秒 (フォントは 120 秒) を超えると中断し `408 Request Timeout` + `Connection: close` を返す。1 本の低速/無言の接続が httpd (単一ワーカー) を占有し続けることはない。
 * http アクションの `timeout_ms` は最大 10000 (10 秒) に丸める (未指定は 5000)。
@@ -517,7 +517,7 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 * **設定が壊れている** (JSON として読めない、`format` が番号でない、検証を通らない) 場合、`config.json.bad` に写し (最新の 1 つだけ保持)、`config.json` は変えずに初期設定を RAM 上だけで使う (`degraded=true`、`config_bad_saved=true`。Web UI に警告を出す)。部品が起動しなかっただけなら次の起動で元に戻り、Web UI で保存した時に初めて置き換わる (JSON として読める設定なら、置き換える時に「設定の履歴」にも入る)。`config.json.bad` に写せない場合と、読み取りエラーの場合は `config_invalid_kept=true` になり、Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
 * **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルと NVS は残る。パスワードでログインしたセッションだけが行える。
 
-`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_newer_format":0,"config_converted_from":0,"config_convert_failed":false,"migrated":false,"note":""}`
+`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_newer_format":0,"config_converted_from":0,"config_convert_failed":false,"migrate_failed":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
 
 ### 落ちた理由の調べ方

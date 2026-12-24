@@ -378,9 +378,13 @@ static void test_convert_interrupted(void)
     new_card();
     boot();
     put(CONFIG_FILE_PATH, MINE);
+    const struct utimbuf when = { 1766366000, 1766366000 };
+    CHECK(utime(CONFIG_FILE_PATH, &when) == 0);
     firmware(2);
     bad_card(4, 4);
     boot();
+    struct stat st;
+    CHECK(stat(CONFIG_FILE_PATH, &st) == 0 && st.st_mtime == when.modtime);
     CHECK(g_syncs == 5 && running("Two Mine") && s_info.converted_from == 1 && s_info.convert_failed && !s_info.degraded);
     CHECK(holds(CONFIG_FILE_PATH, MINE) && holds(CONFIG_FILE_PATH ".tmp", NULL) && holds(KEPT(1), MINE));
     bad_card(0, 0);
@@ -443,9 +447,33 @@ static void test_size_limit(void)
     free(t);
     free(full);
 
-    static const char *const tails[] = { "\"}", "\",\"format\":1}", "\",\"saved_at\":1766366000,\"format\":1}" };
-    static const size_t own[] = { 0, 11, 11 + 22 };
-    for (size_t i = 0; i < 3; i++) {
+    /* a version without "history" gets today's */
+    put(CONFIG_HISTORY_DIR "/000099.json", (t = sized(CONFIG_MAX_BYTES, "\"}")));
+    free(t);
+    CHECK(config_set_from_text("{\"history\":100,\"pages\":[{\"name\":\"Next\"}]}", 1766366003, err, sizeof(err)) == ESP_OK);
+    CHECK(config_history_restore(99, 1766366004, err, sizeof(err)) == ESP_OK && running("Mine"));
+    boot();
+    CHECK(running("Mine") && !s_info.degraded && strstr(slurp(CONFIG_FILE_PATH), "\"history\":100"));
+
+    /* the conversion has the same limit */
+    put(CONFIG_FILE_PATH, (t = sized(CONFIG_MAX_BYTES + 11, "\",\"format\":2}")));
+    free(t);
+    firmware(3);
+    boot();
+    CHECK(running("Mine") && s_info.converted_from == 2 && !s_info.convert_failed && stored_format(3));
+    firmware(1);
+    /* one byte more in a newer format: too new, not broken */
+    put(CONFIG_FILE_PATH, (t = sized(CONFIG_MAX_BYTES + 12, "\",\"format\":3}")));
+    free(t);
+    boot();
+    CHECK(s_info.newer_format == 3 && !s_info.config_recovered && s_info.degraded);
+    new_card();
+    boot();
+
+    static const char *const tails[] = { "\"}", "\",\"format\":1}", "\",\"saved_at\":1766366000,\"format\":1}",
+                                         "\",\"history\":100,\"saved_at\":1766366000,\"format\":1}" };
+    static const size_t own[] = { 0, 11, 11 + 22, 11 + 22 + 14 };
+    for (size_t i = 0; i < 4; i++) {
         full = sized(CONFIG_MAX_BYTES + own[i], tails[i]);
         CHECK(config_check_text(full, err, sizeof(err)) == ESP_OK);
         put(CONFIG_FILE_PATH, full);

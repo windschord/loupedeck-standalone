@@ -273,6 +273,8 @@ static void test_undo(void)
     CHECK(storage_write_file(at("u"), "more", 4) == ESP_FAIL);
     s_syncs_left = -1;
     CHECK(storage_undo_write(at("u"), at("gone")) == ESP_FAIL && has("u.tmp", "more"));
+    put("empty", "");
+    CHECK(storage_undo_write(at("u"), at("empty")) == ESP_FAIL && has("u.tmp", "more"));
     storage_recover_dir(s_dir);
     CHECK(has("u", "more") && storage_undo_write(at("u"), at("u.kept")) == ESP_OK && has("u", "more"));
     char big[STORAGE_PATH_MAX + 1];

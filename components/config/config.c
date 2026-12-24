@@ -130,11 +130,11 @@ esp_err_t config_check(cJSON *j, char *err, size_t err_len)
     return r == ESP_OK ? config_validate(j, err, err_len) : r;
 }
 
-/* The firmware adds the format and the time of saving by itself. They do not count for the limit: else settings that were
- * accepted once (without them) could not be saved or restored from a backup any more. */
+/* The firmware sets the format, the time of saving and (when a version is restored) the number of versions by itself. They do not
+ * count for the limit: else settings that were accepted once could not be saved or restored any more. */
 static size_t own_bytes(const cJSON *root)
 {
-    static const char *const own[] = { "format", "saved_at" };
+    static const char *const own[] = { "format", "saved_at", "history" };
     size_t sum = 0;
     for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
         const cJSON *n = cJSON_GetObjectItem(root, own[i]);
@@ -192,7 +192,8 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
     } else {
         cJSON *j = config_json_parse_limited(buf, why, why_len);
         s_file_format = j ? config_format_of(j) : 0;
-        esp_err_t e = j ? check_size(j, n, why, why_len) : ESP_FAIL;
+        /* a newer format may have another limit: that file is not broken */
+        esp_err_t e = !j ? ESP_FAIL : s_file_format > s_format ? ESP_OK : check_size(j, n, why, why_len);
         e = e == ESP_OK ? config_check(j, why, why_len) : e;
         if (e == ESP_OK) {
             *out = j;
@@ -241,6 +242,7 @@ static void store_converted(cJSON *root)
     s_info.converted_from = s_file_format;
     struct stat st;
     const bool have_time = stat(CONFIG_FILE_PATH, &st) == 0;
+    const struct utimbuf saved = { .actime = have_time ? st.st_mtime : 0, .modtime = have_time ? st.st_mtime : 0 };
     char *t = cJSON_PrintUnformatted(root);
     bool ok = keep_format_file() == ESP_OK;
     s_save_mode = ok ? SAVE_NORMAL : SAVE_KEEP_FORMAT;
@@ -250,13 +252,14 @@ static void store_converted(cJSON *root)
         if (s_save_mode == SAVE_NORMAL) {
             char kept[STORAGE_PATH_MAX];
             format_path(kept);
-            storage_undo_write(CONFIG_FILE_PATH, kept);
+            if (storage_undo_write(CONFIG_FILE_PATH, kept) == ESP_OK && have_time) {
+                utime(CONFIG_FILE_PATH, &saved);
+            }
         }
         s_info.convert_failed = true;
         note("the converted settings could not be stored", NULL);
     } else if (have_time) {     /* when these settings were saved, for the history */
-        const struct utimbuf u = { .actime = st.st_mtime, .modtime = st.st_mtime };
-        utime(CONFIG_FILE_PATH, &u);
+        utime(CONFIG_FILE_PATH, &saved);
     }
     ESP_LOGW(TAG, "config.json converted from format %d to %d%s", s_info.converted_from, s_format, ok ? "" : ", NOT STORED");
 }

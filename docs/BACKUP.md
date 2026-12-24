@@ -21,7 +21,7 @@ Web UI の「バックアップ」タブから、本体の設定をファイル 
 
 ## 使い方
 
-**バックアップ**: 「連携情報も含める」を選ぶか選ばないかを決める。含める場合は「パスフレーズで暗号化する」(既定でオン、推奨) を決める。暗号化するならパスフレーズ (8〜128 バイト) を 2 回入力する。「バックアップ」を押すと `loupedeck-backup-YYYYMMDD-HHMMSS.json` がダウンロードされる。暗号化しない場合は確認ダイアログが出る。SD カードの設定を使えずに初期設定で動いている時 (新しすぎる形式、壊れている、読めないなど) は、ファイルに入るキー設定が SD カードの設定ではなく初期設定になるので、先にそのことを示して続けるかを聞き、作った後にも表示する。
+**バックアップ**: 「連携情報も含める」を選ぶか選ばないかを決める。含める場合は「パスフレーズで暗号化する」(既定でオン、推奨) を決める。暗号化するならパスフレーズ (8〜128 バイト) を 2 回入力する。「バックアップ」を押すと `loupedeck-backup-YYYYMMDD-HHMMSS.json` がダウンロードされる。暗号化しない場合は確認ダイアログが出る。保存してある設定を使えずに初期設定で動いている時 (新しすぎる形式、壊れている、読めない、内蔵フラッシュから写せていないなど) は、ファイルに入るキー設定が初期設定になるので、先にそのことを示して続けるかを聞き、作った後にも表示する。
 
 **読み込み (復元)**: 「読み込み」でファイルを選ぶと、**まず全体を検査する (何も書き込まない)**。
 
@@ -98,7 +98,7 @@ Web UI の「バックアップ」タブから、本体の設定をファイル 
 |---|---|---|
 | POST | `/api/backup/secrets` | `{"encrypt":false}` または `{"encrypt":true,"passphrase":"..."}`。登録サービスの連携情報 (Client ID か refresh token があるもの) を上記の形で返す。`Cache-Control: no-store` |
 | POST | `/api/backup/secrets/import` | `{"secrets":<上の形>,"passphrase":"...","dry_run":false}`。検査 (`dry_run:true`) または復元。応答 `{"ok":bool,"dry_run":bool,"results":[{service,name,status:"ok"\|"skipped"\|"error",message}]}`。本体に無いサービスは `skipped`。パスフレーズの誤り・改変は 400 |
-| POST | `/api/config/validate` | 設定 JSON を検証だけする。`{"ok":true}` または 400 `{"error"}` |
+| POST | `/api/config/validate` | 設定 JSON を検証だけする。`{"ok":true}` または 400 `{"error"}` (メモリ不足で検証できない時は 503) |
 | POST | `/api/config/prepare` | 今の `config.json` を控える必要があれば控える (設定は変えない)。`{"ok":true}`、または設定の保存を断る時と同じ 409 `{"error"}` |
 | POST | `/api/config/reset` | `{"confirm":"RESET"}` でキー設定を初期設定に戻す。応答は `PUT /api/config` と同じ `{"ok","history","changed","saved_at"}` |
 

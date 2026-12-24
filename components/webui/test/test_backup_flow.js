@@ -41,11 +41,13 @@ t('backup: nothing is asked while the settings of the card are in use', async ()
   assert(/保存しました/.test(p.$('bkMsg').textContent) && !/初期設定/.test(p.$('bkMsg').textContent));
   assert.strictEqual(p.$('bkMsg').className, 'hint');
 });
-for (const [name, o] of [['too new', { config_newer_format: 3 }], ['broken', { config_recovered: true }], ['still in the flash', { config_migrate_failed: true }]]) {
+for (const [name, o] of [['too new', { config_newer_format: 3 }], ['broken', { config_recovered: true }], ['still in the flash', { migrate_failed: true }]]) {
   t('backup with settings that are ' + name + ': asked first, no file without a yes', async () => {
     const p = page({ answers: state({ degraded: true, ...o }), confirms: [false] });
     await p.bkBackup();
     assert(p.asked.length === 1 && /初期設定/.test(p.asked[0]) && /入りません/.test(p.asked[0]));
+    assert.strictEqual(/内蔵フラッシュに残っている/.test(p.asked[0]), !!o.migrate_failed);
+    assert.strictEqual(/loupedeck フォルダを PC に写して/.test(p.asked[0]), !o.migrate_failed);     // it does not hold them yet
     assert.strictEqual(p.files.length, 0);
     assert.strictEqual(p.$('bkBackup').disabled, false);
     assert(!/保存しました/.test(p.$('bkMsg').textContent));
@@ -54,7 +56,7 @@ for (const [name, o] of [['too new', { config_newer_format: 3 }], ['broken', { c
     const p = page({ answers: state({ degraded: true, ...o }), confirms: [true] });
     await p.bkBackup();
     assert.strictEqual(p.files.length, 1);
-    assert(/保存しました/.test(p.$('bkMsg').textContent) && /SDカードに残っている設定は入りません/.test(p.$('bkMsg').textContent));
+    assert(/保存しました/.test(p.$('bkMsg').textContent) && /に残っている設定は入りません/.test(p.$('bkMsg').textContent));
     assert.strictEqual(p.$('bkMsg').className, 'err');
   });
 }
@@ -81,10 +83,22 @@ const restore = async (answers, confirms) => {
   return p;
 };
 t('restore: a config that cannot be replaced is found out before anything is written or deleted', async () => {
-  const p = await restore({ 'POST /api/config/prepare': new Error('config.json (format 3) could not be copied') }, [true]);
+  const p = await restore({ 'POST /api/config/prepare': Object.assign(new Error('config.json (format 3) could not be copied'), { status: 409 }) }, [true]);
   assert.deepStrictEqual(p.writes(), [...CHECKS, 'POST /api/config/prepare']);
-  assert(/復元をやめました/.test(p.$('bkMsg').textContent) && /could not be copied/.test(p.$('bkMsg').textContent));
+  assert(/置き換えられないため、復元をやめました/.test(p.$('bkMsg').textContent) && /could not be copied/.test(p.$('bkMsg').textContent));
   assert.strictEqual(p.$('bkApply').disabled, false);
+});
+t('restore: no answer to that question is not a no, but nothing is written either', async () => {
+  const p = await restore({ 'POST /api/config/prepare': new Error('Failed to fetch') }, [true]);
+  assert.deepStrictEqual(p.writes(), [...CHECKS, 'POST /api/config/prepare']);
+  assert(/確かめられないため、復元をやめました/.test(p.$('bkMsg').textContent));
+});
+t('restore: only a refused config is called wrong', async () => {
+  for (const [status, text] of [[400, /不正が見つかりました/], [503, /検査できませんでした/]]) {
+    const p = await restore({ 'POST /api/config/validate': Object.assign(new Error('x'), { status }) }, []);
+    assert.deepStrictEqual(p.writes(), CHECKS.slice(0, 1));
+    assert(text.test(p.$('bkMsg').textContent) && /何も変更していません/.test(p.$('bkMsg').textContent));
+  }
 });
 t('restore: nothing is prepared without a yes', async () => {
   const p = await restore({}, [false]);

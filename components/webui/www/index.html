@@ -978,8 +978,10 @@ function bkPlan(bundle,devScripts,devIcons){const bs=(bundle.scripts||[]).map(x=
  const clash=(n,keep)=>keep.some(k=>k.toLowerCase()===n.toLowerCase());
  const extra=(dev,keep,c)=>Array.isArray(dev)?dev.filter(n=>!keep.includes(n)&&clash(n,keep)===c).sort():[];
  return {writeIcons:bi,writeScripts:bs,delScripts:extra(devScripts,bs,false),delIcons:extra(devIcons,bi,false),caseScripts:extra(devScripts,bs,true),caseIcons:extra(devIcons,bi,true)};}
-/* GET /api/state "storage" -> '' or what the user has to know: the running config is then not the one on the card */
-function bkNotSaved(st){return st&&st.degraded?'SDカードの設定を使えないため、初期設定で動いています。バックアップに入るキー設定は初期設定で、SDカードに残っている設定は入りません。':'';}
+/* GET /api/state "storage" -> null, or the running config is not the stored one: what to say, and how to get the stored one */
+function bkNotSaved(st){if(!st||!st.degraded)return null;const at=st.migrate_failed?'内蔵フラッシュ':'SDカード';
+ return{text:at+'の設定を使えないため、初期設定で動いています。バックアップに入るキー設定は初期設定で、'+at+'に残っている設定は入りません。',
+  how:st.migrate_failed?'再起動すると、内蔵フラッシュの設定を SDカードに写すのをもう一度試します。':'SDカードの設定も残したい時は、カードの loupedeck フォルダを PC に写してください。'};}
 /* ==BACKUP-PURE-END== */
 const PW_RULE='12文字以上、半角英数字と記号のみ（スペース不可）';
 function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角英数字と記号のみ使えます（スペース不可）';
@@ -1063,7 +1065,7 @@ async function bkBackup(){bkLogClear();const inc=$('bkSecInc').checked,enc=$('bk
  if(inc&&!enc&&!confirm('連携情報 (refresh token) を暗号化せずにファイルへ保存します。ファイルを持っている人は、連携を解除するまであなたのアカウントでサービスを操作できます。続けますか?'))return;
  $('bkBackup').disabled=true;
  try{const ns=bkNotSaved((await api('/api/state')).storage);
-  if(ns&&!confirm(ns+'\n\nSDカードの設定も残したい時は、カードの loupedeck フォルダを PC に写してください。このままバックアップしますか?')){bkNote('バックアップをやめました');return;}
+  if(ns&&!confirm(ns.text+'\n\n'+ns.how+'このままバックアップしますか?')){bkNote('バックアップをやめました');return;}
   bkNote('バックアップを作成中…');
   const config=await api('/api/config');let scripts=[];
   try{const l=await api('/api/scripts');for(const x of l)scripts.push({name:x.name,text:await bkGet('/api/scripts/'+encodeURIComponent(x.name))});bkLog('スクリプト '+scripts.length+' 件','ok');}
@@ -1076,7 +1078,7 @@ async function bkBackup(){bkLogClear();const inc=$('bkSecInc').checked,enc=$('bk
   const now=new Date(),text=JSON.stringify(bkBuild({config,scripts,icons,secrets,now}));
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.download=bkFileName(now);document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),10000);
-  $('bkPw').value=$('bkPw2').value='';bkNote('バックアップを保存しました ('+a.download+', '+Math.round(text.length/1024)+'KB)'+(ns?'。'+ns:''),!!ns);}
+  $('bkPw').value=$('bkPw2').value='';bkNote('バックアップを保存しました ('+a.download+', '+Math.round(text.length/1024)+'KB)'+(ns?'。'+ns.text:''),!!ns);}
  catch(e){bkNote('バックアップに失敗しました: '+e.message,1);}
  finally{$('bkBackup').disabled=false;}}
 $('bkBackup').onclick=bkBackup;
@@ -1106,7 +1108,7 @@ async function bkApply(){if(!bkState)return;const r=bkState,sm=r.summary,b=r.bun
  $('bkApply').disabled=true;
  try{bkNote('内容を検査中…');
   /* 1) validate everything and read the device lists; nothing is written or deleted yet */
-  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: キー設定: '+e.message,1);return;}
+  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote((e.status===400?'検査で不正が見つかりました。':'検査できませんでした。')+'本体は何も変更していません: キー設定: '+e.message,1);return;}
   if(wantSec){try{await bkJson('/api/backup/secrets/import','POST',{secrets:b.secrets,passphrase:sm.secrets==='encrypted'?pw:undefined,dry_run:true});}
    catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: 連携情報: '+e.message,1);return;}}
   let devIcons,devScripts=null,scriptsOff=false;
@@ -1123,7 +1125,7 @@ async function bkApply(){if(!bkState)return;const r=bkState,sm=r.summary,b=r.bun
    '・ラベル用フォント: 変更しない\n\n続けますか?';
   if(!confirm(ask)){bkNote('キャンセルしました。本体は何も変更していません');return;}
   /* the firmware refuses to replace a config.json that it cannot keep: find out before anything else is overwritten */
-  try{await api('/api/config/prepare',{method:'POST'});}catch(e){bkNote('今のキー設定を置き換えられないため、復元をやめました。本体のキー設定・スクリプト・アイコン・連携情報は変更していません: '+e.message,1);return;}
+  try{await api('/api/config/prepare',{method:'POST'});}catch(e){bkNote((e.status===409?'今のキー設定を置き換えられないため、':'今のキー設定を置き換えられるか確かめられないため、')+'復元をやめました。本体のキー設定・スクリプト・アイコン・連携情報は変更していません: '+e.message,1);return;}
   /* 2) apply: write icons, scripts, credentials, config; only after the config is in place delete what the file does not have */
   bkNote('復元中…');let bad=0;
   const step=async(label,fn)=>{try{const m=await fn();bkLog('✓ '+label+(typeof m==='string'&&m?' ('+m+')':''),'ok');return true;}catch(e){bad++;bkLog('✗ '+label+': '+e.message,'err');return false;}};
