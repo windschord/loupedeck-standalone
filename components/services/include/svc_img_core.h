@@ -53,6 +53,8 @@ typedef struct {
  *  chooser asked for before is dropped if it still waits (the choice went on). true = the queue changed: wake the worker; false = it waits
  *  already, or the queue is full. */
 bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser);
+/** This knob does not choose by the pictures it asked for before any more, except keep (0 = none). */
+void svc_imgq_drop(svc_imgq_t *q, int chooser, uint64_t keep);
 bool svc_imgq_take(svc_imgq_t *q, svc_imgq_job_t *out);
 
 /** Index of the slot holding key, or -1. */

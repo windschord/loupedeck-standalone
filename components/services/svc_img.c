@@ -278,6 +278,9 @@ static bool image_get(const svc_service_t *owner, const char *url, uint16_t *out
     int64_t now = esp_timer_get_time();
     bool wake = false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (chooser) {
+        svc_imgq_drop(&s_q, chooser, key);   /* also when this one needs no download */
+    }
     int i = svc_imgc_find(s_slot, IMG_SLOTS, key);
     if (i >= 0 && s_pix[i]) {
         memcpy(out, s_pix[i], SVC_FACE_PIXELS * sizeof(uint16_t));
@@ -309,6 +312,13 @@ bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
 bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_t *out, int knob)
 {
     return image_get(owner, url, out, knob);
+}
+
+void svc_image_chosen(int knob)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    svc_imgq_drop(&s_q, knob, 0);
+    xSemaphoreGive(s_mx);
 }
 
 void svc_img_init(void)

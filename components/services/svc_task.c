@@ -142,7 +142,11 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
     xSemaphoreTake(s_side_mx, portMAX_DELAY);
     const side_t o = s_side[knob];
     xSemaphoreGive(s_side_mx);
-    if (o.page < 0 || o.page != config_active_page() || !(o.choosing || o.art)) {
+    const bool here = o.page >= 0 && o.page == config_active_page();
+    if (!here || !o.choosing) {
+        svc_image_chosen(knob);
+    }
+    if (!here || !(o.choosing || o.art)) {
         return false;
     }
     out->choosing = o.choosing;

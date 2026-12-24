@@ -752,8 +752,9 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         }
         const bool wrap = rt_words_fit(text, w, width_cb, (void *)f);   /* a word that is too long is cut with an ellipsis, not broken */
         const bool one = !wrap || (!strchr(text, '\n') && text_width(text, f) <= w);
-        const int press = sf->choosing ? lh : 0;   /* the bar takes the place of the third line */
-        const int fit = (sf->h - press - BUILTIN_ICON_SMALL - 5) / lh;   /* a tall font of the user's */
+        const int left = sf->h - BUILTIN_ICON_SMALL - 5 - lh;
+        const int press = !sf->choosing ? 0 : left < lh ? left : lh;   /* takes the place of the third line; gives way to a tall font of the user's */
+        const int fit = (sf->h - press - BUILTIN_ICON_SMALL - 5) / lh;
         const int want = !text[0] ? 0 : one ? 1 : press || (slash && text == two) ? 2 : 3;
         const int lines = want < fit ? want : fit;
         const int top = (sf->h - press - BUILTIN_ICON_SMALL - (lines ? 5 + lines * lh : 0)) / 2;

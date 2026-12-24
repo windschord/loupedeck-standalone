@@ -158,15 +158,27 @@ static void imgq_remove(svc_imgq_t *q, int i)
     memmove(&q->j[i], &q->j[i + 1], sizeof(q->j[0]) * (size_t)(q->n - i));
 }
 
+void svc_imgq_drop(svc_imgq_t *q, int chooser, uint64_t keep)
+{
+    for (int i = q->n - 1; i >= 0; i--) {
+        if (q->j[i].chooser == chooser && q->j[i].key != keep) {
+            imgq_remove(q, i);
+        }
+    }
+}
+
 bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser)
 {
+    if (chooser) {
+        svc_imgq_drop(q, chooser, key);
+    }
     for (int i = 0; i < q->n; i++) {
         if (q->j[i].key == key && (!chooser || q->j[i].chooser)) {
             return false;
         }
     }
-    for (int i = q->n - 1; chooser && i >= 0; i--) {   /* what it waited for before, and this picture behind the others */
-        if (q->j[i].chooser == chooser || q->j[i].key == key) {
+    for (int i = q->n - 1; chooser && i >= 0; i--) {   /* the picture waits behind others */
+        if (q->j[i].key == key) {
             imgq_remove(q, i);
         }
     }
