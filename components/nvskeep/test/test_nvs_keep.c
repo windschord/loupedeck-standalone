@@ -1,5 +1,6 @@
 /* Host test for nvs_keep.c (REQ-0037): an NVS without a free page keeps every entry, whatever fails and whenever the power goes.
  * The NVS library is the real one. Each boot is a process of its own; the flash is shared memory. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -257,8 +258,10 @@ static int in_child(void (*fn)(void))
         _exit(0);
     }
     int st = 0;
-    waitpid(pid, &st, 0);
-    const int code = WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+    pid_t got = -1;
+    while (pid > 0 && (got = waitpid(pid, &st, 0)) < 0 && errno == EINTR) {
+    }
+    const int code = pid > 0 && got == pid && WIFEXITED(st) ? WEXITSTATUS(st) : 128;
     CHECK(code == 0 || (code == 77 && g->cut_at >= 0));
     return code;
 }
@@ -586,6 +589,7 @@ static void old_firmware(void)
     CHECK(nvs_set_blob(h, "rec", "new password", 12) == ESP_OK && nvs_set_u8(h, "added", 9) == ESP_OK);
     nvs_close(h);
 }
+static bool g_done;     /* a boot before may already have added everything, but not erased the copy */
 static void boot_newer(void)
 {
     nvs_keep_result_t r;
@@ -598,7 +602,7 @@ static void boot_newer(void)
     CHECK(nvs_get_blob(h, "rec", b, &n) == ESP_OK && n == 12 && memcmp(b, "new password", 12) == 0);
     CHECK(nvs_get_u8(h, "added", &v) == ESP_OK && v == 9);
     if (g_want == NVS_KEEP_REPAIRED) {          /* there was a copy: the links are back */
-        CHECK(r == NVS_KEEP_REPAIRED && nvs_get_u8(h, "ops_open", &v) == ESP_OK && v == 1);
+        CHECK((r == NVS_KEEP_REPAIRED || g_done) && nvs_get_u8(h, "ops_open", &v) == ESP_OK && v == 1);
         nvs_close(h);
         CHECK(nvs_open("svc_spotify", NVS_READONLY, &h) == ESP_OK);
         n = sizeof(b);
@@ -664,6 +668,7 @@ static void test_other_firmware_errors(void)
                 }
                 in_child(boot_newer_shown);
                 in_child(boot_newer_shown);
+                g_done = g->fail_on == 'k';
                 flash_ok();
                 g_want = memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0 ? NVS_KEEP_REPAIRED : NVS_KEEP_AS_IS;
                 in_child(boot_newer);
@@ -679,6 +684,7 @@ static void test_other_firmware(void)
     in_child(boot_any);
     const int n = g->ops;
     int merged = 0;
+    g_done = false;
     for (int cut = 0; cut < n; cut++) {
         again("other firmware", cut, 0);
         g->cut_at = cut;
@@ -700,6 +706,48 @@ static void test_other_firmware(void)
         CHECK(keep_blank());
     }
     CHECK(merged > 80);
+}
+
+/* The copy cannot be erased after the repair: what the user deletes then stays deleted */
+static bool g_deleted;
+static void boot_delete(void)
+{
+    nvs_keep_result_t r;
+    nvs_handle_t h;
+    CHECK(nvs_keep_init(&r) == ESP_OK && r == NVS_KEEP_REPAIRED && have_values());
+    CHECK(nvs_open("auth", NVS_READWRITE, &h) == ESP_OK && nvs_erase_key(h, "ops_open") == ESP_OK);
+    nvs_close(h);
+}
+static void boot_deleted(void)
+{
+    nvs_keep_result_t r;
+    nvs_handle_t h;
+    uint8_t v;
+    CHECK(nvs_keep_init(&r) == ESP_OK && r == NVS_KEEP_AS_IS);
+    CHECK(nvs_open("auth", NVS_READONLY, &h) == ESP_OK && nvs_get_u8(h, "ops_open", &v) == ESP_ERR_NVS_NOT_FOUND);
+    nvs_close(h);
+    CHECK(has_str("svc_a", "refresh", "of a"));
+    CHECK(!g_deleted || (nvs_open("nvs_keep", NVS_READONLY, &h) == ESP_OK && nvs_get_u32(h, "done", &(uint32_t){ 0 }) == ESP_ERR_NVS_NOT_FOUND));
+}
+static void test_copy_stays(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->ops;
+    again("copy stays", n, 0);
+    g->fail_from = n - 3;       /* the mark twice, and the copy */
+    g->fail_to = 1000000;
+    g->fail_on = 'k';
+    in_child(boot_delete);
+    CHECK(memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0);
+    in_child(boot_deleted);
+    in_child(boot_deleted);
+    flash_ok();
+    g_deleted = true;
+    in_child(boot_deleted);
+    CHECK(keep_blank());
+    in_child(boot_deleted);
+    g_deleted = false;
 }
 
 /* A marked copy that is not what was written: never used over what is in nvs */
@@ -760,7 +808,7 @@ int main(int argc, char **argv)
     static void (*const tests[])(void) = {
         test_normal, test_repair, test_power_cut, test_errors, test_put_back, test_wrong_writes, test_read_errors, test_no_memory,
         test_other_firmware, test_other_firmware_errors, test_damaged_copy, test_read_only, test_newer_version,
-        test_partly_erased,
+        test_partly_erased, test_copy_stays,
     };
     const int n = sizeof(tests) / sizeof(tests[0]), only = argc > 1 ? atoi(argv[1]) : -1;
     if (only >= n) {

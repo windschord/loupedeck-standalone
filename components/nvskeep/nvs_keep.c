@@ -82,7 +82,7 @@ static bool raw_copy(const esp_partition_t *from, const esp_partition_t *to, uin
 
 typedef enum { COPY_NONE, COPY_VALID, COPY_DAMAGED /* marked, but it is not what was written */, COPY_UNKNOWN /* cannot be read */ } copy_t;
 
-static uint32_t s_entries;      /* of the copy, if it is valid */
+static uint32_t s_entries, s_crc;       /* of the copy, if it is valid */
 
 static copy_t copy_state(void)
 {
@@ -98,6 +98,7 @@ static copy_t copy_state(void)
         return COPY_UNKNOWN;
     }
     s_entries = m.entries;
+    s_crc = m.crc;
     return m.size == s_nvs->size && m.crc == crc ? COPY_VALID : COPY_DAMAGED;
 }
 
@@ -269,6 +270,33 @@ static bool reopen(void)
     return nvs_flash_init() == ESP_OK;
 }
 
+/* In nvs: the crc of a copy that is completely in nvs again, but could not be erased. Nothing is added from it any more: what is
+ * missing was deleted since then. */
+#define DONE_KEY "done"
+
+static bool done_get(void)
+{
+    nvs_handle_t h;
+    uint32_t crc;
+    if (nvs_open(KEEP_LABEL, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    const bool done = nvs_get_u32(h, DONE_KEY, &crc) == ESP_OK && crc == s_crc;
+    nvs_close(h);
+    return done;
+}
+
+static bool done_set(bool done)
+{
+    nvs_handle_t h;
+    if (nvs_open(KEEP_LABEL, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    const bool ok = (done ? nvs_set_u32(h, DONE_KEY, s_crc) : nvs_erase_key(h, DONE_KEY)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
 /* ---- */
 
 /* The sectors of nvs in p, not to be written, under the given name. NVS can be read without a free page. */
@@ -350,6 +378,13 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
         return err;     /* no memory: nothing has changed, the next boot goes on here */
     }
     const nvs_now_t now = resumed ? nvs_now() : NVS_EMPTY;
+    if (now == NVS_USED && done_get()) {
+        nvs_flash_deinit_partition(KEEP_LABEL);
+        if (copy_drop()) {
+            done_set(false);
+        }
+        return ESP_OK;
+    }
     bool ok = copy_all(NULL);
     if (now == NVS_EMPTY) {
         ok = ok && esp_partition_erase_range(s_nvs, 0, s_nvs->size) == ESP_OK && nvs_flash_init() == ESP_OK && copy_all(entry_write) &&
@@ -368,8 +403,16 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
     }
     if (ok && now != NVS_UNUSABLE) {
         nvs_flash_deinit_partition(KEEP_LABEL);
-        if (!copy_drop()) {     /* then what is changed in nvs from now on stays, but what is deleted comes back */
-            ESP_LOGE(TAG, "the copy could not be erased; tried again at the next boot");
+        if (!copy_drop() && !done_set(true)) {      /* what is deleted from now on would come back at the next boot */
+            nvs_flash_deinit();
+            if (open_read_only(s_nvs, result) == ESP_OK) {
+                return ESP_OK;
+            }
+            uint32_t n;
+            if (!reopen() || !entries_all(NVS_LABEL, NULL, &n) || n < s_entries) {
+                nvs_flash_deinit();
+                return open_read_only(s_keep, result);
+            }
         }
         ESP_LOGW(TAG, "NVS had no free page: repaired, all entries are back");
         *result = NVS_KEEP_REPAIRED;
