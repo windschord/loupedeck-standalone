@@ -23,17 +23,23 @@ typedef struct {
     int cut_at;         /* the power goes in the middle of this one (-1: never) */
     int fail_from, fail_to; /* these fail */
     char fail_on;       /* 'n': nvs, 'k': nvs_keep, 'b': both */
+    int wrong_at;       /* this write says it worked, but a bit is wrong */
+    int reads;          /* so far, of the partition read_on */
+    int read_from, read_to; /* these fail */
+    char read_on;
+    int allocs, alloc_fail; /* this one of nvs_keep.c fails */
     int checks, failed; /* of the children too */
+    char now[80];       /* what is tried, for the messages */
 } shared_t;
 static shared_t *g;
 static esp_partition_t p_nvs = { .type = ESP_PARTITION_TYPE_DATA, .subtype = ESP_PARTITION_SUBTYPE_DATA_NVS, .address = 0,
                                  .size = NVS_SECTORS * SECTOR, .erase_size = SECTOR, .label = "nvs" };
-static esp_partition_t p_keep = { .type = ESP_PARTITION_TYPE_DATA, .subtype = 0x40, .address = 0x100000, .size = 8 * SECTOR,
+static esp_partition_t p_keep = { .type = 0x40, .subtype = 0, .address = 0x100000, .size = 8 * SECTOR,
                                   .erase_size = SECTOR, .label = "nvs_keep" };
 static bool g_no_keep;
 
-#define CHECK(cond) do { g->checks++; if (!(cond)) { g->failed++; printf("FAIL %s:%d: %s (cut %d, fail %d..%d %c)\n", __FILE__, \
-                         __LINE__, #cond, g->cut_at, g->fail_from, g->fail_to, g->fail_on ? g->fail_on : '-'); } } while (0)
+#define CHECK(cond) do { g->checks++; if (!(cond)) { g->failed++; printf("FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, \
+                         #cond, g->now); } } while (0)
 
 uint32_t esp_rom_crc32_le(uint32_t crc, uint8_t const *buf, uint32_t len)
 {
@@ -60,10 +66,19 @@ const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_p
 
 static uint8_t *mem(const esp_partition_t *p) { return p->address ? g->keep : g->nvs; }
 
+void *test_calloc(size_t n, size_t size);
+void *test_calloc(size_t n, size_t size) { return g->allocs++ == g->alloc_fail ? NULL : calloc(n, size); }
+
 esp_err_t esp_partition_read(const esp_partition_t *p, size_t at, void *dst, size_t size)
 {
     if (at > p->size || size > p->size - at) {
         return ESP_ERR_INVALID_SIZE;
+    }
+    if ((g->read_on == 'k') == (p->address != 0)) {
+        const int n = g->reads++;
+        if (n >= g->read_from && n < g->read_to) {
+            return ESP_ERR_FLASH_OP_FAIL;
+        }
     }
     memcpy(dst, mem(p) + at, size);
     return ESP_OK;
@@ -88,6 +103,9 @@ esp_err_t esp_partition_write(const esp_partition_t *p, size_t at, const void *s
     const long n = op(p, at, size);
     for (long i = 0; i < n; i++) {
         mem(p)[at + i] &= ((const uint8_t *)src)[i];        /* a write only clears bits */
+    }
+    if (n > 0 && g->ops - 1 == g->wrong_at) {
+        mem(p)[at + n / 2] ^= 0x04;
     }
     if (n >= 0 && n < (long)size) {
         _exit(77);
@@ -207,6 +225,11 @@ static void flash_ok(void)
     g->cut_at = -1;
     g->fail_from = g->fail_to = 0;
     g->fail_on = 0;
+    g->wrong_at = -1;
+    g->reads = g->read_from = g->read_to = 0;
+    g->read_on = 0;
+    g->allocs = 0;
+    g->alloc_fail = -1;
 }
 
 static bool all(const uint8_t *p, size_t n, uint8_t v)
@@ -232,6 +255,15 @@ static void boot_any(void)      /* it may not be repairable now, but nothing is 
     nvs_keep_result_t r;
     CHECK(nvs_keep_init(&r) == ESP_OK);
     CHECK(have_values());
+}
+static void boot_reads(void)    /* with read errors the boot may also fail as a whole (the device restarts) */
+{
+    nvs_keep_result_t r;
+    const esp_err_t err = nvs_keep_init(&r);
+    g->read_from = g->read_to = 0;
+    if (err != ESP_OK) {
+        _exit(0);
+    }
 }
 static void boot_last(void)     /* the flash works: after it nothing is left of the repair */
 {
@@ -274,6 +306,7 @@ static void no_free_page(void)
 }
 static void full_nvs(bool really)
 {
+    strcpy(g->now, "-");
     flash_ok();
     memset(g->nvs, 0xff, sizeof(g->nvs));
     memset(g->keep, 0xff, sizeof(g->keep));
@@ -284,8 +317,9 @@ static void full_nvs(bool really)
     memcpy(g_full, g->nvs, sizeof(g_full));
     flash_ok();
 }
-static void again(void)
+static void again(const char *what, int a, int b)
 {
+    snprintf(g->now, sizeof(g->now), "%s %d %d", what, a, b);
     flash_ok();
     memcpy(g->nvs, g_full, sizeof(g_full));
     memset(g->keep, 0xff, sizeof(g->keep));
@@ -335,7 +369,7 @@ static void test_power_cut(void)
     CHECK(n > 50);
     for (int cut = 0; cut < n; cut++) {
         for (int cut2 = -1; cut2 < n; cut2 += cut2 < 0 ? 1 + cut % 13 : 61) {
-            again();
+            again("cut", cut, cut2);
             g->cut_at = cut;
             CHECK(in_child(boot_any) == 77);
             if (cut2 >= 0) {
@@ -359,7 +393,7 @@ static void test_errors(void)
     static const char on[] = { 'n', 'k', 'b' };
     for (int from = 0; from < n; from++) {
         for (int w = 0; w < 6; w++) {
-            again();
+            again("fail", from, w);
             g->fail_from = from;
             g->fail_to = w < 3 ? from + 1 : 1000000;
             g->fail_on = on[w % 3];
@@ -370,6 +404,167 @@ static void test_errors(void)
             CHECK(keep_blank());
         }
     }
+}
+
+/* The entries cannot be written again (only the first try of the library fails): the sectors are put back */
+static void test_put_back(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->ops;
+    int back = 0;
+    for (int from = 0; from < n; from++) {
+        again("put back", from, 0);
+        g->fail_from = from;
+        g->fail_to = from + 1;
+        g->fail_on = 'n';
+        in_child(boot_any);
+        const bool same = memcmp(g_full, g->nvs, NVS_SECTORS * SECTOR) == 0;
+        back += same && keep_blank();
+        CHECK(!keep_blank() || same || from == 0 || g->ops >= n - 5);
+    }
+    CHECK(back > 20);
+}
+
+/* A write that says it worked but did not: found when it is read again */
+static void test_wrong_writes(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->ops;
+    for (int at = 0; at < n; at++) {
+        again("wrong", at, 0);
+        g->wrong_at = at;
+        in_child(boot_any);
+        in_child(boot_any);
+        flash_ok();
+        in_child(boot_last);
+    }
+}
+
+/* Reads fail, in a normal repair and after an interrupted one */
+static void test_read_errors(void)
+{
+    static const char on[] = { 'n', 'k' };
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->ops;
+    for (int cut = -1; cut < n; cut += cut < 0 ? 1 : 9) {
+        for (int w = 0; w < 4; w++) {
+            for (int at = 0, step = 1; at < 6000; at += step, step += at > 20 ? step : 0) {
+                again(w % 2 ? "read keep" : "read nvs", cut, at + (w < 2 ? 0 : 100000));
+                if (cut >= 0) {
+                    g->cut_at = cut;
+                    CHECK(in_child(boot_any) == 77);
+                    flash_ok();
+                }
+                g->read_on = on[w % 2];
+                g->reads = 0;
+                g->read_from = at;
+                g->read_to = at + (w < 2 ? 1 : 1000000);
+                in_child(boot_reads);
+                flash_ok();
+                in_child(boot_last);
+                CHECK(keep_blank());
+            }
+        }
+    }
+}
+
+static void test_no_memory(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->allocs;
+    CHECK(n > 60);
+    for (int at = 0; at < n; at++) {
+        again("alloc", at, 0);
+        g->alloc_fail = at;
+        in_child(boot_any);
+        flash_ok();
+        in_child(boot_last);
+    }
+}
+
+/* The power goes during the repair, and then a firmware without nvs_keep.c runs: what is registered there is newer. */
+static void old_firmware(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES) {     /* as it was: it erases */
+        memset(g->nvs, 0xff, sizeof(g->nvs));
+        err = nvs_flash_init();
+    }
+    CHECK(err == ESP_OK);
+    CHECK(nvs_open("auth", NVS_READWRITE, &h) == ESP_OK);
+    CHECK(nvs_set_blob(h, "rec", "new password", 12) == ESP_OK && nvs_set_u8(h, "added", 9) == ESP_OK);
+    nvs_close(h);
+}
+static void boot_newer(void)
+{
+    nvs_keep_result_t r;
+    nvs_handle_t h;
+    char b[sizeof(g_blob)];
+    size_t n = sizeof(b);
+    uint8_t v = 0;
+    CHECK(nvs_keep_init(&r) == ESP_OK && r != NVS_KEEP_READ_ONLY);
+    CHECK(nvs_open("auth", NVS_READONLY, &h) == ESP_OK);
+    CHECK(nvs_get_blob(h, "rec", b, &n) == ESP_OK && n == 12 && memcmp(b, "new password", 12) == 0);
+    CHECK(nvs_get_u8(h, "added", &v) == ESP_OK && v == 9);
+    if (g_want == NVS_KEEP_REPAIRED) {          /* there was a copy: the links are back */
+        CHECK(r == NVS_KEEP_REPAIRED && nvs_get_u8(h, "ops_open", &v) == ESP_OK && v == 1);
+        nvs_close(h);
+        CHECK(nvs_open("svc_spotify", NVS_READONLY, &h) == ESP_OK);
+        n = sizeof(b);
+        CHECK(nvs_get_str(h, "refresh", b, &n) == ESP_OK && strcmp(b, g_str) == 0);
+    }
+    nvs_close(h);
+}
+static void test_other_firmware(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->ops;
+    int merged = 0;
+    for (int cut = 0; cut < n; cut++) {
+        again("other firmware", cut, 0);
+        g->cut_at = cut;
+        CHECK(in_child(boot_any) == 77);
+        flash_ok();
+        in_child(old_firmware);
+        const bool marked = memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0;
+        g_want = marked ? NVS_KEEP_REPAIRED : NVS_KEEP_AS_IS;
+        merged += marked;
+        g->ops = 0;
+        g->cut_at = cut % 7 * 3;        /* and once more */
+        if (in_child(boot_newer) == 0) {
+            g_want = NVS_KEEP_AS_IS;
+        }
+        flash_ok();
+        const bool still = memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0;
+        g_want = still ? NVS_KEEP_REPAIRED : NVS_KEEP_AS_IS;
+        in_child(boot_newer);
+        CHECK(keep_blank());
+    }
+    CHECK(merged > 80);
+}
+
+/* A marked copy that is not what was written: never used over what is in nvs */
+static void test_damaged_copy(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    memcpy(g_full, g->nvs, sizeof(g_full));     /* repaired: a good nvs */
+    memset(g->keep, 0xff, sizeof(g->keep));
+    const uint32_t size = NVS_SECTORS * SECTOR, crc = esp_rom_crc32_le(0, g->keep, size);
+    memcpy(g->keep + size, &size, 4);
+    memcpy(g->keep + size + 4, &crc, 4);
+    memcpy(g->keep + size + 16, "NVSKEEP1", 8);
+    g->keep[100] ^= 1;
+    flash_ok();
+    g_want = NVS_KEEP_AS_IS;
+    in_child(boot_want);
+    CHECK(g->keep[100] == 0xfe);
 }
 
 /* No room for a copy, or no use in one: only to be read, and as it was */
@@ -417,6 +612,12 @@ int main(void)
     test_repair();
     test_power_cut();
     test_errors();
+    test_put_back();
+    test_wrong_writes();
+    test_read_errors();
+    test_no_memory();
+    test_other_firmware();
+    test_damaged_copy();
     test_read_only();
     test_newer_version();
     printf("test_nvs_keep: %d checks, %d failed\n", g->checks, g->failed);

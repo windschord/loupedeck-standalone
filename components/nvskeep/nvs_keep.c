@@ -1,5 +1,6 @@
 #include "nvs_keep.h"
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,16 +14,19 @@ static const char *TAG = "nvs_keep";
 
 #define NVS_LABEL    "nvs"
 #define KEEP_LABEL   "nvs_keep"
-#define KEEP_SUBTYPE ((esp_partition_subtype_t)0x40)
+#define KEEP_TYPE    ((esp_partition_type_t)0x40)       /* our own, not "data" */
+#define KEEP_SUBTYPE ((esp_partition_subtype_t)0)
 #define SECTOR       4096
 #define PAGE_ENTRIES 126
 
-/* nvs_keep: the sectors of nvs as they were, then one sector with this mark. The mark is written last and removed first, so a
- * valid mark means: the copy is complete, and nvs may be erased or half written. */
+/* nvs_keep: the sectors of nvs as they were, then one sector with this mark. The mark is written last (and magic after the rest
+ * of it) and removed first, so a mark means: the copy is complete, and nvs may be erased or half written. */
 typedef struct {
-    char magic[8];
     uint32_t size;
     uint32_t crc;       /* of the copy */
+    uint32_t entries;   /* in it: the NVS library does not tell when it could not read some */
+    uint32_t zero;
+    char magic[8];
 } mark_t;
 static const char MAGIC[8] = { 'N', 'V', 'S', 'K', 'E', 'E', 'P', '1' };
 
@@ -61,29 +65,42 @@ static bool raw_copy(const esp_partition_t *from, const esp_partition_t *to, uin
 
 /* ---- the copy */
 
-static bool copy_valid(void)
+typedef enum { COPY_NONE, COPY_VALID, COPY_DAMAGED /* marked, but it is not what was written */, COPY_UNKNOWN /* cannot be read */ } copy_t;
+
+static uint32_t s_entries;      /* of the copy, if it is valid */
+
+static copy_t copy_state(void)
 {
     mark_t m;
     uint32_t crc;
-    return esp_partition_read(s_keep, s_nvs->size, &m, sizeof(m)) == ESP_OK && memcmp(m.magic, MAGIC, sizeof(MAGIC)) == 0 &&
-           m.size == s_nvs->size && part_crc(s_keep, m.size, &crc) && crc == m.crc;
+    if (esp_partition_read(s_keep, s_nvs->size, &m, sizeof(m)) != ESP_OK) {
+        return COPY_UNKNOWN;
+    }
+    if (memcmp(m.magic, MAGIC, sizeof(MAGIC)) != 0) {
+        return COPY_NONE;
+    }
+    if (!part_crc(s_keep, s_nvs->size, &crc)) {
+        return COPY_UNKNOWN;
+    }
+    s_entries = m.entries;
+    return m.size == s_nvs->size && m.crc == crc ? COPY_VALID : COPY_DAMAGED;
 }
 
-static bool copy_make(void)
+static bool copy_make(uint32_t entries)
 {
-    mark_t m = { .size = s_nvs->size };
-    memcpy(m.magic, MAGIC, sizeof(MAGIC));
+    mark_t m = { .size = s_nvs->size, .entries = entries };
     return esp_partition_erase_range(s_keep, s_nvs->size, SECTOR) == ESP_OK && raw_copy(s_nvs, s_keep, s_nvs->size, &m.crc) &&
-           esp_partition_write(s_keep, s_nvs->size, &m, sizeof(m)) == ESP_OK && copy_valid();
+           esp_partition_write(s_keep, s_nvs->size, &m, offsetof(mark_t, magic)) == ESP_OK &&
+           esp_partition_write(s_keep, s_nvs->size + offsetof(mark_t, magic), MAGIC, sizeof(MAGIC)) == ESP_OK && copy_state() == COPY_VALID;
 }
 
 /* The copy holds secrets, and it must never come back over newer entries: the mark goes first. */
 static bool copy_drop(void)
 {
-    static const mark_t none;       /* zeros can be written over anything, also if erasing fails */
-    esp_partition_write(s_keep, s_nvs->size, &none, sizeof(none));
+    static const char none[sizeof(MAGIC)];      /* zeros can be written over anything, also if erasing fails */
+    esp_partition_write(s_keep, s_nvs->size + offsetof(mark_t, magic), none, sizeof(none));
     esp_partition_erase_range(s_keep, s_nvs->size, SECTOR);
-    if (copy_valid()) {
+    if (copy_state() != COPY_NONE) {
         return false;
     }
     if (esp_partition_erase_range(s_keep, 0, s_nvs->size) != ESP_OK) {
@@ -92,12 +109,13 @@ static bool copy_drop(void)
     return true;
 }
 
+/* false: there is something that can be read, so it can be erased */
 static bool copy_blank(void)
 {
     uint32_t b[64];
     for (uint32_t at = 0; at < s_nvs->size + SECTOR; at += sizeof(b)) {
         if (esp_partition_read(s_keep, at, b, sizeof(b)) != ESP_OK) {
-            return false;
+            return true;        /* leave it alone */
         }
         for (size_t i = 0; i < sizeof(b) / sizeof(b[0]); i++) {
             if (b[i] != UINT32_MAX) {
@@ -163,46 +181,82 @@ static esp_err_t entry_set(nvs_handle_t h, const nvs_entry_info_t *e, const void
     }
 }
 
-/* One entry of the copy: written to nvs, or (check) compared with what is there */
-static bool entry_do(const nvs_entry_info_t *e, bool check)
+static void *entry_read(const char *part, const nvs_entry_info_t *e, size_t *len)
 {
-    nvs_handle_t from, to;
-    if (nvs_open_from_partition(KEEP_LABEL, e->namespace_name, NVS_READONLY, &from) != ESP_OK) {
-        return false;
+    nvs_handle_t h;
+    if (nvs_open_from_partition(part, e->namespace_name, NVS_READONLY, &h) != ESP_OK) {
+        return NULL;
     }
-    size_t len, len2;
-    void *v = entry_get(from, e, &len);
-    nvs_close(from);
+    void *v = entry_get(h, e, len);
+    nvs_close(h);
+    return v;
+}
+
+static bool entry_write(const nvs_entry_info_t *e)
+{
+    size_t len;
+    nvs_handle_t h;
+    void *v = entry_read(KEEP_LABEL, e, &len);
     bool ok = false;
-    if (v && nvs_open(e->namespace_name, check ? NVS_READONLY : NVS_READWRITE, &to) == ESP_OK) {
-        if (check) {
-            void *w = entry_get(to, e, &len2);
-            ok = w && len2 == len && memcmp(v, w, len) == 0;
-            free(w);
-        } else {
-            ok = entry_set(to, e, v, len) == ESP_OK && nvs_commit(to) == ESP_OK;
-        }
-        nvs_close(to);
+    if (v && nvs_open(e->namespace_name, NVS_READWRITE, &h) == ESP_OK) {
+        ok = entry_set(h, e, v, len) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
     }
     free(v);
-    if (!ok) {
-        ESP_LOGE(TAG, "%s/%s could not be %s", e->namespace_name, e->key, check ? "read back" : "written again");
-    }
     return ok;
 }
 
-static bool entries_do(bool check)
+static bool entry_same(const nvs_entry_info_t *e)
 {
+    size_t len, len2;
+    void *v = entry_read(KEEP_LABEL, e, &len), *w = entry_read(NVS_LABEL, e, &len2);
+    const bool same = v && w && len == len2 && memcmp(v, w, len) == 0;
+    free(v);
+    free(w);
+    return same;
+}
+
+static bool entry_there(const nvs_entry_info_t *e)
+{
+    size_t len;
+    void *w = entry_read(NVS_LABEL, e, &len);
+    free(w);
+    return w != NULL;
+}
+
+static bool entry_add(const nvs_entry_info_t *e) { return entry_there(e) || entry_write(e); }
+
+/* In nvs while the copy is there: what this repair wrote is the same in the copy (and what cannot be read is no value) */
+static bool entry_not_newer(const nvs_entry_info_t *e) { return entry_same(e) || !entry_there(e); }
+
+/* Does fn hold for every entry of this partition? n: how many there are */
+static bool entries_all(const char *part, bool (*fn)(const nvs_entry_info_t *), uint32_t *n)
+{
+    *n = 0;
     nvs_iterator_t it = NULL;
-    esp_err_t err = nvs_entry_find(KEEP_LABEL, NULL, NVS_TYPE_ANY, &it);
+    esp_err_t err = nvs_entry_find(part, NULL, NVS_TYPE_ANY, &it);
     bool ok = true;
     while (ok && err == ESP_OK) {
         nvs_entry_info_t e;
-        ok = nvs_entry_info(it, &e) == ESP_OK && entry_do(&e, check);
+        ok = nvs_entry_info(it, &e) == ESP_OK && (!fn || fn(&e));
+        ++*n;
         err = ok ? nvs_entry_next(&it) : ESP_FAIL;
     }
     nvs_release_iterator(it);
     return ok && err == ESP_ERR_NVS_NOT_FOUND;      /* the regular end */
+}
+
+static bool copy_all(bool (*fn)(const nvs_entry_info_t *))
+{
+    uint32_t n;
+    return entries_all(KEEP_LABEL, fn, &n) && n == s_entries;
+}
+
+/* As at the next boot: what the library has in RAM may be better than what is in the flash */
+static bool reopen(void)
+{
+    nvs_flash_deinit();
+    return nvs_flash_init() == ESP_OK;
 }
 
 /* ---- */
@@ -220,17 +274,34 @@ static esp_err_t open_view(const esp_partition_t *p, const char *label)
 static esp_err_t open_read_only(const esp_partition_t *p, nvs_keep_result_t *result)
 {
     *result = NVS_KEEP_READ_ONLY;
-    ESP_LOGE(TAG, "NVS has no free page and could not be repaired: nothing is lost, but the password, API tokens and service links "
-                  "cannot be changed");
+    ESP_LOGE(TAG, "NVS could not be repaired and is only read: nothing was erased, but changes of the password, API tokens and "
+                  "service links are gone after a restart");
     return open_view(p, NVS_LABEL);
 }
 
-/* There is a valid copy: write its entries into an empty nvs. */
-static esp_err_t repair(nvs_keep_result_t *result)
+/* There is a valid copy: write its entries into an empty nvs. If the repair was interrupted and another firmware, which does not
+ * know the copy, has used nvs since, its entries are newer: only what is missing is added then. */
+static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
 {
+    bool newer = resumed;       /* until it is known */
     if (open_view(s_keep, KEEP_LABEL) == ESP_OK) {
-        const bool ok = esp_partition_erase_range(s_nvs, 0, s_nvs->size) == ESP_OK && nvs_flash_init() == ESP_OK && entries_do(false) &&
-                        entries_do(true);
+        if (resumed) {
+            const esp_err_t err = nvs_flash_init();
+            if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+                nvs_flash_deinit_partition(KEEP_LABEL);
+                return err;
+            }
+            uint32_t n;
+            newer = err == ESP_OK ? !entries_all(NVS_LABEL, entry_not_newer, &n) : err != ESP_ERR_NVS_NO_FREE_PAGES;
+        }
+        bool ok = copy_all(NULL);
+        if (newer) {
+            ok = ok && copy_all(entry_add) && reopen() && copy_all(entry_there);
+        } else if (ok) {
+            nvs_flash_deinit();
+            ok = esp_partition_erase_range(s_nvs, 0, s_nvs->size) == ESP_OK && nvs_flash_init() == ESP_OK &&
+                 copy_all(entry_write) && reopen() && copy_all(entry_same);
+        }
         nvs_flash_deinit_partition(KEEP_LABEL);
         if (ok && copy_drop()) {
             ESP_LOGW(TAG, "NVS had no free page: repaired, all entries are back");
@@ -240,17 +311,17 @@ static esp_err_t repair(nvs_keep_result_t *result)
         nvs_flash_deinit();
     }
     uint32_t crc;
-    if (raw_copy(s_keep, s_nvs, s_nvs->size, &crc) && copy_drop()) {
+    if (!newer && raw_copy(s_keep, s_nvs, s_nvs->size, &crc) && copy_drop()) {
         return open_read_only(s_nvs, result);
     }
-    return open_read_only(s_keep, result);      /* nvs is not complete: the copy stays, and the next boot goes on here */
+    return open_read_only(s_keep, result);      /* the copy stays, and the next boot goes on here */
 }
 
 /* Can the entries fit when one page stays free? If not, do not wear the flash at every boot. */
-static bool can_fit(void)
+static bool can_fit(uint32_t *entries)
 {
     nvs_stats_t st = { 0 };
-    bool ok = open_view(s_nvs, NVS_LABEL) == ESP_OK && nvs_get_stats(NVS_LABEL, &st) == ESP_OK;
+    bool ok = open_view(s_nvs, NVS_LABEL) == ESP_OK && nvs_get_stats(NVS_LABEL, &st) == ESP_OK && entries_all(NVS_LABEL, NULL, entries);
     nvs_flash_deinit();
     return ok && st.used_entries <= (s_nvs->size / SECTOR - 1) * PAGE_ENTRIES;
 }
@@ -262,25 +333,38 @@ esp_err_t nvs_keep_init(nvs_keep_result_t *result)
     if (!s_nvs) {
         return nvs_flash_init();
     }
-    s_keep = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, KEEP_SUBTYPE, KEEP_LABEL);
+    s_keep = esp_partition_find_first(KEEP_TYPE, KEEP_SUBTYPE, KEEP_LABEL);
     if (s_keep && s_keep->size < s_nvs->size + SECTOR) {
         s_keep = NULL;
     }
     if (s_keep) {
-        if (copy_valid()) {
-            ESP_LOGW(TAG, "a repair of NVS was interrupted: going on");
-            return repair(result);
+        copy_t state = copy_state();
+        for (int i = 0; i < 3 && state == COPY_UNKNOWN; i++) {
+            state = copy_state();
         }
-        if (!copy_blank()) {
-            esp_partition_erase_range(s_keep, 0, s_nvs->size + SECTOR);     /* no secrets stay behind */
+        switch (state) {
+        case COPY_VALID:
+            ESP_LOGW(TAG, "a repair of NVS was interrupted: going on");
+            return repair(true, result);
+        case COPY_UNKNOWN:      /* nvs may be half written: change nothing, the next boot looks again */
+            return open_read_only(s_nvs, result);
+        case COPY_DAMAGED:
+            ESP_LOGE(TAG, "the copy in nvs_keep is damaged: not used, and left as it is");
+            break;
+        case COPY_NONE:
+            if (!copy_blank()) {
+                esp_partition_erase_range(s_keep, 0, s_nvs->size + SECTOR);     /* no secrets stay behind */
+            }
+            break;
         }
     }
     esp_err_t err = nvs_flash_init();
     if (err != ESP_ERR_NVS_NO_FREE_PAGES) {
         return err;
     }
-    if (s_keep && can_fit() && copy_make()) {
-        return repair(result);
+    uint32_t entries;
+    if (s_keep && can_fit(&entries) && copy_make(entries)) {
+        return repair(false, result);
     }
     return open_read_only(s_nvs, result);
 }

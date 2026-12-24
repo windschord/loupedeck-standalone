@@ -19,7 +19,7 @@ for f in nvs_api nvs_item_hash_list nvs_page nvs_pagemanager nvs_storage nvs_han
     objs="$objs $out/$f.o"
 done
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -c "$here/../nvs_keep.c" -o "$out/nvs_keep.o"
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -Dcalloc=test_calloc -c "$here/../nvs_keep.c" -o "$out/nvs_keep.o"
 # shellcheck disable=SC2086
 cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -c "$here/test_nvs_keep.c" -o "$out/test.o"
 # shellcheck disable=SC2086
