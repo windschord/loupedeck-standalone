@@ -414,7 +414,8 @@ static void test_dial(void)
     CHECK(d.cand == 1, "negative wrap (%d)", d.cand);
     /* press commits exactly the shown candidate and stays in the mode; the next press changes the mode */
     int ent = r.n_enter;
-    CHECK(svc_dial_press(&d, &cb, false, 12100) == SVC_DIAL_COMMIT, "press commits");
+    ch = r.changed;
+    CHECK(svc_dial_press(&d, &cb, false, 12100) == SVC_DIAL_COMMIT && r.changed == ch + 1, "press commits, redrawn");
     CHECK(r.n_apply == 1 && r.applies[0] == 1 && d.cur == 1 && d.cand == -1 && !d.cand_pending && r.n_enter == ent, "applied once, same mode");
     svc_dial_tick(&d, &cb, 99999);
     CHECK(r.n_apply == 1, "nothing left to apply");
@@ -424,7 +425,9 @@ static void test_dial(void)
     svc_dial_press(&d, &cb, false, 100002);   /* vol -> pick */
     svc_dial_rotate(&d, &cb, 1, 100100);
     r.fail = true;
+    ch = r.changed;
     CHECK(svc_dial_press(&d, &cb, false, 100200) == SVC_DIAL_COMMIT_FAILED && d.cand == 2 && d.cand_pending && d.cur == 1, "failed commit keeps the candidate");
+    CHECK(r.changed == ch + 1, "redrawn after a failure: the service records the shown candidate again");
     CHECK(svc_dial_wait_ms(&d, 100200) == 5000, "idle time restarts after a failure");
     svc_dial_touch(&d, 110200);   /* the request took 10 s */
     svc_dial_tick(&d, &cb, 110201);
@@ -480,6 +483,7 @@ static void test_dial(void)
     svc_dial_rotate(&one, &cb1, 1, 20);
     CHECK(one.acc == 1 && svc_dial_press_idle(&one), "pending ticks do not take the press");
     CHECK(svc_dial_press(&one, &cb1, true, 30) == SVC_DIAL_IDLE && r1.n_step == 2 && r1.n_enter == 1, "action: ticks are sent, no request for the state");
+    CHECK(svc_dial_press(&one, &cb1, true, 10 * SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 1, "DELTA + action: never reloaded");
     /* one mode, SELECT: a candidate takes the press, otherwise it is free; the list is reloaded at most once a minute then */
     svc_dial_init(&one, &modes[1], 1);
     svc_dial_start(&one, &cb1, 1000);
@@ -519,38 +523,42 @@ static void test_inq(void)
     static svc_inq_t q;
     svc_inq_evt_t e;
     CHECK(!svc_inq_pop(&q, &e), "empty");
+    /* REQ-0049: a press that waited too long does not run the knob's own action; merged presses count from the last one */
+    svc_inq_push(&q, 0, 1, true, 0, 1000);
+    svc_inq_push(&q, 0, 1, true, 0, 1500);
+    CHECK(svc_inq_pop(&q, &e) && e.at == 1500 && !svc_inq_action_late(&e, 1500) && !svc_inq_action_late(&e, 3499) && svc_inq_action_late(&e, 3500), "late press");
     /* consecutive rotations are summed, presses counted; a press is an ordering boundary */
-    svc_inq_push(&q, 0, 1, false, 2);
-    svc_inq_push(&q, 0, 1, false, -5);
-    svc_inq_push(&q, 0, 1, true, 0);
-    svc_inq_push(&q, 0, 1, true, 0);
-    svc_inq_push(&q, 0, 1, false, 1);
-    svc_inq_push(&q, 0, 2, false, 1);   /* another knob */
-    svc_inq_push(&q, 1, 2, false, 1);   /* another page */
+    svc_inq_push(&q, 0, 1, false, 2, 100);
+    svc_inq_push(&q, 0, 1, false, -5, 100);
+    svc_inq_push(&q, 0, 1, true, 0, 100);
+    svc_inq_push(&q, 0, 1, true, 0, 100);
+    svc_inq_push(&q, 0, 1, false, 1, 100);
+    svc_inq_push(&q, 0, 2, false, 1, 100);   /* another knob */
+    svc_inq_push(&q, 1, 2, false, 1, 100);   /* another page */
     CHECK(q.n == 5, "entries %d", q.n);
     CHECK(svc_inq_pop(&q, &e) && !e.press && e.delta == -3 && e.knob == 1, "summed");
     CHECK(svc_inq_pop(&q, &e) && e.press && e.n_press == 2 && e.delta == 0, "counted");
     CHECK(svc_inq_pop(&q, &e) && !e.press && e.delta == 1, "order kept");
     CHECK(svc_inq_pop(&q, &e) && e.knob == 2 && e.page == 0 && svc_inq_pop(&q, &e) && e.page == 1 && !svc_inq_pop(&q, &e), "pages and knobs apart");
-    svc_inq_push(&q, 0, 1, false, 100000);
+    svc_inq_push(&q, 0, 1, false, 100000, 100);
     CHECK(svc_inq_pop(&q, &e) && e.delta == 100000, "first event as is");
-    svc_inq_push(&q, 0, 1, false, 1000);
-    svc_inq_push(&q, 0, 1, false, 1000);
+    svc_inq_push(&q, 0, 1, false, 1000, 100);
+    svc_inq_push(&q, 0, 1, false, 1000, 100);
     CHECK(svc_inq_pop(&q, &e) && e.delta == SVC_INQ_ROT_MAX, "sum is capped");
     /* full: only a mergeable event is kept (the ring has wrapped by now) */
     for (int i = 0; i < SVC_INQ_LEN; i++) {
-        CHECK(svc_inq_push(&q, 0, 1 + i % 2, true, 0), "push %d", i);
+        CHECK(svc_inq_push(&q, 0, 1 + i % 2, true, 0, 100), "push %d", i);
     }
-    CHECK(!svc_inq_push(&q, 0, 1, true, 0) && svc_inq_push(&q, 0, 2, true, 0), "full");
+    CHECK(!svc_inq_push(&q, 0, 1, true, 0, 100) && svc_inq_push(&q, 0, 2, true, 0, 100), "full");
     /* REQ-0046: presses made while the choice was being carried out are forgotten, up to the next turn of that knob */
     CHECK(svc_inq_drop_presses(&q, 0, 1) == SVC_INQ_LEN / 2 && q.n == SVC_INQ_LEN / 2, "all presses of knob 1 dropped, left %d", q.n);
     CHECK(svc_inq_drop_presses(&q, 0, 2) == SVC_INQ_LEN / 2 + 1 && q.n == 0, "merged presses are counted");
-    svc_inq_push(&q, 0, 1, true, 0);
-    svc_inq_push(&q, 0, 3, true, 0);
-    svc_inq_push(&q, 1, 1, true, 0);
-    svc_inq_push(&q, 0, 1, true, 0);
-    svc_inq_push(&q, 0, 1, false, 1);
-    svc_inq_push(&q, 0, 1, true, 0);
+    svc_inq_push(&q, 0, 1, true, 0, 100);
+    svc_inq_push(&q, 0, 3, true, 0, 100);
+    svc_inq_push(&q, 1, 1, true, 0, 100);
+    svc_inq_push(&q, 0, 1, true, 0, 100);
+    svc_inq_push(&q, 0, 1, false, 1, 100);
+    svc_inq_push(&q, 0, 1, true, 0, 100);
     CHECK(svc_inq_drop_presses(&q, 0, 1) == 2 && q.n == 4, "two impatient presses");
     CHECK(svc_inq_pop(&q, &e) && e.knob == 3 && svc_inq_pop(&q, &e) && e.page == 1 && e.press, "other knob and page untouched");
     CHECK(svc_inq_pop(&q, &e) && e.delta == 1 && svc_inq_pop(&q, &e) && e.press && !svc_inq_pop(&q, &e), "turn + press after it kept");

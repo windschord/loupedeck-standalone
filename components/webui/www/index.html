@@ -126,7 +126,7 @@
    </div>
   </div>
   <p id="kNoDisp" style="display:none;color:#fa6">この機種 (Live S) にはダイヤル横の画面がないため、表示の項目は使われません。アクションだけ設定できます。</p>
-  <h4 style="margin:10px 0 4px">サービスダイヤル (回して操作・押してモード切替)</h4>
+  <h4 style="margin:10px 0 4px">サービスダイヤル (回して操作・押して決定)</h4>
   <div class="row"><label>サービス <select id="kdSvc"></select></label></div>
   <div id="kdModes"></div>
   <div class="fe" id="kdErr"></div>
@@ -513,7 +513,7 @@ function dialToForm(d){
 }
 function dialEmpty(service){const sv=svcFind(service);return {service:service||'',items:sv?sv.modes.map(md=>({mode:md.id,on:false,params:{}})):[]};}
 /* what the knob's own "press" action does beside this dial (REQ-0049): '' = no dial, 'free' = one mode, 'mode' = the press changes the mode */
-function dialPressUse(m){const n=m.items.filter(i=>i.on).length;return !m.service?'':n>1?'mode':'free';}
+function dialPressUse(m){const n=m.items.filter(i=>i.on).length;return !m.service||!n?'':n>1?'mode':'free';}
 /* model -> {d: dial|undefined, errs}; checks what the firmware checks (svc_validate_dial) */
 function dialBuild(m){
  const errs=[];if(!m.service)return {d:undefined,errs};

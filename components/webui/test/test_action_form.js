@@ -136,6 +136,7 @@ t('dial model <-> JSON', () => {
 t('press action beside a dial (REQ-0049)', () => {
   const use = (...modes) => F.dialPressUse(F.dialToForm(modes.length ? { type: 'service_dial', service: 'sp', modes: modes.map(mode => ({ mode })) } : undefined).m);
   assert.strictEqual(use(), '');
+  assert.strictEqual(F.dialPressUse(F.dialEmpty('sp')), '');   /* nothing enabled */
   assert.strictEqual(use('volume'), 'free');
   assert.strictEqual(use('volume', 'pl'), 'mode');
 });

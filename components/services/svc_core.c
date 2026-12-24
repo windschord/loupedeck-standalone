@@ -753,7 +753,6 @@ svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool act
     if (d->kind[d->cur] == SVC_MODE_DELTA) {
         dial_flush(d, cb, now);
     }
-    d->cand = -1;
     bool idle = svc_dial_press_idle(d);
     if (idle && acted && (d->kind[d->cur] == SVC_MODE_DELTA || !due(now, d->enter_at + SVC_DIAL_REFRESH_MS))) {
         return SVC_DIAL_IDLE;   /* the press was used by the knob's own action: do not reload the list every time */
@@ -812,7 +811,7 @@ static svc_inq_evt_t *inq_at(svc_inq_t *q, int i)
     return &q->e[(q->head + i) % SVC_INQ_LEN];
 }
 
-bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta)
+bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now)
 {
     if (q->n > 0) {   /* only the queue TAIL: merging with an older entry would reorder the input around the events in between */
         svc_inq_evt_t *e = inq_at(q, q->n - 1);
@@ -820,10 +819,12 @@ bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta)
             if (!press && !e->press) {
                 long v = (long)e->delta + delta;
                 e->delta = v > SVC_INQ_ROT_MAX ? SVC_INQ_ROT_MAX : (v < -SVC_INQ_ROT_MAX ? -SVC_INQ_ROT_MAX : (int)v);
+                e->at = now;
                 return true;
             }
             if (press && e->press && e->n_press < UINT8_MAX) {
                 e->n_press++;
+                e->at = now;
                 return true;
             }
         }
@@ -831,7 +832,7 @@ bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta)
     if (q->n >= SVC_INQ_LEN) {
         return false;
     }
-    *inq_at(q, q->n) = (svc_inq_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, press ? 0 : delta };
+    *inq_at(q, q->n) = (svc_inq_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, press ? 0 : delta, now };
     q->n++;
     return true;
 }
@@ -845,6 +846,11 @@ bool svc_inq_pop(svc_inq_t *q, svc_inq_evt_t *out)
     q->head = (q->head + 1) % SVC_INQ_LEN;
     q->n--;
     return true;
+}
+
+bool svc_inq_action_late(const svc_inq_evt_t *e, uint64_t now)
+{
+    return due(now, e->at + SVC_INQ_ACTION_MAX_AGE_MS);
 }
 
 int svc_inq_drop_presses(svc_inq_t *q, int page, int knob)

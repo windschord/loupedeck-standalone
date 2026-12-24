@@ -3,7 +3,8 @@
  * input events (page, knob, rotation ticks or a press; consecutive rotations of the same page+knob are summed) to a small
  * queue and wakes this task (never blocks); the order of presses and rotations is kept. This task runs the state machine of
  * svc_core.c (rotation is coalesced or moves a candidate; a press commits the candidate, changes the mode or, on a dial with
- * one mode, runs the knob's own "press" action), calls the service hooks (blocking HTTPS) and draws the result on the knob's side screen through the config overlay.
+ * one mode, runs the knob's own "press" action), calls the service hooks (blocking HTTPS) and draws the result on the knob's
+ * side screen through the config overlay.
  * State is per (page, knob) and runtime only: nothing is written to flash.
  */
 #include <stdio.h>
@@ -46,14 +47,21 @@ static uint32_t s_show_dirty;      /* services_dial_redraw(): show every bound d
 static uint32_t s_seen_gen;
 static TaskHandle_t s_task;
 
+/* 64-bit monotonic milliseconds (a 32-bit counter would wrap after 49 days and break the due() comparisons). */
+static uint64_t now_ms(void)
+{
+    return (uint64_t)(esp_timer_get_time() / 1000);
+}
+
 /* Input queue (event-loop task -> dial task), svc_core.c. */
 static svc_inq_t s_inq;
 static portMUX_TYPE s_inq_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static bool inq_push(int page, int knob, bool press, int delta)
 {
+    uint64_t now = now_ms();
     portENTER_CRITICAL(&s_inq_mux);
-    bool ok = svc_inq_push(&s_inq, page, knob, press, delta);
+    bool ok = svc_inq_push(&s_inq, page, knob, press, delta, now);
     portEXIT_CRITICAL(&s_inq_mux);
     return ok;
 }
@@ -71,12 +79,6 @@ static void inq_drop_presses(int page, int knob)
     portENTER_CRITICAL(&s_inq_mux);
     svc_inq_drop_presses(&s_inq, page, knob);
     portEXIT_CRITICAL(&s_inq_mux);
-}
-
-/* 64-bit monotonic milliseconds (a 32-bit counter would wrap after 49 days and break the due() comparisons). */
-static uint64_t now_ms(void)
-{
-    return (uint64_t)(esp_timer_get_time() / 1000);
 }
 
 /* ---------------------------------------------------------------- side screen */
@@ -410,7 +412,12 @@ static void task(void *arg)
             svc_dial_cb_t cb = cb_for(d);
             if (ev.press) {
                 for (int n = 0; n < ev.n_press; n++) {
-                    bool acted = svc_dial_press_idle(&d->st) && press_action(d);
+                    bool idle = svc_dial_press_idle(&d->st);
+                    if (idle && svc_inq_action_late(&ev, now_ms())) {
+                        ESP_LOGW(TAG, "late press of knob %d ignored", d->knob);
+                        break;
+                    }
+                    bool acted = idle && press_action(d);
                     svc_dial_press_t pr = svc_dial_press(&d->st, &cb, acted, now_ms());
                     if (pr == SVC_DIAL_COMMIT || pr == SVC_DIAL_COMMIT_FAILED) {
                         /* Impatient presses made while the request ran must not act on what comes after it (pause the music that
@@ -421,6 +428,7 @@ static void task(void *arg)
                     }
                 }
             } else if (ev.delta) {
+                d->failed = false;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046) */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
             }
         }
