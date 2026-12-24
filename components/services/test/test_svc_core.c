@@ -630,6 +630,12 @@ static void test_inq(void)
     svc_inq_push(&q, 0, 1, true, 0, 100, 1);
     svc_inq_push(&q, 0, 1, true, 0, 100, 2);
     CHECK(q.n == 2 && svc_inq_pop(&q, &e) && e.gen == 1 && svc_inq_pop(&q, &e) && e.gen == 2, "presses before and after a config change stay apart");
+    svc_dial_t d = { .n = 1, .cand = -1 };
+    CHECK(svc_inq_press_stale(&e, &d, 3) && !svc_inq_press_stale(&e, &d, 2), "the config changed after the press");
+    d.n = 2;
+    CHECK(svc_inq_press_stale(&e, &d, 3), "nor does it change the mode");
+    d.cand_pending = true;
+    CHECK(!svc_inq_press_stale(&e, &d, 3), "the candidate on the screen is still chosen");
     svc_inq_push(&q, 0, 1, true, 0, 0xFFFFFF00ull, 1);   /* across 2^32 ms */
     CHECK(svc_inq_pop(&q, &e) && !svc_inq_action_late(&e, 0x100000010ull) && svc_inq_action_late(&e, 0xFFFFFF00ull + 2000), "late press across 2^32");
     for (int i = 0; i < 300; i++) {   /* the counter never wraps */

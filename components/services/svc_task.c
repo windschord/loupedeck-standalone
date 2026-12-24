@@ -467,7 +467,7 @@ static void task(void *arg)
                         ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
                         break;
                     }
-                    if (!d->st.cand_pending && ev.gen != config_generation()) {   /* the action or the modes may be others than when it was pressed */
+                    if (svc_inq_press_stale(&ev, &d->st, config_generation())) {
                         ESP_LOGW(TAG, "knob %d: %d press(es) made before the config changed ignored", d->knob, ev.n_press - n);
                         break;
                     }
