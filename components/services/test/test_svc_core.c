@@ -439,7 +439,7 @@ static void test_dial(void)
     svc_dial_shown(&d, 118000);
     CHECK(svc_dial_press_blind(&d, 117999) && !svc_dial_press_blind(&d, 118000) && svc_dial_wait_ms(&d, 118000) == 5000, "blind press");
     svc_dial_tick(&d, &cb, 123000);
-    CHECK(!svc_dial_press_blind(&d, 100) && !d.cand_pending, "no candidate: the press means something else");
+    CHECK(!svc_dial_press_blind(&d, 118000) && !d.cand_pending, "no candidate: a later press means something else");
     svc_dial_shown(&d, 124000);
     svc_dial_touch(&d, 110400);
     CHECK(svc_dial_wait_ms(&d, 110400) == -1, "touch without a candidate does nothing");
@@ -588,6 +588,7 @@ static void test_dial_prepare(void)
     svc_dial_rotate(&d, &cb, 1, 10000);
     CHECK(g_prep.run == 5 && r.count == 3 && !d.cand_pending && d.cand == -1, "never a candidate from the list of something else");
     svc_dial_shown(&d, 18000);
+    CHECK(svc_dial_press_blind(&d, 17999) && !svc_dial_press_blind(&d, 18000), "a press made while it was loading means nothing, also when it failed");
     svc_dial_rotate(&d, &cb, 1, 18000 + SVC_DIAL_REENTER_MS - 1);
     CHECK(g_prep.run == 5 && !d.cand_pending, "3 s from the end of a slow attempt");
     g_prep.skip = false;

@@ -229,7 +229,8 @@ static bool cb_prepare(void *ctx, int mode, bool run)
         return false;
     }
     if (dial_current_ok(d)) {   /* stale binding: no request */
-        mark_failed(d, d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], true));
+        int rc = d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], true);
+        mark_failed(d, rc ? rc : d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], false));   /* still wanted: failed */
     }
     svc_io_unlock(d->svc);
     return true;
@@ -455,6 +456,7 @@ static void task(void *arg)
             if (ev.press) {
                 for (int n = 0; n < ev.n_press; n++) {
                     if (svc_dial_press_blind(&d->st, ev.at)) {
+                        ESP_LOGW(TAG, "knob %d: %d press(es) made before the screen changed ignored", d->knob, ev.n_press - n);
                         break;
                     }
                     bool idle = svc_dial_press_idle(&d->st);

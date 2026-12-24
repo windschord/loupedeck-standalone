@@ -168,7 +168,8 @@ struct svc_service {
     int (*dial_enter)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_step)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int net);
     /* Optional: does the list of this SELECT mode have to be loaded before a new candidate is chosen (run = false: only answers, must
-     * not block; > 0 = yes)? run = true: load it (may block; 0 = done, else an esp_err_t). */
+     * not block; > 0 = yes)? run = true: load it (may block; 0 = done, else an esp_err_t).
+     * Asked again (run = false) afterwards: still wanted counts as a failure. */
     int (*dial_prepare)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, bool run);
     int (*dial_count)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_current)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);   /* -1 = unknown */
@@ -291,8 +292,8 @@ void svc_dial_touch(svc_dial_t *d, uint64_t now);
 /** Call after svc_dial_rotate() with the time it returned (hooks may have blocked): what it chose is on the screen since then. The idle time
  *  of the candidate and the wait after a failed load start here. */
 void svc_dial_shown(svc_dial_t *d, uint64_t now);
-/** A press made at `at`, before the candidate it would commit was on the screen (it waited behind a request): it must be ignored, a press
- *  chooses only what the user saw (REQ-0046). */
+/** A press made at `at`, before what the last rotation brought up was on the screen (it waited behind a request): it must be ignored, a
+ *  press chooses only what the user saw (REQ-0046). */
 bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at);
 /** Flush what is due / drop a candidate that was not chosen in time. */
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
@@ -321,7 +322,7 @@ bool svc_inq_pop(svc_inq_t *q, svc_inq_evt_t *out);
  *  after the press (REQ-0049). */
 #define SVC_INQ_ACTION_MAX_AGE_MS 2000
 bool svc_inq_action_late(const svc_inq_evt_t *e, uint64_t now);
-/** Forget the presses of this knob that were made before it was turned again. Returns how many. */
+/** Forget the presses of this knob that were made before it was turned again (later ones: svc_dial_press_blind()). Returns how many. */
 int svc_inq_drop_presses(svc_inq_t *q, int page, int knob);
 
 /* ---------------------------------------------------------------- text */

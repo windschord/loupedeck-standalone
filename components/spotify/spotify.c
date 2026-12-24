@@ -1092,6 +1092,7 @@ static esp_err_t songs_load_page(void)
     bool missing = kind == SPOTIFY_CTX_NONE;   /* an artist or a show: only as a whole */
     esp_err_t e = ESP_OK;
     if (!missing) {
+        __atomic_store_n(&s_ra429, -2, __ATOMIC_RELEASE);
         e = fetch_tracks(kind, id, offset, SPOTIFY_SONGS_PAGE, s_songs_art, &n, &total, &missing);
         const int st = __atomic_load_n(&s_http_status, __ATOMIC_ACQUIRE);
         if (e != ESP_OK && kind == SPOTIFY_CTX_PLAYLIST && offset == 0 && (st == 403 || st == 404)) {
@@ -1103,7 +1104,7 @@ static esp_err_t songs_load_page(void)
     if (e != ESP_OK) {
         const int ra = __atomic_load_n(&s_ra429, __ATOMIC_ACQUIRE);
         CACHE_LOCK();
-        s_songs_retry_ms = mono_ms() + spotify_retry_ms(ra == -2 ? 0 : ra);
+        s_songs_retry_ms = mono_ms() + spotify_retry_ms(ra == -2 ? 0 : ra > 0 ? ra : -1);
         CACHE_UNLOCK();
         return e;
     }
@@ -1387,6 +1388,7 @@ static void link_changed(void)
     s_nnames = 0;
     s_applied[0] = 0;
     s_applied_ctx[0] = 0;
+    s_songs_retry_ms = 0;
     spotify_songs_reset(&s_songs, "", "", g);
     for (int k = 0; k < SVC_DIAL_KEYS; k++) {
         spotify_cand_set(s_cand, SVC_DIAL_KEYS, k, NULL);
