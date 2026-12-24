@@ -249,7 +249,7 @@ typedef struct {
     uint64_t last_flush;
     int cand;                    /* SELECT: highlighted index or -1 */
     bool cand_pending;
-    uint64_t shown_at;           /* SELECT: when the candidate appeared, or loading the list ended: an earlier press is dropped */
+    uint64_t shown_at;           /* SELECT: when the candidate appeared or was dropped, or loading the list ended: an earlier press is dropped */
     uint64_t cancel_at;          /* SELECT: when a candidate nobody chose is dropped */
     bool loading;                /* SELECT: prepare() is running (shown on the side screen) */
     bool prep_failed;            /* the last prepare() left no list: wait SVC_DIAL_REENTER_MS before the next one */
@@ -281,7 +281,7 @@ bool svc_dial_press_idle(const svc_dial_t *d);
  *  (cycling); with one mode this reloads it. acted: the knob's "press" action was run for this press. */
 svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool acted, uint64_t now);
 /** Drop a highlighted candidate. */
-void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb);
+void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
 /** What happens to another dial with a candidate (mode `other`) when a dial in mode `acting` was turned (or, committed, has just applied its
  *  candidate). Turning the child keeps the parent's candidate alive, turning the parent drops the child's (it is from another list), and
  *  a commit ends the whole selection. */
@@ -292,8 +292,8 @@ void svc_dial_touch(svc_dial_t *d, uint64_t now);
 /** Call after svc_dial_rotate() with the time it returned (hooks may have blocked): what it chose is on the screen since then. The idle time
  *  of the candidate and the wait after a failed load start here. */
 void svc_dial_shown(svc_dial_t *d, uint64_t now);
-/** A press made at `at`, before what the last rotation brought up was on the screen (it waited behind a request): it must be ignored, a
- *  press chooses only what the user saw (REQ-0046). */
+/** A press made at `at`, before what the last rotation brought up was on the screen, or before the candidate it was meant for was dropped (it
+ *  waited behind a request): it must be ignored, a press acts only on what the user saw (REQ-0046). */
 bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at);
 /** Flush what is due / drop a candidate that was not chosen in time. */
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
