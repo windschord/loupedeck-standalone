@@ -15,7 +15,7 @@ assert.strictEqual(of({}), null);
 let r = of({ degraded: true, config_newer_format: 3, note: 'config.json: format 3 is newer' });
 assert(r.bad && r.repeat && /新しい形式 \(形式 3\)/.test(r.text) && /壊れておらず/.test(r.text) && /config\.json\.format-3/.test(r.text) && !/\.bad/.test(r.text));
 r = of({ degraded: true, config_recovered: true, config_bad_saved: true, note: 'config.json invalid: x' });
-assert(r.bad && r.repeat && /壊れています/.test(r.text) && /config\.json\.bad/.test(r.text) && /invalid: x/.test(r.text) && !/形式/.test(r.text));
+assert(r.bad && r.repeat && /壊れているか/.test(r.text) && /config\.json\.bad/.test(r.text) && /invalid: x/.test(r.text) && !/形式/.test(r.text));
 r = of({ degraded: true, config_recovered: true, config_invalid_kept: true });
 assert(r.bad && r.repeat && /退避を試し/.test(r.text) && !/\(\)/.test(r.text));
 r = of({ config_converted_from: 1 });

@@ -71,7 +71,7 @@ bool config_same_content(const char *a, const char *b)
         n = same ? fread(ba, 1, sizeof(ba), fa) : 0;
         same = same && fread(bb, 1, sizeof(bb), fb) == n && memcmp(ba, bb, n) == 0;
     } while (same && n > 0);
-    same = same && !ferror(fa) && !ferror(fb);
+    same = same && feof(fa) && feof(fb);    /* not only !ferror(): without memory for its buffer, Picolibc's fread() just returns 0 */
     if (fa) {
         fclose(fa);
     }
