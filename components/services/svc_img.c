@@ -316,6 +316,9 @@ bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_
 
 void svc_image_chosen(int knob)
 {
+    if (!s_mx || knob <= 0) {
+        return;
+    }
     xSemaphoreTake(s_mx, portMAX_DELAY);
     svc_imgq_drop(&s_q, knob, 0);
     xSemaphoreGive(s_mx);

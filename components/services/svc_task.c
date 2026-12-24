@@ -143,7 +143,7 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
     const side_t o = s_side[knob];
     xSemaphoreGive(s_side_mx);
     const bool here = o.page >= 0 && o.page == config_active_page();
-    if (!here || !o.choosing) {
+    if (!here || !o.choosing || !o.art || !svc_img_url_ok(o.url)) {   /* waits for no picture */
         svc_image_chosen(knob);
     }
     if (!here || !(o.choosing || o.art)) {

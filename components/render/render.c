@@ -715,10 +715,12 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
     const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
     const int lh = lv_font_get_line_height(f), w = sf->w - 2, top = ay + RENDER_SIDE_ART, room = sf->h - top;
     if (sf->choosing) {
-        const int press = room - lh > lh ? lh : room - lh;   /* a tall font of the user's: the bar gives way, not the name */
+        const int press = room - lh > lh ? lh : room > lh ? room - lh : 0;   /* a tall font of the user's: the bar gives way, not the name */
         lv_obj_t *lb = new_line(root, sf, w, CONFIG_LABEL_SMALL, text, false);
         lv_obj_set_pos(lb, 1, top + (room - press - lh) / 2);
-        put_press(root, sf, press);
+        if (press) {
+            put_press(root, sf, press);
+        }
         return;
     }
     const bool two = 2 * lh <= room && text_width(text, f) > w && rt_words_fit(text, w, width_cb, (void *)f);
@@ -753,7 +755,7 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         const bool wrap = rt_words_fit(text, w, width_cb, (void *)f);   /* a word that is too long is cut with an ellipsis, not broken */
         const bool one = !wrap || (!strchr(text, '\n') && text_width(text, f) <= w);
         const int left = sf->h - BUILTIN_ICON_SMALL - 5 - lh;
-        const int press = !sf->choosing ? 0 : left < lh ? left : lh;   /* takes the place of the third line; gives way to a tall font of the user's */
+        const int press = !sf->choosing || left < 0 ? 0 : left < lh ? left : lh;   /* takes the place of the third line; gives way to a tall font of the user's */
         const int fit = (sf->h - press - BUILTIN_ICON_SMALL - 5) / lh;
         const int want = !text[0] ? 0 : one ? 1 : press || (slash && text == two) ? 2 : 3;
         const int lines = want < fit ? want : fit;
