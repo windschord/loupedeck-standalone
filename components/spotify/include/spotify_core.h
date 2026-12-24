@@ -23,7 +23,7 @@ extern "C" {
 /* ---- tables handed to the service registry (spotify.c adds the hooks) ---- */
 extern const svc_oauth_t SPOTIFY_OAUTH;
 #define SPOTIFY_NOPS 15
-#define SPOTIFY_NMODES 5
+#define SPOTIFY_NMODES 6
 extern const svc_op_t SPOTIFY_OPS[SPOTIFY_NOPS];
 extern const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES];
 

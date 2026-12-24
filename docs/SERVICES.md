@@ -42,8 +42,8 @@ static const svc_op_t OPS[] = {
     ...
 };
 static const svc_mode_t MODES[] = {
-    { "volume", "音量", SVC_MODE_DELTA, 250 /* flush_ms */, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX },
-    { "device", "デバイス", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_LIST },   /* 末尾 = icon (SVC_SYM_* または NULL) */
+    { "volume", "音量", SVC_MODE_DELTA, 250 /* flush_ms */, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX, SVC_BROWSE_NONE },
+    { "device", "デバイス", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_LIST, SVC_BROWSE_NONE },   /* 末尾 = icon (SVC_SYM_* または NULL)、組になるモード */
 };
 ```
 
@@ -94,6 +94,9 @@ static const svc_mode_t MODES[] = {
 * **決める**: 候補がある時の押し込みは、表示している候補に決めるだけで、モードは変えない。候補が無い時の押し込みは、溜まっている DELTA の目盛りを送ってから次のモードへ移る。
 * **決めるのに失敗した時** (通信の失敗など): 候補は残るので、もう一度押すとやり直せる。5 秒は失敗が分かった時から数え直す。やめる時は、5 秒さわらずに待つと取り消される。候補が一覧から消えていた時 (`SVC_DIAL_GONE`) は候補を取り消す。
 * **決める間の押し込み**: 決めるための通信が終わる前に、続けて押した分は捨てる (始まったばかりの曲を止めたり、モードを変えたりしないため)。その間に回した分と、回した後の押し込みは残す。
+* **一覧を選ぶたびに読む** (`dial_prepare`、省略可): 候補が無い状態から回した時に、`run = false` で「読む必要があるか」を尋ね、あれば側画面に `Loading` を出してから `run = true` で読む。候補がある間は読み直さない (見ている一覧が入れ替わらないように)。読めなかった時は 3 秒あけてからやり直す。
+* **組になるモード** (`browse`): `SVC_BROWSE_PARENT` (プレイリスト) の候補が、`SVC_BROWSE_CHILD` (その中の曲) の一覧を決める。同じページ・同じサービスのノブどうしで、子を回すと親の候補の 5 秒も数え直し、親を回すと子の候補を取り消し、どちらかを決めると両方の選択を終える (`svc_dial_relation()`)。ノブの位置には関係しない。
+* 今の項目が分からない時の最初の 1 目盛りは、右なら先頭、左なら末尾の項目を出す。
 * 候補がある間は、側画面の 1 行目が ▶ になる (押すと決まる)。ノブに内蔵アイコンを設定していると 1 行目は出ないので、候補の名前だけが変わる。
 * 一覧が空のとき (起動直後でネットワーク未接続など) は、回すと `dial_enter()` を再実行して一覧を取得し直す (前回の enter から 3 秒以上あけて)。それまでは何も起きない。
 * 状態機械は時刻を引数で受け取る純粋な関数で、ホストテストで検証している (`svc_dial_rotate/press/tick/wait_ms`)。
@@ -143,7 +146,7 @@ static const svc_mode_t MODES[] = {
 
 * **USB の受信コールバック (イベントループ) はブロックしない**: ノブの回転/押し込みは `services_dial_rotate/press()` が原子カウンタに足してサービスタスクを起こすだけ (目盛りは失われない)。
 * **ネットワークはワーカー/専用タスクで**: `service` アクションはアクションワーカー (12KB スタック)、ダイヤルは専用のサービスタスク (`svc_dial`, 12KB)、Berry の Spotify 呼び出しは専用ヘルパータスク (`script_spotify`, 14KB) で実行し、script タスクは全体 15 秒の期限で待つ (超過時はエラーを返し、ヘルパーは自力で終わる)。**httpd タスクは HTTPS をしない** (トークン交換はワーカーに投げて待つ)。
-* サービスごとに **io ロック** (1 度に 1 リクエスト。待ち時間はアクション 20 秒、ダイヤルの step/apply 15 秒、ダイヤルの enter 3 秒、スクリプト 10 秒) と、短い **状態ロック** (Client ID・トークン・最後のエラー。ネットワーク I/O 中は持たない (NVS 書き込みの数 ms だけ持つ) ので Web UI の状態取得が詰まらない)。`exec` / `dial_enter` / `dial_step` / `dial_apply` は io ロックを持った状態で呼ばれる。`dial_view` / `dial_count` / `dial_current` は持たずに呼ばれるので、サービス側のキャッシュは別の小さいロックで守る。
+* サービスごとに **io ロック** (1 度に 1 リクエスト。待ち時間はアクション 20 秒、ダイヤルの step/apply 15 秒、ダイヤルの enter 3 秒、スクリプト 10 秒) と、短い **状態ロック** (Client ID・トークン・最後のエラー。ネットワーク I/O 中は持たない (NVS 書き込みの数 ms だけ持つ) ので Web UI の状態取得が詰まらない)。`exec` / `dial_enter` / `dial_step` / `dial_apply` / `dial_prepare` (`run = true`) は io ロックを持った状態で呼ばれる。`dial_view` / `dial_count` / `dial_current` / `dial_prepare` (`run = false`) は持たずに呼ばれるので、サービス側のキャッシュは別の小さいロックで守る。
 * ダイヤルの連続操作はアクションワーカーのキュー (16 件) を使わずに、サービスタスク内の状態機械でまとめる (音量なら 250ms に 1 回)。
 * **入力の順序**: イベントループ側は入力 (ページ・ノブ・回転 / 押し込み) を 64 件の小さなキューに順に積み、サービスタスクが到着順に処理する。回転の合算は「同じページ・同じノブで、間に押し込みを挟まない直前の回転」とだけ行う。したがって「押してモードを切り替えてから回す」が逆順にならず、通信待ちの間に何度押してもそれぞれ 1 回ずつ処理され (上限による取りこぼしなし。例外は、[状態機械](#モードの種類と状態機械-svc_dial_)の「決める間の押し込み」と、モードが 1 つだけのノブで 2 秒以上遅れた押し込み)、入力は発生したページのダイヤルに届く。
 * **時刻は 64 ビット** (単調時計のミリ秒)。32 ビットだと 49 日で巻き戻り、長時間触っていないダイヤルの `due()` 判定が壊れるため、タスクから状態機械 (`svc_dial_*`) まで `uint64_t` で渡す。
@@ -160,7 +163,7 @@ static const svc_mode_t MODES[] = {
 1. `components/<name>/` を作り、`REQUIRES services` (`idf_component_register`)、`ld_strict_warnings()` を付ける。
 2. **純粋ロジック** (パラメータの検証、応答の JSON パース等) を `<name>_core.c` に書き、ホストテストを足す (`components/spotify/test` が雛形)。
 3. **テーブル**: `svc_param_t` / `svc_op_t` / (ダイヤルを提供するなら) `svc_mode_t`、認証が OAuth なら `svc_oauth_t`。
-4. **フック**: `exec(svc, op, params)` (io ロック付きで呼ばれる。成功は 0、失敗は `esp_err_t`。ユーザー向けの理由は `svc_set_error()`、API 呼び出しは `svc_api_call()`)。ダイヤルを出すなら `dial_enter / dial_step / dial_count / dial_current / dial_apply / dial_view`。
+4. **フック**: `exec(svc, op, params)` (io ロック付きで呼ばれる。成功は 0、失敗は `esp_err_t`。ユーザー向けの理由は `svc_set_error()`、API 呼び出しは `svc_api_call()`)。ダイヤルを出すなら `dial_enter / dial_step / dial_count / dial_current / dial_apply / dial_view` (必要なら `dial_prepare`)。
 5. **登録**: `svc_service_t` を const で定義して `services_register()`。`main.c` で `services_init()` の後に自分の `<name>_init()` を呼ぶ。
 6. `main/CMakeLists.txt` の `REQUIRES` と、CI の警告 grep (`.github/workflows/build.yml`) に `<name>` を足す。
 7. ホストテストを `scripts/host_tests_hardening.sh` / `scripts/host_coverage.sh` に足す。

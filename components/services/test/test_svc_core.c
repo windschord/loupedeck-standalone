@@ -38,9 +38,9 @@ static const svc_op_t OPS[] = {
 };
 static const svc_param_t P_MODE[] = { { .name = "step", .label = "刻み", .type = SVC_P_INT, .min = 1, .max = 10, .def = 2 } };
 static const svc_mode_t MODES[] = {
-    { "vol", "音量", SVC_MODE_DELTA, 200, P_MODE, 1, NULL },
-    { "pick", "選択", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, NULL },
-    { "raw", "生", SVC_MODE_DELTA, 0, NULL, 0, NULL },
+    { "vol", "音量", SVC_MODE_DELTA, 200, P_MODE, 1, NULL, SVC_BROWSE_NONE },
+    { "pick", "選択", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, NULL, SVC_BROWSE_NONE },
+    { "raw", "生", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE },
 };
 
 static int h_exec(const svc_service_t *s, const char *op, const cJSON *p) { (void)s; (void)op; (void)p; return 0; }
@@ -140,13 +140,13 @@ static void test_def_check(void)
     static const svc_op_t nolabel[] = { { "a", "", 1, NULL, 0 } };
     s = FAKE; s.ops = nolabel; s.nops = 1;
     CHECK(!svc_def_check(&s, err, sizeof(err)), "op without label");
-    static const svc_mode_t dupm[] = { { "m", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL }, { "m", "N", SVC_MODE_DELTA, 0, NULL, 0, NULL } };
+    static const svc_mode_t dupm[] = { { "m", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE }, { "m", "N", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE } };
     s = FAKE; s.modes = dupm; s.nmodes = 2;
     CHECK(!svc_def_check(&s, err, sizeof(err)) && strstr(err, "duplicate"), "duplicate mode");
-    static const svc_mode_t badk[] = { { "m", "M", (svc_mode_kind_t)9, 0, NULL, 0, NULL } };
+    static const svc_mode_t badk[] = { { "m", "M", (svc_mode_kind_t)9, 0, NULL, 0, NULL, SVC_BROWSE_NONE } };
     s = FAKE; s.modes = badk; s.nmodes = 1;
     CHECK(!svc_def_check(&s, err, sizeof(err)), "bad mode kind");
-    static const svc_mode_t badm[] = { { "M!", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL } };
+    static const svc_mode_t badm[] = { { "M!", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE } };
     s = FAKE; s.modes = badm; s.nmodes = 1;
     CHECK(!svc_def_check(&s, err, sizeof(err)), "bad mode id");
     static const svc_param_t pdup[] = { { .name = "a", .label = "A", .type = SVC_P_INT, .max = 1 }, { .name = "a", .label = "B", .type = SVC_P_INT, .max = 1 } };
@@ -356,7 +356,7 @@ static void c_changed(void *c) { ((rec_t *)c)->changed++; }
 static void test_dial(void)
 {
     rec_t r = { .count = 3, .current = 1 };
-    const svc_dial_cb_t cb = { &r, c_enter, c_step, c_count, c_current, c_apply, c_changed };
+    const svc_dial_cb_t cb = { &r, c_enter, c_step, c_count, c_current, c_apply, c_changed, NULL };
     const svc_mode_t *modes[3] = { &MODES[0], &MODES[1], &MODES[2] };   /* vol (200ms), pick (dropped after 5 s), raw (0) */
     svc_dial_t d;
     g_d = &d;
@@ -456,11 +456,13 @@ static void test_dial(void)
     CHECK(r.n_enter == ne + 2, "re-enter once more after another 3 s");
     r.count = 3; r.current = -1;
     svc_dial_rotate(&d, &cb, 1, 210000);
-    CHECK(d.cand == 1, "unknown current starts at 0 (%d)", d.cand);
-    svc_dial_tick(&d, &cb, 215000);
-    r.current = 7;   /* out of range -> 0 */
-    svc_dial_rotate(&d, &cb, 1, 215100);
-    CHECK(d.cand == 1, "invalid current -> 0 then +1 (%d)", d.cand);
+    CHECK(d.cand == 0, "nothing active: the first tick shows the first item (%d)", d.cand);
+    svc_dial_rotate(&d, &cb, 1, 210001);
+    CHECK(d.cand == 1, "then the next (%d)", d.cand);
+    svc_dial_tick(&d, &cb, 215001);
+    r.current = 7;   /* out of range = not known */
+    svc_dial_rotate(&d, &cb, -1, 215100);
+    CHECK(d.cand == 2, "to the left: the last item (%d)", d.cand);
 
     /* flush_ms == 0 mode: every event goes out */
     int before = r.n_step;
@@ -474,7 +476,7 @@ static void test_dial(void)
     /* one mode, DELTA (REQ-0049): the press is free for the knob's own action; without one it re-enters the mode */
     svc_dial_t one;
     rec_t r1 = { .count = 2 };
-    const svc_dial_cb_t cb1 = { &r1, c_enter, c_step, c_count, c_current, c_apply, c_changed };
+    const svc_dial_cb_t cb1 = { &r1, c_enter, c_step, c_count, c_current, c_apply, c_changed, NULL };
     g_d = &one;
     svc_dial_init(&one, modes, 1);
     CHECK(svc_dial_press_idle(&one), "one mode: free");
@@ -502,7 +504,7 @@ static void test_dial(void)
     /* 64-bit time: no wrap at 2^32 ms (49 days), and a rotation after a very long idle time acts at once */
     svc_dial_t w;
     rec_t rw = { .count = 3 };
-    const svc_dial_cb_t cbw = { &rw, c_enter, c_step, c_count, c_current, c_apply, c_changed };
+    const svc_dial_cb_t cbw = { &rw, c_enter, c_step, c_count, c_current, c_apply, c_changed, NULL };
     g_d = &w;
     svc_dial_init(&w, modes, 3);
     svc_dial_rotate(&w, &cbw, 1, 0xFFFFFF00ull);
@@ -516,6 +518,68 @@ static void test_dial(void)
     svc_dial_rotate(&w, &cbw, 1, 0x100000020ull + 0x80000000ull * 3);   /* idle for more than 2^31 ms: due at once */
     CHECK(rw.n_step == 3, "rotation after > 2^31 ms idle is not deferred");
     CHECK(svc_dial_wait_ms(&w, 0x100000020ull + 0x80000000ull * 3) == -1, "nothing left waiting");
+}
+
+/* REQ-0047: a list that has to be loaded for each choice */
+static struct { bool need, ok; int asked, run; bool loading_seen; } g_prep;
+static bool c_prepare(void *c, int m, bool run)
+{
+    (void)m;
+    rec_t *r = c;
+    if (!run) {
+        g_prep.asked++;
+        return g_prep.need;
+    }
+    g_prep.run++;
+    g_prep.loading_seen = g_d->loading && r->changed > 0;
+    r->count = g_prep.ok ? 3 : 0;
+    g_prep.need = !g_prep.ok;
+    return true;
+}
+
+static void test_dial_prepare(void)
+{
+    rec_t r = { .current = -1 };
+    const svc_dial_cb_t cb = { &r, c_enter, c_step, c_count, c_current, c_apply, c_changed, c_prepare };
+    const svc_mode_t *modes[1] = { &MODES[1] };
+    svc_dial_t d;
+    g_d = &d;
+    svc_dial_init(&d, modes, 1);
+    svc_dial_start(&d, &cb, 0);
+    g_prep.need = true;
+    g_prep.ok = true;
+    svc_dial_rotate(&d, &cb, 1, 100);
+    CHECK(g_prep.run == 1 && g_prep.loading_seen && !d.loading && d.cand == 0 && d.cand_pending, "loaded before the first candidate");
+    g_prep.need = true;   /* another list would be wanted, but a choice is going on */
+    svc_dial_rotate(&d, &cb, 1, 200);
+    CHECK(g_prep.run == 1 && d.cand == 1, "never replaced under a candidate");
+    svc_dial_cancel(&d, &cb);
+    CHECK(!d.cand_pending && d.cand == -1 && r.n_apply == 0, "cancel applies nothing");
+    svc_dial_rotate(&d, &cb, 1, 300);
+    CHECK(g_prep.run == 2 && d.cand == 0, "a new choice loads the list that is wanted now, at once");
+    svc_dial_cancel(&d, &cb);
+    svc_dial_rotate(&d, &cb, 1, 400);
+    CHECK(g_prep.run == 2 && d.cand == 0, "still the right one: not loaded again");
+    /* a failure (offline) is not repeated on every tick */
+    svc_dial_cancel(&d, &cb);
+    g_prep.need = true;
+    g_prep.ok = false;
+    svc_dial_rotate(&d, &cb, 1, 500);
+    CHECK(g_prep.run == 3 && !d.cand_pending && !d.loading, "failed: no candidate");
+    svc_dial_rotate(&d, &cb, 1, 600);
+    svc_dial_rotate(&d, &cb, 1, 500 + SVC_DIAL_REENTER_MS - 1);
+    CHECK(g_prep.run == 3 && !d.cand_pending, "not again within 3 s");
+    g_prep.ok = true;
+    svc_dial_rotate(&d, &cb, 1, 500 + SVC_DIAL_REENTER_MS);
+    CHECK(g_prep.run == 4 && d.cand_pending, "then it is tried again");
+
+    const svc_mode_t none = { "a", "A", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_NONE }, par = { "b", "B", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_PARENT },
+                     chi = { "c", "C", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_CHILD };
+    CHECK(svc_dial_relation(&chi, &par, false) == SVC_REL_TOUCH, "choosing a song keeps the playlist that is being looked at");
+    CHECK(svc_dial_relation(&par, &chi, false) == SVC_REL_CANCEL && svc_dial_relation(&par, &par, false) == SVC_REL_CANCEL &&
+          svc_dial_relation(&chi, &chi, false) == SVC_REL_CANCEL, "one choice at a time");
+    CHECK(svc_dial_relation(&chi, &par, true) == SVC_REL_CANCEL && svc_dial_relation(&par, &chi, true) == SVC_REL_CANCEL, "a commit ends both");
+    CHECK(svc_dial_relation(&none, &par, true) == SVC_REL_NONE && svc_dial_relation(&chi, &none, false) == SVC_REL_NONE, "others are left alone");
 }
 
 static void test_inq(void)
@@ -917,6 +981,7 @@ int main(void)
     test_dial_validation();
     test_describe();
     test_dial();
+    test_dial_prepare();
     test_inq();
     test_text();
     test_pkce();

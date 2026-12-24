@@ -818,7 +818,7 @@ requirements:
     title: プレイリストの中の曲を選ぶ
     statement: システムは、プレイリストの曲を1曲ずつ選べるノブの役割を持たなければならない。候補を表示しているプレイリストがあればその曲を、無ければ再生中のプレイリストの曲を対象にしなければならない。候補の変え方、決め方、取り消し方は REQ-0046 と同じにしなければならない。曲の一覧を取得できないプレイリストの時は、ノブの横の画面に曲を選べないことを表示し、押した時にそのプレイリストを最初から再生しなければならない
     type: functional
-    status: draft
+    status: active
     priority: must
     stories:
       - US-009
@@ -828,7 +828,16 @@ requirements:
       why: 聴きたい曲が決まっている時に、何曲も送らずに、曲を見てから選べるべきため
       source: 2026-12-24 の所有者の決定（ノブでプレイリストを選び、その中の曲も選ぶ）
       decided_at: "2026-12-24"
-      tradeoff: Spotify は、利用者のものでないプレイリストの曲の一覧を返さない（2026年2月の変更）
+      tradeoff: Spotify は、利用者のものでないプレイリストの曲の一覧を返さない（2026年2月の変更）。選べる曲は、1つのプレイリストの先頭から200曲まで。それより後ろの曲は、曲送りで進む
+    verification:
+      - kind: test
+        ref: components/services/test/test_svc_core.c::test_dial_prepare
+      - kind: test
+        ref: components/spotify/test/test_spotify_view_core.c::test_songs
+      - kind: acceptance
+        ref: 実機で、プレイリストのノブと曲のノブを同じページの別々の位置に置く。プレイリストのノブを回し、押さずに曲のノブを回して、押す。次に、ほかの人のプレイリストを候補にして同じ操作をする
+        observable: 曲のノブの横の画面に、候補のプレイリストの曲の名前が順に出て、押すとその曲から再生が始まる。ほかの人のプレイリストでは「No song list」と出て、押すと最初の曲から再生が始まる
+        method: device
   - id: REQ-0048
     title: 選んでいる候補のジャケットの表示
     statement: プレイリストか曲を選んでいる間、システムは候補のジャケットと名前を、回しているノブの横の画面と、同じページで Spotify のアクションを割り当てたキーに表示しなければならない。Spotify のアクションを割り当てていないキーは、選んでいる間も表示と動作を変えてはならない

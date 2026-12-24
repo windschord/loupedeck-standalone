@@ -69,6 +69,10 @@ typedef enum {
     SVC_MODE_SELECT,             /* rotation browses a list locally; a press commits the candidate, flush_ms without input drops it (REQ-0046) */
 } svc_mode_kind_t;
 
+/* Two SELECT modes that belong together: the PARENT's candidate decides which list the CHILD browses (playlist -> its songs). Dials of
+ * the same service on the same page are kept in step, see svc_dial_relation(). */
+typedef enum { SVC_BROWSE_NONE = 0, SVC_BROWSE_PARENT, SVC_BROWSE_CHILD } svc_browse_t;
+
 typedef struct {
     const char *id;
     const char *label;           /* Japanese; first line of the side screen */
@@ -77,6 +81,7 @@ typedef struct {
     const svc_param_t *params;   /* options of this mode inside the knob config */
     uint8_t nparams;
     const char *icon;            /* side screen head line: one SVC_SYM_* (LVGL built-in symbol, UTF-8), NULL = use label */
+    svc_browse_t browse;
 } svc_mode_t;
 
 /* LVGL v9 built-in symbols (FontAwesome private-use code points, present in the built-in Montserrat 14/20/28 fonts) as UTF-8,
@@ -162,6 +167,9 @@ struct svc_service {
     /* dial hooks; knob = the binding key SVC_DIAL_KEY(page, hardware id 1..6) (unique per page and knob), cfg = this mode's entry of the knob config (options) */
     int (*dial_enter)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_step)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int net);
+    /* Optional: does the list of this SELECT mode have to be loaded before a new candidate is chosen (run = false: only answers, must
+     * not block; > 0 = yes)? run = true: load it (may block; 0 = done, else an esp_err_t). */
+    int (*dial_prepare)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, bool run);
     int (*dial_count)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_current)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);   /* -1 = unknown */
     int (*dial_apply)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx);   /* 0 = done, SVC_DIAL_GONE, other = failed (may be retried) */
@@ -228,6 +236,7 @@ typedef struct {
     bool (*apply)(void *ctx, int mode, int idx);        /* SELECT: commit idx (may block). false = failed, keep the candidate so
                                                            that the next press tries again */
     void (*changed)(void *ctx);                         /* the display state changed: redraw the side screen */
+    bool (*prepare)(void *ctx, int mode, bool run);     /* SELECT, may be NULL: see svc_service_t.dial_prepare */
 } svc_dial_cb_t;
 
 typedef struct {
@@ -240,6 +249,8 @@ typedef struct {
     int cand;                    /* SELECT: highlighted index or -1 */
     bool cand_pending;
     uint64_t cancel_at;          /* SELECT: when a candidate nobody chose is dropped */
+    bool loading;                /* SELECT: prepare() is running (shown on the side screen) */
+    bool prep_failed;            /* the last prepare() left no list: wait SVC_DIAL_REENTER_MS before the next one */
     uint64_t enter_at;           /* time of the last enter() (rate limit of the SELECT list reload) */
 } svc_dial_t;
 
@@ -266,6 +277,13 @@ bool svc_dial_press_idle(const svc_dial_t *d);
 /** A candidate is highlighted: commit it and stay in the mode. Otherwise send pending ticks and switch to the next mode
  *  (cycling); with one mode this reloads it. acted: the knob's "press" action was run for this press. */
 svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool acted, uint64_t now);
+/** Drop a highlighted candidate. */
+void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb);
+/** What happens to another dial with a candidate (mode `other`) when a dial in mode `acting` was turned (or, committed, has just applied its
+ *  candidate). Turning the child keeps the parent's candidate alive, turning the parent drops the child's (it is from another list), and
+ *  a commit ends the whole selection. */
+typedef enum { SVC_REL_NONE = 0, SVC_REL_TOUCH, SVC_REL_CANCEL } svc_dial_rel_t;
+svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *other, bool committed);
 /** Restart the idle time of a highlighted candidate. */
 void svc_dial_touch(svc_dial_t *d, uint64_t now);
 /** Flush what is due / drop a candidate that was not chosen in time. */

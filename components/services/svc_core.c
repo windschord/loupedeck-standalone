@@ -719,6 +719,16 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t
         }
         return;
     }
+    if (!d->cand_pending && cb->prepare && (!d->prep_failed || due(now, d->enter_at + SVC_DIAL_REENTER_MS)) &&
+        cb->prepare(cb->ctx, d->cur, false)) {
+        d->loading = true;
+        d->enter_at = now;
+        cb->changed(cb->ctx);
+        cb->prepare(cb->ctx, d->cur, true);
+        d->loading = false;
+        d->prep_failed = cb->count(cb->ctx, d->cur) <= 0;
+        cb->changed(cb->ctx);
+    }
     int n = cb->count(cb->ctx, d->cur);
     if (n <= 0 && due(now, d->enter_at + SVC_DIAL_REENTER_MS)) {   /* the list never loaded (offline at boot?): try again */
         d->enter_at = now;
@@ -731,7 +741,7 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t
     }
     if (d->cand < 0 || d->cand >= n) {
         int c = cb->current(cb->ctx, d->cur);
-        d->cand = (c >= 0 && c < n) ? c : 0;
+        d->cand = (c >= 0 && c < n) ? c : (delta > 0 ? -1 : 0);   /* nothing active: the first tick shows the first (or last) item */
     }
     long c = (long)(d->cand + delta % n) % n;   /* wraps around the list */
     d->cand = (int)(c < 0 ? c + n : c);
@@ -764,6 +774,27 @@ svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool act
     return idle ? SVC_DIAL_IDLE : SVC_DIAL_MODE;
 }
 
+void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb)
+{
+    d->cand = -1;
+    d->cand_pending = false;
+    cb->changed(cb->ctx);
+}
+
+svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *other, bool committed)
+{
+    if (acting->browse == SVC_BROWSE_NONE || other->browse == SVC_BROWSE_NONE) {
+        return SVC_REL_NONE;
+    }
+    if (committed) {
+        return SVC_REL_CANCEL;
+    }
+    if (acting->browse == SVC_BROWSE_CHILD) {
+        return other->browse == SVC_BROWSE_PARENT ? SVC_REL_TOUCH : SVC_REL_CANCEL;   /* two children share one list */
+    }
+    return SVC_REL_CANCEL;   /* one parent at a time decides the list */
+}
+
 void svc_dial_touch(svc_dial_t *d, uint64_t now)
 {
     if (d->cand_pending) {
@@ -778,9 +809,7 @@ void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
             dial_flush(d, cb, now);
         }
     } else if (d->cand_pending && due(now, d->cancel_at)) {   /* only looked at: nothing was chosen */
-        d->cand = -1;
-        d->cand_pending = false;
-        cb->changed(cb->ctx);
+        svc_dial_cancel(d, cb);
     }
 }
 
