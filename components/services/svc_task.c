@@ -60,8 +60,9 @@ static portMUX_TYPE s_inq_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool inq_push(int page, int knob, bool press, int delta)
 {
     uint64_t now = now_ms();
+    uint32_t gen = config_generation();
     portENTER_CRITICAL(&s_inq_mux);
-    bool ok = svc_inq_push(&s_inq, page, knob, press, delta, now);
+    bool ok = svc_inq_push(&s_inq, page, knob, press, delta, now, gen);
     portEXIT_CRITICAL(&s_inq_mux);
     return ok;
 }
@@ -92,10 +93,12 @@ static void show(dial_t *d)
     if (!err) {
         d->failed = false;
     }
-    /* Also while ERR is shown: the service records the identity of the candidate it displays inside dial_view(), and the next
-     * apply uses it (a retry during the error display must find the candidate that was turned to). */
-    d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
-                      d->st.acc + d->st.inflight, &v);
+    /* The service records the identity of the candidate it displays inside dial_view(), and apply uses it. While ERR hides a candidate that
+     * could not be chosen, nothing new is recorded: the next press tries the same one again, whatever became of the list meanwhile. */
+    if (!(err && d->st.cand_pending)) {
+        d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
+                          d->st.acc + d->st.inflight, &v);
+    }
     if (err || d->st.loading) {
         memset(&v, 0, sizeof(v));
         strlcpy(v.text, err ? "ERR" : "Loading", sizeof(v.text));
@@ -462,6 +465,10 @@ static void task(void *arg)
                     bool idle = svc_dial_press_idle(&d->st);
                     if (idle && svc_inq_action_late(&ev, now_ms())) {
                         ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
+                        break;
+                    }
+                    if (idle && ev.gen != config_generation()) {   /* the action may be another one than when it was pressed */
+                        ESP_LOGW(TAG, "knob %d: %d press(es) made before the config changed ignored", d->knob, ev.n_press - n);
                         break;
                     }
                     bool acted = idle && press_action(d);

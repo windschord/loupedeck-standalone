@@ -876,7 +876,7 @@ static svc_inq_evt_t *inq_at(svc_inq_t *q, int i)
     return &q->e[(q->head + i) % SVC_INQ_LEN];
 }
 
-bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now)
+bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now, uint32_t gen)
 {
     if (q->n > 0) {   /* only the queue TAIL: merging with an older entry would reorder the input around the events in between */
         svc_inq_evt_t *e = inq_at(q, q->n - 1);
@@ -887,9 +887,8 @@ bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint6
                 e->at = now;
                 return true;
             }
-            if (press && e->press && e->n_press < UINT8_MAX) {
-                e->n_press++;
-                e->at = now;
+            if (press && e->press && e->n_press < UINT8_MAX && e->gen == gen && !due(now, e->at + SVC_INQ_PRESS_MERGE_MS)) {
+                e->n_press++;   /* its age stays right for each of them: how old a press is decides whether it still counts */
                 return true;
             }
         }
@@ -897,7 +896,7 @@ bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint6
     if (q->n >= SVC_INQ_LEN) {
         return false;
     }
-    *inq_at(q, q->n) = (svc_inq_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, press ? 0 : delta, now };
+    *inq_at(q, q->n) = (svc_inq_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, press ? 0 : delta, now, gen };
     q->n++;
     return true;
 }

@@ -1243,7 +1243,6 @@ static int songs_apply(int knob, int idx)
         }
         ok = !strcmp(s_cand[knob].id, whole ? SONG_WHOLE : t.uri);   /* exactly what the side screen showed */
     }
-    spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
     CACHE_UNLOCK();
     if (!ok) {
         svc_set_error(&SPOTIFY, "選択した候補を特定できません。もう一度選んでください");
@@ -1264,6 +1263,7 @@ static int songs_apply(int knob, int idx)
         }
         strlcpy(s_applied_ctx, ctx, sizeof(s_applied_ctx));
         s_applied_ms = mono_ms();
+        spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);   /* after a failure it stays: a press tries it again */
         if (!whole && s_np_valid) {   /* show it at once; the poll that follows brings the real state */
             strlcpy(s_np.title, t.title, sizeof(s_np.title));
             strlcpy(s_np.artist, t.artist, sizeof(s_np.artist));
@@ -1639,8 +1639,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
         } else {
             CACHE_LOCK();
             cand_expire(knob);   /* a candidate shown for another link is not applied (nor is the list it came from) */
-            idx = spotify_cand_find_playlist(s_cand, SVC_DIAL_KEYS, knob, s_pl, s_npl > 0 ? s_npl : 0);
-            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
+            idx = spotify_cand_find_playlist(s_cand, SVC_DIAL_KEYS, knob, s_pl, s_npl > 0 ? s_npl : 0);   /* kept: a press after a failure tries it again */
             if (idx >= 0 && idx < s_npl) {
                 strcpy(uri, s_pl[idx].uri);
                 strlcpy(name, s_pl[idx].name, sizeof(name));
@@ -1668,7 +1667,6 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
         CACHE_LOCK();
         cand_expire(knob);
         idx = spotify_cand_find_device(s_cand, SVC_DIAL_KEYS, knob, s_dev, s_ndev > 0 ? s_ndev : 0);
-        spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
         if (idx >= 0 && idx < s_ndev) {
             d = s_dev[idx];
             ok = true;
@@ -1682,6 +1680,9 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
         }
     }
     if (e == ESP_OK) {
+        CACHE_LOCK();
+        spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);
+        CACHE_UNLOCK();
         poll_kick();
     }
     return e == ESP_OK ? 0 : (int)e;

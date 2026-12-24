@@ -619,48 +619,53 @@ static void test_inq(void)
     static svc_inq_t q;
     svc_inq_evt_t e;
     CHECK(!svc_inq_pop(&q, &e), "empty");
-    /* REQ-0049: a press that waited too long does not run the knob's own action; merged presses count from the last one */
-    svc_inq_push(&q, 0, 1, true, 0, 1000);
-    svc_inq_push(&q, 0, 1, true, 0, 1500);
-    CHECK(svc_inq_pop(&q, &e) && e.at == 1500 && !svc_inq_action_late(&e, 1500) && !svc_inq_action_late(&e, 3499) && svc_inq_action_late(&e, 3500), "late press");
-    svc_inq_push(&q, 0, 1, true, 0, 0xFFFFFF00ull);   /* across 2^32 ms */
+    /* REQ-0049: a press that waited too long does not run the knob's own action; merged presses count from the first one */
+    svc_inq_push(&q, 0, 1, true, 0, 1000, 1);
+    svc_inq_push(&q, 0, 1, true, 0, 1199, 1);
+    svc_inq_push(&q, 0, 1, true, 0, 1200, 1);
+    CHECK(q.n == 2 && svc_inq_pop(&q, &e) && e.n_press == 2 && e.at == 1000 && !svc_inq_action_late(&e, 2999) && svc_inq_action_late(&e, 3000), "late press");
+    CHECK(svc_inq_pop(&q, &e) && e.n_press == 1 && !svc_inq_action_late(&e, 3000), "a later press is not made older, nor the first one younger");
+    svc_inq_push(&q, 0, 1, true, 0, 100, 1);
+    svc_inq_push(&q, 0, 1, true, 0, 100, 2);
+    CHECK(q.n == 2 && svc_inq_pop(&q, &e) && e.gen == 1 && svc_inq_pop(&q, &e) && e.gen == 2, "presses before and after a config change stay apart");
+    svc_inq_push(&q, 0, 1, true, 0, 0xFFFFFF00ull, 1);   /* across 2^32 ms */
     CHECK(svc_inq_pop(&q, &e) && !svc_inq_action_late(&e, 0x100000010ull) && svc_inq_action_late(&e, 0xFFFFFF00ull + 2000), "late press across 2^32");
     for (int i = 0; i < 300; i++) {   /* the counter never wraps */
-        svc_inq_push(&q, 0, 1, true, 0, 100);
+        svc_inq_push(&q, 0, 1, true, 0, 100, 1);
     }
     CHECK(q.n == 2 && svc_inq_pop(&q, &e) && e.n_press == 255 && svc_inq_pop(&q, &e) && e.n_press == 45, "300 presses = 255 + 45");
     /* consecutive rotations are summed, presses counted; a press is an ordering boundary */
-    svc_inq_push(&q, 0, 1, false, 2, 100);
-    svc_inq_push(&q, 0, 1, false, -5, 100);
-    svc_inq_push(&q, 0, 1, true, 0, 100);
-    svc_inq_push(&q, 0, 1, true, 0, 100);
-    svc_inq_push(&q, 0, 1, false, 1, 100);
-    svc_inq_push(&q, 0, 2, false, 1, 100);   /* another knob */
-    svc_inq_push(&q, 1, 2, false, 1, 100);   /* another page */
+    svc_inq_push(&q, 0, 1, false, 2, 100, 1);
+    svc_inq_push(&q, 0, 1, false, -5, 100, 1);
+    svc_inq_push(&q, 0, 1, true, 0, 100, 1);
+    svc_inq_push(&q, 0, 1, true, 0, 100, 1);
+    svc_inq_push(&q, 0, 1, false, 1, 100, 1);
+    svc_inq_push(&q, 0, 2, false, 1, 100, 1);   /* another knob */
+    svc_inq_push(&q, 1, 2, false, 1, 100, 1);   /* another page */
     CHECK(q.n == 5, "entries %d", q.n);
     CHECK(svc_inq_pop(&q, &e) && !e.press && e.delta == -3 && e.knob == 1, "summed");
     CHECK(svc_inq_pop(&q, &e) && e.press && e.n_press == 2 && e.delta == 0, "counted");
     CHECK(svc_inq_pop(&q, &e) && !e.press && e.delta == 1, "order kept");
     CHECK(svc_inq_pop(&q, &e) && e.knob == 2 && e.page == 0 && svc_inq_pop(&q, &e) && e.page == 1 && !svc_inq_pop(&q, &e), "pages and knobs apart");
-    svc_inq_push(&q, 0, 1, false, 100000, 100);
+    svc_inq_push(&q, 0, 1, false, 100000, 100, 1);
     CHECK(svc_inq_pop(&q, &e) && e.delta == 100000, "first event as is");
-    svc_inq_push(&q, 0, 1, false, 1000, 100);
-    svc_inq_push(&q, 0, 1, false, 1000, 100);
+    svc_inq_push(&q, 0, 1, false, 1000, 100, 1);
+    svc_inq_push(&q, 0, 1, false, 1000, 100, 1);
     CHECK(svc_inq_pop(&q, &e) && e.delta == SVC_INQ_ROT_MAX, "sum is capped");
     /* full: only a mergeable event is kept (the ring has wrapped by now) */
     for (int i = 0; i < SVC_INQ_LEN; i++) {
-        CHECK(svc_inq_push(&q, 0, 1 + i % 2, true, 0, 100), "push %d", i);
+        CHECK(svc_inq_push(&q, 0, 1 + i % 2, true, 0, 100, 1), "push %d", i);
     }
-    CHECK(!svc_inq_push(&q, 0, 1, true, 0, 100) && svc_inq_push(&q, 0, 2, true, 0, 100), "full");
+    CHECK(!svc_inq_push(&q, 0, 1, true, 0, 100, 1) && svc_inq_push(&q, 0, 2, true, 0, 100, 1), "full");
     /* REQ-0046: presses made while the choice was being carried out are forgotten, up to the next turn of that knob */
     CHECK(svc_inq_drop_presses(&q, 0, 1) == SVC_INQ_LEN / 2 && q.n == SVC_INQ_LEN / 2, "all presses of knob 1 dropped, left %d", q.n);
     CHECK(svc_inq_drop_presses(&q, 0, 2) == SVC_INQ_LEN / 2 + 1 && q.n == 0, "merged presses are counted");
-    svc_inq_push(&q, 0, 1, true, 0, 100);
-    svc_inq_push(&q, 0, 3, true, 0, 100);
-    svc_inq_push(&q, 1, 1, true, 0, 100);
-    svc_inq_push(&q, 0, 1, true, 0, 100);
-    svc_inq_push(&q, 0, 1, false, 1, 100);
-    svc_inq_push(&q, 0, 1, true, 0, 100);
+    svc_inq_push(&q, 0, 1, true, 0, 100, 1);
+    svc_inq_push(&q, 0, 3, true, 0, 100, 1);
+    svc_inq_push(&q, 1, 1, true, 0, 100, 1);
+    svc_inq_push(&q, 0, 1, true, 0, 100, 1);
+    svc_inq_push(&q, 0, 1, false, 1, 100, 1);
+    svc_inq_push(&q, 0, 1, true, 0, 100, 1);
     CHECK(svc_inq_drop_presses(&q, 0, 1) == 2 && q.n == 4, "two impatient presses");
     CHECK(svc_inq_pop(&q, &e) && e.knob == 3 && svc_inq_pop(&q, &e) && e.page == 1 && e.press, "other knob and page untouched");
     CHECK(svc_inq_pop(&q, &e) && e.delta == 1 && svc_inq_pop(&q, &e) && e.press && !svc_inq_pop(&q, &e), "turn + press after it kept");
