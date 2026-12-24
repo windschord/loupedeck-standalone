@@ -824,6 +824,7 @@ void svc_dial_shown(svc_dial_t *d, uint64_t now)
 {
     if (d->prep_ran) {
         d->enter_at = now;
+        d->shown_at = now;   /* also when it failed: a press made while it was loading means nothing */
         d->prep_ran = false;
     }
     if (d->cand_pending) {
@@ -834,7 +835,7 @@ void svc_dial_shown(svc_dial_t *d, uint64_t now)
 
 bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at)
 {
-    return d->cand_pending && at < d->shown_at;
+    return at < d->shown_at;
 }
 
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
