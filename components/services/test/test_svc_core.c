@@ -434,6 +434,13 @@ static void test_dial(void)
     CHECK(d.cand_pending && svc_dial_wait_ms(&d, 110200) == 5000, "still there after a slow failure");
     r.fail = false;
     CHECK(svc_dial_press(&d, &cb, false, 110300) == SVC_DIAL_COMMIT && r.n_apply == 3 && r.applies[2] == 2 && r.applies[1] == 2, "second press applies the same item");
+    /* REQ-0046: a press that was made before the candidate appeared (it waited behind a request) does not choose it */
+    svc_dial_rotate(&d, &cb, 1, 110310);
+    svc_dial_shown(&d, 118000);
+    CHECK(svc_dial_press_blind(&d, 117999) && !svc_dial_press_blind(&d, 118000) && svc_dial_wait_ms(&d, 118000) == 5000, "blind press");
+    svc_dial_tick(&d, &cb, 123000);
+    CHECK(!svc_dial_press_blind(&d, 100) && !d.cand_pending, "no candidate: the press means something else");
+    svc_dial_shown(&d, 124000);
     svc_dial_touch(&d, 110400);
     CHECK(svc_dial_wait_ms(&d, 110400) == -1, "touch without a candidate does nothing");
     /* empty list: rotation ignored */

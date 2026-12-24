@@ -412,6 +412,9 @@ static void task(void *arg)
             svc_dial_cb_t cb = cb_for(d);
             if (ev.press) {
                 for (int n = 0; n < ev.n_press; n++) {
+                    if (svc_dial_press_blind(&d->st, ev.at)) {
+                        break;
+                    }
                     bool idle = svc_dial_press_idle(&d->st);
                     if (idle && svc_inq_action_late(&ev, now_ms())) {
                         ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
@@ -431,6 +434,7 @@ static void task(void *arg)
                 d->err_until = 0;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046). "failed" stays
                                        set, so the screen is redrawn below even when the rotation changes nothing */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
+                svc_dial_shown(&d->st, now_ms());
             }
         }
         now = now_ms();

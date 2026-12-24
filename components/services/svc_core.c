@@ -771,6 +771,19 @@ void svc_dial_touch(svc_dial_t *d, uint64_t now)
     }
 }
 
+void svc_dial_shown(svc_dial_t *d, uint64_t now)
+{
+    if (d->cand_pending) {
+        d->shown_at = now;
+        svc_dial_touch(d, now);
+    }
+}
+
+bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at)
+{
+    return d->cand_pending && at < d->shown_at;
+}
+
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
     if (d->kind[d->cur] == SVC_MODE_DELTA) {
