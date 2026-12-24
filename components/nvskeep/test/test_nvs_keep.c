@@ -762,6 +762,32 @@ static void test_copy_stays(void)
     CHECK(memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0);
     in_child(boot_deleted);
     in_child(boot_deleted);
+    /* also if that cannot be read for a while */
+    static uint8_t nvs[sizeof(g->nvs)], keep[sizeof(g->keep)];
+    memcpy(nvs, g->nvs, sizeof(nvs));
+    memcpy(keep, g->keep, sizeof(keep));
+    g->reads = 0;
+    in_child(boot_deleted);
+    const int reads = g->reads;
+    CHECK(reads > 100);
+    for (int from = 0; from < reads; from++) {
+        for (int len = 0; len < 3; len++) {
+            again("copy stays, then a read error", from, len);
+            memcpy(g->nvs, nvs, sizeof(nvs));
+            memcpy(g->keep, keep, sizeof(keep));
+            g->fail_to = 1000000;
+            g->fail_on = 'k';
+            g->read_on = 'n';
+            g->read_from = from;
+            g->read_to = from + (len == 0 ? 1 : len == 1 ? 5 : 40);
+            in_child(boot_reads);
+            flash_ok();
+            in_child(boot_deleted);
+        }
+    }
+    again("copy stays", n, 1);
+    memcpy(g->nvs, nvs, sizeof(nvs));
+    memcpy(g->keep, keep, sizeof(keep));
     flash_ok();
     g_deleted = true;
     in_child(boot_deleted);

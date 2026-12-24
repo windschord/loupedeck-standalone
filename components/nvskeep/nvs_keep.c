@@ -274,16 +274,27 @@ static bool reopen(void)
  * missing was deleted since then. */
 #define DONE_KEY "done"
 
+/* s_unsure: it could not be read. The library can also go on without an entry that it could not read, so look twice. */
 static bool done_get(void)
 {
-    nvs_handle_t h;
-    uint32_t crc;
-    if (nvs_open(KEEP_LABEL, NVS_READONLY, &h) != ESP_OK) {
-        return false;
+    s_unsure = false;
+    for (int i = 0; i < 2; i++) {
+        nvs_handle_t h;
+        uint32_t crc = 0;
+        esp_err_t err = i == 0 || reopen() ? nvs_open(KEEP_LABEL, NVS_READONLY, &h) : ESP_FAIL;
+        if (err == ESP_OK) {
+            err = nvs_get_u32(h, DONE_KEY, &crc);
+            nvs_close(h);
+        }
+        if (err == ESP_OK) {
+            return crc == s_crc;
+        }
+        if (err != ESP_ERR_NVS_NOT_FOUND) {
+            s_unsure = true;
+            return false;
+        }
     }
-    const bool done = nvs_get_u32(h, DONE_KEY, &crc) == ESP_OK && crc == s_crc;
-    nvs_close(h);
-    return done;
+    return false;
 }
 
 static bool done_set(bool done)
@@ -399,11 +410,12 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
         }
         return ESP_OK;
     }
-    bool ok = copy_all(NULL);
+    const bool may_be_done = now == NVS_USED && s_unsure;       /* then nothing may be added */
+    bool ok = !may_be_done && copy_all(NULL);
     if (now == NVS_EMPTY) {
         ok = ok && esp_partition_erase_range(s_nvs, 0, s_nvs->size) == ESP_OK && nvs_flash_init() == ESP_OK && copy_all(entry_write) &&
              reopen() && copy_all(entry_same);
-    } else if (now == NVS_USED) {
+    } else if (now == NVS_USED && !may_be_done) {
         for (int i = 0; i < 3; i++) {
             if (ok && copy_all(entry_add) && reopen() && copy_all(entry_there)) {
                 break;
