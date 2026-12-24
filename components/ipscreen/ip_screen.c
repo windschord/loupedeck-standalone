@@ -21,6 +21,12 @@ void ip_screen_reset(ip_screen_t *m)
     memset(m, 0, sizeof(*m));
 }
 
+/* False also when `now_ms` was read just before another task set `since_ms` */
+static bool elapsed(uint64_t since_ms, uint64_t now_ms, uint32_t ms)
+{
+    return now_ms >= since_ms && now_ms - since_ms >= ms;
+}
+
 static void open_screen(ip_screen_t *m, uint64_t now_ms)
 {
     m->down = false;
@@ -51,7 +57,7 @@ ip_input_t ip_screen_button(ip_screen_t *m, uint8_t id, bool pressed, uint64_t n
     }
     if (id == IP_SCREEN_BUTTON_ID && m->down) {
         m->down = false;
-        if (now_ms - m->press_ms >= IP_SCREEN_HOLD_MS) {
+        if (elapsed(m->press_ms, now_ms, IP_SCREEN_HOLD_MS)) {
             open_screen(m, now_ms);     /* released before the timer ran */
         }
     }
@@ -93,9 +99,9 @@ void ip_screen_taken(ip_screen_t *m, bool pressed)
 
 void ip_screen_tick(ip_screen_t *m, uint64_t now_ms)
 {
-    if (m->down && now_ms - m->press_ms >= IP_SCREEN_HOLD_MS) {
+    if (m->down && elapsed(m->press_ms, now_ms, IP_SCREEN_HOLD_MS)) {
         open_screen(m, now_ms);
-    } else if (m->open && now_ms - m->open_ms >= IP_SCREEN_SHOW_MS) {
+    } else if (m->open && elapsed(m->open_ms, now_ms, IP_SCREEN_SHOW_MS)) {
         m->open = false;
     }
 }

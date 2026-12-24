@@ -45,6 +45,11 @@ static void test_short_press(void)
     CHECK(ip_screen_rotate(&m) == IP_INPUT_PASS);
     CHECK(ip_screen_touch(&m, 0, IP_TOUCH_START, false) == IP_INPUT_PASS);
     CHECK(ip_screen_button(&m, BTN, false, 21400) == IP_INPUT_PASS);
+    /* a timer that read the clock just before the press */
+    ip_screen_button(&m, BTN, true, 25000);
+    ip_screen_tick(&m, 24999);
+    CHECK(!m.open);
+    ip_screen_button(&m, BTN, false, 25100);
     /* holding another button never opens it */
     ip_screen_button(&m, OTHER, true, 30000);
     ip_screen_tick(&m, 30000 + IP_SCREEN_HOLD_MS);
@@ -67,6 +72,8 @@ static void test_hold(void)
     ip_screen_reset(&m);
     ip_screen_button(&m, BTN, true, 1000);
     CHECK(ip_screen_button(&m, BTN, false, 1000 + IP_SCREEN_HOLD_MS) == IP_INPUT_PASS);
+    CHECK(m.open);
+    ip_screen_tick(&m, IP_SCREEN_HOLD_MS);      /* read before it opened */
     CHECK(m.open);
     /* time is up */
     ip_screen_tick(&m, 1000 + IP_SCREEN_HOLD_MS + IP_SCREEN_SHOW_MS - 1);
