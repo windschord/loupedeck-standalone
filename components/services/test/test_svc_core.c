@@ -439,7 +439,7 @@ static void test_dial(void)
     svc_dial_shown(&d, 118000);
     CHECK(svc_dial_press_blind(&d, 117999) && !svc_dial_press_blind(&d, 118000) && svc_dial_wait_ms(&d, 118000) == 5000, "blind press");
     svc_dial_tick(&d, &cb, 123000);
-    CHECK(!svc_dial_press_blind(&d, 100) && !d.cand_pending, "no candidate: the press means something else");
+    CHECK(svc_dial_press_blind(&d, 122999) && !svc_dial_press_blind(&d, 123000) && !d.cand_pending, "a press meant for the dropped candidate does nothing, a later one means something else");
     svc_dial_shown(&d, 124000);
     svc_dial_touch(&d, 110400);
     CHECK(svc_dial_wait_ms(&d, 110400) == -1, "touch without a candidate does nothing");
@@ -525,6 +525,7 @@ static void test_dial(void)
     CHECK(svc_dial_wait_ms(&w, 0x100000020ull + 0x80000000ull * 3) == -1, "nothing left waiting");
 }
 
+/* REQ-0049 */
 static void test_inq(void)
 {
     static svc_inq_t q;

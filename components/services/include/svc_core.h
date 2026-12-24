@@ -239,7 +239,7 @@ typedef struct {
     uint64_t last_flush;
     int cand;                    /* SELECT: highlighted index or -1 */
     bool cand_pending;
-    uint64_t shown_at;           /* SELECT: when the candidate appeared on the screen */
+    uint64_t shown_at;           /* SELECT: when the candidate appeared on the screen or was dropped */
     uint64_t cancel_at;          /* SELECT: when a candidate nobody chose is dropped */
     uint64_t enter_at;           /* time of the last enter() (rate limit of the SELECT list reload) */
 } svc_dial_t;
@@ -271,8 +271,8 @@ svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool act
 void svc_dial_touch(svc_dial_t *d, uint64_t now);
 /** The candidate svc_dial_rotate() chose is on the screen since `now` (hooks may have blocked): the idle time starts here too. */
 void svc_dial_shown(svc_dial_t *d, uint64_t now);
-/** A press made at `at`, before the candidate it would commit was on the screen (it waited behind a request): it must be ignored, a press
- *  chooses only what the user saw (REQ-0046). */
+/** A press made at `at`, before the candidate it would commit was on the screen, or before the candidate it was meant for was dropped (it
+ *  waited behind a request): it must be ignored, a press acts only on what the user saw (REQ-0046). */
 bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at);
 /** Flush what is due / drop a candidate that was not chosen in time. */
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);

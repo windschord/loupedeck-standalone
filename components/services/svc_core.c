@@ -781,7 +781,7 @@ void svc_dial_shown(svc_dial_t *d, uint64_t now)
 
 bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at)
 {
-    return d->cand_pending && at < d->shown_at;
+    return at < d->shown_at;
 }
 
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
@@ -793,6 +793,7 @@ void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
     } else if (d->cand_pending && due(now, d->cancel_at)) {   /* only looked at: nothing was chosen */
         d->cand = -1;
         d->cand_pending = false;
+        d->shown_at = now;   /* a press made before this meant the candidate, not what the knob does without one */
         cb->changed(cb->ctx);
     }
 }

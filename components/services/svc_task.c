@@ -423,7 +423,7 @@ static void task(void *arg)
                         ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
                         break;
                     }
-                    if (idle && ev.gen != config_generation()) {   /* the action may be another one than when it was pressed */
+                    if (!d->st.cand_pending && ev.gen != config_generation()) {   /* the action or the modes may be others than when it was pressed */
                         ESP_LOGW(TAG, "knob %d: %d press(es) made before the config changed ignored", d->knob, ev.n_press - n);
                         break;
                     }
@@ -450,7 +450,7 @@ static void task(void *arg)
                 dial_t *d = &s_dials[p][k];
                 if (d->bound) {
                     svc_dial_cb_t cb = cb_for(d);
-                    svc_dial_tick(&d->st, &cb, now);
+                    svc_dial_tick(&d->st, &cb, now_ms());   /* not `now`: another dial of this loop may have waited for a request */
                     if (d->failed && now >= d->err_until) {
                         show(d);   /* error display over */
                     }
