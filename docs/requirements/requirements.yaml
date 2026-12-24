@@ -761,6 +761,80 @@ requirements:
         ref: 設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する
         observable: 1回目は、アイコンとラベルの付いたキーが並ぶ。2回目は、自分の設定のまま表示される
         method: device
+  - id: REQ-0044
+    title: Spotify との連携の方法
+    statement: 利用者が Spotify で許可した後のブラウザの URL を貼り付けた時、システムは Spotify との連携を完了しなければならない。許可コードを、利用者のブラウザ、本システム、Spotify のほかの場所へ渡す仕組みを使ってはならない
+    type: constraint
+    status: active
+    priority: must
+    stories:
+      - US-009
+    rationale:
+      why: 許可コードはアカウントの操作につながるので、通る場所は少ないほどよく、誰でも開ける場所に置いたページを連携の経路に加えるべきではないため
+      source: 2026-12-24 の所有者の決定（中継ページは、セキュリティのリスクが心配なので現時点では公開しない）
+      decided_at: "2026-12-24"
+      tradeoff: '採らなかった案: 許可コードを機器へ渡すだけの中継ページを GitHub Pages に置く。URL を写して貼り付ける操作は無くなるが、公開したページの改ざんや転送先の取り違えが、連携の安全に関わるようになる。貼り付ける操作は残る'
+    verification:
+      - kind: test
+        ref: components/services/test/test_svc_core.c::test_redirect_parse
+      - kind: review
+        ref: components/spotify の redirect URI が 127.0.0.1 のままで、許可コードを受け取る入口が POST /api/services/<id>/auth/finish だけであることをコードで確認する
+  - id: REQ-0045
+    title: Spotify の役割と操作の自由な配置
+    statement: システムは、Spotify のノブの役割を6つのどのノブにも、操作とジャケットの表示をどのキーにも割り当てられるようにしなければならない。ノブの役割の表示は、割り当てたノブの横の画面に出さなければならない。特定のノブやキーの位置を、動作の条件にしてはならない
+    type: functional
+    status: draft
+    priority: must
+    stories:
+      - US-009
+    rationale:
+      why: どのノブとキーが使いやすいかは、利き手、置き場所、ほかに割り当てている操作によって人ごとに違うので、配置は利用者が決めるものであるべきため
+      source: 2026-12-24 の所有者の決定（ダイヤルの設定もボタンの位置も、利用者が任意の場所に置けることを前提にする）
+      decided_at: "2026-12-24"
+      tradeoff: 見本の配置（右の3つのノブと下の1段）は、最初の値にだけ使う
+  - id: REQ-0046
+    title: 選ぶノブは押した時に決まる
+    statement: プレイリスト、曲、再生先を選ぶノブを回した時、システムは候補の表示だけを変え、再生と再生先を変えてはならない。ノブを押した時に、表示している候補に決めなければならない。最後の操作から5秒たった時は、候補を取り消して元の表示に戻さなければならない
+    type: functional
+    status: draft
+    priority: must
+    stories:
+      - US-009
+    rationale:
+      why: 眺めているだけで曲が変わると、聴いている曲を気にせずに選ぶことができないため。何かが変わるのは、利用者が決めた時だけであるべき
+      source: 2026-12-24 の所有者の決定（ノブで選び、押すと再生する形で進める）。再生先も同じにすることと、5秒という値は、開発側の案
+      decided_at: "2026-12-24"
+  - id: REQ-0047
+    title: プレイリストの中の曲を選ぶ
+    statement: システムは、選んでいるプレイリストの曲を1曲ずつ選べるノブの役割を持たなければならない。プレイリストを選んでいない時は、再生中のプレイリストの曲を対象にしなければならない。曲の一覧を取得できないプレイリストの時は、その旨を表示し、押した時にそのプレイリストを最初から再生しなければならない
+    type: functional
+    status: draft
+    priority: must
+    stories:
+      - US-009
+    depends_on:
+      - REQ-0046
+    rationale:
+      why: 聴きたい曲が決まっている時に、何曲も送らずに、曲を見てから選べるべきため
+      source: 2026-12-24 の所有者の決定（ノブでプレイリストを選び、その中の曲も選ぶ）
+      decided_at: "2026-12-24"
+      tradeoff: Spotify は、利用者のものでないプレイリストの曲の一覧を返さない（2026年2月の変更）
+  - id: REQ-0048
+    title: 選んでいる候補のジャケットの表示
+    statement: プレイリストか曲を選んでいる間、システムは候補のジャケットと名前を、回しているノブの横の画面と、同じページに置いた Spotify のキーに表示しなければならない。Spotify のほかの用途のキーは、選んでいる間も表示と動作を変えてはならない
+    type: functional
+    status: draft
+    priority: must
+    stories:
+      - US-009
+    depends_on:
+      - REQ-0045
+      - REQ-0046
+    rationale:
+      why: 名前だけでは思い出せない時も、絵を見れば選べるため。照明のように急に使うキーは、選んでいる間も使えるべき
+      source: 2026-12-24 の所有者の決定（候補をジャケット付きで見ながら選ぶ）。表示する場所の決め方は、ほかのキーが使える案を開発側の提案で採ったもので、所有者の確認はまだない
+      decided_at: "2026-12-24"
+      tradeoff: '採らなかった案: 中央のキー全部を使って大きく見せる。ジャケットは大きくなるが、選んでいる間はほかのキーが使えない'
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者
@@ -801,4 +875,9 @@ stories:
     as_a: 開発者
     i_want: ビルド・ホストテストの品質基準を CI で維持したい
     so_that: 実機を使わずに回帰を検出できる
+    status: draft
+  - id: US-009
+    as_a: Spotify を聴く Loupedeck Live の所有者
+    i_want: ノブとキーで、ジャケットを見ながらプレイリストと曲を選んで再生したい
+    so_that: スマホや PC の画面を開かずに、手元で聴きたいものを流せる
     status: draft

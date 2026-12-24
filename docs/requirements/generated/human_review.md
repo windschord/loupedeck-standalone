@@ -38,3 +38,8 @@
 | 未確認 | REQ-0041 | acceptance(実機で Spotify を再生し、音量のダイヤルを回す。次に、スマホなど別の機器で音量を変える, device) 未確認 |
 | 未確認 | REQ-0042 | acceptance(実機で、Spotify の再生のキーをオン・オフを切り替えるキーに設定し、再生、一時停止、Spotify との連携の解除を順に行う, device) 未確認 |
 | 未確認 | REQ-0043 | acceptance(設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する, device) 未確認 |
+| 検証手段の確認 | REQ-0044 | review(components/spotify の redirect URI が 127.0.0.1 のままで、許可コードを受け取る入口が POST /api/services/<id>/auth/finish だけであることをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 要求の確定待ち | REQ-0045 | draft のまま。active にするか判断が必要 |
+| 要求の確定待ち | REQ-0046 | draft のまま。active にするか判断が必要 |
+| 要求の確定待ち | REQ-0047 | draft のまま。active にするか判断が必要 |
+| 要求の確定待ち | REQ-0048 | draft のまま。active にするか判断が必要 |
