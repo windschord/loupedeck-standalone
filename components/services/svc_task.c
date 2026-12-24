@@ -472,7 +472,7 @@ static void relate(dial_t *d, bool committed)
             svc_dial_touch(&o->st, now_ms());
         } else if (r == SVC_REL_CANCEL) {
             svc_dial_cb_t cb = cb_for(o);
-            svc_dial_cancel(&o->st, &cb);
+            svc_dial_cancel(&o->st, &cb, now_ms());
         }
     }
 }
@@ -539,7 +539,7 @@ static void task(void *arg)
                         ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
                         break;
                     }
-                    if (idle && ev.gen != config_generation()) {   /* the action may be another one than when it was pressed */
+                    if (!d->st.cand_pending && ev.gen != config_generation()) {   /* the action or the modes may be others than when it was pressed */
                         ESP_LOGW(TAG, "knob %d: %d press(es) made before the config changed ignored", d->knob, ev.n_press - n);
                         break;
                     }
@@ -551,6 +551,8 @@ static void task(void *arg)
                         svc_dial_touch(&d->st, now_ms());
                         if (pr == SVC_DIAL_COMMIT) {
                             relate(d, true);
+                        } else if (d->modes[d->st.cur]->browse == SVC_BROWSE_CHILD) {
+                            relate(d, false);   /* the list stays as long as its song can be tried again */
                         }
                         inq_drop_presses(d->page, d->knob);
                         break;
@@ -572,7 +574,7 @@ static void task(void *arg)
                 dial_t *d = &s_dials[p][k];
                 if (d->bound) {
                     svc_dial_cb_t cb = cb_for(d);
-                    svc_dial_tick(&d->st, &cb, now);
+                    svc_dial_tick(&d->st, &cb, now_ms());   /* not `now`: another dial of this loop may have waited for a request */
                     if (d->failed && now >= d->err_until) {
                         show(d);   /* error display over */
                     }

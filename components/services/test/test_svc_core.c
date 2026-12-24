@@ -439,7 +439,7 @@ static void test_dial(void)
     svc_dial_shown(&d, 118000);
     CHECK(svc_dial_press_blind(&d, 117999) && !svc_dial_press_blind(&d, 118000) && svc_dial_wait_ms(&d, 118000) == 5000, "blind press");
     svc_dial_tick(&d, &cb, 123000);
-    CHECK(!svc_dial_press_blind(&d, 118000) && !d.cand_pending, "no candidate: a later press means something else");
+    CHECK(svc_dial_press_blind(&d, 122999) && !svc_dial_press_blind(&d, 123000) && !d.cand_pending, "a press meant for the dropped candidate does nothing, a later one means something else");
     svc_dial_shown(&d, 124000);
     svc_dial_touch(&d, 110400);
     CHECK(svc_dial_wait_ms(&d, 110400) == -1, "touch without a candidate does nothing");
@@ -563,15 +563,16 @@ static void test_dial_prepare(void)
     g_prep.need = true;   /* another list would be wanted, but a choice is going on */
     svc_dial_rotate(&d, &cb, 1, 200);
     CHECK(g_prep.run == 1 && d.cand == 1, "never replaced under a candidate");
-    svc_dial_cancel(&d, &cb);
+    svc_dial_cancel(&d, &cb, 250);
     CHECK(!d.cand_pending && d.cand == -1 && r.n_apply == 0, "cancel applies nothing");
+    CHECK(svc_dial_press_blind(&d, 249) && !svc_dial_press_blind(&d, 250), "nor does a press that was meant for it do something else");
     svc_dial_rotate(&d, &cb, 1, 300);
     CHECK(g_prep.run == 2 && d.cand == 0, "a new choice loads the list that is wanted now, at once");
-    svc_dial_cancel(&d, &cb);
+    svc_dial_cancel(&d, &cb, 0);
     svc_dial_rotate(&d, &cb, 1, 400);
     CHECK(g_prep.run == 2 && d.cand == 0, "still the right one: not loaded again");
     /* a failure (offline) is not repeated on every tick */
-    svc_dial_cancel(&d, &cb);
+    svc_dial_cancel(&d, &cb, 0);
     g_prep.need = true;
     g_prep.ok = false;
     svc_dial_rotate(&d, &cb, 1, 500);
@@ -583,7 +584,7 @@ static void test_dial_prepare(void)
     svc_dial_rotate(&d, &cb, 1, 500 + SVC_DIAL_REENTER_MS);
     CHECK(g_prep.run == 4 && d.cand_pending, "then it is tried again");
     /* the 3 s count from the end of the attempt; a list that could not be replaced (busy) is not offered */
-    svc_dial_cancel(&d, &cb);
+    svc_dial_cancel(&d, &cb, 0);
     g_prep.need = g_prep.skip = true;
     svc_dial_rotate(&d, &cb, 1, 10000);
     CHECK(g_prep.run == 5 && r.count == 3 && !d.cand_pending && d.cand == -1, "never a candidate from the list of something else");
@@ -594,7 +595,7 @@ static void test_dial_prepare(void)
     g_prep.skip = false;
     svc_dial_rotate(&d, &cb, 1, 18000 + SVC_DIAL_REENTER_MS);
     CHECK(g_prep.run == 6 && d.cand_pending, "loaded at last");
-    svc_dial_cancel(&d, &cb);
+    svc_dial_cancel(&d, &cb, 0);
     g_prep.need = g_prep.skip = true;
     svc_dial_rotate(&d, &cb, 1, 21500);
     g_prep.need = false;   /* another dial has loaded it meanwhile */
@@ -614,6 +615,7 @@ static void test_dial_prepare(void)
     CHECK(svc_dial_relation(&none, &par, true) == SVC_REL_NONE && svc_dial_relation(&chi, &none, false) == SVC_REL_NONE, "others are left alone");
 }
 
+/* REQ-0049 */
 static void test_inq(void)
 {
     static svc_inq_t q;

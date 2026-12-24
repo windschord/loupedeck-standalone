@@ -753,7 +753,7 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t
     }
     if (n <= 0) {
         if (d->cand_pending) {
-            svc_dial_cancel(d, cb);   /* the list is gone */
+            svc_dial_cancel(d, cb, now);   /* the list is gone */
         }
         return;
     }
@@ -792,10 +792,11 @@ svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool act
     return idle ? SVC_DIAL_IDLE : SVC_DIAL_MODE;
 }
 
-void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb)
+void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
     d->cand = -1;
     d->cand_pending = false;
+    d->shown_at = now;   /* a press made before this meant the candidate, not what the knob does without one */
     cb->changed(cb->ctx);
 }
 
@@ -845,7 +846,7 @@ void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
             dial_flush(d, cb, now);
         }
     } else if (d->cand_pending && due(now, d->cancel_at)) {   /* only looked at: nothing was chosen */
-        svc_dial_cancel(d, cb);
+        svc_dial_cancel(d, cb, now);
     }
 }
 
