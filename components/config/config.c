@@ -29,9 +29,12 @@ static int s_active_page;
 static uint32_t s_cfg_gen;                   /* bumped (under s_lock) together with every config swap; read with config_generation() */
 static config_storage_info_t s_info;
 
-/* Why the running config is not the one on the card, i.e. what the next save would destroy. */
+/* Why the running config is not the one on the card, i.e. what the next save would destroy. (An invalid config.json that is
+ * in .bad as well needs nothing special: SAVE_NORMAL.) */
 static enum { SAVE_NORMAL, SAVE_KEEP_OLD /* config.json is unreadable, or invalid and not in .bad */,
               SAVE_REFUSED /* the settings in the flash are not copied yet */ } s_save_mode;
+/* config.json is a complete JSON document that only this firmware does not accept: a version to go back to (REQ-0028) */
+static bool s_rejected;
 
 /* Exists once the settings of an older firmware were taken over from the flash, or there were none. From then on the flash
  * is never looked at again: it would bring back old or deleted data. */
@@ -89,6 +92,7 @@ typedef enum { LOAD_MISSING, LOAD_UNREADABLE, LOAD_INVALID, LOAD_OK } load_resul
 static load_result_t load_file(cJSON **out, char *why, size_t why_len)
 {
     *out = NULL;
+    s_rejected = false;
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
         const bool missing = errno == ENOENT;
@@ -119,6 +123,7 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
             *out = j;
             r = LOAD_OK;
         } else {
+            s_rejected = j != NULL;
             cJSON_Delete(j);
         }
     }
@@ -210,7 +215,7 @@ void config_skip_old_pairing(bool skip)
     s_skip_old_pairing = skip;
 }
 
-/* REQ-0006: move a broken config to .bad / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
+/* REQ-0006: keep a config that this firmware does not accept / REQ-0024: everything is stored on the card / REQ-0026: first boot with a card */
 esp_err_t config_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
@@ -265,16 +270,18 @@ esp_err_t config_init(void)
         return install_default(false);
     case LOAD_INVALID:
         s_info.config_recovered = true;
-        s_info.bad_saved = storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
-        ESP_LOGW(TAG, "stored config invalid (%s); kept as %s (%s), using default", why, CONFIG_BAD_PATH,
-                 s_info.bad_saved ? "saved" : "COPY FAILED");
+        s_info.bad_saved = config_same_content(CONFIG_FILE_PATH, CONFIG_BAD_PATH) ||    /* from the previous boot */
+                           storage_copy_file(CONFIG_FILE_PATH, CONFIG_BAD_PATH) == ESP_OK; /* keep the last one */
+        ESP_LOGW(TAG, "stored config invalid (%s); copy in %s: %s; running with default config in RAM", why, CONFIG_BAD_PATH,
+                 s_info.bad_saved ? "saved" : "FAILED");
         note("config.json invalid", why);
         if (!s_info.bad_saved) {
             s_save_mode = SAVE_KEEP_OLD;    /* tried again before the first save */
             s_info.invalid_kept = true;
-            return install_default(false);
         }
-        break;
+        /* Do not write the defaults over it: another firmware version (flashed back or forward) may well accept the file, and
+         * a type can be missing just because its component did not start (no memory). Only a save by the user replaces it. */
+        return install_default(false);
     default:
         ESP_LOGI(TAG, "no stored config; creating default");
         break;
@@ -316,6 +323,7 @@ esp_err_t config_storage_format(bool *erased)
     make_dirs();
     memset(&s_info, 0, sizeof(s_info));
     s_save_mode = SAVE_NORMAL;
+    s_rejected = false;
     if (err != ESP_OK) {
         note("some of the stored data could not be deleted", NULL);
     }
@@ -372,7 +380,8 @@ static esp_err_t save_version(const char *text, const cJSON *j, time_t now, char
         return ESP_OK;      /* "save" without a change: do not push a real version out of the history */
     }
     /* else config.json is not a version to go back to */
-    const bool to_history = s_save_mode == SAVE_NORMAL && !s_info.degraded && !storage_interrupted(CONFIG_FILE_PATH);
+    const bool to_history = ((s_save_mode == SAVE_NORMAL && !s_info.degraded) || s_rejected) &&
+                            !storage_interrupted(CONFIG_FILE_PATH);
     esp_err_t r = keep_old_before_save(err, err_len);
     if (r != ESP_OK) {
         return r;
@@ -433,6 +442,7 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
         return r;
     }
     s_info.degraded = false;
+    s_rejected = false;
     if (s_save_mode == SAVE_KEEP_OLD) {
         s_save_mode = SAVE_NORMAL;      /* replaced: never copy the new config.json to .bad */
         s_info.invalid_kept = false;
