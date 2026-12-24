@@ -23,6 +23,8 @@ typedef struct {
     int cut_at;         /* the power goes in the middle of this one (-1: never) */
     int fail_from, fail_to; /* these fail */
     char fail_on;       /* 'n': nvs, 'k': nvs_keep, 'b': both */
+    int cut_part;       /* of 48: how much of the operation is done then; 0: half */
+    int nvs_erased;     /* the operation that erased all of nvs */
     int wrong_at;       /* this write says it worked, but a bit is wrong */
     int reads;          /* so far, of the partition read_on */
     int read_from, read_to; /* these fail */
@@ -95,7 +97,7 @@ static long op(const esp_partition_t *p, size_t at, size_t size)
     if (n >= g->fail_from && n < g->fail_to && (g->fail_on == 'b' || (g->fail_on == 'k') == (p->address != 0))) {
         return -1;
     }
-    return n == g->cut_at ? (long)(size / 2) : (long)size;
+    return n != g->cut_at ? (long)size : (long)(g->cut_part ? size * (size_t)g->cut_part / 48 : size / 2);
 }
 
 esp_err_t esp_partition_write(const esp_partition_t *p, size_t at, const void *src, size_t size)
@@ -124,6 +126,9 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t at, size_t 
     }
     if (p->readonly) {
         return ESP_ERR_NOT_ALLOWED;
+    }
+    if (p == &p_nvs && size == NVS_SECTORS * SECTOR) {
+        g->nvs_erased = g->ops;
     }
     const long n = op(p, at, size);
     if (n > 0) {
@@ -160,10 +165,43 @@ static void put_values(void)
     CHECK(nvs_set_u32(h, "u32", 4000000000u) == ESP_OK && nvs_set_i32(h, "i32", -2000000000) == ESP_OK);
     CHECK(nvs_set_u64(h, "u64", UINT64_MAX) == ESP_OK && nvs_set_i64(h, "i64", INT64_MIN) == ESP_OK);
     nvs_close(h);
+    /* these numbers of namespaces are not in the order of their entries */
+    nvs_handle_t h2;
+    CHECK(nvs_open("svc_b", NVS_READWRITE, &h) == ESP_OK && nvs_open("svc_a", NVS_READWRITE, &h2) == ESP_OK);
+    nvs_close(h);
+    nvs_close(h2);
+}
+
+/* The same keys in two namespaces: the second one would be found where a new namespace got the number of another */
+static void put_same_keys(void)
+{
+    nvs_handle_t h, h2;
+    CHECK(nvs_open("svc_b", NVS_READWRITE, &h) == ESP_OK && nvs_open("svc_a", NVS_READWRITE, &h2) == ESP_OK);
+    CHECK(nvs_set_str(h2, "client_id", "a") == ESP_OK && nvs_set_str(h, "client_id", "b") == ESP_OK);
+    CHECK(nvs_set_str(h2, "refresh", "of a") == ESP_OK && nvs_set_str(h, "refresh", "of b") == ESP_OK);
+    nvs_close(h);
+    nvs_close(h2);
+}
+
+static bool has_str(const char *ns, const char *key, const char *want)
+{
+    nvs_handle_t h;
+    char b[16];
+    size_t n = sizeof(b);
+    if (nvs_open(ns, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    const bool ok = nvs_get_str(h, key, b, &n) == ESP_OK && strcmp(b, want) == 0;
+    nvs_close(h);
+    return ok;
 }
 
 static bool have_values(void)
 {
+    if (!has_str("svc_a", "client_id", "a") || !has_str("svc_b", "client_id", "b") || !has_str("svc_a", "refresh", "of a") ||
+        !has_str("svc_b", "refresh", "of b")) {
+        return false;
+    }
     nvs_handle_t h;
     char b[sizeof(g_blob) + 1];
     size_t n = sizeof(b);
@@ -229,6 +267,7 @@ static void flash_ok(void)
 {
     g->ops = 0;
     g->cut_at = -1;
+    g->cut_part = 0;
     g->fail_from = g->fail_to = 0;
     g->fail_on = 0;
     g->wrong_at = -1;
@@ -291,6 +330,9 @@ static void fill(void)
         char key[16];
         snprintf(key, sizeof(key), "k%u", g_really_full ? (unsigned)i : (unsigned)(i % 20));
         CHECK(nvs_set_u32(h, key, i) == ESP_OK);
+        if (i == 400) {
+            put_same_keys();        /* not in the sector with the namespaces */
+        }
     }
     if (g_really_full) {
         for (uint32_t i = 0; i < 100; i++) {
@@ -337,6 +379,7 @@ static void first_boot(void)
     nvs_keep_result_t r;
     CHECK(nvs_keep_init(&r) == ESP_OK && r == NVS_KEEP_AS_IS);
     put_values();
+    put_same_keys();
 }
 
 static void test_normal(void)
@@ -384,6 +427,34 @@ static void test_power_cut(void)
                 in_child(boot_any);
             }
             flash_ok();
+            in_child(boot_last);
+            CHECK(keep_blank());
+        }
+    }
+}
+
+/* The power goes while nvs is erased, also within a sector: no entry may end up in another namespace */
+static void test_partly_erased(void)
+{
+    full_nvs(false);
+    in_child(boot_any);
+    const int erase = g->nvs_erased;
+    for (int part = 1; part < 48; part++) {
+        for (int kind = 0; kind < 3; kind++) {
+            again("partly erased", part, kind);
+            g->cut_at = erase;
+            g->cut_part = part;
+            CHECK(in_child(boot_any) == 77);
+            flash_ok();
+            if (kind == 1) {        /* the last sector was not quite erased yet, or is something else than a page */
+                memset(g->nvs + part / 8 * SECTOR, 0x5a, 64);
+            }
+            if (kind == 2) {        /* and this time nvs cannot be written */
+                g->fail_to = 1000000;
+                g->fail_on = 'n';
+                in_child(boot_any);
+                flash_ok();
+            }
             in_child(boot_last);
             CHECK(keep_blank());
         }
@@ -681,6 +752,7 @@ int main(int argc, char **argv)
     static void (*const tests[])(void) = {
         test_normal, test_repair, test_power_cut, test_errors, test_put_back, test_wrong_writes, test_read_errors, test_no_memory,
         test_other_firmware, test_other_firmware_errors, test_damaged_copy, test_read_only, test_newer_version,
+        test_partly_erased,
     };
     const int n = sizeof(tests) / sizeof(tests[0]), only = argc > 1 ? atoi(argv[1]) : -1;
     if (only >= n) {

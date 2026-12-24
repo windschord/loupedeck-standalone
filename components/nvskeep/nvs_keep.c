@@ -297,23 +297,43 @@ typedef enum {
     NVS_NEWER,      /* ESP_ERR_NVS_NEW_VERSION_FOUND */
 } nvs_now_t;
 
+/* Is there nothing in nvs that is not in the copy too? So it is until the repair writes entries: as it was, or partly erased.
+ * Adding to what is left of a partly erased nvs could mix up the namespaces, whose numbers are in one of its sectors. */
+static bool nvs_nothing_new(bool *nothing)
+{
+    uint32_t b[64], c[64];
+    bool used = false;
+    *nothing = true;
+    for (uint32_t at = 0; *nothing && at < s_nvs->size; at += sizeof(b)) {
+        if (esp_partition_read(s_nvs, at, b, sizeof(b)) != ESP_OK || esp_partition_read(s_keep, at, c, sizeof(c)) != ESP_OK) {
+            return false;
+        }
+        if (at % SECTOR == 0) {     /* the header of a page: state, then 24 bytes and their CRC. The library uses no other page */
+            used = b[0] != UINT32_MAX && b[7] == esp_rom_crc32_le(UINT32_MAX, (const uint8_t *)&b[1], 24);
+        }
+        bool blank = true;
+        for (size_t i = 0; i < sizeof(b) / sizeof(b[0]); i++) {
+            blank = blank && b[i] == UINT32_MAX;
+        }
+        *nothing = !used || blank || memcmp(b, c, sizeof(b)) == 0;
+    }
+    return true;
+}
+
 /* After an interrupted repair. NVS_USED: it is open. */
 static nvs_now_t nvs_now(void)
 {
-    bool blank;
-    if (!part_blank(s_nvs, s_nvs->size, &blank)) {
+    bool nothing;
+    if (!nvs_nothing_new(&nothing)) {
         return NVS_UNUSABLE;
     }
-    if (blank) {
+    if (nothing) {
         return NVS_EMPTY;
     }
     for (int i = 0; i < 3; i++) {
         const esp_err_t err = nvs_flash_init();
         if (err == ESP_OK) {
             return NVS_USED;
-        }
-        if (err == ESP_ERR_NVS_NO_FREE_PAGES) {
-            return NVS_EMPTY;       /* as it was; the other firmware erases it then */
         }
         if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
             return NVS_NEWER;
@@ -356,20 +376,22 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
         *result = NVS_KEEP_REPAIRED;
         return ESP_OK;
     }
-    if (now == NVS_USED) {
+    if (now != NVS_EMPTY) {
         ESP_LOGE(TAG, "the interrupted repair could not be finished; tried again at the next boot");
+        bool open = now == NVS_USED && reopen();
+        if (!open) {
+            nvs_flash_deinit();
+            open = open_read_only(s_nvs, result) == ESP_OK;
+        }
         uint32_t n;
         s_unsure = false;
-        if (reopen() && (!entries_all(NVS_LABEL, entry_from_copy, &n) || s_unsure)) {
+        if (open && (!entries_all(NVS_LABEL, entry_from_copy, &n) || s_unsure)) {
             nvs_flash_deinit_partition(KEEP_LABEL);
             return ESP_OK;      /* not the copy: an old password must not work again after a new one was set */
         }
     }
     nvs_flash_deinit_partition(KEEP_LABEL);
     nvs_flash_deinit();
-    if (now == NVS_UNUSABLE && open_read_only(s_nvs, result) == ESP_OK) {
-        return ESP_OK;
-    }
     uint32_t crc;
     if (now == NVS_EMPTY && raw_copy(s_keep, s_nvs, s_nvs->size, &crc) && copy_drop()) {
         return open_read_only(s_nvs, result);
