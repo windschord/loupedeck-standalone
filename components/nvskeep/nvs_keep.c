@@ -318,6 +318,20 @@ static esp_err_t open_read_only(const esp_partition_t *p, nvs_keep_result_t *res
     return open_view(p, NVS_LABEL);
 }
 
+/* While the copy stays and would be added again, nvs must not take changes: what the user deletes would come back. */
+static bool nvs_read_only(nvs_keep_result_t *result)
+{
+    for (int i = 0; i < 3; i++) {
+        nvs_flash_deinit();
+        if (open_read_only(s_nvs, result) == ESP_OK) {
+            return true;
+        }
+        reopen();       /* the library may have to tidy up first */
+    }
+    nvs_flash_deinit();
+    return false;
+}
+
 typedef enum {
     NVS_EMPTY,      /* or as it was before the repair: it may be erased */
     NVS_USED,       /* by the repair, or since then by another firmware, which does not know the copy: nothing in it may be lost */
@@ -404,15 +418,7 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
     if (ok && now != NVS_UNUSABLE) {
         nvs_flash_deinit_partition(KEEP_LABEL);
         if (!copy_drop() && !done_set(true)) {      /* what is deleted from now on would come back at the next boot */
-            for (int i = 0; i < 3; i++) {
-                nvs_flash_deinit();
-                if (open_read_only(s_nvs, result) == ESP_OK) {
-                    return ESP_OK;
-                }
-                reopen();       /* the library may have to tidy up first */
-            }
-            nvs_flash_deinit();
-            return open_read_only(s_keep, result);
+            return nvs_read_only(result) ? ESP_OK : open_read_only(s_keep, result);
         }
         ESP_LOGW(TAG, "NVS had no free page: repaired, all entries are back");
         *result = NVS_KEEP_REPAIRED;
@@ -420,11 +426,7 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
     }
     if (now != NVS_EMPTY) {
         ESP_LOGE(TAG, "the interrupted repair could not be finished; tried again at the next boot");
-        bool open = now == NVS_USED && reopen();
-        if (!open) {
-            nvs_flash_deinit();
-            open = open_read_only(s_nvs, result) == ESP_OK;
-        }
+        const bool open = nvs_read_only(result);
         uint32_t n;
         s_unsure = false;
         if (open && (!entries_all(NVS_LABEL, entry_from_copy, &n) || s_unsure)) {

@@ -610,6 +610,20 @@ static void boot_newer(void)
     }
     nvs_close(h);
 }
+static bool would_add(void)     /* at the next boot, from the copy */
+{
+    nvs_handle_t h;
+    uint32_t done;
+    if (memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) != 0) {
+        return false;
+    }
+    if (nvs_open("nvs_keep", NVS_READONLY, &h) != ESP_OK) {
+        return true;
+    }
+    const bool add = nvs_get_u32(h, "done", &done) != ESP_OK || memcmp(g->keep + NVS_SECTORS * SECTOR + 4, &done, 4) != 0;
+    nvs_close(h);
+    return add;
+}
 static void boot_newer_shown(void)      /* the new password, whatever fails */
 {
     nvs_keep_result_t r;
@@ -638,6 +652,12 @@ static void boot_newer_shown(void)      /* the new password, whatever fails */
     CHECK(nvs_open("auth", NVS_READONLY, &h) == ESP_OK);
     CHECK(nvs_get_blob(h, "rec", b, &n) == ESP_OK && n == 12 && memcmp(b, "new password", 12) == 0);
     nvs_close(h);
+    const int from = g->fail_from, to = g->fail_to, allocs = g->alloc_n;
+    g->fail_from = g->fail_to = g->alloc_n = 0;     /* it must not depend on the flash */
+    CHECK(r == NVS_KEEP_READ_ONLY ? !writable() : !would_add());
+    g->fail_from = from;
+    g->fail_to = to;
+    g->alloc_n = allocs;
 }
 static void test_other_firmware_errors(void)
 {
@@ -759,6 +779,7 @@ static void boot_not_writable(void)
     if (err != ESP_OK) {
         _exit(0);       /* the device restarts */
     }
+    g->fail_from = g->fail_to = 0;      /* it must not depend on the flash */
     const bool marked = memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0;
     CHECK(r == NVS_KEEP_READ_ONLY ? !writable() : !marked);
 }
