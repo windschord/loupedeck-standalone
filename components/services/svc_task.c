@@ -414,7 +414,7 @@ static void task(void *arg)
                 for (int n = 0; n < ev.n_press; n++) {
                     bool idle = svc_dial_press_idle(&d->st);
                     if (idle && svc_inq_action_late(&ev, now_ms())) {
-                        ESP_LOGW(TAG, "late press of knob %d ignored (%d)", d->knob, ev.n_press - n);
+                        ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
                         break;
                     }
                     bool acted = idle && press_action(d);
