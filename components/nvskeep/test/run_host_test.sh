@@ -24,4 +24,19 @@ cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" 
 cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -c "$here/test_nvs_keep.c" -o "$out/test.o"
 # shellcheck disable=SC2086
 c++ $flags "$out/test.o" "$out/nvs_keep.o" $objs -o "$out/test_nvs_keep"
-"$out/test_nvs_keep"
+n=0
+pids=""
+while [ $n -lt 13 ]; do     # the tests of main()
+    "$out/test_nvs_keep" $n > "$out/$n.log" 2>&1 &
+    pids="$pids $!"
+    n=$((n + 1))
+done
+bad=0
+for p in $pids; do
+    wait "$p" || bad=1
+done
+cat "$out"/[0-9]*.log
+if "$out/test_nvs_keep" $n; then
+    echo "there are more tests than this script runs"; bad=1
+fi
+exit $bad

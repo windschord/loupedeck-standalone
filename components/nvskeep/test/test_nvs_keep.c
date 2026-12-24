@@ -27,7 +27,7 @@ typedef struct {
     int reads;          /* so far, of the partition read_on */
     int read_from, read_to; /* these fail */
     char read_on;
-    int allocs, alloc_fail; /* this one of nvs_keep.c fails */
+    int allocs, alloc_fail, alloc_n;    /* so many of nvs_keep.c fail from this one on */
     int checks, failed; /* of the children too */
     char now[80];       /* what is tried, for the messages */
 } shared_t;
@@ -67,7 +67,7 @@ const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_p
 static uint8_t *mem(const esp_partition_t *p) { return p->address ? g->keep : g->nvs; }
 
 void *test_calloc(size_t n, size_t size);
-void *test_calloc(size_t n, size_t size) { return g->allocs++ == g->alloc_fail ? NULL : calloc(n, size); }
+void *test_calloc(size_t n, size_t size) { const int k = g->allocs++; return k >= g->alloc_fail && k < g->alloc_fail + g->alloc_n ? NULL : calloc(n, size); }
 
 esp_err_t esp_partition_read(const esp_partition_t *p, size_t at, void *dst, size_t size)
 {
@@ -88,7 +88,7 @@ esp_err_t esp_partition_read_raw(const esp_partition_t *p, size_t at, void *dst,
 /* < 0: an error; else how much of the operation is done before the power goes */
 static long op(const esp_partition_t *p, size_t at, size_t size)
 {
-    if (p->readonly || at > p->size || size > p->size - at) {
+    if (at > p->size || size > p->size - at) {
         return -1;
     }
     const int n = g->ops++;
@@ -100,6 +100,9 @@ static long op(const esp_partition_t *p, size_t at, size_t size)
 
 esp_err_t esp_partition_write(const esp_partition_t *p, size_t at, const void *src, size_t size)
 {
+    if (p->readonly) {
+        return ESP_ERR_NOT_ALLOWED;
+    }
     const long n = op(p, at, size);
     for (long i = 0; i < n; i++) {
         mem(p)[at + i] &= ((const uint8_t *)src)[i];        /* a write only clears bits */
@@ -118,6 +121,9 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t at, size_t 
 {
     if (at % SECTOR || size % SECTOR) {
         return ESP_ERR_INVALID_SIZE;
+    }
+    if (p->readonly) {
+        return ESP_ERR_NOT_ALLOWED;
     }
     const long n = op(p, at, size);
     if (n > 0) {
@@ -229,7 +235,7 @@ static void flash_ok(void)
     g->reads = g->read_from = g->read_to = 0;
     g->read_on = 0;
     g->allocs = 0;
-    g->alloc_fail = -1;
+    g->alloc_fail = g->alloc_n = 0;
 }
 
 static bool all(const uint8_t *p, size_t n, uint8_t v)
@@ -480,6 +486,7 @@ static void test_no_memory(void)
     for (int at = 0; at < n; at++) {
         again("alloc", at, 0);
         g->alloc_fail = at;
+        g->alloc_n = 1 + at % 3;
         in_child(boot_any);
         flash_ok();
         in_child(boot_last);
@@ -520,6 +527,73 @@ static void boot_newer(void)
     }
     nvs_close(h);
 }
+static void boot_newer_shown(void)      /* the new password, whatever fails */
+{
+    nvs_keep_result_t r;
+    nvs_handle_t h;
+    char b[sizeof(g_blob)];
+    size_t n = sizeof(b);
+    const esp_err_t err = nvs_keep_init(&r);
+    g->read_from = g->read_to = 0;
+    if (err != ESP_OK) {
+        _exit(0);       /* the device restarts */
+    }
+    const bool broken = g->fail_to - g->fail_from > 1 && g->fail_on != 'k';
+    if (broken) {       /* nvs can never be written again: what of it can still be read decides */
+        esp_partition_t p = p_nvs;
+        p.readonly = true;
+        strcpy(p.label, "probe");
+        const bool there = nvs_flash_init_partition_ptr(&p) == ESP_OK && nvs_open_from_partition("probe", "auth", NVS_READONLY, &h) == ESP_OK &&
+                           nvs_get_blob(h, "rec", b, &n) == ESP_OK && n == 12;
+        if (!there) {
+            _exit(0);
+        }
+        nvs_close(h);
+        nvs_flash_deinit_partition("probe");
+        n = sizeof(b);
+    }
+    CHECK(nvs_open("auth", NVS_READONLY, &h) == ESP_OK);
+    CHECK(nvs_get_blob(h, "rec", b, &n) == ESP_OK && n == 12 && memcmp(b, "new password", 12) == 0);
+    nvs_close(h);
+}
+static void test_other_firmware_errors(void)
+{
+    static const char on[] = { 'n', 'k', 'b' };
+    full_nvs(false);
+    in_child(boot_any);
+    const int n = g->ops;
+    for (int cut = 0; cut < n; cut += 5) {
+        for (int at = 0; at < 60; at += at < 12 ? 1 : 7) {
+            for (int w = 0; w < 9; w++) {
+                again("other firmware, then an error", cut, at * 10 + w);
+                g->cut_at = cut;
+                CHECK(in_child(boot_any) == 77);
+                flash_ok();
+                in_child(old_firmware);
+                g->ops = g->allocs = g->reads = 0;
+                if (w < 6) {
+                    g->fail_from = at;
+                    g->fail_to = w < 3 ? at + 1 : 1000000;
+                    g->fail_on = on[w % 3];
+                } else if (w < 8) {
+                    g->alloc_fail = at;
+                    g->alloc_n = w == 6 ? 2 : 40;
+                } else {
+                    g->read_on = 'k';
+                    g->read_from = at * 12;
+                    g->read_to = 1000000;
+                }
+                in_child(boot_newer_shown);
+                in_child(boot_newer_shown);
+                flash_ok();
+                g_want = memcmp(g->keep + NVS_SECTORS * SECTOR + 16, "NVSKEEP1", 8) == 0 ? NVS_KEEP_REPAIRED : NVS_KEEP_AS_IS;
+                in_child(boot_newer);
+                CHECK(keep_blank());
+            }
+        }
+    }
+}
+
 static void test_other_firmware(void)
 {
     full_nvs(false);
@@ -601,25 +675,27 @@ static void test_newer_version(void)
     CHECK(g->ops == 0 && memcmp(g_full, g->nvs, sizeof(g_full)) == 0);
 }
 
-int main(void)
+/* Each test starts from its own flash, so run_host_test.sh runs them at the same time. Argument: its number; none: all */
+int main(int argc, char **argv)
 {
+    static void (*const tests[])(void) = {
+        test_normal, test_repair, test_power_cut, test_errors, test_put_back, test_wrong_writes, test_read_errors, test_no_memory,
+        test_other_firmware, test_other_firmware_errors, test_damaged_copy, test_read_only, test_newer_version,
+    };
+    const int n = sizeof(tests) / sizeof(tests[0]), only = argc > 1 ? atoi(argv[1]) : -1;
+    if (only >= n) {
+        return 2;       /* no such test */
+    }
     g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (g == MAP_FAILED) {
         return 1;
     }
     values_init();
-    test_normal();
-    test_repair();
-    test_power_cut();
-    test_errors();
-    test_put_back();
-    test_wrong_writes();
-    test_read_errors();
-    test_no_memory();
-    test_other_firmware();
-    test_damaged_copy();
-    test_read_only();
-    test_newer_version();
-    printf("test_nvs_keep: %d checks, %d failed\n", g->checks, g->failed);
+    for (int i = 0; i < n; i++) {
+        if (only < 0 || only == i) {
+            tests[i]();
+        }
+    }
+    printf("test_nvs_keep %s: %d checks, %d failed\n", only < 0 ? "(all)" : argv[1], g->checks, g->failed);
     return g->failed != 0;
 }
