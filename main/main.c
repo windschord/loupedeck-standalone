@@ -240,6 +240,8 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
 static uint16_t *pc_scratch;   /* ui task only */
+static uint16_t s_side_art[SVC_SIDE_ART_PIXELS];   /* ui task only */
+_Static_assert(SVC_SIDE_ART == RENDER_SIDE_ART, "the services fit the picture to what the renderer draws");
 
 /* REQ-0012: redraw only the keys that changed */
 static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
@@ -335,7 +337,16 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
             config_knob_disp_t d;
             config_get_knob_display(-1, id, &d);
+            char own[sizeof(d.label)];
+            strlcpy(own, d.label, sizeof(own));
             pclink_apply_side(id, &d, pc_scratch);
+            svc_side_face_t sf;
+            if (!d.image565 && !strcmp(own, d.label) && services_side_face(id, d.bg565, img, s_side_art, &sf)) {   /* not under what the PC shows */
+                d.choosing = sf.choosing;
+                d.art = sf.art;
+                d.art565 = sf.has_image ? s_side_art : NULL;
+                d.art_gen = sf.sig;
+            }
             uint32_t sig = render_side_sig(&d);
             if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
                 continue;

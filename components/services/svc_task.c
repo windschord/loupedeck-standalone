@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -83,6 +84,75 @@ static void inq_drop_presses(int page, int knob)
 
 /* ---------------------------------------------------------------- side screen */
 
+static uint32_t fnv(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        h = (h ^ (uint8_t)*s) * 16777619u;
+    }
+    return h;
+}
+
+/* The pictures beside the texts of the active page's dials: written by this task, read by the UI task when it draws. */
+typedef struct {
+    int page;                      /* -1 = nothing */
+    const svc_service_t *svc;
+    bool choosing, art;
+    char url[SVC_IMG_URL_MAX];
+} side_t;
+static side_t s_side[KNOBS];
+static SemaphoreHandle_t s_side_mx;
+static StaticSemaphore_t s_side_mx_buf;
+
+static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
+{
+    if (d->page != config_active_page()) {
+        return;   /* shown again when its page is */
+    }
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    side_t *o = &s_side[d->knob];
+    o->page = d->page;
+    o->svc = d->svc;
+    o->choosing = choosing;
+    o->art = v->art;
+    strlcpy(o->url, v->art ? v->art_url : "", sizeof(o->url));
+    xSemaphoreGive(s_side_mx);
+}
+
+static void side_clear(int page, int knob)
+{
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    if (s_side[knob].page == page) {
+        s_side[knob].page = -1;
+    }
+    xSemaphoreGive(s_side_mx);
+}
+
+bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (knob < 1 || knob >= KNOBS || !s_side_mx) {
+        return false;
+    }
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    const side_t o = s_side[knob];
+    xSemaphoreGive(s_side_mx);
+    if (o.page < 0 || o.page != config_active_page() || !(o.choosing || o.art)) {
+        return false;
+    }
+    out->choosing = o.choosing;
+    out->art = o.art;
+    if (o.art && o.url[0]) {
+        out->has_image = (o.choosing ? svc_image_get_first : svc_image_get)(o.svc, o.url, work) &&
+                         svc_img_fit_rgb565(work, SVC_FACE_W, SVC_FACE_H, img, SVC_SIDE_ART, SVC_SIDE_ART);
+        out->sig = fnv(o.url);
+    }
+    if (out->has_image) {
+        svc_img_round_rgb565(img, SVC_SIDE_ART, SVC_SIDE_ART, SVC_SIDE_ART_RADIUS, bg565);
+    }
+    return true;
+}
+
 static void show(dial_t *d)
 {
     svc_view_t v;
@@ -105,6 +175,7 @@ static void show(dial_t *d)
     const char *head = err ? SVC_SYM_WARNING : d->st.cand_pending ? SVC_SYM_PLAY : (m->icon && m->icon[0] ? m->icon : m->label);
     char label[64];
     svc_dial_label(label, sizeof(label), head, v.text);
+    side_set(d, &v, d->st.cand_pending && !err);
     esp_err_t e = config_overlay_knob_show(d->page, d->knob, label, v.has_value, v.value, v.vmin, v.vmax);
     if (e == ESP_ERR_INVALID_ARG && v.has_value) {   /* a bad value range must not blank the screen */
         e = config_overlay_knob_show(d->page, d->knob, label, false, 0, 0, 0);
@@ -249,15 +320,6 @@ static svc_dial_cb_t cb_for(dial_t *d)
 
 /* ---------------------------------------------------------------- binding to the config */
 
-static uint32_t fnv(const char *s)
-{
-    uint32_t h = 2166136261u;
-    for (; *s; s++) {
-        h = (h ^ (uint8_t)*s) * 16777619u;
-    }
-    return h;
-}
-
 static uint32_t cfg_sig(const cJSON *cfg)
 {
     char *txt = cJSON_PrintUnformatted(cfg);
@@ -272,6 +334,7 @@ static void unbind(dial_t *d)
         svc_view_t v;   /* the service forgets the candidate this dial showed: another dial may be choosing from it */
         d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[d->st.cur], d->mcfg[d->st.cur], -1, 0, &v);
         config_overlay_knob_reset(d->page, d->knob);
+        side_clear(d->page, d->knob);
         config_request_redraw();
     }
     cJSON_Delete(d->cfg);
@@ -520,6 +583,12 @@ esp_err_t svc_task_start(void)
 {
     if (s_task) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_side_mx) {
+        s_side_mx = xSemaphoreCreateMutexStatic(&s_side_mx_buf);
+        for (int k = 0; k < KNOBS; k++) {
+            s_side[k].page = -1;
+        }
     }
     if (xTaskCreate(task, "svc_dial", 12288, NULL, 4, &s_task) != pdPASS) {
         s_task = NULL;

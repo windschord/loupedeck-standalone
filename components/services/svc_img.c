@@ -23,27 +23,19 @@
 static const char *TAG = "svc_img";
 
 #define IMG_SLOTS      16            /* 11 track-list covers + now playing + a few spare */
-#define IMG_QUEUE      16
-#define IMG_JPEG_MAX   (64 * 1024)
+#define IMG_JPEG_MAX   SVC_HTTP_LIMITED_MAX   /* the own pictures of playlists come only as 640 px */
 #define IMG_DIM_MAX    2048          /* refuse bigger pictures: the decode buffer is w*h*2 bytes */
 #define IMG_LOCK_WAIT_MS 3000
 #define IMG_RETRY_US   (60 * 1000000LL)
 #define IMG_BUSY_RETRY_US (4 * 1000000LL)
 #define IMG_FAILS      16
 
-typedef struct {
-    uint64_t key;
-    const svc_service_t *owner;
-    char url[SVC_IMG_URL_MAX];
-} job_t;
-
 static SemaphoreHandle_t s_mx;
 static StaticSemaphore_t s_mx_buf;
 static svc_imgc_slot_t s_slot[IMG_SLOTS];
 static uint16_t *s_pix[IMG_SLOTS];         /* PSRAM, SVC_FACE_PIXELS each, allocated on first use of the slot */
 static uint32_t s_clock;
-static job_t s_q[IMG_QUEUE];
-static int s_nq;
+static svc_imgq_t s_q;
 static uint64_t s_inflight;                /* key being fetched (0 = none) */
 static struct { uint64_t key; int64_t until_us; } s_fail[IMG_FAILS];
 static int s_fail_next;
@@ -145,7 +137,7 @@ static void store(uint64_t key, const uint16_t *pix)
     xSemaphoreGive(s_mx);
 }
 
-static void run_job(const job_t *j, uint16_t *work)
+static void run_job(const svc_imgq_job_t *j, uint16_t *work)
 {
     int64_t now = esp_timer_get_time();
     if (!services_network_ready()) {
@@ -154,7 +146,8 @@ static void run_job(const job_t *j, uint16_t *work)
         xSemaphoreGive(s_mx);
         return;
     }
-    if (svc_io_lock(j->owner, IMG_LOCK_WAIT_MS) != ESP_OK) {
+    const svc_service_t *owner = j->owner;
+    if (svc_io_lock(owner, IMG_LOCK_WAIT_MS) != ESP_OK) {
         xSemaphoreTake(s_mx, portMAX_DELAY);
         note_fail(j->key, now + IMG_BUSY_RETRY_US);   /* the service is busy: try again shortly, not a failure of the picture */
         xSemaphoreGive(s_mx);
@@ -162,7 +155,7 @@ static void run_job(const job_t *j, uint16_t *work)
     }
     svc_resp_t r;
     esp_err_t e = svc_http_get_limited(j->url, IMG_JPEG_MAX, 0, &r);
-    svc_io_unlock(j->owner);
+    svc_io_unlock(owner);
     bool ok = false;
     if (e == ESP_OK) {
         if (r.status == 200 && r.len > 0) {
@@ -201,7 +194,7 @@ static TickType_t worker_wait(const uint16_t *work)
         TickType_t t = left <= 0 ? 0 : pdMS_TO_TICKS((left + 999) / 1000) + 1;
         w = t < w ? t : w;
     }
-    if (!work && s_nq > 0) {
+    if (!work && s_q.n > 0) {
         TickType_t t = pdMS_TO_TICKS(IMG_WORK_RETRY_MS);
         w = t < w ? t : w;
     }
@@ -235,16 +228,13 @@ static void worker(void *arg)
         ulTaskNotifyTake(pdTRUE, worker_wait(work));
         retry_due();
         for (;;) {
-            job_t j = { 0 };
             if (!work) {   /* retried on every round: a failure must not make the worker drop jobs for good */
                 work = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             }
             xSemaphoreTake(s_mx, portMAX_DELAY);
-            bool have = s_nq > 0 && work;
+            static svc_imgq_job_t j;   /* this task only; not on its stack */
+            bool have = work && svc_imgq_take(&s_q, &j);
             if (have) {
-                j = s_q[0];
-                memmove(&s_q[0], &s_q[1], sizeof(s_q[0]) * (size_t)(s_nq - 1));
-                s_nq--;
                 s_inflight = j.key;
             }
             xSemaphoreGive(s_mx);
@@ -265,7 +255,7 @@ static void worker(void *arg)
     }
 }
 
-bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
+static bool image_get(const svc_service_t *owner, const char *url, uint16_t *out, bool first)
 {
     if (!s_mx || !owner || !out || !svc_img_url_ok(url)) {
         return false;
@@ -281,19 +271,11 @@ bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
         xSemaphoreGive(s_mx);
         return true;
     }
-    bool queued = s_inflight == key;
-    for (int q = 0; q < s_nq && !queued; q++) {
-        queued = s_q[q].key == key;
-    }
-    if (!queued && s_enabled && !failed_recently(key, now) && s_nq < IMG_QUEUE) {
-        s_q[s_nq].key = key;
-        s_q[s_nq].owner = owner;
-        strlcpy(s_q[s_nq].url, url, sizeof(s_q[s_nq].url));
-        s_nq++;
+    if (s_inflight != key && s_enabled && !failed_recently(key, now) && svc_imgq_put(&s_q, key, owner, url, first)) {
         wake = true;
         if (!s_task && xTaskCreate(worker, "svc_img", 8192, NULL, 3, &s_task) != pdPASS) {
             s_task = NULL;
-            s_nq--;   /* no worker: nothing will ever fetch it */
+            s_q.n = 0;   /* no worker: nothing will ever fetch it */
             wake = false;
         }
     }
@@ -302,6 +284,16 @@ bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
         xTaskNotifyGive(s_task);
     }
     return false;
+}
+
+bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
+{
+    return image_get(owner, url, out, false);
+}
+
+bool svc_image_get_first(const svc_service_t *owner, const char *url, uint16_t *out)
+{
+    return image_get(owner, url, out, true);
 }
 
 void svc_img_init(void)
