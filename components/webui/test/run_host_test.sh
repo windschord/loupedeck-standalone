@@ -13,5 +13,7 @@ cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/.." "$here/test_webui_util.c
 "$out/test_webui_util"
 # Action-form pure functions (embedded in www/index.html); skipped when node is not installed.
 if command -v node >/dev/null 2>&1; then node "$here/test_action_form.js"; else echo "node not found: skipping test_action_form.js"; fi
+# What the page says about the settings on the SD card (embedded in www/index.html); skipped when node is not installed.
+if command -v node >/dev/null 2>&1; then node "$here/test_storage_msg.js"; else echo "node not found: skipping test_storage_msg.js"; fi
 # Backup-file pure functions (embedded in www/index.html); skipped when node is not installed.
 if command -v node >/dev/null 2>&1; then node "$here/test_backup_ui.js"; else echo "node not found: skipping test_backup_ui.js"; fi

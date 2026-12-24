@@ -1,5 +1,5 @@
-/* Flashing a firmware again must not replace the settings on the card (REQ-0006, REQ-0024): config.c at boot, with the card as
- * a temporary folder. "Another firmware" is one whose action validator accepts other types. The script store is here for the
+/* Flashing a firmware again must not replace the settings on the card (REQ-0006, REQ-0024, REQ-0038, REQ-0039): config.c at
+ * boot, with the card as a temporary folder. "Another firmware" is one whose action validator accepts other types. The script store is here for the
  * seeding of the test script. */
 #include <errno.h>
 #include <stdarg.h>
@@ -85,6 +85,8 @@ static void new_card(void)
     g_flash_has_old = g_flash_fails = false;
     g_flash_reads = 0;
     g_knows_pc = true;
+    s_format = 1;
+    s_steps = config_steps;
 }
 
 static bool running(const char *page)       /* name of the first page of the running config */
@@ -237,6 +239,160 @@ static void test_from_flash(void)
     CHECK(running("Flash") && s_info.migrated && !s_info.degraded);
 }
 
+/* ---- other formats. Format 2 calls the pages "Two ...", 3 has only another number. */
+static bool to_2(cJSON *root)
+{
+    cJSON *n = cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(root, "pages"), 0), "name");
+    char b[32];
+    snprintf(b, sizeof(b), "Two %s", cJSON_IsString(n) ? n->valuestring : "?");
+    return cJSON_IsString(n) && cJSON_SetValuestring(n, b);
+}
+static const config_step_t STEPS[] = { NULL, to_2, NULL };
+#define KEPT(n) CONFIG_FILE_PATH ".format-" #n
+
+static void firmware(int format)
+{
+    s_format = format;
+    s_steps = STEPS;
+}
+
+static bool stored_format(int n)
+{
+    cJSON *j = cJSON_Parse(slurp(CONFIG_FILE_PATH));
+    const bool ok = j && config_format_of(j) == n;
+    cJSON_Delete(j);
+    return ok;
+}
+
+/* The files of all firmware so far have no number: they are format 1, used as they are and not rewritten at boot */
+static void test_no_number(void)
+{
+    char err[96];
+    new_card();
+    boot();
+    CHECK(stored_format(1) && strstr(slurp(CONFIG_FILE_PATH), "\"format\":1"));       /* what is written has one */
+    put(CONFIG_FILE_PATH, MINE);
+    boot();
+    CHECK(running("Mine") && !s_info.degraded && !s_info.converted_from && holds(CONFIG_FILE_PATH, MINE));
+    char *t = config_to_text();
+    CHECK(config_set_from_text(t, 5, err, sizeof(err)) == ESP_OK && s_info.unchanged && holds(CONFIG_FILE_PATH, MINE));
+    CHECK(config_set_from_text(MINE, 5, err, sizeof(err)) == ESP_OK && s_info.unchanged);      /* a client without numbers */
+    free(t);
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK && strstr(slurp(CONFIG_FILE_PATH), "\"format\":1"));
+}
+
+static void test_older_format(void)
+{
+    char err[96];
+    config_version_t v[4];
+    new_card();
+    boot();
+    put(CONFIG_FILE_PATH, MINE);
+    const struct utimbuf when = { 1766366000, 1766366000 };
+    CHECK(utime(CONFIG_FILE_PATH, &when) == 0);
+    firmware(3);
+    boot();
+    struct stat st;
+    CHECK(running("Two Mine") && !s_info.degraded && s_info.converted_from == 1 && !s_info.convert_failed);
+    CHECK(holds(KEPT(1), MINE) && stored_format(3) && holds(CONFIG_BAD_PATH, NULL));
+    CHECK(stat(CONFIG_FILE_PATH, &st) == 0 && st.st_mtime == when.modtime);
+    boot();                                     /* once only */
+    CHECK(running("Two Mine") && s_info.converted_from == 0);
+    /* a backup or version of the old format is converted as well, one that is too new is refused */
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK && running("Two Next") && stored_format(3));
+    CHECK(config_set_from_text("{\"format\":4,\"pages\":[{\"name\":\"X\"}]}", 0, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
+    CHECK(strstr(err, "newer") && running("Two Next"));
+    put(CONFIG_HISTORY_DIR "/000009.json", MINE);
+    CHECK(config_history_restore(9, 0, err, sizeof(err)) == ESP_OK && running("Two Mine") && stored_format(3));
+    CHECK(config_history_list(v, 4) == 3);
+}
+
+/* The converted settings cannot be stored: they are used all the same, and the file stays until it was kept */
+static void test_convert_not_stored(void)
+{
+    char err[200];
+    new_card();
+    boot();
+    put(CONFIG_FILE_PATH, MINE);
+    firmware(2);
+    CHECK(mkdir(KEPT(1), 0755) == 0);
+    boot();
+    CHECK(running("Two Mine") && !s_info.degraded && s_info.converted_from == 1 && s_info.convert_failed);
+    CHECK(holds(CONFIG_FILE_PATH, MINE));
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_ERR_INVALID_STATE && holds(CONFIG_FILE_PATH, MINE));
+    CHECK(rmdir(KEPT(1)) == 0);
+    char *t = config_to_text();                 /* saved without a change: now it is written */
+    CHECK(config_set_from_text(t, 0, err, sizeof(err)) == ESP_OK && !s_info.unchanged && !s_info.convert_failed);
+    free(t);
+    CHECK(stored_format(2) && holds(KEPT(1), MINE));
+
+    new_card();
+    boot();
+    put(CONFIG_FILE_PATH, MINE);
+    firmware(2);
+    char *big = malloc(CONFIG_MAX_BYTES + 1);       /* does not fit any more after the conversion */
+    int n = snprintf(big, CONFIG_MAX_BYTES + 1, "{\"pages\":[{\"name\":\"Mine\"}],\"x\":\"");
+    memset(big + n, 'x', (size_t)(CONFIG_MAX_BYTES - n - 2));
+    strcpy(big + CONFIG_MAX_BYTES - 2, "\"}");
+    put(CONFIG_FILE_PATH, big);
+    put(STORAGE_DATA_DIR "/copy", big);
+    free(big);
+    boot();
+    CHECK(running("Two Mine") && s_info.convert_failed);
+    CHECK(config_same_content(CONFIG_FILE_PATH, STORAGE_DATA_DIR "/copy") && config_same_content(KEPT(1), STORAGE_DATA_DIR "/copy"));
+}
+
+/* Back to an older firmware: the file is not broken and not touched */
+static void test_newer_format(void)
+{
+    char err[200];
+    config_version_t v[4];
+    new_card();
+    firmware(3);
+    boot();
+    CHECK(config_set_from_text(MINE, 0, err, sizeof(err)) == ESP_OK);
+    char *newer = strdup(slurp(CONFIG_FILE_PATH));
+    firmware(1);
+    for (int i = 0; i < 2; i++) {
+        boot();
+        CHECK(running(default_page()) && s_info.degraded && s_info.newer_format == 3 && !s_info.config_recovered);
+        CHECK(holds(CONFIG_FILE_PATH, newer) && holds(CONFIG_BAD_PATH, NULL) && holds(KEPT(3), NULL));
+    }
+    firmware(3);                                /* the newer one again */
+    boot();
+    CHECK(running("Two Mine") && !s_info.degraded && !s_info.converted_from && holds(CONFIG_FILE_PATH, newer));
+
+    firmware(1);                                /* only a save replaces it, and only after it was copied */
+    boot();
+    CHECK(mkdir(KEPT(3), 0755) == 0);
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_ERR_INVALID_STATE && holds(CONFIG_FILE_PATH, newer));
+    CHECK(s_info.degraded && s_info.newer_format == 3);
+    CHECK(rmdir(KEPT(3)) == 0);
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK && running("Next") && stored_format(1));
+    CHECK(!s_info.degraded && !s_info.newer_format && holds(KEPT(3), newer));
+    firmware(3);                                /* and it can be had back from the history */
+    boot();
+    CHECK(running("Two Next") && s_info.converted_from == 1);
+    int n = config_history_list(v, 4);
+    CHECK(n == 2 && config_history_restore(v[0].id, 0, err, sizeof(err)) == ESP_OK && running("Two Mine"));
+    free(newer);
+}
+
+/* A number that is none, or a file that is wrong after the conversion, is a broken file (REQ-0006) */
+static void test_broken_format(void)
+{
+    static const char *const bad[] = { "{\"format\":\"x\",\"pages\":[{\"name\":\"Mine\"}]}", "{\"pages\":[]}" };
+    for (int i = 0; i < 2; i++) {
+        new_card();
+        boot();
+        put(CONFIG_FILE_PATH, bad[i]);
+        firmware(2);
+        boot();
+        CHECK(running(default_page()) && s_info.degraded && s_info.config_recovered && !s_info.converted_from && !s_info.newer_format);
+        CHECK(holds(CONFIG_FILE_PATH, bad[i]) && holds(CONFIG_BAD_PATH, bad[i]) && holds(KEPT(1), NULL));
+    }
+}
+
 /* CONFIG_LDP_TEST_DEFAULTS: the test script never replaces a main.be, also not one that was made from it */
 static void test_seed_script(void)
 {
@@ -269,6 +425,11 @@ int main(void)
     test_save_fails();
     test_no_copy();
     test_from_flash();
+    test_no_number();
+    test_older_format();
+    test_convert_not_stored();
+    test_newer_format();
+    test_broken_format();
     test_seed_script();
     cJSON_Delete(s_root);
     free(s_lock);

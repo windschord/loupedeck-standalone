@@ -121,13 +121,19 @@ typedef struct {
                                * the next save (while degraded), so that a firmware that accepts it uses it again */
     bool invalid_kept;        /* ... it could not be copied to .bad (or not be read at all): the next save tries again, then
                                * overwrites it */
+    int converted_from;       /* this boot converted config.json from this older format (0: no). It is kept as
+                               * config.json.format-N */
+    bool convert_failed;      /* ... but the result is only in RAM: config.json is unchanged and is converted again next time */
+    int newer_format;         /* config.json has this format, which is too new (0: no): running on the defaults, the file stays
+                               * as it is until a save, which first copies it to config.json.format-N */
     char note[96];            /* last problem, human readable ("" if none) */
 } config_storage_info_t;
 
 /**
  * Load (or create the default) config from the card, which storage_mount() has mounted. Posts CONFIG_EVT_RELOADED. If the
  * card has never been used by this firmware, the data of an older firmware is first copied from the internal flash. The
- * defaults are written only if there is no config.json. If config.json is invalid (it is then copied to config.json.bad) or
+ * defaults are written only if there is no config.json. An older format is converted and stored (converted_from), a newer one is
+ * not touched (newer_format). If config.json is invalid (it is then copied to config.json.bad) or
  * cannot be read, or the flash cannot be copied, the defaults are used in RAM only (config_storage_info().degraded); a save
  * then keeps the old file as config.json.bad if it can, or is refused until the flash was copied.
  */
@@ -141,7 +147,9 @@ void config_storage_info(config_storage_info_t *out);
  *  treat everything stored on the card (e.g. the PC pairing) as gone. */
 esp_err_t config_storage_format(bool *erased);
 
-/** Validate a parsed config document. err receives a human readable reason. */
+/** Convert a parsed config document of an older format, then validate it. ESP_ERR_NOT_SUPPORTED: made by a newer firmware. */
+esp_err_t config_check(cJSON *root, char *err, size_t err_len);
+/** Validate a parsed config document of the current format. err receives a human readable reason. */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);
 /**
  * cJSON_Parse() guarded against deep nesting: documents nested deeper than CONFIG_JSON_MAX_DEPTH are rejected
