@@ -11,5 +11,5 @@ typedef enum {
 } nvs_keep_result_t;
 
 /* Instead of nvs_flash_init(), before anything else opens NVS. ESP_ERR_NVS_NO_FREE_PAGES is not returned; other errors are those
- * of nvs_flash_init(), and NVS is then unchanged. */
+ * of nvs_flash_init(), or ESP_FAIL when an interrupted repair finds that NVS cannot be read; nothing is lost then. */
 esp_err_t nvs_keep_init(nvs_keep_result_t *result);

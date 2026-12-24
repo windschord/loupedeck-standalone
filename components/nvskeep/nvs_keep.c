@@ -438,8 +438,16 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
     }
     if (now != NVS_EMPTY) {
         ESP_LOGE(TAG, "the interrupted repair could not be finished; tried again at the next boot");
-        const bool open = nvs_read_only(result);
+        bool open = nvs_read_only(result);
         uint32_t n;
+        if (!open) {
+            /* The copy may hold what was deleted since. So it is only shown if nvs can be read, but the library cannot open it. */
+            if (may_be_done || !part_crc(s_nvs, s_nvs->size, &n)) {
+                nvs_flash_deinit_partition(KEEP_LABEL);
+                return ESP_FAIL;        /* the device restarts and looks again */
+            }
+            open = nvs_read_only(result);
+        }
         s_unsure = false;
         if (open && (!entries_all(NVS_LABEL, entry_from_copy, &n) || s_unsure)) {
             nvs_flash_deinit_partition(KEEP_LABEL);

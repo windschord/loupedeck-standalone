@@ -749,6 +749,18 @@ static void boot_deleted(void)
     CHECK(has_str("svc_a", "refresh", "of a"));
     CHECK(!g_deleted || (nvs_open("nvs_keep", NVS_READONLY, &h) == ESP_OK && nvs_get_u32(h, "done", &(uint32_t){ 0 }) == ESP_ERR_NVS_NOT_FOUND));
 }
+static void boot_deleted_reads(void)     /* reading fails for a while */
+{
+    nvs_keep_result_t r;
+    nvs_handle_t h;
+    uint8_t v;
+    const esp_err_t err = nvs_keep_init(&r);
+    g->read_from = g->read_to = 0;
+    if (err != ESP_OK) {
+        _exit(0);       /* the device restarts */
+    }
+    CHECK(nvs_open("auth", NVS_READONLY, &h) != ESP_OK || nvs_get_u8(h, "ops_open", &v) != ESP_OK);
+}
 static void test_copy_stays(void)
 {
     full_nvs(false);
@@ -780,7 +792,7 @@ static void test_copy_stays(void)
             g->read_on = 'n';
             g->read_from = from;
             g->read_to = from + (len == 0 ? 1 : len == 1 ? 5 : 40);
-            in_child(boot_reads);
+            in_child(boot_deleted_reads);
             flash_ok();
             in_child(boot_deleted);
         }
