@@ -169,6 +169,9 @@ struct svc_service {
     /* Optional: what a key bound to `op` shows. plain = the key has no label / icon of its own (an explicit label always wins over
      * automatic icons). img: SVC_FACE_PIXELS buffer for out->has_image. Called on the UI task: must not block on the network. */
     bool (*key_face)(const svc_service_t *s, const char *op, const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
+    /* Optional: is what `op` switches on (1), off (0) or not known (-1)? text (cap bytes, "" before the call): a short ASCII text shown
+     * instead of "On" / "Off". Called on the UI task: must not block on the network. */
+    int (*key_state)(const svc_service_t *s, const char *op, char *text, size_t cap);
     const svc_vpage_t *vpage;    /* optional: a generated page of keys */
 };
 

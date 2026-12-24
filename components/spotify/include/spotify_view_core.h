@@ -26,6 +26,9 @@ typedef struct {
  *  without an icon (the key keeps its label). play_pause shows pause while playing and play otherwise; shuffle / repeat are ON when
  *  active and DIM when off. */
 bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out);
+/** What an on/off key for `op` shows: 1 on, 0 off, -1 not known (no player state) or not an op that switches something. text (cap
+ *  bytes) gets the ASCII text for it, "" when -1. */
+int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char *text, size_t cap);
 /** The op's face depends on the player state (the poll must run while such a key is displayed). */
 bool spotify_op_needs_state(const char *op);
 /** caption: "none" | "title" | "artist" (anything else = none). */
@@ -75,6 +78,7 @@ char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
 #define SPOTIFY_RETRY_AFTER_MAX_S 300
 typedef struct {
     int64_t last_ms;                    /* last poll (0 = never) */
+    int64_t ok_ms;                      /* last poll that got an answer */
     int64_t force_ms;                   /* 0 = none; else poll at the first opportunity at/after this time */
     int64_t backoff_until_ms;           /* 429: nothing before this time */
     int fails;                          /* consecutive failures */
@@ -89,6 +93,10 @@ void spotify_poll_begin(spotify_poll_t *p);
 bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed);
 /** Record a finished poll. retry_after_s > 0 (HTTP 429) delays the next poll at least that long (capped). */
 void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_after_s);
+/** How long an answer may be shown as the state of the player. */
+#define SPOTIFY_STATE_MAX_AGE_MS 30000
+/** The last poll failed, and the last answer is too old to be shown, or will be before the next poll (back-off, a long Retry-After). */
+bool spotify_poll_lost(const spotify_poll_t *p, int64_t now_ms);
 /** A command was sent: poll again after delay_ms (earlier forces stay). */
 void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms);
 /** Milliseconds until the next poll may run (0 = now), for the poller's sleep. needed false: a long sleep. */

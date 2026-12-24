@@ -65,6 +65,28 @@ static void test_icons(void)
     CHECK(!spotify_op_needs_state("next") && !spotify_op_needs_state("volume_up") && !spotify_op_needs_state(NULL), "stateless ops");
 }
 
+/* REQ-0042 */
+static void test_op_state(void)
+{
+    char t[16] = "x";
+    spotify_np_t pl = mk(true, false, "off"), pa = mk(false, true, "context"), one = mk(true, true, "track"), none;
+    memset(&none, 0, sizeof(none));
+    CHECK(spotify_op_state("play_pause", true, &pl, t, sizeof(t)) == 1 && !strcmp(t, "Playing"), "playing");
+    CHECK(spotify_op_state("play_pause", true, &pa, t, sizeof(t)) == 0 && !strcmp(t, "Paused"), "paused");
+    CHECK(spotify_op_state("shuffle", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "On"), "shuffle on");
+    CHECK(spotify_op_state("shuffle", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "shuffle off");
+    CHECK(spotify_op_state("repeat", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "repeat off");
+    CHECK(spotify_op_state("repeat", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "All"), "repeat context");
+    CHECK(spotify_op_state("repeat", true, &one, t, sizeof(t)) == 1 && !strcmp(t, "One"), "repeat track");
+    static const char *const ops[] = { "play_pause", "shuffle", "repeat" };
+    for (int i = 0; i < 3; i++) {
+        CHECK(spotify_op_state(ops[i], false, &pl, t, sizeof(t)) == -1 && !t[0], "%s: no state yet", ops[i]);
+        CHECK(spotify_op_state(ops[i], true, &none, t, sizeof(t)) == -1 && !t[0], "%s: no active player", ops[i]);
+        CHECK(spotify_op_state(ops[i], true, NULL, t, sizeof(t)) == -1, "%s: no state pointer", ops[i]);
+    }
+    CHECK(spotify_op_state("next", true, &pl, t, sizeof(t)) == -1 && spotify_op_state(NULL, true, &pl, t, sizeof(t)) == -1, "nothing to switch");
+}
+
 static void test_caption(void)
 {
     spotify_np_t np = mk(true, false, "off");
@@ -267,11 +289,32 @@ static void test_poll(void)
     spotify_poll_done(&p, 0, false, 0);
     CHECK(p.last_ms == 1, "time 0 never means never");
     spotify_poll_done(NULL, 0, true, 0);
+
+    /* REQ-0042: when the state counts as unknown again */
+    memset(&p, 0, sizeof(p));
+    CHECK(!spotify_poll_lost(&p, 0) && !spotify_poll_lost(NULL, 0), "nothing failed");
+    spotify_poll_done(&p, 100000, true, 0);
+    CHECK(!spotify_poll_lost(&p, 200000), "an answer (nothing asked since)");
+    spotify_poll_done(&p, 105000, false, 0);   /* next one at 115 s */
+    CHECK(!spotify_poll_lost(&p, 105000), "a hiccup");
+    spotify_poll_done(&p, 115000, false, 0);   /* next one at 135 s: the answer would be 35 s old */
+    CHECK(spotify_poll_lost(&p, 115000), "no answer within 30 s");
+    spotify_poll_done(&p, 135000, true, 0);
+    CHECK(!spotify_poll_lost(&p, 135000), "an answer");
+    spotify_poll_done(&p, 140000, false, 10);
+    CHECK(!spotify_poll_lost(&p, 140000), "429 with a short wait");
+    spotify_poll_done(&p, 150000, false, 300);
+    CHECK(spotify_poll_lost(&p, 150000), "429 with a long wait: not known from the start of the wait");
+    memset(&p, 0, sizeof(p));
+    spotify_poll_done(&p, 1000, true, 0);
+    spotify_poll_done(&p, 32000, false, 0);
+    CHECK(spotify_poll_lost(&p, 32000), "a request that took too long");
 }
 
 int main(void)
 {
     test_icons();
+    test_op_state();
     test_caption();
     test_layout();
     test_urls();

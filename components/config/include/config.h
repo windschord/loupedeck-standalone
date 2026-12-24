@@ -12,9 +12,13 @@
  *   "pages": [ {
  *     "name": "Home",
  *     "keys":    [ { "index": 0..14 (Live uses 0..11), "bg": "#RRGGBB", "icon": "name.rgb565", "label": "text", "label_color": "#RRGGBB", "label_size": "small|medium|large",
- *                 "label_pos": "top|center|bottom", "action": {..} } ],
+ *                 "label_pos": "top|center|bottom", "action": {..},
+ *                 "icon" may also be "builtin:<name>", an icon of the firmware (components/render/icons), drawn in "icon_color" (default:
+ *                 label_color) with the label in one small line below; "toggle": true = the key switches something on and off and shows
+ *                 whether it is on (see config_key_state_t) } ],
  *     "knobs":   [ { "index": 1..6 (hw id: 1 TL,2 CL,3 BL,4 TR,5 CR,6 BR), "cw": {..}, "ccw": {..}, "press": {..},
- *                 side screen (60x90 next to the knob, all optional): "label": "text", "icon": "name.rgb565", "bg": "#RRGGBB",
+ *                 side screen (60x90 next to the knob, all optional): "label": "text", "icon": "name.rgb565" or "builtin:<name>",
+ *                 "icon_color": "#RRGGBB" (built-in icon and value bar; default: label_color), "bg": "#RRGGBB",
  *                 "label_color": "#RRGGBB", "label_size": "small|medium|large", "label_pos": "top|center|bottom",
  *                 "bar": "none|horizontal|vertical",
  *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event),
@@ -71,6 +75,9 @@ typedef enum {
 typedef enum { CONFIG_LABEL_SMALL = 0, CONFIG_LABEL_MEDIUM, CONFIG_LABEL_LARGE } config_label_size_t;
 typedef enum { CONFIG_LABEL_TOP = 0, CONFIG_LABEL_CENTER, CONFIG_LABEL_BOTTOM } config_label_pos_t;
 
+/** What an on/off key shows. UNKNOWN: nobody has told the state yet (or the source is gone), shown as neither on nor off. */
+typedef enum { CONFIG_STATE_NONE = 0 /* not an on/off key */, CONFIG_STATE_UNKNOWN, CONFIG_STATE_OFF, CONFIG_STATE_ON } config_key_state_t;
+
 typedef struct {
     bool present;
     uint16_t bg565;
@@ -79,6 +86,10 @@ typedef struct {
     uint8_t label_r, label_g, label_b;  /* default white */
     uint8_t label_size;         /* config_label_size_t, default medium */
     uint8_t label_pos;          /* config_label_pos_t, default center */
+    uint8_t icon_r, icon_g, icon_b;     /* built-in icon; default: label colour */
+    uint8_t state;              /* config_key_state_t */
+    char state_text[16];        /* shown instead of "On" / "Off"; "" = none */
+    bool dimmed;                /* built-in icon and label in grey: the key cannot do anything at the moment */
     /* RAM image drawn instead of `icon` (PC agent overlay, docs/PC_AGENT_PROTOCOL.md section 10): RGB565 LE, 90x90 for a key.
      * NULL = none. Only valid for the duration of the render call; image_gen changes whenever the pixels do (signature). */
     const uint16_t *image565;
@@ -94,6 +105,9 @@ typedef struct {
     char icon[48];
     char label[48];             /* UTF-8, <= 47 bytes */
     uint8_t label_r, label_g, label_b;  /* default white */
+    uint8_t icon_r, icon_g, icon_b;     /* built-in icon and bar beside it; default: label colour */
+    bool dimmed;                /* built-in icon and text in grey: turning the knob does nothing at the moment */
+    char base_label[48];        /* the configured label, for a service dial that shows a symbol or a value instead of a text */
     uint8_t label_size;         /* config_label_size_t, default small (60px wide) */
     uint8_t label_pos;          /* config_label_pos_t, default center (top while a value is shown) */
     uint8_t bar;                /* config_bar_t, default horizontal (only drawn while has_value) */
@@ -228,6 +242,8 @@ void config_page_button_leds(int page_count, int active_page, const config_rgb_o
  */
 esp_err_t config_overlay_key_label(int page, int key_index, const char *label);
 esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b);
+/** State of an on/off key (CONFIG_STATE_UNKNOWN: not known); text: instead of "On" / "Off" (cut to 15 bytes), NULL or "" = none. */
+esp_err_t config_overlay_key_state(int page, int key_index, config_key_state_t state, const char *text);
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b);
 esp_err_t config_overlay_brightness(int level);   /* 0..10 */
 /** Side-screen overlay of knob `knob_id` (1..6), per page like key overlays (page < 0 = active page). NULL members and
@@ -292,6 +308,10 @@ esp_err_t config_overlay_knob_show(int page, int knob_id, const char *label, boo
 esp_err_t config_overlay_knob_reset(int page, int knob_id);
 /** Icon file name rule: [A-Za-z0-9_-]{1,32}.rgb565 */
 bool config_icon_name_valid(const char *name);
+/** The name in "builtin:<name>" ([a-z0-9-]{1,32}), or NULL if `icon` is not of that form. The firmware may not know the icon. */
+const char *config_icon_builtin(const char *icon);
+/** What "icon" of a key or side screen may be: a file name or "builtin:<name>". */
+bool config_icon_ref_valid(const char *icon);
 
 #ifdef __cplusplus
 }

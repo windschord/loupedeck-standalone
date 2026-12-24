@@ -124,6 +124,22 @@ bool config_icon_name_valid(const char *name)
     return true;
 }
 
+const char *config_icon_builtin(const char *icon)
+{
+    static const char prefix[] = "builtin:";
+    if (!icon || strncmp(icon, prefix, sizeof(prefix) - 1) != 0) {
+        return NULL;
+    }
+    const char *name = icon + sizeof(prefix) - 1;
+    const size_t n = strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789-");
+    return n >= 1 && n <= 32 && !name[n] ? name : NULL;
+}
+
+bool config_icon_ref_valid(const char *icon)
+{
+    return config_icon_name_valid(icon) || config_icon_builtin(icon);
+}
+
 bool config_label_size_parse(const char *s, uint8_t *out)
 {
     static const char *const names[] = { "small", "medium", "large" };
@@ -310,9 +326,15 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 return ESP_ERR_INVALID_ARG;
             }
             if ((bg && (!cJSON_IsString(bg) || !config_parse_color(bg->valuestring, &r, &g, &b))) ||
-                (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_name_valid(icon->valuestring)))) ||
+                (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_ref_valid(icon->valuestring)))) ||
                 (label && (!cJSON_IsString(label) || strlen(label->valuestring) > 47))) {
                 SET_ERR("%s[index %d]: bad bg/icon/label", what, idx);
+                return ESP_ERR_INVALID_ARG;
+            }
+            const cJSON *icol = cJSON_GetObjectItem(k, "icon_color");
+            const cJSON *toggle = cJSON_GetObjectItem(k, "toggle");
+            if ((icol && (!cJSON_IsString(icol) || !config_parse_color(icol->valuestring, &r, &g, &b))) || (toggle && !cJSON_IsBool(toggle))) {
+                SET_ERR("%s[index %d]: bad icon_color (#RRGGBB) / toggle (true|false)", what, idx);
                 return ESP_ERR_INVALID_ARG;
             }
             if (validate_action_opt(cJSON_GetObjectItem(k, "action"), what, err, err_len) != ESP_OK) {
@@ -342,7 +364,7 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
             }
             seen |= 1u << idx;
             /* side screen fields: same rules/limits as key labels; the 60x90 slot only exists for knob ids 1..6 */
-            static const char *const dfields[] = { "label", "icon", "bg", "label_color", "label_size", "label_pos", "bar" };
+            static const char *const dfields[] = { "label", "icon", "icon_color", "bg", "label_color", "label_size", "label_pos", "bar" };
             bool has_disp = false;
             for (size_t i = 0; i < sizeof(dfields) / sizeof(dfields[0]); i++) {
                 has_disp = has_disp || cJSON_GetObjectItem(k, dfields[i]);
@@ -356,6 +378,7 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                 const cJSON *lsize = cJSON_GetObjectItem(k, "label_size");
                 const cJSON *lpos = cJSON_GetObjectItem(k, "label_pos");
                 const cJSON *bar = cJSON_GetObjectItem(k, "bar");
+                const cJSON *icol = cJSON_GetObjectItem(k, "icon_color");
                 if (idx < 1) {
                     SET_ERR("%s[index %d]: side screen fields need a knob index 1..6", what, idx);
                     return ESP_ERR_INVALID_ARG;
@@ -368,9 +391,10 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                     return ESP_ERR_INVALID_ARG;
                 }
                 if ((bg && (!cJSON_IsString(bg) || !config_parse_color(bg->valuestring, &r, &g, &b))) ||
-                    (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_name_valid(icon->valuestring)))) ||
+                    (icol && (!cJSON_IsString(icol) || !config_parse_color(icol->valuestring, &r, &g, &b))) ||
+                    (icon && (!cJSON_IsString(icon) || (icon->valuestring[0] && !config_icon_ref_valid(icon->valuestring)))) ||
                     (label && (!cJSON_IsString(label) || strlen(label->valuestring) > 47))) {
-                    SET_ERR("%s[index %d]: bad bg/icon/label", what, idx);
+                    SET_ERR("%s[index %d]: bad bg/icon/label/icon_color", what, idx);
                     return ESP_ERR_INVALID_ARG;
                 }
             }
@@ -549,7 +573,7 @@ bool config_knob_value_valid(double value, double vmin, double vmax)
 
 bool config_knob_label_valid(const config_knob_label_ov_t *ov)
 {
-    return ov && !(ov->label && strlen(ov->label) > 47) && !(ov->icon && ov->icon[0] && !config_icon_name_valid(ov->icon));
+    return ov && !(ov->label && strlen(ov->label) > 47) && !(ov->icon && ov->icon[0] && !config_icon_ref_valid(ov->icon));
 }
 
 void config_knob_overlay_set_label(knob_overlay_t *o, const config_knob_label_ov_t *ov)
@@ -590,10 +614,87 @@ void config_knob_overlay_show(knob_overlay_t *o, const char *label, bool has_val
     }
 }
 
+/* "icon_color" of a key / knob entry, else the label colour */
+static void icon_color(const cJSON *k, uint8_t lr, uint8_t lg, uint8_t lb, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    const cJSON *c = cJSON_GetObjectItem(k, "icon_color");
+    if (!cJSON_IsString(c) || !config_parse_color(c->valuestring, r, g, b)) {
+        *r = lr;
+        *g = lg;
+        *b = lb;
+    }
+}
+
+/* REQ-0042: an on/off key starts with an unknown state */
+void config_key_from_json(const cJSON *k, config_key_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!k) {
+        return;
+    }
+    out->present = true;
+    uint8_t r = 0, g = 0, b = 0;
+    const cJSON *bg = cJSON_GetObjectItem(k, "bg");
+    if (cJSON_IsString(bg)) {
+        config_parse_color(bg->valuestring, &r, &g, &b);
+    }
+    out->bg565 = config_rgb565(r, g, b);
+    const cJSON *ic = cJSON_GetObjectItem(k, "icon");
+    if (cJSON_IsString(ic)) {
+        copy_str(out->icon, ic->valuestring, sizeof(out->icon));
+    }
+    const cJSON *lb = cJSON_GetObjectItem(k, "label");
+    if (cJSON_IsString(lb)) {
+        copy_str(out->label, lb->valuestring, sizeof(out->label));
+    }
+    out->label_r = out->label_g = out->label_b = 0xff;
+    out->label_size = CONFIG_LABEL_MEDIUM;
+    out->label_pos = CONFIG_LABEL_CENTER;
+    const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
+    if (cJSON_IsString(lc)) {
+        config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
+    }
+    const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
+    if (cJSON_IsString(ls)) {
+        config_label_size_parse(ls->valuestring, &out->label_size);
+    }
+    const cJSON *lp = cJSON_GetObjectItem(k, "label_pos");
+    if (cJSON_IsString(lp)) {
+        config_label_pos_parse(lp->valuestring, &out->label_pos);
+    }
+    icon_color(k, out->label_r, out->label_g, out->label_b, &out->icon_r, &out->icon_g, &out->icon_b);
+    out->state = cJSON_IsTrue(cJSON_GetObjectItem(k, "toggle")) ? CONFIG_STATE_UNKNOWN : CONFIG_STATE_NONE;
+}
+
+void config_key_apply_overlay(const key_overlay_t *ov, config_key_t *out)
+{
+    if (!ov || !(ov->has_label || ov->has_bg || ov->has_state)) {
+        return;
+    }
+    if (!out->present) { /* overlay on an unconfigured key */
+        out->present = true;
+        out->label_r = out->label_g = out->label_b = 0xff;
+        out->icon_r = out->icon_g = out->icon_b = 0xff;
+        out->label_size = CONFIG_LABEL_MEDIUM;
+        out->label_pos = CONFIG_LABEL_CENTER;
+    }
+    if (ov->has_label) {
+        copy_str(out->label, ov->label, sizeof(out->label));
+    }
+    if (ov->has_bg) {
+        out->bg565 = config_rgb565(ov->r, ov->g, ov->b);
+    }
+    if (ov->has_state) {
+        out->state = ov->state;
+        copy_str(out->state_text, ov->state_text, sizeof(out->state_text));
+    }
+}
+
 void config_knob_disp_init(config_knob_disp_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->label_r = out->label_g = out->label_b = 0xff;
+    out->icon_r = out->icon_g = out->icon_b = 0xff;
     out->label_size = CONFIG_LABEL_SMALL;
     out->label_pos = CONFIG_LABEL_CENTER;
     out->bar = CONFIG_BAR_HORIZONTAL;
@@ -601,7 +702,7 @@ void config_knob_disp_init(config_knob_disp_t *out)
 
 void config_knob_from_json(const cJSON *k, config_knob_disp_t *out)
 {
-    static const char *const fields[] = { "label", "icon", "bg", "label_color", "label_size", "label_pos", "bar" };
+    static const char *const fields[] = { "label", "icon", "icon_color", "bg", "label_color", "label_size", "label_pos", "bar" };
     for (size_t i = 0; k && i < sizeof(fields) / sizeof(fields[0]); i++) {
         out->present = out->present || cJSON_GetObjectItem(k, fields[i]);
     }
@@ -621,11 +722,13 @@ void config_knob_from_json(const cJSON *k, config_knob_disp_t *out)
     const cJSON *lb = cJSON_GetObjectItem(k, "label");
     if (cJSON_IsString(lb)) {
         copy_str(out->label, lb->valuestring, sizeof(out->label));
+        copy_str(out->base_label, lb->valuestring, sizeof(out->base_label));
     }
     const cJSON *lc = cJSON_GetObjectItem(k, "label_color");
     if (cJSON_IsString(lc)) {
         config_parse_color(lc->valuestring, &out->label_r, &out->label_g, &out->label_b);
     }
+    icon_color(k, out->label_r, out->label_g, out->label_b, &out->icon_r, &out->icon_g, &out->icon_b);
     const cJSON *ls = cJSON_GetObjectItem(k, "label_size");
     if (cJSON_IsString(ls)) {
         config_label_size_parse(ls->valuestring, &out->label_size);

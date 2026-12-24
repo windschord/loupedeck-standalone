@@ -66,6 +66,11 @@ static int h_read(const char *n, char **buf, size_t *len)
     *len = strlen(*buf);
     return 0;
 }
+static int h_key_state(int p, int k, int st, const char *text)
+{
+    rec("key_state(%d,%d,%d,%s)", p, k, st, text ? text : "<null>");
+    return k >= 0 && k <= 14 ? 0 : -1;
+}
 static int h_knob_label(int p, int k, const script_knob_label_t *o)
 {
     rec("knob_label(%d,%d,%s,fg=%s%02x%02x%02x,bg=%s%02x%02x%02x,icon=%s)", p, k, o->text ? o->text : "<null>",
@@ -126,7 +131,7 @@ static int h_sp_cmd(const char *op, const char *str, int v, bool has, char *err,
 
 static const script_host_t HOST = {
     h_label, h_bg, h_redraw, h_btn, h_vib, h_pidx, h_pname, h_bright, h_log, h_http, h_mqtt, h_wol, h_read, h_tick, h_now,
-    h_at, h_save, h_load, h_sp_np, h_sp_cmd, h_knob_label, h_knob_value,
+    h_at, h_save, h_load, h_sp_np, h_sp_cmd, h_knob_label, h_knob_value, h_key_state,
 };
 
 static void expect(const char *what, int cond)
@@ -337,6 +342,17 @@ int main(void)
     script_vm_run("t.be", badarg, strlen(badarg), err, sizeof(err));
     expect("bad color raises", script_vm_call("ba", NULL, 0, err, sizeof(err)) == -1 && strstr(err, "value_error") && strstr(err, "ld.bg"));
 
+    /* REQ-0042: on/off keys */
+    {
+        g_calls[0] = 0;
+        static const char ks[] = "ld.key_state(1, true)\nld.key_state(2, false, 'Closed')\nld.key_state(3, nil, nil, 2)\n"
+                                 "ld.log(str(ld.key_state(99, true)))\n";
+        char kerr[128] = "";
+        expect("key_state script runs", script_vm_run("ks.be", ks, sizeof(ks) - 1, kerr, sizeof(kerr)) == 0);
+        expect("key_state: on", strstr(g_calls, "key_state(-1,1,1,<null>)") != NULL);
+        expect("key_state: off with a text", strstr(g_calls, "key_state(-1,2,0,Closed)") != NULL);
+        expect("key_state: nil = unknown, page", strstr(g_calls, "key_state(2,3,-1,<null>)") != NULL);
+    }
     /* side screens: ld.knob_label / ld.knob_value */
     reset();
     const char *kn =

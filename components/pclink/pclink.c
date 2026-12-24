@@ -349,6 +349,7 @@ static void on_state(void *ctx, const char *key, const char *value)
         snprintf(s_mute, sizeof(s_mute), "%s", value);
         UNLOCK(s_lock);
         ESP_LOGI(TAG, "state mute=%s", value);
+        request_redraw();   /* an on/off key may show it */
     }
 }
 
@@ -1370,13 +1371,39 @@ static void merge_common(const pl_ov_view_t *v, bool *present, uint16_t *bg565, 
     *present = true;
 }
 
-static bool key_has_pc_action(int idx)
+static bool str_is(const cJSON *a, const char *name, const char *want)
+{
+    const cJSON *v = cJSON_GetObjectItem(a, name);
+    return cJSON_IsString(v) && strcmp(v->valuestring, want) == 0;
+}
+
+/* *mute: the action switches the sound of the PC off and on */
+static bool key_has_pc_action(int idx, bool *mute)
 {
     cJSON *a = config_dup_key_action(-1, idx);
-    const cJSON *t = a ? cJSON_GetObjectItem(a, "type") : NULL;
-    bool r = cJSON_IsString(t) && strcmp(t->valuestring, "pc") == 0;
+    const bool r = str_is(a, "type", "pc");
+    *mute = r && str_is(a, "cmd", "media") && str_is(a, "action", "mute");
     cJSON_Delete(a);
     return r;
+}
+
+/* Without the agent the knob does nothing: it has "pc" actions and nothing else */
+static bool knob_is_pc_only(int knob_id)
+{
+    cJSON *dial = config_dup_knob_dial(-1, knob_id);
+    bool pc = false, other = dial != NULL;
+    cJSON_Delete(dial);
+    static const config_knob_act_t evts[] = { CONFIG_KNOB_CW, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS };
+    for (size_t i = 0; i < sizeof(evts) / sizeof(evts[0]) && !other; i++) {
+        cJSON *a = config_dup_knob_action(-1, knob_id, evts[i]);
+        if (a) {
+            const bool is_pc = str_is(a, "type", "pc");
+            pc = pc || is_pc;
+            other = !is_pc;
+        }
+        cJSON_Delete(a);
+    }
+    return pc && !other;
 }
 
 void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
@@ -1389,6 +1416,7 @@ void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
     bool got = idx < PL_KEY_COUNT && pl_ov_get(&s_ov, false, (uint32_t)idx, &v, (uint8_t *)scratch, PCLINK_IMG_BYTES_MAX);
     pclink_state_t st = s_state;
     bool paired = s_paired;
+    const char muted = s_mute[0];   /* '1', '0' or 0 (unknown) */
     UNLOCK(s_lock);
     if (got) {
         if (!k->present) {
@@ -1403,7 +1431,20 @@ void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
         }
         return;
     }
-    if (st != PCLINK_CONNECTED && key_has_pc_action(idx)) {
+    bool mute;
+    if (st == PCLINK_CONNECTED && k->state != CONFIG_STATE_UNKNOWN) {
+        return;   /* nothing to add: do not copy the action for every redraw */
+    }
+    if (!key_has_pc_action(idx, &mute)) {
+        return;
+    }
+    if (st == PCLINK_CONNECTED) {
+        if (mute && muted) {   /* REQ-0042 */
+            k->state = muted == '1' ? CONFIG_STATE_ON : CONFIG_STATE_OFF;
+        }
+    } else if (config_icon_builtin(k->icon)) {
+        k->dimmed = true;   /* the icon still tells which key it is; grey tells that it does nothing */
+    } else {
         /* REQ-0607 / #24: a key that talks to the agent says so while the agent cannot be reached */
         k->present = true;
         k->bg565 = config_rgb565(0x30, 0x30, 0x30);
@@ -1424,8 +1465,12 @@ void pclink_apply_side(int knob_id, config_knob_disp_t *d, uint16_t *scratch)
     LOCK(s_lock);
     /* the agent numbers the slots 0..5, the hardware ids are 1..6 (1 TL, 2 CL, 3 BL, 4 TR, 5 CR, 6 BR) */
     bool got = pl_ov_get(&s_ov, true, (uint32_t)(knob_id - 1), &v, (uint8_t *)scratch, CONFIG_SIDE_ICON_BYTES);
+    const bool reachable = s_state == PCLINK_CONNECTED;
     UNLOCK(s_lock);
     if (!got) {
+        if (!reachable && config_icon_builtin(d->icon)) {
+            d->dimmed = knob_is_pc_only(knob_id);
+        }
         return;
     }
     if (!d->present) {
