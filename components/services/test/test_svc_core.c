@@ -39,7 +39,7 @@ static const svc_op_t OPS[] = {
 static const svc_param_t P_MODE[] = { { .name = "step", .label = "刻み", .type = SVC_P_INT, .min = 1, .max = 10, .def = 2 } };
 static const svc_mode_t MODES[] = {
     { "vol", "音量", SVC_MODE_DELTA, 200, P_MODE, 1, NULL },
-    { "pick", "選択", SVC_MODE_SELECT, 1000, NULL, 0, NULL },
+    { "pick", "選択", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, NULL },
     { "raw", "生", SVC_MODE_DELTA, 0, NULL, 0, NULL },
 };
 
@@ -342,6 +342,7 @@ typedef struct {
     int changed;
     int count, current;
     int last_inflight;
+    bool fail;
 } rec_t;
 
 static svc_dial_t *g_d;
@@ -349,14 +350,14 @@ static void c_enter(void *c, int m) { rec_t *r = c; r->enters[r->n_enter++] = m;
 static void c_step(void *c, int m, int net) { rec_t *r = c; r->step_mode[r->n_step] = m; r->steps[r->n_step++] = net; r->last_inflight = g_d->inflight; }
 static int c_count(void *c, int m) { (void)m; return ((rec_t *)c)->count; }
 static int c_current(void *c, int m) { (void)m; return ((rec_t *)c)->current; }
-static void c_apply(void *c, int m, int i) { (void)m; rec_t *r = c; r->applies[r->n_apply++] = i; }
+static bool c_apply(void *c, int m, int i) { (void)m; rec_t *r = c; r->applies[r->n_apply++] = i; return !r->fail; }
 static void c_changed(void *c) { ((rec_t *)c)->changed++; }
 
 static void test_dial(void)
 {
     rec_t r = { .count = 3, .current = 1 };
     const svc_dial_cb_t cb = { &r, c_enter, c_step, c_count, c_current, c_apply, c_changed };
-    const svc_mode_t *modes[3] = { &MODES[0], &MODES[1], &MODES[2] };   /* vol (200ms), pick (1000ms), raw (0) */
+    const svc_mode_t *modes[3] = { &MODES[0], &MODES[1], &MODES[2] };   /* vol (200ms), pick (dropped after 5 s), raw (0) */
     svc_dial_t d;
     g_d = &d;
     svc_dial_init(&d, modes, 3);
@@ -390,73 +391,105 @@ static void test_dial(void)
     svc_dial_tick(&d, &cb, 5300);
     CHECK(r.n_step == 4 && r.steps[3] == -1000, "flush saturated value");
 
-    /* press flushes pending ticks first, then cycles to SELECT and enters it */
+    /* press sends pending ticks first, then cycles to SELECT and enters it */
     svc_dial_rotate(&d, &cb, 1, 5301);
     CHECK(r.n_step == 4 && d.acc == 1, "pending");
-    svc_dial_press(&d, &cb, 5302);
+    CHECK(!svc_dial_press_idle(&d), "three modes: the press is never free");
+    CHECK(svc_dial_press(&d, &cb, false, 5302) == SVC_DIAL_MODE, "press changes the mode");
     CHECK(r.n_step == 5 && r.steps[4] == 1 && d.cur == 1 && r.n_enter == 2 && r.enters[1] == 1, "press flushes and enters mode 1");
 
-    /* SELECT: rotation moves a local candidate, applied after the debounce */
+    /* SELECT (REQ-0046): rotation only moves a local candidate; without a press it is dropped 5 s after the last input */
     svc_dial_rotate(&d, &cb, 1, 6000);   /* current = 1 -> 2 */
     CHECK(d.cand == 2 && d.cand_pending && r.n_apply == 0, "candidate 2");
-    svc_dial_rotate(&d, &cb, 1, 6400);   /* wraps to 0, debounce restarts */
-    CHECK(d.cand == 0 && svc_dial_wait_ms(&d, 6400) == 1000, "wrap + restart: %d", svc_dial_wait_ms(&d, 6400));
-    svc_dial_tick(&d, &cb, 7399);
-    CHECK(r.n_apply == 0, "debounce not over");
-    svc_dial_tick(&d, &cb, 7400);
-    CHECK(r.n_apply == 1 && r.applies[0] == 0 && d.cand == -1 && !d.cand_pending && svc_dial_wait_ms(&d, 7400) == -1, "applied after 1 s");
-    svc_dial_rotate(&d, &cb, -1, 8000);   /* current=1 -> 0 */
-    svc_dial_rotate(&d, &cb, -5, 8001);   /* 0 - 5 mod 3 -> 1 */
+    svc_dial_rotate(&d, &cb, 1, 6400);   /* wraps to 0, the idle time restarts */
+    CHECK(d.cand == 0 && svc_dial_wait_ms(&d, 6400) == 5000, "wrap + restart: %d", svc_dial_wait_ms(&d, 6400));
+    svc_dial_tick(&d, &cb, 11399);
+    CHECK(d.cand_pending && d.cand == 0, "still shown just before 5 s");
+    int ch = r.changed;
+    svc_dial_tick(&d, &cb, 11400);
+    CHECK(r.n_apply == 0, "looking at a candidate never applies it");
+    CHECK(d.cand == -1 && !d.cand_pending && r.changed == ch + 1 && svc_dial_wait_ms(&d, 11400) == -1, "dropped after 5 s, redrawn");
+    svc_dial_rotate(&d, &cb, -1, 12000);   /* current=1 -> 0 */
+    svc_dial_rotate(&d, &cb, -5, 12001);   /* 0 - 5 mod 3 -> 1 */
     CHECK(d.cand == 1, "negative wrap (%d)", d.cand);
-    /* press commits the candidate before leaving the mode */
-    svc_dial_press(&d, &cb, 8100);
-    CHECK(r.n_apply == 2 && r.applies[1] == 1 && d.cur == 2 && r.enters[2] == 2, "press applies candidate, enters mode 2");
+    /* press commits exactly the shown candidate and stays in the mode; the next press changes the mode */
+    int ent = r.n_enter;
+    CHECK(svc_dial_press(&d, &cb, false, 12100) == SVC_DIAL_COMMIT, "press commits");
+    CHECK(r.n_apply == 1 && r.applies[0] == 1 && d.cur == 1 && d.cand == -1 && !d.cand_pending && r.n_enter == ent, "applied once, same mode");
+    svc_dial_tick(&d, &cb, 99999);
+    CHECK(r.n_apply == 1, "nothing left to apply");
+    CHECK(svc_dial_press(&d, &cb, false, 100000) == SVC_DIAL_MODE && d.cur == 2 && r.n_apply == 1, "next press: next mode, no apply");
+    /* a failed commit keeps the candidate: press again = try again; the idle time counts from the end of the request */
+    svc_dial_press(&d, &cb, false, 100001);   /* raw -> vol */
+    svc_dial_press(&d, &cb, false, 100002);   /* vol -> pick */
+    svc_dial_rotate(&d, &cb, 1, 100100);
+    r.fail = true;
+    CHECK(svc_dial_press(&d, &cb, false, 100200) == SVC_DIAL_COMMIT_FAILED && d.cand == 2 && d.cand_pending && d.cur == 1, "failed commit keeps the candidate");
+    CHECK(svc_dial_wait_ms(&d, 100200) == 5000, "idle time restarts after a failure");
+    svc_dial_touch(&d, 110200);   /* the request took 10 s */
+    svc_dial_tick(&d, &cb, 110201);
+    CHECK(d.cand_pending && svc_dial_wait_ms(&d, 110200) == 5000, "still there after a slow failure");
+    r.fail = false;
+    CHECK(svc_dial_press(&d, &cb, false, 110300) == SVC_DIAL_COMMIT && r.n_apply == 3 && r.applies[2] == 2 && r.applies[1] == 2, "second press applies the same item");
+    svc_dial_touch(&d, 110400);
+    CHECK(svc_dial_wait_ms(&d, 110400) == -1, "touch without a candidate does nothing");
     /* empty list: rotation ignored */
-    svc_dial_press(&d, &cb, 8200);   /* raw -> vol */
-    svc_dial_press(&d, &cb, 8300);   /* vol -> pick */
-    CHECK(d.cur == 1, "back at pick");
+    svc_dial_press(&d, &cb, false, 200100);   /* pick -> raw */
+    svc_dial_press(&d, &cb, false, 200200);   /* raw -> vol */
+    svc_dial_press(&d, &cb, false, 200300);   /* vol -> pick */
+    CHECK(d.cur == 1 && r.n_apply == 3, "back at pick");
     r.count = 0;
-    svc_dial_rotate(&d, &cb, 1, 8400);
+    svc_dial_rotate(&d, &cb, 1, 200400);
     CHECK(d.cand == -1 && !d.cand_pending, "empty list ignored");
     /* empty list (enter failed / offline): rotation re-runs enter(), at most every 3 s */
     int ne = r.n_enter;
-    svc_dial_rotate(&d, &cb, 1, 8401);
+    svc_dial_rotate(&d, &cb, 1, 200401);
     CHECK(r.n_enter == ne, "no re-enter before 3 s since the last enter");
-    svc_dial_rotate(&d, &cb, 1, 8300 + SVC_DIAL_REENTER_MS + 1);
+    svc_dial_rotate(&d, &cb, 1, 200300 + SVC_DIAL_REENTER_MS + 1);
     CHECK(r.n_enter == ne + 1 && r.enters[ne] == 1, "re-enter of the empty list after 3 s");
-    svc_dial_rotate(&d, &cb, 1, 8300 + SVC_DIAL_REENTER_MS + 2);
+    svc_dial_rotate(&d, &cb, 1, 200300 + SVC_DIAL_REENTER_MS + 2);
     CHECK(r.n_enter == ne + 1, "rate limited again");
-    svc_dial_rotate(&d, &cb, 1, 8300 + 2 * SVC_DIAL_REENTER_MS + 5);
+    svc_dial_rotate(&d, &cb, 1, 200300 + 2 * SVC_DIAL_REENTER_MS + 5);
     CHECK(r.n_enter == ne + 2, "re-enter once more after another 3 s");
     r.count = 3; r.current = -1;
-    svc_dial_rotate(&d, &cb, 1, 8500);
+    svc_dial_rotate(&d, &cb, 1, 210000);
     CHECK(d.cand == 1, "unknown current starts at 0 (%d)", d.cand);
+    svc_dial_tick(&d, &cb, 215000);
     r.current = 7;   /* out of range -> 0 */
-    svc_dial_press(&d, &cb, 8600);   /* applies cand=1, moves to raw */
-    svc_dial_press(&d, &cb, 8601);
-    svc_dial_press(&d, &cb, 8602);   /* at pick again */
-    svc_dial_rotate(&d, &cb, 1, 8700);
+    svc_dial_rotate(&d, &cb, 1, 215100);
     CHECK(d.cand == 1, "invalid current -> 0 then +1 (%d)", d.cand);
-    svc_dial_tick(&d, &cb, 8701);
-    CHECK(d.cand_pending, "tick before the debounce keeps it");
 
     /* flush_ms == 0 mode: every event goes out */
     int before = r.n_step;
-    svc_dial_press(&d, &cb, 9000);   /* pick -> raw (applies pending) */
+    svc_dial_press(&d, &cb, false, 215200);   /* commits */
+    svc_dial_press(&d, &cb, false, 215300);   /* pick -> raw */
     CHECK(d.cur == 2, "raw");
-    svc_dial_rotate(&d, &cb, 1, 9001);
-    svc_dial_rotate(&d, &cb, 1, 9001);
+    svc_dial_rotate(&d, &cb, 1, 215301);
+    svc_dial_rotate(&d, &cb, 1, 215301);
     CHECK(r.n_step == before + 2 && r.step_mode[before] == 2, "unthrottled");
 
-    /* single mode: press re-enters the same mode */
+    /* one mode, DELTA (REQ-0049): the press is free for the knob's own action; without one it re-enters the mode */
     svc_dial_t one;
-    rec_t r1 = { .count = 1 };
+    rec_t r1 = { .count = 2 };
     const svc_dial_cb_t cb1 = { &r1, c_enter, c_step, c_count, c_current, c_apply, c_changed };
     g_d = &one;
     svc_dial_init(&one, modes, 1);
-    svc_dial_press(&one, &cb1, 0);
-    svc_dial_press(&one, &cb1, 1);
-    CHECK(one.cur == 0 && r1.n_enter == 2, "single mode re-enters");
+    CHECK(svc_dial_press_idle(&one), "one mode: free");
+    CHECK(svc_dial_press(&one, &cb1, false, 0) == SVC_DIAL_IDLE && one.cur == 0 && r1.n_enter == 1, "no action: re-enters");
+    svc_dial_rotate(&one, &cb1, 1, 10);
+    svc_dial_rotate(&one, &cb1, 1, 20);
+    CHECK(one.acc == 1 && svc_dial_press_idle(&one), "pending ticks do not take the press");
+    CHECK(svc_dial_press(&one, &cb1, true, 30) == SVC_DIAL_IDLE && r1.n_step == 2 && r1.n_enter == 1, "action: ticks are sent, no request for the state");
+    /* one mode, SELECT: a candidate takes the press, otherwise it is free; the list is reloaded at most once a minute then */
+    svc_dial_init(&one, &modes[1], 1);
+    svc_dial_start(&one, &cb1, 1000);
+    CHECK(r1.n_enter == 2, "started");
+    svc_dial_rotate(&one, &cb1, 1, 2000);
+    CHECK(!svc_dial_press_idle(&one) && svc_dial_press(&one, &cb1, false, 2100) == SVC_DIAL_COMMIT && r1.n_apply == 1 && r1.applies[0] == 1, "candidate first");
+    CHECK(svc_dial_press_idle(&one), "free after the commit");
+    CHECK(svc_dial_press(&one, &cb1, true, 1000 + SVC_DIAL_REFRESH_MS - 1) == SVC_DIAL_IDLE && r1.n_enter == 2, "recent list kept");
+    CHECK(svc_dial_press(&one, &cb1, true, 1000 + SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 3, "old list reloaded");
+    CHECK(svc_dial_press(&one, &cb1, false, 1001 + SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 4 && r1.n_apply == 1, "no action: reloaded every time");
     /* bounds of init */
     svc_dial_init(&one, NULL, 0);
     CHECK(one.n == 1, "n clamped up");
@@ -479,6 +512,48 @@ static void test_dial(void)
     svc_dial_rotate(&w, &cbw, 1, 0x100000020ull + 0x80000000ull * 3);   /* idle for more than 2^31 ms: due at once */
     CHECK(rw.n_step == 3, "rotation after > 2^31 ms idle is not deferred");
     CHECK(svc_dial_wait_ms(&w, 0x100000020ull + 0x80000000ull * 3) == -1, "nothing left waiting");
+}
+
+static void test_inq(void)
+{
+    static svc_inq_t q;
+    svc_inq_evt_t e;
+    CHECK(!svc_inq_pop(&q, &e), "empty");
+    /* consecutive rotations are summed, presses counted; a press is an ordering boundary */
+    svc_inq_push(&q, 0, 1, false, 2);
+    svc_inq_push(&q, 0, 1, false, -5);
+    svc_inq_push(&q, 0, 1, true, 0);
+    svc_inq_push(&q, 0, 1, true, 0);
+    svc_inq_push(&q, 0, 1, false, 1);
+    svc_inq_push(&q, 0, 2, false, 1);   /* another knob */
+    svc_inq_push(&q, 1, 2, false, 1);   /* another page */
+    CHECK(q.n == 5, "entries %d", q.n);
+    CHECK(svc_inq_pop(&q, &e) && !e.press && e.delta == -3 && e.knob == 1, "summed");
+    CHECK(svc_inq_pop(&q, &e) && e.press && e.n_press == 2 && e.delta == 0, "counted");
+    CHECK(svc_inq_pop(&q, &e) && !e.press && e.delta == 1, "order kept");
+    CHECK(svc_inq_pop(&q, &e) && e.knob == 2 && e.page == 0 && svc_inq_pop(&q, &e) && e.page == 1 && !svc_inq_pop(&q, &e), "pages and knobs apart");
+    svc_inq_push(&q, 0, 1, false, 100000);
+    CHECK(svc_inq_pop(&q, &e) && e.delta == 100000, "first event as is");
+    svc_inq_push(&q, 0, 1, false, 1000);
+    svc_inq_push(&q, 0, 1, false, 1000);
+    CHECK(svc_inq_pop(&q, &e) && e.delta == SVC_INQ_ROT_MAX, "sum is capped");
+    /* full: only a mergeable event is kept (the ring has wrapped by now) */
+    for (int i = 0; i < SVC_INQ_LEN; i++) {
+        CHECK(svc_inq_push(&q, 0, 1 + i % 2, true, 0), "push %d", i);
+    }
+    CHECK(!svc_inq_push(&q, 0, 1, true, 0) && svc_inq_push(&q, 0, 2, true, 0), "full");
+    /* REQ-0046: presses made while the choice was being carried out are forgotten, up to the next turn of that knob */
+    CHECK(svc_inq_drop_presses(&q, 0, 1) == SVC_INQ_LEN / 2 && q.n == SVC_INQ_LEN / 2, "all presses of knob 1 dropped, left %d", q.n);
+    CHECK(svc_inq_drop_presses(&q, 0, 2) == SVC_INQ_LEN / 2 + 1 && q.n == 0, "merged presses are counted");
+    svc_inq_push(&q, 0, 1, true, 0);
+    svc_inq_push(&q, 0, 3, true, 0);
+    svc_inq_push(&q, 1, 1, true, 0);
+    svc_inq_push(&q, 0, 1, true, 0);
+    svc_inq_push(&q, 0, 1, false, 1);
+    svc_inq_push(&q, 0, 1, true, 0);
+    CHECK(svc_inq_drop_presses(&q, 0, 1) == 2 && q.n == 4, "two impatient presses");
+    CHECK(svc_inq_pop(&q, &e) && e.knob == 3 && svc_inq_pop(&q, &e) && e.page == 1 && e.press, "other knob and page untouched");
+    CHECK(svc_inq_pop(&q, &e) && e.delta == 1 && svc_inq_pop(&q, &e) && e.press && !svc_inq_pop(&q, &e), "turn + press after it kept");
 }
 
 /* ---------------------------------------------------------------- text */
@@ -828,6 +903,7 @@ int main(void)
     test_dial_validation();
     test_describe();
     test_dial();
+    test_inq();
     test_text();
     test_pkce();
     test_encode_and_urls();

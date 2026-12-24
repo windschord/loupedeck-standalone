@@ -46,6 +46,8 @@ policy:
     - components/netif_eth
     - components/render
     - components/script
+    - components/services
+    - components/spotify
     - components/storage
     - components/webui
   trace_tests:
@@ -57,6 +59,7 @@ policy:
     - components/storage/test
     - components/webui/test
     - components/spotify/test
+    - components/services/test
     - components/auth/test/test_auth_ops.c
   # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）
   trace_exclude: []

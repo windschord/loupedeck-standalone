@@ -139,7 +139,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
          * hook is queued (the script task may switch the page right after and, on the other core, before this thread
          * continues). */
         cJSON *act = NULL;
-        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
+        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* a dial takes the press; with one mode it runs the knob's press action itself */
         if (e->pressed && !e->remote) {
             haptic_press();
         }

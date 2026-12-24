@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'utf8');
 const m = html.match(/\/\* ==ACTFORM-PURE-BEGIN== \*\/([\s\S]*?)\/\* ==ACTFORM-PURE-END== \*\//);
 assert(m, 'pure block not found');
-const F = new Function(m[1] + '\nreturn {actToForm,actBuild,actCheck,actEmpty,svcSet,dialToForm,dialBuild,dialEmpty};')();
+const F = new Function(m[1] + '\nreturn {actToForm,actBuild,actCheck,actEmpty,svcSet,dialToForm,dialBuild,dialEmpty,dialPressUse};')();
 const rt = a => { const r = F.actToForm(a); assert(r.ok, JSON.stringify(a)); const b = F.actBuild(r.m); assert.deepStrictEqual(b.errs, []); return b.a; };
 let n = 0; const t = (name, fn) => { fn(); n++; };
 
@@ -132,5 +132,11 @@ t('dial model <-> JSON', () => {
   assert.deepStrictEqual(F.dialBuild(e).errs.map(x => x.f), ['volume.step']);
   assert.deepStrictEqual(F.dialBuild({ service: '', items: [] }), { d: undefined, errs: [] });
   assert.strictEqual(F.dialBuild({ service: 'zz', items: [] }).errs.length, 1);
+});
+t('press action beside a dial (REQ-0049)', () => {
+  const use = (...modes) => F.dialPressUse(F.dialToForm(modes.length ? { type: 'service_dial', service: 'sp', modes: modes.map(mode => ({ mode })) } : undefined).m);
+  assert.strictEqual(use(), '');
+  assert.strictEqual(use('volume'), 'free');
+  assert.strictEqual(use('volume', 'pl'), 'mode');
 });
 console.log('test_action_form: ' + n + ' groups OK');

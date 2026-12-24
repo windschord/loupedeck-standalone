@@ -1364,7 +1364,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
             }
         } else {
             svc_set_error(&SPOTIFY, "選択した候補を特定できません。もう一度選んでください");   /* gone from the list, or no identity was recorded: no request */
-            e = ESP_ERR_NOT_FOUND;
+            return SVC_DIAL_GONE;
         }
     } else if (is_mode(m, "device")) {
         spotify_device_t d = { 0 };
@@ -1382,7 +1382,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
             e = transfer_to(&d);
         } else {
             svc_set_error(&SPOTIFY, "選択した候補を特定できません。もう一度選んでください");   /* gone from the list, or no identity was recorded: no request */
-            e = ESP_ERR_NOT_FOUND;
+            return SVC_DIAL_GONE;
         }
     }
     if (e == ESP_OK) {
