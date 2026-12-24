@@ -134,3 +134,5 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 * **実機の PBKDF2 (mbedTLS) と乱数**: 起動時自己テスト (`auth_crypto_selftest()`、失敗すると AUTH_CORRUPT) に任せる。起動ログに `PBKDF2 self-test FAILED` / `RNG seeding failed` が出ないこと。乱数の統計検査は未実施 (docs/AUTH.md §6)。
 * **NVS 消去フォールバック**: NVS を壊した状態 (パーティションを空き無しにする、または NVS バージョン不一致) で起動すると、ログに `CREDENTIALS LOST` が出てセットアップコード画面の見出しが `CREDENTIALS LOST` になること。
 * **セットアップ閉鎖**: 誤ったコードで `POST /api/auth/setup` を 20 回 (待ち時間を挟みながら) → 423 と画面の `SETUP LOCKED`。右端の丸ボタンを押すと新しいコードが表示され、設定できること。
+
+<!-- 試験用 -->
