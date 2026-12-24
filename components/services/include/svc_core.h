@@ -328,6 +328,10 @@ bool svc_inq_pop(svc_inq_t *q, svc_inq_evt_t *out);
 #define SVC_INQ_ACTION_MAX_AGE_MS 2000
 bool svc_inq_action_late(const svc_inq_evt_t *e, uint64_t now);
 /** Forget the presses of this knob that were made before it was turned again (later ones: svc_dial_press_blind()). Returns how many. */
+/** A press made under another config (gen: config_generation() now) means nothing any more: the action or the modes may be others than the
+ *  user saw. It still chooses the candidate that is on the screen (REQ-0046, REQ-0049). */
+bool svc_inq_press_stale(const svc_inq_evt_t *e, const svc_dial_t *d, uint32_t gen);
+/** Forget the presses of this knob that were made before it was turned again. Returns how many. */
 int svc_inq_drop_presses(svc_inq_t *q, int page, int knob);
 
 /* ---------------------------------------------------------------- text */
