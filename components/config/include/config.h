@@ -52,7 +52,8 @@ extern "C" {
 #define CONFIG_FONT_PATH     CONFIG_FONT_DIR "/label.ttf"
 #define CONFIG_FONT_UPLOAD_PATH CONFIG_FONT_DIR "/upload.ttf"  /* not checked yet */
 #define CONFIG_FONT_MAX_BYTES (3 * 1024 * 1024)
-#define CONFIG_MAX_BYTES     (32 * 1024)
+#define CONFIG_MAX_BYTES     (32 * 1024)          /* without the members that the firmware adds: "format" and "saved_at" */
+#define CONFIG_MAX_FILE_BYTES (CONFIG_MAX_BYTES + 96) /* with them: a config.json, a version or the body of a request */
 #define CONFIG_MAX_PAGES     16
 #define CONFIG_BUTTON_COUNT  8    /* round buttons under the screen = page selectors */
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
@@ -163,6 +164,11 @@ esp_err_t config_storage_format(bool *erased);
 
 /** Convert a parsed config document of an older format, then validate it. ESP_ERR_NOT_SUPPORTED: made by a newer firmware. */
 esp_err_t config_check(cJSON *root, char *err, size_t err_len);
+/** What config_set_from_text() checks (ESP_OK or ESP_ERR_INVALID_ARG), without saving anything. */
+esp_err_t config_check_text(const char *text, char *err, size_t err_len);
+/** The part of a save that can refuse it because the config.json that it replaces cannot be kept (ESP_ERR_INVALID_STATE): to be
+ *  called before other things are changed together with the config. Makes the copy, but does not replace config.json. */
+esp_err_t config_prepare_save(char *err, size_t err_len);
 /** Validate a parsed config document of the current format. err receives a human readable reason. */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);
 /**

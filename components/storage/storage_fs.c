@@ -176,6 +176,27 @@ esp_err_t storage_write_file(const char *path, const void *data, size_t len)
     return err;
 }
 
+esp_err_t storage_undo_write(const char *path, const char *old)
+{
+    char tmp[STORAGE_PATH_MAX];
+    if (!tmp_of(tmp, path)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    storage_lock();
+    esp_err_t err = ESP_OK;
+    if (pending(tmp, path)) {
+        bool touched;
+        if (file_size(old) > 0 && copy_data(old, path, &touched)) {
+            unlink(tmp);        /* only now: until `path` is complete, tmp is what the next boot needs */
+        } else {
+            unlink(path);       /* it was empty or gone before as well */
+            err = ESP_FAIL;
+        }
+    }
+    storage_unlock();
+    return err;
+}
+
 esp_err_t storage_copy_file(const char *from, const char *to)
 {
     char tmp[STORAGE_PATH_MAX];

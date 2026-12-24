@@ -246,6 +246,41 @@ static void test_power_cut(void)
     storage_recover_dir(at("nodir"));
 }
 
+/* REQ-0038: a write that failed half-way is taken back, without a moment in which neither version is complete */
+static void test_undo(void)
+{
+    bool undone = false, finished = false;
+    for (int ops = -1; ops < 6; ops++) {
+        put("u", "old");
+        put("u.kept", "old");
+        s_syncs_left = 1;                       /* u.tmp is complete, u is not */
+        CHECK(storage_write_file(at("u"), "new", 3) == ESP_FAIL && storage_interrupted(at("u")));
+        s_syncs_left = -1;
+        s_ops_left = ops;
+        const bool ok = storage_undo_write(at("u"), at("u.kept")) == ESP_OK;
+        s_ops_left = -1;
+        CHECK(ops >= 0 || (ok && has("u", "old") && has("u.tmp", NULL)));
+        CHECK(!ok || !storage_interrupted(at("u")));
+        CHECK(ok || storage_interrupted(at("u")));
+        storage_recover_dir(s_dir);
+        CHECK((has("u", "old") || has("u", "new")) && has("u.tmp", NULL) && has("u.kept", "old"));
+        undone |= ops >= 0 && has("u", "old");
+        finished |= has("u", "new");
+    }
+    CHECK(undone && finished);
+    /* without the old version nothing is given up; if nothing was interrupted, nothing is done */
+    s_syncs_left = 1;
+    CHECK(storage_write_file(at("u"), "more", 4) == ESP_FAIL);
+    s_syncs_left = -1;
+    CHECK(storage_undo_write(at("u"), at("gone")) == ESP_FAIL && has("u.tmp", "more"));
+    storage_recover_dir(s_dir);
+    CHECK(has("u", "more") && storage_undo_write(at("u"), at("u.kept")) == ESP_OK && has("u", "more"));
+    char big[STORAGE_PATH_MAX + 1];
+    memset(big, 'x', sizeof(big) - 1);
+    big[sizeof(big) - 1] = 0;
+    CHECK(storage_undo_write(big, at("u")) == ESP_ERR_INVALID_ARG && s_lock_depth == 0);
+}
+
 /* REQ-0026 / REQ-0024: copy a file, delete the data directory */
 static void test_copy_remove(void)
 {
@@ -298,6 +333,7 @@ int main(void)
     }
     test_replace();
     test_power_cut();
+    test_undo();
     test_copy_remove();
     CHECK(storage_remove_tree(s_dir) == ESP_OK);
     printf("storage tests: %d checks, %d failed\n", s_checks, s_fail);

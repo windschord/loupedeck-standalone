@@ -35,7 +35,7 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 extern const char icons_js_start[] asm("_binary_icons_js_start");
 extern const char icons_js_end[] asm("_binary_icons_js_end");
 
-#define JSON_MAX_BODY CONFIG_MAX_BYTES
+#define JSON_MAX_BODY CONFIG_MAX_FILE_BYTES
 
 static esp_err_t send_json(httpd_req_t *req, const char *status, const char *json)
 {
@@ -1625,6 +1625,8 @@ static esp_err_t h_services_post(httpd_req_t *req)
  * The Web UI assembles the backup file itself from the existing APIs (config, scripts, icons). What lives only on the device are the
  * integration credentials, and the browser cannot encrypt them (plain HTTP: no crypto.subtle), so these endpoints do it:
  *   POST /api/config/validate        <config JSON>  -> 200 {"ok":true} | 400 {"error"}      (dry run of PUT /api/config)
+ *   POST /api/config/prepare         -> 200 {"ok":true} | 409 {"error"}: keep the config.json that a save would replace, or say why it
+ *                                    would be refused; called before the other parts of a restore are written
  *   POST /api/config/reset           {"confirm":"RESET"} -> config = firmware default (icons, scripts, credentials untouched)
  *   POST /api/backup/secrets         {"encrypt":bool,"passphrase":"..."} -> plain or encrypted envelope (backup.h)
  *   POST /api/backup/secrets/import  {"secrets":<envelope>,"passphrase":"...","dry_run":bool} -> per-service results
@@ -1675,13 +1677,22 @@ static esp_err_t h_config_validate(httpd_req_t *req)
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
     char err[128] = "";
-    cJSON *j = config_json_parse_limited(body, err, sizeof(err));
+    esp_err_t r = config_check_text(body, err, sizeof(err));
     free(body);
-    if (!j || config_check(j, err, sizeof(err)) != ESP_OK) {
-        cJSON_Delete(j);
+    if (r != ESP_OK) {
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid config");
     }
-    cJSON_Delete(j);
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_config_prepare(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    char err[256] = "";
+    esp_err_t r = config_prepare_save(err, sizeof(err));
+    if (r != ESP_OK) {
+        return send_error(req, "409 Conflict", err[0] ? err : "the current config cannot be kept");
+    }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
@@ -1862,6 +1873,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/crashes",          .method = HTTP_GET,  .handler = h_list_crashes },
         { .uri = "/api/crashes/*",        .method = HTTP_GET,  .handler = h_get_crash },
         { .uri = "/api/config/validate", .method = HTTP_POST,  .handler = h_config_validate },
+        { .uri = "/api/config/prepare", .method = HTTP_POST,   .handler = h_config_prepare },
         { .uri = "/api/config/reset",   .method = HTTP_POST,   .handler = h_config_reset },
         { .uri = "/api/backup/secrets", .method = HTTP_POST,   .handler = h_backup_secrets },
         { .uri = "/api/backup/secrets/import", .method = HTTP_POST, .handler = h_backup_secrets_import },
