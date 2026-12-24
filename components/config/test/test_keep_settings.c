@@ -1,4 +1,4 @@
-/* Flashing a firmware again must not replace the settings on the card (REQ-0006, REQ-0024, REQ-0037..0039): config.c at
+/* Flashing a firmware again must not replace the settings on the card (REQ-0006, REQ-0024, REQ-0037, REQ-0038, REQ-0039): config.c at
  * boot, with the card as a temporary folder. "Another firmware" is one whose action validator accepts other types. The script store is here for the
  * seeding of the test script. */
 #include <errno.h>
