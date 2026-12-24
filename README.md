@@ -70,17 +70,18 @@ idf.py -p /dev/ttyUSBx flash monitor
 | 設定が壊れていると判定される (形式の番号ができる前のファームウェアの間で、知らない種類の操作がある時も含む) | 残る。初期設定で動くが `config.json` は変えず、控えを `config.json.bad` に残す。その間に保存、履歴からの復元、バックアップの読み込み、「既定に戻す」をした時だけ置き換わり、元の設定は「設定の履歴」(新しく保存する設定の `history` が 0 でなければ) と `config.json.bad` に残る。履歴の数の上限も新しく保存する設定の値 (初期設定では 10) になる。その間に作った「バックアップ」に入るのは初期設定 | 残る |
 | 設定を SD カードに置く前のファームウェアに戻す | カードの内容は残るが使われず、内蔵フラッシュの古い設定で動く。戻すとカードの設定に戻る | 残る |
 | 別の SD カードを挿す、カードを初期化する | そのカードには設定がないので初期設定になる (内蔵フラッシュに SD カードを使う前の設定があれば、それを写す)。元のカードを挿せば戻る | 残る |
-| NVS を使えない状態で起動した (空きページなし、新しい形式で書かれている) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
+| NVS に空きページがない | 残る | 残る。起動時に控えを取って書き直し、空きを作る。直せない時は消さずに読むだけにする (パスワード・トークン・連携の変更は保存できず、起動のたびにもう一度試す) |
+| NVS の形式が新しすぎる (将来の ESP-IDF が書いたもの) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
 
 * ふだんの書き込みでは全消去をしない。必要な時は先に Web UI の「バックアップ」で連携情報も含めて保存しておく (パスワードと API トークンは入らないので、設定し直す)。
 * 形式の番号を見る動きと、壊れた設定を残す動きは、2026-12-24 より後のファームウェアから。それより前のファームウェアは番号を見ず、受け付けない設定は壊れているとみなす。その時は初期設定が `config.json` に書かれ、元の設定は `config.json.bad` に残る。戻すには、カードを PC に挿して `config.json.bad` を `config.json` に写す。
 * 確認用のファームウェア (`CONFIG_LDP_TEST_DEFAULTS`) が作った `main.be` は、通常のファームウェアを書き込み直しても残って動く。要らなければ「スクリプト」タブで消す。
 * `ld.save` の値は、どのファームウェアも同じ形式で読み書きするので残る (`script-data.json` が壊れている時の扱いは「保存先と config.json の保護」)。
 * `ld.save` の値・パスワード・API トークン・連携情報の形式を変えるファームウェアを作る時は、元のデータを失わないようにしてから変換する処理を必ず付ける (REQ-0037)。アイコン・フォント・スクリプトは変えない。
-* `partitions.csv` の `nvs` と `littlefs` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
+* `partitions.csv` の `nvs`・`littlefs`・`nvs_keep` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
 
 managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `espressif/usb`, `espressif/ip101`, `espressif/usb_host_cdc_acm`, `espressif/mdns`, `espressif/esp_jpeg`, `joltwallet/littlefs`, `lvgl/lvgl`。版の固定は次の節。
-パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
+パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB / nvs_keep 32KB (`partitions.csv`)。nvs_keep は NVS を直す間の控えで、ふだんは空。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
 
 起動後、DHCP で IP を取得し、`http://loupedeck-standalone.local/` (mDNS) で Web UI にアクセスできる。
 
@@ -95,6 +96,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 | `main/` | `app_main`: NVS, event loop, 各コンポーネント初期化、イベント配線、UIタスク |
 | `components/loupedeck/` | USBホスト + CDC-ACM、ハンドシェイク、0x82フレーミング、RX再構成、API、イベント |
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
+| `components/nvskeep/` | 起動時に NVS を開く。空きページがない時に、パスワードや連携情報を消さずに直す |
 | `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、電源断に耐えるファイルの置き換え、カードがない時のキー表示 |
 | `components/config/` | `config.json` の読込・検証・保存、内蔵フラッシュからの引き継ぎ |
 | `components/crashlog/` | 落ちた理由の記録: RTC メモリに手がかりを置き、次の起動で NVS と SD カードに残す |

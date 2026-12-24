@@ -121,7 +121,8 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 | `components/config/test/test_format.c` | `config_format.c` | 設定の形式の番号の読み取り (番号なしは 1、番号でない値)、古い形式から 1 つずつ順に変換すること、変換の失敗、新しすぎる形式を変えないこと |
 | `components/webui/test/test_storage_msg.js` | `www/index.html` の `storageMsg` | 古い形式・壊れた設定・新しすぎる形式の案内を取り違えないこと |
 | `components/config/test/test_keep_settings.c` | `config.c` の起動と保存、`script_store.c` の `script_store_seed` | カードを一時フォルダに見立て、通常ビルドと `CONFIG_LDP_TEST_DEFAULTS` の両方で、起動し直しても変えた設定が初期設定に置き換わらないこと、不正と判定された設定を変えずに残し、受け付けるファームウェアで元に戻ること、保存した時だけ置き換わり `.bad` に残ること、`.bad` に写せない時、内蔵フラッシュから写せない時、古い形式を控えてから変換すること、変換を書けない時、新しすぎる形式に触らないこと、テストスクリプトが既存の `main.be` を上書きしないこと。カバレッジの集計には入れない |
-| `scripts/check_flash_layout.py` | `partitions.csv`、`build/flasher_args.json` | NVS と littlefs の位置が変わっていないこと、`idf.py flash` が書く範囲がそこに重ならないこと (後者は CI の `firmware` ジョブ) |
+| `components/nvskeep/test/test_nvs_keep.c` | `nvs_keep.c` | ESP-IDF の NVS ライブラリの実物を、RAM 上のフラッシュで動かす (CI の `firmware` ジョブ。手元では `IDF_PATH` が要る)。空きページのない NVS を直しても全部の型の値が残ること、書き込みと消去のどこで電源が切れても (次の起動でもう一度切れても)、どこで失敗しても値が読めて、フラッシュが直れば元どおり書けること、控えの領域がない時と入りきらない時は NVS を変えずに読むだけにすること、控えが残らないこと |
+| `scripts/check_flash_layout.py` | `partitions.csv`、`build/flasher_args.json` | NVS・littlefs・`nvs_keep` の位置が変わっていないこと、`idf.py flash` が書く範囲がそこに重ならないこと (後者は CI の `firmware` ジョブ) |
 | `components/config/test/test_history.c` | `config_history.c` | 世代の追加・番号・並び順・日時、上限を超えた分と上限を下げた時の削除、履歴でないファイルを消さないこと、番号の上限、最新の世代と同じ内容は増やさないこと |
 | `components/storage/test/test_storage.c` | `storage_fs.c`, `sd_message.c` | FatFs と同じく同期するまでファイルの大きさが 0 のままになるラッパーで、ファイルの置き換えとその復旧を途中のどこで止めても、最後の復旧後に旧版か新版の完全なファイルが残ること。空きが足りない時とカードが途中で壊れた時に旧版か新版が残ること。コピーとフォルダ削除の失敗。SD カードなし/読めない時のキー画像: どのキーに文字が出るか (4x3 と 5x3)、バッファ外に書かないこと、文字を置けないグリッド |
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
@@ -135,7 +136,8 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 ## 7. 認証: ホストテストで検証できないこと
 
 * **全 Web ハンドラに認証ガードがある**: CI の `scripts/check_auth_guards.sh` が `components/webui/webui.c` の `h_*` ハンドラ (公開の `h_index` / `h_health` / `h_auth_status` を除く) の先頭に `AUTH_GUARD` / `AUTH_GUARD_POLICY` があることを検査する (`/api/pc*` など後から足した経路の付け忘れ防止)。認証をオフにできる `AUTH_GUARD_OPERATION` を使えるのは `h_state` と `h_press` だけであることも検査する。
-* **フォーマットで認証情報が消えない (REQ-0109 / 0638)**: CI の `scripts/check_auth_storage.sh` (`host-tests` ジョブ) が、`components/config` と `h_storage_format` が NVS の API・`"auth"` 名前空間を参照しないこと、NVS の消去 API が `main/main.c` と `components/auth` 以外に無いことをソース検査する。実機の手順: パスワード設定と API トークン発行 → `POST /api/storage/format` (`{"confirm":"FORMAT"}`) → 再起動 → 旧パスワードでログインでき、トークンが有効で、未認証の `POST /api/auth/setup` が 409。
+* **フォーマットで認証情報が消えない (REQ-0109 / 0638)**: CI の `scripts/check_auth_storage.sh` (`host-tests` ジョブ) が、`components/config` と `h_storage_format` が NVS の API・`"auth"` 名前空間を参照しないこと、NVS の消去 API が `main/main.c` と `components/auth` 以外に無いこと、フラッシュを直接書く・消すのが `components/nvskeep` だけであることをソース検査する。実機の手順: パスワード設定と API トークン発行 → `POST /api/storage/format` (`{"confirm":"FORMAT"}`) → 再起動 → 旧パスワードでログインでき、トークンが有効で、未認証の `POST /api/auth/setup` が 409。
 * **実機の PBKDF2 (mbedTLS) と乱数**: 起動時自己テスト (`auth_crypto_selftest()`、失敗すると AUTH_CORRUPT) に任せる。起動ログに `PBKDF2 self-test FAILED` / `RNG seeding failed` が出ないこと。乱数の統計検査は未実施 (docs/AUTH.md §6)。
-* **NVS 消去フォールバック**: NVS を壊した状態 (パーティションを空き無しにする、または NVS バージョン不一致) で起動すると、ログに `CREDENTIALS LOST` が出てセットアップコード画面の見出しが `CREDENTIALS LOST` になること。
+* **NVS に空きページがない時**: 先に `nvs` の領域を読み出して控える。`nvs_partition_gen.py` で 0x7000 の大きさの NVS を 6 ページ目まで埋めて作り、先頭の 0x6000 だけを `nvs` に書き込んで起動する。ログに `NVS had no free page: repaired` が出て、入れた値が残り、`nvs_keep` が空 (0xff) になること。
+* **NVS 消去フォールバック**: NVS の形式を新しすぎるもの (ページの先頭から 8 バイト目の番号が 0xfd) にして起動すると、ログに `CREDENTIALS LOST` が出てセットアップコード画面の見出しが `CREDENTIALS LOST` になること。
 * **セットアップ閉鎖**: 誤ったコードで `POST /api/auth/setup` を 20 回 (待ち時間を挟みながら) → 423 と画面の `SETUP LOCKED`。右端の丸ボタンを押すと新しいコードが表示され、設定できること。

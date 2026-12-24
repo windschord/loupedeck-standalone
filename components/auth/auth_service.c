@@ -208,7 +208,7 @@ esp_err_t auth_service_init(bool nvs_was_erased)
     }
     s_creds_lost = nvs_was_erased;
     if (nvs_was_erased) {
-        ESP_LOGE(TAG, "CREDENTIALS LOST: the NVS partition had to be erased at boot (no free pages / new NVS version); "
+        ESP_LOGE(TAG, "CREDENTIALS LOST: the NVS partition had to be erased at boot (new NVS version); "
                       "the password and all API tokens are gone and the device is back in first-time setup");
     }
     /* Seed the RNG first (before anything that could use the ADC), then prove the PBKDF2 backend. Either failing

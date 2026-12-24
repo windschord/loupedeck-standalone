@@ -14,6 +14,7 @@
 #include "esp_netif.h"
 #include "esp_heap_caps.h"
 #include "nvs_flash.h"
+#include "nvs_keep.h"
 #include "loupedeck.h"
 #include "netif_eth.h"
 #include "config.h"
@@ -482,9 +483,10 @@ static void ui_task(void *arg)
 
 void app_main(void)
 {
-    esp_err_t err = nvs_flash_init();
+    nvs_keep_result_t kept;     /* logged there */
+    esp_err_t err = nvs_keep_init(&kept);   /* NVS without a free page is repaired, or only read: nothing is erased (REQ-0037) */
     bool nvs_was_erased = false;   /* the credential record lives in NVS: an erase is not silent (auth_service_init) */
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGE(TAG, "nvs_flash_init: %s: erasing NVS (stored password and API tokens, if any, are lost)", esp_err_to_name(err));
         nvs_was_erased = true;
         ESP_ERROR_CHECK(nvs_flash_erase());
