@@ -9,6 +9,7 @@
 | ファームウェアビルド | ESP-IDF v6.0.1 / esp32p4。自前コンポーネント (main, loupedeck, netif_eth, storage, config, crashlog, actions, render, webui, script, auth, pclink, services, spotify, backup) は `-Wall -Wextra -Werror` に加え `-Werror=deprecated-declarations -Werror=unused-function -Werror=unused-variable -Werror=unused-but-set-variable` (`cmake/ld_strict.cmake`)。Berry 本体・LVGL・managed components は対象外 |
 | 警告 grep (安全網) | ビルドログに自前ソースパスの `warning:` があれば失敗 |
 | ホストテスト | 全て `-Wall -Wextra -Werror`。`--coverage` でカバレッジを計測し、`$GITHUB_STEP_SUMMARY` に表示、HTML を artifact (`coverage-html`) に保存。**行カバレッジ閾値ゲート**: 合計が `LD_COV_MIN_LINE` (既定 92%) 未満なら失敗 (`scripts/host_coverage.sh`)。向上したら値を引き上げ、通すために下げない |
+| 作業時チェック (`pr-checks`) | プルリク本文の「作業時チェック」に、`CLAUDE.md` の10個の問いへの答えがそろっていなければ失敗 (`scripts/pr_checks.py`)。下書きの間は警告だけ |
 | 依存ロック artifact | CI が解決した `dependencies.lock` を artifact `dependencies-lock` として保存 |
 
 ### -Werror の正確な範囲
