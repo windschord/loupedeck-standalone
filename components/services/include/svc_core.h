@@ -249,7 +249,7 @@ typedef struct {
     uint64_t last_flush;
     int cand;                    /* SELECT: highlighted index or -1 */
     bool cand_pending;
-    uint64_t shown_at;           /* SELECT: when the candidate appeared on the screen */
+    uint64_t shown_at;           /* SELECT: when the candidate appeared, or loading the list ended: an earlier press is dropped */
     uint64_t cancel_at;          /* SELECT: when a candidate nobody chose is dropped */
     bool loading;                /* SELECT: prepare() is running (shown on the side screen) */
     bool prep_failed;            /* the last prepare() left no list: wait SVC_DIAL_REENTER_MS before the next one */

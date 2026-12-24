@@ -638,8 +638,8 @@ static esp_err_t fetch_tracks(spotify_ctx_kind_t kind, const char *id, int offse
             return ESP_ERR_INVALID_ARG;
         }
         e = call(SVC_HTTP_GET, url, NULL, &r);
-        if (e == ESP_OK || kind != SPOTIFY_CTX_PLAYLIST || attempt > 0 || e == ESP_ERR_INVALID_STATE || e == ESP_ERR_TIMEOUT ||
-            __atomic_load_n(&s_ra429, __ATOMIC_ACQUIRE) != -2) {
+        const int st = __atomic_load_n(&s_http_status, __ATOMIC_ACQUIRE);
+        if (e == ESP_OK || kind != SPOTIFY_CTX_PLAYLIST || attempt > 0 || !(st == 403 || st == 404 || st == 410)) {
             break;   /* only a 403 / 404 / 410 on one endpoint name tries the other one */
         }
         variant = !variant;
@@ -1028,6 +1028,7 @@ static int64_t s_songs_retry_ms;              /* after a failed request: no othe
 static char s_applied_ctx[SPOTIFY_URI_MAX];   /* the list a dial started last, and when: Spotify reports the old one for a moment */
 static int64_t s_applied_ms;
 #define APPLIED_TRUST_MS 3000
+#define SONGS_EMPTY_MSG "このプレイリストには、選べる曲がありません"
 
 /* s_cache_lock held: forget the recorded candidate of a binding when it was shown under another link generation. */
 static void cand_expire(int knob)
@@ -1077,6 +1078,17 @@ static bool song_target(int knob, char *ctx, char *name, size_t name_cap, bool *
     return false;
 }
 
+/* A request for the songs failed (io lock held): the pause before the next one. Not for an account that was linked meanwhile. */
+static void songs_failed(uint32_t gen)
+{
+    const int ra = __atomic_load_n(&s_ra429, __ATOMIC_ACQUIRE);
+    CACHE_LOCK();
+    if (gen == services_link_gen(&SPOTIFY)) {
+        s_songs_retry_ms = mono_ms() + spotify_retry_ms(ra == -2 ? 0 : ra > 0 ? ra : -1);
+    }
+    CACHE_UNLOCK();
+}
+
 /* Read the next page of s_songs (io lock held). */
 static esp_err_t songs_load_page(void)
 {
@@ -1102,10 +1114,7 @@ static esp_err_t songs_load_page(void)
         }
     }
     if (e != ESP_OK) {
-        const int ra = __atomic_load_n(&s_ra429, __ATOMIC_ACQUIRE);
-        CACHE_LOCK();
-        s_songs_retry_ms = mono_ms() + spotify_retry_ms(ra == -2 ? 0 : ra > 0 ? ra : -1);
-        CACHE_UNLOCK();
+        songs_failed(gen);
         return e;
     }
     CACHE_LOCK();
@@ -1125,13 +1134,18 @@ static esp_err_t songs_load_page(void)
 static int songs_prepare(int knob, bool run)
 {
     char ctx[SPOTIFY_URI_MAX] = "", name[48];
-    bool browsed, has, need;
+    bool browsed, has, known, empty;
     CACHE_LOCK();
     has = song_target(knob, ctx, name, sizeof(name), &browsed);
-    need = !has || !s_songs.t || !spotify_songs_match(&s_songs, ctx, services_link_gen(&SPOTIFY)) || mono_ms() - s_songs_ms > SONGS_MAX_AGE_MS;
+    known = has && s_songs.t && spotify_songs_match(&s_songs, ctx, services_link_gen(&SPOTIFY)) && mono_ms() - s_songs_ms <= SONGS_MAX_AGE_MS;
+    empty = known && spotify_songs_count(&s_songs) == 0;   /* read a moment ago: nothing in it can be chosen */
     CACHE_UNLOCK();
     if (!run) {
-        return need;
+        return !known || empty;
+    }
+    if (empty) {
+        svc_set_error(&SPOTIFY, SONGS_EMPTY_MSG);
+        return ESP_ERR_NOT_FOUND;   /* known without asking again */
     }
     const uint32_t gen = services_link_gen(&SPOTIFY);
     CACHE_LOCK();
@@ -1149,8 +1163,10 @@ static int songs_prepare(int knob, bool run)
         return ESP_FAIL;   /* the last request failed a moment ago (its reason is still shown in the Web UI) */
     }
     if (!has) {
+        __atomic_store_n(&s_ra429, -2, __ATOMIC_RELEASE);
         esp_err_t e = fetch_state(NULL);
         if (e != ESP_OK) {
+            songs_failed(gen);
             return e;
         }
         CACHE_LOCK();
@@ -1185,7 +1201,7 @@ static int songs_prepare(int knob, bool run)
             break;
         }
     }
-    svc_set_error(&SPOTIFY, "このプレイリストには、選べる曲がありません");
+    svc_set_error(&SPOTIFY, SONGS_EMPTY_MSG);
     return ESP_ERR_NOT_FOUND;
 }
 
