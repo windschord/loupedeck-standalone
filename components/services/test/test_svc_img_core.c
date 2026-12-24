@@ -167,7 +167,7 @@ static void test_queue(void)
           !j.chooser && !svc_imgq_take(&q, &j), "order");
     svc_imgq_put(&q, 1, &q, u, 0);
     svc_imgq_put(&q, 10, &q, u, 1);
-    CHECK(svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3 && !svc_imgq_put(&q, 10, &q, u, 1) && !svc_imgq_put(&q, 20, &q, u, 1) && q.n == 3,
+    CHECK(svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3 && !svc_imgq_put(&q, 10, &q, u, 1) && !svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3,
           "two knobs choose at a time: both pictures wait");
     CHECK(svc_imgq_put(&q, 11, &q, u, 1) && q.n == 3 && q.j[0].key == 11 && q.j[1].key == 20 && q.j[2].key == 1, "each drops only its own");
     CHECK(!svc_imgq_put(&q, 20, &q, u, 1) && q.n == 2 && q.j[0].key == 20 && q.j[0].chooser == 2, "another knob waits for it already: the old one goes");
