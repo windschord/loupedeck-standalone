@@ -421,6 +421,13 @@ static char *sized(size_t len, const char *tail)
     return t;
 }
 
+static void put_sized(const char *path, size_t len, const char *tail)
+{
+    char *t = sized(len, tail);
+    put(path, t);
+    free(t);
+}
+
 /* Settings that fit without "format" and "saved_at" can be loaded, saved, exported and restored; one byte more is refused everywhere */
 static void test_size_limit(void)
 {
@@ -448,23 +455,20 @@ static void test_size_limit(void)
     free(full);
 
     /* a version without "history" gets today's */
-    put(CONFIG_HISTORY_DIR "/000099.json", (t = sized(CONFIG_MAX_BYTES, "\"}")));
-    free(t);
+    put_sized(CONFIG_HISTORY_DIR "/000099.json", CONFIG_MAX_BYTES, "\"}");
     CHECK(config_set_from_text("{\"history\":100,\"pages\":[{\"name\":\"Next\"}]}", 1766366003, err, sizeof(err)) == ESP_OK);
     CHECK(config_history_restore(99, 1766366004, err, sizeof(err)) == ESP_OK && running("Mine"));
     boot();
     CHECK(running("Mine") && !s_info.degraded && strstr(slurp(CONFIG_FILE_PATH), "\"history\":100"));
 
     /* the conversion has the same limit */
-    put(CONFIG_FILE_PATH, (t = sized(CONFIG_MAX_BYTES + 11, "\",\"format\":2}")));
-    free(t);
+    put_sized(CONFIG_FILE_PATH, CONFIG_MAX_BYTES + 11, "\",\"format\":2}");
     firmware(3);
     boot();
     CHECK(running("Mine") && s_info.converted_from == 2 && !s_info.convert_failed && stored_format(3));
     firmware(1);
     /* one byte more in a newer format: too new, not broken */
-    put(CONFIG_FILE_PATH, (t = sized(CONFIG_MAX_BYTES + 12, "\",\"format\":3}")));
-    free(t);
+    put_sized(CONFIG_FILE_PATH, CONFIG_MAX_BYTES + 12, "\",\"format\":3}");
     boot();
     CHECK(s_info.newer_format == 3 && !s_info.config_recovered && s_info.degraded);
     new_card();
