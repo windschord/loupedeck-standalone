@@ -221,3 +221,22 @@ size_t rt_first_line_len(const char *s)
     const char *e = strchr(s, '\n');
     return e ? (size_t)(e - s) : strlen(s);
 }
+
+const char *rt_skip_symbol_line(const char *text, bool *had_symbol)
+{
+    char head[48];
+    size_t n = rt_first_line_len(text);
+    const size_t cut = n < sizeof(head) ? n : sizeof(head) - 1;
+    memcpy(head, text, cut);
+    head[cut] = 0;
+    const bool sym = rt_is_symbol_line(head);
+    if (had_symbol) {
+        *had_symbol = sym;
+    }
+    return !sym ? text : text + n + (text[n] == '\n');
+}
+
+bool rt_dark_text_on(uint8_t r, uint8_t g, uint8_t b)
+{
+    return 299 * r + 587 * g + 114 * b > 110 * 1000;
+}

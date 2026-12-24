@@ -32,6 +32,12 @@ bool rt_words_fit(const char *text, int max_w, rt_width_fn width, void *ctx);
 /** true when the line is non-empty and made only of symbol glyphs (private-use U+E000..F8FF, e.g. LV_SYMBOL_*) and spaces. */
 bool rt_is_symbol_line(const char *s);
 
+/** `text` without its first line if that is a symbol line (a service dial sends "symbol\ntext"); *had_symbol (may be NULL) tells. */
+const char *rt_skip_symbol_line(const char *text, bool *had_symbol);
+
+/** Black (true) or white text on this background? By the perceived brightness of the colour. */
+bool rt_dark_text_on(uint8_t r, uint8_t g, uint8_t b);
+
 /** Length of the first line (up to '\n' or the end). */
 size_t rt_first_line_len(const char *s);
 
