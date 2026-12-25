@@ -297,6 +297,7 @@ static void boot_want(void)
     nvs_keep_result_t r;
     CHECK(nvs_keep_init(&r) == ESP_OK && r == g_want);
     CHECK(have_values() && writable() == (r != NVS_KEEP_READ_ONLY));
+    CHECK(nvs_keep_read_only() == (r == NVS_KEEP_READ_ONLY));
 }
 static void boot_any(void)      /* it may not be repairable now, but nothing is missing */
 {
@@ -655,6 +656,7 @@ static void boot_newer_shown(void)      /* the new password, whatever fails */
     const int from = g->fail_from, to = g->fail_to, allocs = g->alloc_n;
     g->fail_from = g->fail_to = g->alloc_n = 0;     /* it must not depend on the flash */
     CHECK(r == NVS_KEEP_READ_ONLY ? !writable() : !would_add());
+    CHECK(nvs_keep_read_only() == (r == NVS_KEEP_READ_ONLY));
     g->fail_from = from;
     g->fail_to = to;
     g->alloc_n = allocs;

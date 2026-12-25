@@ -30,10 +30,11 @@
  #msg.err{color:#f88}
  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
  h3{margin:12px 0 4px}
- .locked header,.locked main,.locked #mainScr,.locked #mainAcc,.locked #mainSp,.locked #mainBk{display:none!important}
+ .locked header,.locked #nvsWarn,.locked main,.locked #mainScr,.locked #mainAcc,.locked #mainSp,.locked #mainBk{display:none!important}
  #authScreen{display:none;max-width:420px;margin:48px auto;padding:20px;background:#22252a;border:1px solid #333;border-radius:8px}
  .locked #authScreen{display:block}
  #authScreen input{width:100%;box-sizing:border-box}
+ #nvsWarn{white-space:pre-line;padding:0 10px} #nvsWarn:empty{display:none}
  .err{color:#f88} .ok{color:#8f8} .hint{color:#999;font-size:12px}
  table.tok{border-collapse:collapse;width:100%;margin-top:6px} table.tok td,table.tok th{border-bottom:1px solid #333;padding:4px 6px;text-align:left}
  #newTok{display:none;margin:8px 0;padding:8px;background:#102010;border:1px solid #3a6;border-radius:4px;word-break:break-all}
@@ -67,9 +68,11 @@
  <span id="msg"></span>
  <button id="logout">ログアウト</button>
 </header>
+<div id="nvsWarn" class="err" role="status"></div>
 <div id="authScreen">
  <h2 id="authTitle"></h2>
  <p id="authHint" class="hint"></p>
+ <p id="authWarn" class="err"></p>
  <label id="authPwLbl">パスワード <input id="authPw" type="password" autocomplete="current-password"></label>
  <label id="authPw2Row">パスワード（確認） <input id="authPw2" type="password" autocomplete="new-password"></label>
  <label id="authCodeRow">セットアップコード（6桁） <input id="authCode" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="000000"></label>
@@ -802,6 +805,7 @@ async function spLoad(){const box=$('svcList');
   card.append(h('h3',{textContent:s.name,style:'margin-top:0'}));
   const state=h('p',{textContent:(s.auth==='none'?'認証不要':(st.linked?'連携済み':'未連携')+' / Client ID '+(st.client_id_set?'設定済み':'未設定')+(st.auth_pending?' / 認可待ち (URL を貼り付けてください)':''))});
   state.style.color=st.linked?'#8f8':'#fc8';card.append(state);
+  const lm=linkMsg(st);if(lm)card.append(h('p',{textContent:lm,className:'err'}));
   if(st.last_error)card.append(h('p',{textContent:'直近のエラー: '+st.last_error,style:'color:#f88'}));
   if(s.setup_help)card.append(h('p',{textContent:s.setup_help,style:'color:#aaa'}));
   if(s.auth==='oauth_pkce'){
@@ -908,9 +912,21 @@ function storageMsg(st){const note=st.note?' ('+st.note+')':'',f=st.config_newer
  if(st.migrated)return{id:'migrated',bad:!!st.note,text:'内蔵フラッシュの設定をSDカードに写しました'+note};
  if(st.config_recovered)return{id:'recovered',bad:1,text:'config.json を読み込めなかったため初期設定で起動しました'+(st.config_bad_saved?' (旧ファイルは config.json.bad に退避)':' (旧ファイルは退避できず、保存で上書きしました)')};
  return null;}
+/* What could not be saved in the internal flash (password, API tokens, service links); '' or one line each. Shown as long as it is so.
+   nvsMsg: GET /api/state "nvs"; linkMsg: "status" of a service in GET /api/services. */
+function nvsMsg(n){const l=[];
+ if(n&&n.read_only)l.push('本体の内蔵フラッシュに書き込めないため、パスワード・API トークン・連携の変更は保存できません。今の登録はそのまま使えます。再起動すると、直すことをもう一度試します。');
+ if(n&&n.links_not_saved)l.push('新しい連携情報を本体に保存できていません。今は使えますが、再起動すると連携が切れることがあります。詳しくは「連携」タブを見てください。');
+ return l.join('\n');}
+function linkMsg(st){
+ if(st.unlink_pending)return '連携の解除を本体に保存できていません。再起動すると連携が戻るので、もう一度「連携を解除」を押してください。';
+ if(st.not_saved)return '新しい連携情報を本体に保存できていません。連携を使うたびに自動で保存し直します。再起動の後に使えなくなった時は、もう一度連携してください。';
+ return '';}
+const RESET_UNSAVED='パスワードの初期化を本体に保存できませんでした。このまま再起動すると、初期化する前のパスワードに戻ります。新しいパスワードを設定できれば、戻りません。';
 /* ==STORAGE-MSG-END== */
 const told={};
 async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');if(!s.authenticated){checkAuth();return;}/* the API may be open without a login, this page is not */const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);
+ $('nvsWarn').textContent=nvsMsg(s.nvs);
  const m=storageMsg(s.storage||{});if(m&&(m.repeat||!told[m.id])){told[m.id]=1;msg(m.text,m.bad);}}catch(e){$('state').textContent='offline';}}
 /* ---- authentication: setup / login / logout / password / tokens (docs/AUTH.md) ---- */
 let locked=true, authMode='', appStarted=false;
@@ -985,7 +1001,7 @@ function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角�
 function clearSensitive(){   /* shown-once token, editor text and the loaded config must not outlive the session */
  $('newTokVal').textContent='';$('newTok').style.display='none';$('scrText').value='';scrClean='';scrLoaded=null;$('hist').textContent=$('crashes').textContent=$('savedAt').textContent='';bkClear();
  cfg=blankCfg();}
-function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('locked');
+function showAuth(mode,resetUnsaved){authMode=mode;$('authWarn').textContent=mode==='setup'&&resetUnsaved?RESET_UNSAVED:'';locked=true;document.body.classList.add('locked');
  clearSensitive();
  $('authPw').value='';$('authPw2').value='';$('authMsg').textContent='';
  const setup=mode==='setup';$('authPw2Row').style.display=setup?'':'none';$('authCodeRow').style.display=setup?'':'none';$('authCodeHint').style.display=setup?'':'none';$('authCode').value='';$('authPw').autocomplete=setup?'new-password':'current-password';
@@ -997,7 +1013,7 @@ function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('l
 function hideAuth(){locked=false;document.body.classList.remove('locked');}
 async function checkAuth(){let st;
  try{const r=await fetch('/api/auth/status',{headers:ldHeaders()});st=await r.json();}catch(e){showAuth('login');$('authMsg').textContent='本体に接続できません';return;}
- if(st.state==='corrupt')showAuth('corrupt');else if(st.state==='unset')showAuth('setup');
+ if(st.state==='corrupt')showAuth('corrupt');else if(st.state==='unset')showAuth('setup',st.reset_unsaved);
  else if(!st.authenticated)showAuth('login');else{hideAuth();startApp();}}
 $('authGo').onclick=async()=>{const p=$('authPw').value;const m=$('authMsg');m.className='err';m.textContent='';
  if(authMode==='setup'){const e=pwCheck(p);if(e){m.textContent=e;return;}if(p!==$('authPw2').value){m.textContent='確認用のパスワードが一致しません';return;}

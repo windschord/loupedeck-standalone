@@ -325,7 +325,7 @@ static esp_err_t open_read_only(const esp_partition_t *p, nvs_keep_result_t *res
 {
     *result = NVS_KEEP_READ_ONLY;
     ESP_LOGE(TAG, "NVS could not be repaired and is only read: nothing was erased, but changes of the password, API tokens and "
-                  "service links are gone after a restart");
+                  "service links are refused until a restart can repair it");
     return open_view(p, NVS_LABEL);
 }
 
@@ -472,7 +472,14 @@ static bool can_fit(uint32_t *entries)
     return ok && st.used_entries <= (s_nvs->size / SECTOR - 1) * PAGE_ENTRIES;
 }
 
-esp_err_t nvs_keep_init(nvs_keep_result_t *result)
+static bool s_read_only;
+
+bool nvs_keep_read_only(void)
+{
+    return s_read_only;
+}
+
+static esp_err_t start(nvs_keep_result_t *result)
 {
     *result = NVS_KEEP_AS_IS;
     s_nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NVS_LABEL);
@@ -514,4 +521,11 @@ esp_err_t nvs_keep_init(nvs_keep_result_t *result)
         return repair(false, result);
     }
     return open_read_only(s_nvs, result);
+}
+
+esp_err_t nvs_keep_init(nvs_keep_result_t *result)
+{
+    const esp_err_t err = start(result);
+    s_read_only = err == ESP_OK && *result == NVS_KEEP_READ_ONLY;
+    return err;
 }

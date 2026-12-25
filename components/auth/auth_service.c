@@ -21,11 +21,13 @@ static SemaphoreHandle_t s_lock;     /* s_auth */
 static SemaphoreHandle_t s_rlock;    /* s_reset and the view bookkeeping */
 static auth_reset_t s_reset;
 static uint64_t s_done_ms;
+static auth_reset_result_t s_result; /* of the reset at s_done_ms */
 static void (*s_notify)(void);
 static esp_timer_handle_t s_timer;
 static uint32_t s_last_view_key;
 static bool s_crypto_ok;      /* RNG seeded and PBKDF2 self-test passed; otherwise every credential operation is refused */
 static bool s_creds_lost;     /* nvs_flash_erase() ran at boot: the credential record (if any) was wiped */
+static bool s_reset_unsaved;  /* s_lock: NVS still holds the password that was reset */
 
 /* ---- credential storage: NVS namespace "auth", key "rec" (not LittleFS: POST /api/storage/format must not erase it).
  * One blob per commit: NVS keeps the old value until the new one is written, so a power cut leaves one complete record. */
@@ -145,26 +147,31 @@ static auth_err_t commit_locked(const auth_t *cand)
         return AUTH_E_IO;
     }
     memcpy(&s_auth, cand, sizeof(s_auth));
+    s_reset_unsaved = false;
     return AUTH_OK;
 }
 
-static void do_reset(void)
+static auth_reset_result_t do_reset(void)
 {
     if (!s_crypto_ok) {
         ESP_LOGE(TAG, "reset refused: crypto self-test/RNG failed, credentials stay disabled");
-        return;
+        return AUTH_RESET_FAILED;
     }
     auth_t *cand = malloc(sizeof(*cand));
     if (!cand) {
         ESP_LOGE(TAG, "reset: out of memory");
-        return;
+        return AUTH_RESET_FAILED;
     }
     lock();
     memcpy(cand, &s_auth, sizeof(*cand));
     auth_reset_password(cand);
-    if (auth_store_save_b(cand, &s_nvs) != AUTH_OK) {
+    if (auth_store_save_b(cand, &s_nvs) == AUTH_OK) {
+        s_reset_unsaved = false;
+    } else {
         ESP_LOGE(TAG, "reset: could not save; the password is cleared in RAM only");
+        s_reset_unsaved |= s_auth.kind != AUTH_UNSET;       /* else there is no password that could come back */
     }
+    const auth_reset_result_t result = s_reset_unsaved ? AUTH_RESET_NOT_SAVED : AUTH_RESET_SAVED;
     memcpy(&s_auth, cand, sizeof(s_auth));   /* cleared in RAM regardless: the owner is physically present */
     if (!ops_open_write(false)) {
         ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again before the next password is set)");
@@ -173,6 +180,7 @@ static void do_reset(void)
     unlock();
     free(cand);
     ESP_LOGW(TAG, "password reset by the physical button (API tokens kept)");
+    return result;
 }
 
 static void notify_ui(void)
@@ -547,16 +555,27 @@ bool auth_service_button(uint8_t id, bool pressed)
     bool done = st == AUTH_RST_DONE;
     if (done) {
         auth_reset_ack(&s_reset);
-        s_done_ms = t;
     }
     xSemaphoreGive(s_rlock);
     if (done) {
-        do_reset();
+        const auth_reset_result_t result = do_reset();
+        xSemaphoreTake(s_rlock, portMAX_DELAY);     /* shown only now: until here it is not known what to show */
+        s_done_ms = t;
+        s_result = result;
+        xSemaphoreGive(s_rlock);
     }
     if (done || st != before) {
         notify_ui();
     }
     return claim;
+}
+
+bool auth_service_reset_unsaved(void)
+{
+    lock();
+    const bool unsaved = s_reset_unsaved;
+    unlock();
+    return unsaved;
 }
 
 void auth_service_ld_connected(bool connected)
@@ -578,8 +597,10 @@ void auth_service_reset_view(auth_reset_view_t *v)
     v->held_ms = auth_reset_held_ms(&s_reset, t);
     v->confirm_left_ms = auth_reset_confirm_left_ms(&s_reset, t);
     v->done_recent = s_done_ms != 0 && t - s_done_ms < DONE_SHOW_MS;
+    v->result = s_result;
     xSemaphoreGive(s_rlock);
     lock();
+    v->reset_unsaved = s_reset_unsaved;
     v->setup_locked = auth_setup_is_locked(&s_auth);
     v->creds_lost = s_creds_lost;
     v->setup_active = s_auth.kind == AUTH_UNSET && s_auth.setup_code_valid;

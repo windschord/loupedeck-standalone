@@ -70,7 +70,7 @@ idf.py -p /dev/ttyUSBx flash monitor
 | 設定が壊れていると判定される (形式の番号ができる前のファームウェアの間で、知らない種類の操作がある時も含む) | 残る。初期設定で動くが `config.json` は変えず、控えを `config.json.bad` に残す。その間に保存、履歴からの復元、バックアップの読み込み、「既定に戻す」をした時だけ置き換わり、元の設定は「設定の履歴」(新しく保存する設定の `history` が 0 でなければ) と `config.json.bad` に残る。履歴の数の上限も新しく保存する設定の値 (初期設定では 10) になる。その間に作った「バックアップ」に入るのは初期設定 | 残る |
 | 設定を SD カードに置く前のファームウェアに戻す | カードの内容は残るが使われず、内蔵フラッシュの古い設定で動く。戻すとカードの設定に戻る | 残る |
 | 別の SD カードを挿す、カードを初期化する | そのカードには設定がないので初期設定になる (内蔵フラッシュに SD カードを使う前の設定があれば、それを写す)。元のカードを挿せば戻る | 残る |
-| NVS に空きページがない | 残る | 残る。起動時に控えを取って書き直し、空きを作る。直せない時は消さずに読むだけにする (パスワード・トークン・連携の変更は再起動で元に戻る。起動のたびにもう一度直すことを試す) |
+| NVS に空きページがない | 残る | 残る。起動時に控えを取って書き直し、空きを作る。直せない時は消さずに読むだけにする (パスワード・トークン・連携の変更は、エラーを出して断り、元のままにする。Web UI の上に、保存できないことを出し続ける。起動のたびにもう一度直すことを試す) |
 | NVS の形式が新しすぎる (将来の ESP-IDF が書いたもの) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
 
 * ふだんの書き込みでは全消去をしない。必要な時は先に Web UI の「バックアップ」で連携情報も含めて保存しておく (パスワードと API トークンは入らないので、設定し直す)。
@@ -420,7 +420,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | メソッド | パス | 内容 |
 |---|---|---|
 | GET | `/` | Web UI (単一HTML埋め込み。認証不要) |
-| GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via,api_auth_required}` |
+| GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via,api_auth_required,reset_unsaved}` (`reset_unsaved`: パスワードの初期化を保存できておらず、再起動すると元のパスワードに戻る) |
 | POST | `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout` | 初回パスワード設定 (未設定の間だけ。ボディ `{"password","code"}`、`code` は本体画面の 6 桁) / ログイン `{"password"}` / ログアウト (セッション Cookie) |
 | POST | `/api/auth/password` | `{"current","new"}`。要ログイン (トークン不可)。全セッション破棄 |
 | PUT | `/api/auth/settings` | `{"api_auth_required":bool}`。`false` で `GET /api/state` と `POST /api/press` だけ認証なしで使えるようにする (既定は `true`)。要ログイン (トークン不可) |
@@ -435,7 +435,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/backup/secrets/import` | `{"secrets":{...},"passphrase":"...","dry_run":bool}`。連携情報の検査 / 復元。サービスごとの結果 `results[]` を返す。パスフレーズ違い・改ざんは 400 |
 | GET | `/api/crashes` | 落ちた記録の要点。直近 4 件、新しい順 |
 | GET | `/api/crashes/{id}` | 記録の全文 (text/plain)。カードになければ NVS の要点だけを返す。どちらにもなければ 404 |
-| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note` を含まない |
+| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage`, `nvs` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note`・`nvs` を含まない |
 | GET | `/api/icons` | アイコン一覧 `[{name,size}]` (`size` が 16200 ならキー用、10800 なら横画面用。Web UI のキー用アイコン選択は 16200 のものだけを出す) |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは RGB565 LE の生データで、**16200 バイト** (90x90 キー用) か **10800 バイト** (60x90 横画面用)。用途はサイズで決まる) / 削除 |
 | GET | `/api/pc` | PC エージェントとの接続状態 (`state`, `paired`, 相手の名前とアドレス, ペアリングの進み具合など。トークンは返さない) |
@@ -519,6 +519,23 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_newer_format":0,"config_converted_from":0,"config_convert_failed":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
+
+`/api/state` の `nvs` 例: `{"read_only":false,"links_not_saved":false}`
+(`read_only`: 内蔵フラッシュの NVS を直せず、パスワード・API トークン・連携の変更を断っている、`links_not_saved`: 新しい連携情報を保存できておらず、再起動すると連携が切れることがある)
+
+### 本体に保存できない時の表示
+
+パスワード・API トークン・連携などを内蔵フラッシュに保存できない時は、保存できていないことと、再起動するとどうなるかを、操作した場所に出す。
+
+| 操作・出来事 | 出る場所 | 結果 |
+| --- | --- | --- |
+| Web UI でのパスワードの設定・変更、API トークンの発行・無効化、API の認証の切り替え | 操作した画面のエラー | 変更しない。今までのものが使える |
+| 本体のボタンでのパスワードの初期化 | キー画面に赤で `PASSWORD RESET / NOT SAVED / A RESTART / UNDOES IT`。続くセットアップコードの見出しが `RESET NOT SAVED`。Web UI の初回設定画面にも出す | 今は初期化されている。再起動すると元のパスワードに戻る |
+| 連携先が裏で新しい更新トークンに替えた | Web UI の上と「連携」タブ | 今は使える。再起動すると連携が切れることがある。連携を使うたびに保存し直す |
+| 連携の解除 | 操作した画面のエラーと「連携」タブ | 今は止まっている。再起動すると連携が戻る |
+| PC 連携の解除 (`DELETE /api/pc`)、全消去 | API の応答 (500) | 解除はした。別のカードを挿すと、以前のファームウェアの時の PC 連携が戻ることがある |
+| スクリプトが止まらずセーフモードに入った | 「スクリプト」タブのログ | 電源を切るとセーフモードが終わる |
+| 起動時に NVS を直せず、読むだけにした | Web UI の上 | 変更を断る。再起動すると、直すことをもう一度試す |
 
 ### 落ちた理由の調べ方
 
