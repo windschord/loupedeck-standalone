@@ -110,11 +110,21 @@ static const svc_mode_t MODES[] = {
 * `has_value` なら数字 + バー (音量など)。モード名 1 行 + 数字。
 * それ以外はモード名の下にテキスト (曲名、プレイリスト名、デバイス名、シーク位置など)。**全角 18 文字**で切って `…` を付ける (60px 幅の枠に折り返して収まる量)。
 * 絵がある項目 (`svc_view_t` の `art` と `art_url`): 上に 48x48 の絵、下に名前を出す。候補の間は名前が 1 行、その下に `▶ Press`。候補でない間は名前が 2 行まで。絵の上には何も重ねず、角を丸める (半径 4px)。届くまでは灰色の四角に ♪ を出す。ノブの 1 行目 (モードの印) と内蔵アイコンは、絵の代わりに省く (絵が無い項目では、内蔵アイコンを出す)。ノブに SD カードの絵を設定している時と、PC から表示を上書きしている時は、そちらが勝つ。描く時に UI タスクが `services_side_face()` で受け取る。
-* 選んでいる候補の絵は、ノブが 0.25 秒止まってから、ほかの絵より先に取得する (`svc_image_get_choosing()`)。取得の間はサービスの io ロックを持つので、回している途中では始めない。通り過ぎた候補の絵は、取得が始まっていなければ捨てる (ノブごと。決めた時と取り消した時も)。
+* 選んでいる候補の絵は、ノブが 0.25 秒止まってから、ほかの絵より先に取得する (`svc_image_get_choosing()`)。取得の間はサービスの io ロックを持つので、回している途中では始めない。通り過ぎた候補の絵は、取得が始まっていなければ捨てる (ノブとキーごと。同じ絵を別のキーがまだ出していれば残す。決めた時と取り消した時も)。
 * モードが 2 つ以上のダイヤルは、候補が無い時は絵を出さず、モードの印 (内蔵アイコンを設定したノブではそのアイコン) と文字を出す。
 * 選択型で候補を動かしている間は候補の名前、確定前であることが分かる。
 * 通信に失敗すると 3 秒間 ⚠ と `ERR` が出てから元の表示に戻る (理由は連携タブの「直近のエラー」とログ)。
 * 表示の色・背景・バーの形は、そのノブの設定 (`label_color` / `bg` / `bar` など) に従う。`label` は dial が使うので設定しても上書きされる。
+
+### 候補を並べるキー (REQ-0048)
+
+`dial_item()` を持つサービスでは、候補を選んでいる間、同じページでそのサービスのアクションを割り当てたキーが、候補の絵と名前に変わる (`svc_cand.c`)。
+
+* **どのキーか**は `cand_keys()`、**どのキーに何番目の候補か**は `svc_cand_slot()` (`svc_core.c`、ホストテストあり) だけで決める。出す場所を変える時は、この 2 つだけを直す。
+* サービスタスクが各キーの中身を決めて渡し、UI タスクが `services_key_cand()` で受け取って描く。描いた候補をキーごとに覚えておき、押された時は**最後に描いた候補**に決める (`services_key_cand_touch()`)。押すまでの間に一覧が入れ替わっていたら (`svc_item_t` の `id` が違う) 何もしない。
+* 候補が消えてから 1 秒 (`SVC_CAND_GUARD_MS`) は、同じページのそのキーの操作を動かさない。続けて 2 回押した時の 2 回目も、これで止まる。
+* 候補のキーには、キーに設定したラベル・アイコン・背景色や、PC からの上書きは出さない (黒地に絵と白い文字)。ノブを押すと決まる候補に枠を付ける。
+* `dial_item()` が `false` を返すモード (絵が無い一覧) では、キーは変わらない。
 
 ## 認証モジュール
 
@@ -168,7 +178,7 @@ static const svc_mode_t MODES[] = {
 1. `components/<name>/` を作り、`REQUIRES services` (`idf_component_register`)、`ld_strict_warnings()` を付ける。
 2. **純粋ロジック** (パラメータの検証、応答の JSON パース等) を `<name>_core.c` に書き、ホストテストを足す (`components/spotify/test` が雛形)。
 3. **テーブル**: `svc_param_t` / `svc_op_t` / (ダイヤルを提供するなら) `svc_mode_t`、認証が OAuth なら `svc_oauth_t`。
-4. **フック**: `exec(svc, op, params)` (io ロック付きで呼ばれる。成功は 0、失敗は `esp_err_t`。ユーザー向けの理由は `svc_set_error()`、API 呼び出しは `svc_api_call()`)。ダイヤルを出すなら `dial_enter / dial_step / dial_count / dial_current / dial_apply / dial_view` (必要なら `dial_prepare`)。
+4. **フック**: `exec(svc, op, params)` (io ロック付きで呼ばれる。成功は 0、失敗は `esp_err_t`。ユーザー向けの理由は `svc_set_error()`、API 呼び出しは `svc_api_call()`)。ダイヤルを出すなら `dial_enter / dial_step / dial_count / dial_current / dial_apply / dial_view` (必要なら `dial_prepare`。絵のある一覧なら、候補をキーに並べる `dial_item`)。
 5. **登録**: `svc_service_t` を const で定義して `services_register()`。`main.c` で `services_init()` の後に自分の `<name>_init()` を呼ぶ。
 6. `main/CMakeLists.txt` の `REQUIRES` と、CI の警告 grep (`.github/workflows/build.yml`) に `<name>` を足す。
 7. ホストテストを `scripts/host_tests_hardening.sh` / `scripts/host_coverage.sh` に足す。
