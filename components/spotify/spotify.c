@@ -1110,7 +1110,7 @@ static esp_err_t songs_load_page(void)
         e = fetch_tracks(kind, id, offset, SPOTIFY_SONGS_PAGE, s_songs_art, &n, &total, &missing);
         const int st = __atomic_load_n(&s_http_status, __ATOMIC_ACQUIRE);
         if (e != ESP_OK && kind == SPOTIFY_CTX_PLAYLIST && offset == 0 && (st == 403 || st == 404)) {
-            missing = true;   /* the songs of somebody else's playlist are not given out: it can still be played */
+            missing = true;   /* the songs of some playlists are not given out (made by Spotify, private): it can still be played */
             svc_clear_error(&SPOTIFY);
             e = ESP_OK;
         }
