@@ -77,7 +77,7 @@ Spotify の許可は、許可した時から **6 か月**で切れ、使い続�
 
 ### Spotify の決まりから来る制約
 
-* 利用者のものでないプレイリストは、名前とジャケットの表示と再生はできるが、**曲の一覧は取得できない** ([2026 年 2 月の変更](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide))。
+* Spotify が作ったプレイリストや、公開されていないほかの人のプレイリストなどは、**曲の一覧を取得できない**ことがある ([Get Playlist Items](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items))。2026 年 2 月に告知された「利用者のものだけ」という制限は、[2026 年 12 月に訂正された](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026)。
 * ジャケットに文字や操作を重ねない、切り抜かない、角を丸める、Spotify のロゴを添える、という決まりがある ([Design & Branding Guidelines](https://developer.spotify.com/documentation/design))。候補の表示はこの決まりに合わせて作る。
 * 問い合わせの回数の上限は開発者アカウント単位で、回数は公開されていない ([告知](https://developer.spotify.com/blog/2026-07-23-web-api-quota-updates))。
 
