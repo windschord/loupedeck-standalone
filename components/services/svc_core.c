@@ -989,10 +989,10 @@ uint32_t svc_cand_id(const svc_item_t *it)
     return h ? h : 1;
 }
 
-void svc_keycand_drawn(svc_keycand_t *k, int page, int knob, int idx, uint32_t id, uint64_t now)
+void svc_keycand_shown(svc_keycand_t *k, const svc_keycand_t *what, uint64_t now)
 {
-    if (id) {
-        *k = (svc_keycand_t){ page, knob, idx, id, 0 };
+    if (what->id) {
+        *k = *what;
     } else if (k->id) {
         k->id = 0;
         k->guard_until = now + SVC_CAND_GUARD_MS;

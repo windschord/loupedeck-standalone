@@ -2,8 +2,8 @@
  * The candidates on the keys (REQ-0048): while a knob is choosing a playlist or a song, the keys of the same page that are bound to that
  * service show the entries around the highlighted one, with their pictures. All other keys stay as they are, and work.
  *
- * The dial task (svc_task.c) publishes what each key shows; the UI task draws it and notes what is on the screen; a press of a key means
- * what was drawn there last.
+ * The dial task (svc_task.c) publishes what each key shows; the UI task draws it and tells when it is on the screen; a press of a key means
+ * what the user sees there, not what is on its way.
  *
  * To show the candidates in another place, change cand_keys() (which keys take part) or svc_cand_slot() in svc_core.c (which of them shows
  * which entry); nothing else knows about the arrangement.
@@ -39,7 +39,8 @@ static SemaphoreHandle_t s_mx;
 static StaticSemaphore_t s_mx_buf;
 static board_t *s_board;           /* PSRAM; under s_mx, written by the dial task */
 static board_t *s_next;            /* PSRAM; dial task only */
-static svc_keycand_t s_drawn[KEYS];   /* under s_mx */
+static svc_keycand_t s_shown[KEYS];   /* what the user sees; under s_mx */
+static svc_keycand_t s_draft[KEYS];   /* what is being drawn; UI task only */
 static int s_nkeys;
 static bool s_ask;                 /* dial task: the change is not on its way to the screen yet */
 
@@ -126,7 +127,7 @@ void svc_cand_hide(void)
     publish();
 }
 
-void svc_cand_show(const svc_service_t *s, int page, int knob, const svc_mode_t *m, const cJSON *cfg, int cand)
+void svc_cand_show(const svc_service_t *s, int page, int knob, const svc_mode_t *m, const cJSON *cfg, int around, int cand)
 {
     if (!s_mx) {
         return;
@@ -145,7 +146,7 @@ void svc_cand_show(const svc_service_t *s, int page, int knob, const svc_mode_t 
             continue;
         }
         entry_t *e = &s_next->e[i];
-        const int idx = svc_cand_slot(slot++, slots, cand, count);
+        const int idx = svc_cand_slot(slot++, slots, around >= 0 && around < count ? around : cand, count);
         if (idx < 0) {
             continue;
         }
@@ -183,7 +184,7 @@ bool services_key_cand(int idx, uint16_t *work, uint16_t *art, svc_face_t *out)
     const svc_service_t *s = s_board->page == page && !covered ? s_board->svc : NULL;
     e = s_board->e[idx];
     const bool shown = s && e.id;
-    svc_keycand_drawn(&s_drawn[idx], page, s_board->knob, e.idx, shown ? e.id : 0, now_ms());
+    s_draft[idx] = (svc_keycand_t){ page, s_board->knob, e.idx, shown ? e.id : 0, 0 };
     xSemaphoreGive(s_mx);
     if (!shown || !svc_img_url_ok(e.it.art_url)) {
         svc_image_chosen(SVC_IMGQ_KEY(idx));
@@ -208,6 +209,21 @@ bool services_key_cand(int idx, uint16_t *work, uint16_t *art, svc_face_t *out)
     return true;
 }
 
+void services_keys_shown(uint32_t keys)
+{
+    if (!s_mx) {
+        return;
+    }
+    const uint64_t now = now_ms();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (int i = 0; i < KEYS; i++) {
+        if (keys >> i & 1) {
+            svc_keycand_shown(&s_shown[i], &s_draft[i], now);
+        }
+    }
+    xSemaphoreGive(s_mx);
+}
+
 bool services_key_cand_touch(int idx)
 {
     if (!s_mx || idx < 0 || idx >= KEYS) {
@@ -215,7 +231,7 @@ bool services_key_cand_touch(int idx)
     }
     const int page = config_active_page();
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    const svc_keycand_t k = s_drawn[idx];
+    const svc_keycand_t k = s_shown[idx];
     xSemaphoreGive(s_mx);
     const svc_touch_t t = svc_keycand_touch(&k, page, now_ms());
     if (t == SVC_TOUCH_PICK) {

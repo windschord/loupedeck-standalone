@@ -38,6 +38,7 @@ typedef struct {
     svc_dial_t st;
     int page, knob;
     uint32_t turned;               /* s_turns when it was turned last: the keys show what the latest knob is choosing */
+    int around;                    /* the candidate that was turned to: the keys stay arranged around it when another one is picked on them */
     bool failed;                   /* last hook failed: show "ERR" until err_until */
     uint64_t err_until;
 } dial_t;
@@ -484,16 +485,17 @@ static void show_cands(void)
 {
     const int page = config_active_page();
     const dial_t *o = NULL;
+    static svc_item_t it;          /* this task only; not on its stack */
     for (int k = 1; page >= 0 && page < CONFIG_MAX_PAGES && k < KNOBS; k++) {
         const dial_t *d = &s_dials[page][k];
-        if (d->bound && !d->stale && d->st.cand_pending && (!o || (int32_t)(d->turned - o->turned) > 0)) {
+        const int m = d->st.cur;
+        if (d->bound && !d->stale && d->st.cand_pending && (!o || (int32_t)(d->turned - o->turned) > 0) && d->svc->dial_item &&
+            d->svc->dial_item(d->svc, SVC_DIAL_KEY(page, k), d->modes[m], d->mcfg[m], d->st.cand, &it)) {   /* not a list without pictures */
             o = d;
         }
     }
-    static svc_item_t it;          /* this task only; not on its stack */
-    const int m = o ? o->st.cur : 0;
-    if (o && o->svc->dial_item && o->svc->dial_item(o->svc, SVC_DIAL_KEY(page, o->knob), o->modes[m], o->mcfg[m], o->st.cand, &it)) {
-        svc_cand_show(o->svc, page, o->knob, o->modes[m], o->mcfg[m], o->st.cand);
+    if (o) {
+        svc_cand_show(o->svc, page, o->knob, o->modes[o->st.cur], o->mcfg[o->st.cur], o->around, o->st.cand);
     } else {
         svc_cand_hide();
     }
@@ -511,7 +513,9 @@ static bool pick(dial_t *d, const svc_dial_cb_t *cb, const svc_inq_evt_t *ev)
         return false;
     }
     d->err_until = 0;              /* as for a rotation: the new candidate, not the old error */
-    return svc_dial_pick(&d->st, cb, ev->pick_idx, now_ms());
+    const bool ok = svc_dial_pick(&d->st, cb, ev->pick_idx, now_ms());
+    show_cands();                  /* before the request: the frame moves to the key that was pressed */
+    return ok;
 }
 
 static void task(void *arg)
@@ -604,6 +608,7 @@ static void task(void *arg)
                 d->err_until = 0;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046). "failed" stays
                                        set, so the screen is redrawn below even when the rotation changes nothing */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
+                d->around = d->st.cand;
                 svc_dial_shown(&d->st, now_ms());   /* loading the list may have taken a while */
                 if (d->st.cand_pending) {
                     relate(d, false);

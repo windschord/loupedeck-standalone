@@ -9,9 +9,9 @@ esp_err_t svc_run_op(const svc_service_t *s, const char *op, const cJSON *params
 esp_err_t svc_task_start(void);
 /* ---- svc_cand.c: the candidates on the keys (REQ-0048) ---- */
 void svc_cand_init(void);
-/** Show the entries around `cand` of the list that `knob` of the active page `page` is choosing from (key, m, cfg: as for the dial hooks).
- *  Dial task only, like svc_cand_hide(). */
-void svc_cand_show(const svc_service_t *s, int page, int knob, const svc_mode_t *m, const cJSON *cfg, int cand);
+/** Show the entries around `around` of the list that `knob` of the active page `page` is choosing from (m, cfg: as for the dial hooks), and
+ *  mark `cand`. Dial task only, like svc_cand_hide(). */
+void svc_cand_show(const svc_service_t *s, int page, int knob, const svc_mode_t *m, const cJSON *cfg, int around, int cand);
 /** Nothing is being chosen: the keys show what is configured. */
 void svc_cand_hide(void);
 /** A redraw that could not be asked for yet is asked for here. true = still not: call again soon. */

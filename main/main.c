@@ -277,6 +277,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     }
     services_set_key_count(nkeys);
     int drawn = 0;
+    uint32_t shown = 0;   /* keys that show on the device what was asked for below, once it refreshes */
     const bool vpage = services_vpage_active();   /* a service page (Spotify track list) replaces the keys of the config page */
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
@@ -327,6 +328,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
         uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
         if (!force && s_sig_valid[i] && s_sig[i] == sig) {
+            shown |= 1u << i;
             continue; /* unchanged: skip LVGL render and USB transfer */
         }
         if ((has_face ? render_key_face(&k, &rf, buf) : render_key(&k, buf)) != ESP_OK) {
@@ -341,6 +343,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
         s_sig[i] = sig;
         s_sig_valid[i] = true;
+        shown |= 1u << i;
         drawn++;
     }
     if (ld_has_side_screens()) {
@@ -381,12 +384,15 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
     }
     if (drawn == 0 && !s_draw_pending) {
+        services_keys_shown(shown);
         return;
     }
     /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
     s_draw_pending = ld_refresh() != ESP_OK;
     if (s_draw_pending) {
         ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
+    } else {
+        services_keys_shown(shown);
     }
 }
 

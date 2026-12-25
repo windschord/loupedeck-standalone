@@ -668,15 +668,15 @@ static void test_keycand(void)
 {
     svc_keycand_t k = { 0 };
     CHECK(svc_keycand_touch(&k, 0, 0) == SVC_TOUCH_OWN, "a key that never showed one");
-    svc_keycand_drawn(&k, 2, 4, 7, 99, 10000);
+    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 7, 99, 0 }, 10000);
     CHECK(k.idx == 7 && k.knob == 4 && svc_keycand_touch(&k, 2, 99999) == SVC_TOUCH_PICK, "the entry on the key");
     CHECK(svc_keycand_touch(&k, 1, 10000) == SVC_TOUCH_IGNORE, "another page is active, but not drawn yet");
-    svc_keycand_drawn(&k, 2, 4, 0, 0, 20000);
-    svc_keycand_drawn(&k, 2, 4, 0, 0, 20900);
+    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 0, 0, 0 }, 20000);
+    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 0, 0, 0 }, 20900);
     CHECK(svc_keycand_touch(&k, 2, 20999) == SVC_TOUCH_IGNORE && svc_keycand_touch(&k, 2, 21000) == SVC_TOUCH_OWN,
           "one second after it went, the key does what it is configured for; drawing it again does not count anew");
     CHECK(svc_keycand_touch(&k, 1, 20500) == SVC_TOUCH_OWN, "the keys of another page work at once");
-    svc_keycand_drawn(&k, 2, 4, 8, 98, 20500);
+    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 8, 98, 0 }, 20500);
     CHECK(svc_keycand_touch(&k, 2, 20600) == SVC_TOUCH_PICK, "choosing again");
 }
 

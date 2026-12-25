@@ -358,7 +358,8 @@ int svc_inq_drop_presses(svc_inq_t *q, int page, int knob);
  * Which keys take part is decided in cand_keys() (svc_cand.c), which of them shows what in svc_cand_slot(). */
 
 /** Entry (0 .. count-1) for the slot-th of `slots` keys (in key order) while `cand` is highlighted, -1 = none: the key stays as it is.
- *  Three keys or more: the previous entry, the highlighted one, the next ones; fewer: the highlighted one first. No entry twice. */
+ *  Three keys or more: the previous entry, the highlighted one, the next ones; fewer: the highlighted one first. No entry twice: in a short list
+ *  the next one goes first, then the previous one. */
 int svc_cand_slot(int slot, int slots, int cand, int count);
 /** What identifies an entry on a key; never 0. */
 uint32_t svc_cand_id(const svc_item_t *it);
@@ -372,8 +373,8 @@ typedef struct {
 /** After a candidate left a key, a press in this time was still meant for it (or is the second one of a double tap) and must not run what
  *  the key does otherwise. Provisional value. */
 #define SVC_CAND_GUARD_MS 1000
-/** The key was drawn: with a candidate (id != 0) or without. */
-void svc_keycand_drawn(svc_keycand_t *k, int page, int knob, int idx, uint32_t id, uint64_t now);
+/** The key shows `what` from now on (what->id 0: no candidate). */
+void svc_keycand_shown(svc_keycand_t *k, const svc_keycand_t *what, uint64_t now);
 typedef enum { SVC_TOUCH_OWN = 0, SVC_TOUCH_PICK, SVC_TOUCH_IGNORE } svc_touch_t;
 /** The key was pressed while `page` is active: what it means. */
 svc_touch_t svc_keycand_touch(const svc_keycand_t *k, int page, uint64_t now);
