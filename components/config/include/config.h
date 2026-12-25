@@ -138,16 +138,20 @@ typedef struct {
     int converted_from;       /* this boot converted config.json from this older format (0: no). It is kept as
                                * config.json.format-N */
     bool convert_failed;      /* ... but the result is only in RAM: config.json is unchanged and is converted again next time */
-    int newer_format;         /* config.json has this format, which is too new (0: no): running on the defaults, the file stays
-                               * as it is until a save, which first copies it to config.json.format-N */
     char note[96];            /* last problem, human readable ("" if none) */
 } config_storage_info_t;
 
 /**
+ * REQ-0051: the format of config.json if it is newer than what this firmware knows, else 0. Changes nothing. For after
+ * storage_mount() and before anything else: with another answer than 0 this firmware must not run on the card.
+ */
+int config_newer_format(void);
+
+/**
  * Load (or create the default) config from the card, which storage_mount() has mounted. Posts CONFIG_EVT_RELOADED. If the
  * card has never been used by this firmware, the data of an older firmware is first copied from the internal flash. The
- * defaults are written only if there is no config.json. An older format is converted and stored (converted_from), a newer one is
- * not touched (newer_format). If config.json is invalid (it is then copied to config.json.bad) or
+ * defaults are written only if there is no config.json. An older format is converted and stored (converted_from); a newer one is
+ * ESP_ERR_NOT_SUPPORTED (config_newer_format()), and not touched. If config.json is invalid (it is then copied to config.json.bad) or
  * cannot be read, or the flash cannot be copied, the defaults are used in RAM only (config_storage_info().degraded); a save
  * then keeps the old file as config.json.bad if it can, or is refused until the flash was copied.
  */

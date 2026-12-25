@@ -5,18 +5,21 @@
 #define TEXT_COLS 4
 #define WHITE     0xffff
 
-/* REQ-0023: tell the user on the keys to insert a card */
-void sd_message_render_key(storage_state_t state, int index, int cols, int rows, uint16_t *out)
+/* REQ-0023: tell the user on the keys to insert a card. REQ-0051: or to flash a newer firmware */
+void sd_message_render_key(sd_message_t message, int index, int cols, int rows, uint16_t *out)
 {
     memset(out, 0, SD_MESSAGE_KEY_SIZE * SD_MESSAGE_KEY_SIZE * sizeof(*out));
     const uint8_t (*text)[TEXT_COLS][SD_MSG_H * SD_MSG_W / 8];
     int text_rows;
-    if (state == STORAGE_NO_CARD) {
+    if (message == SD_MESSAGE_NO_CARD) {
         text = sd_msg_no_card;
         text_rows = sizeof(sd_msg_no_card) / sizeof(sd_msg_no_card[0]);
-    } else if (state == STORAGE_UNREADABLE) {
+    } else if (message == SD_MESSAGE_UNREADABLE) {
         text = sd_msg_unreadable;
         text_rows = sizeof(sd_msg_unreadable) / sizeof(sd_msg_unreadable[0]);
+    } else if (message == SD_MESSAGE_OLD_FIRMWARE) {
+        text = sd_msg_old_firmware;
+        text_rows = sizeof(sd_msg_old_firmware) / sizeof(sd_msg_old_firmware[0]);
     } else {
         return;
     }

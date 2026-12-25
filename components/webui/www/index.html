@@ -899,9 +899,8 @@ async function pollLog(){if(locked)return;try{const r=await api('/api/scripts/lo
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
 /* ==STORAGE-MSG-BEGIN== */
 /* What to tell about the settings on the SD card (GET /api/state "storage"); null: nothing. repeat: at every poll, else once. */
-function storageMsg(st){const note=st.note?' ('+st.note+')':'',f=st.config_newer_format,o=st.config_converted_from;
+function storageMsg(st){const note=st.note?' ('+st.note+')':'',o=st.config_converted_from;
  const kept='ここで保存すると新しい設定に置き換わり、元の設定は「設定の履歴」と ';
- if(st.degraded&&f)return{id:'newer',bad:1,repeat:1,text:'SDカードの設定は、このファームウェアより新しい形式 (形式 '+f+') なので、初期設定で動いています。元の設定は壊れておらず、config.json にそのまま残っています。新しいファームウェアを書き込むと元に戻ります。ここで保存すると新しい設定に置き換わり、元の設定は config.json.format-'+f+' に残ります'};
  if(st.degraded)return{id:'degraded',bad:1,repeat:1,text:'SDカードの設定を使えないため、初期設定で動いています'+note+(st.config_invalid_kept?'。元の設定は SD カードに残っています。保存すると config.json.bad への退避を試し、だめなら上書きします (上書きできない時は理由を表示します)':st.config_bad_saved?'。元の設定は SD カードの config.json に残っていて、控えが config.json.bad にあります。再起動しても同じ表示が出る時は、設定が壊れているか、このファームウェアが知らない内容を含んでいます。'+kept+'config.json.bad に残ります (JSON として読めない時と、履歴を残す数が 0 の時は config.json.bad だけ)':'')};
  if(o&&st.config_convert_failed)return{id:'converted',bad:1,text:'古い形式 (形式 '+o+') の設定を新しい形式に変換して使っていますが、SDカードに書き込めませんでした。元の設定は変わっておらず、次の起動でもう一度変換します'+note};
  if(o)return{id:'converted',bad:0,text:'古い形式 (形式 '+o+') の設定を、新しい形式に変換しました。元の設定は config.json.format-'+o+' に残っています'};

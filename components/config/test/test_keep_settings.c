@@ -1,4 +1,4 @@
-/* Flashing a firmware again must not replace the settings on the card (REQ-0006, REQ-0024, REQ-0037, REQ-0038, REQ-0039): config.c at
+/* Flashing a firmware again must not replace the settings on the card (REQ-0006, REQ-0024, REQ-0037, REQ-0038, REQ-0051): config.c at
  * boot, with the card as a temporary folder. "Another firmware" is one whose action validator accepts other types. The script store is here for the
  * seeding of the test script. */
 #include <errno.h>
@@ -355,39 +355,45 @@ static void test_convert_not_stored(void)
     CHECK(config_same_content(CONFIG_FILE_PATH, STORAGE_DATA_DIR "/copy") && config_same_content(KEPT(1), STORAGE_DATA_DIR "/copy"));
 }
 
-/* Back to an older firmware: the file is not broken and not touched */
+static bool boot_refused(int format)
+{
+    cJSON_Delete(s_root);
+    s_root = NULL;
+    free(s_lock);
+    return config_newer_format() == format && config_init() == ESP_ERR_NOT_SUPPORTED && !s_root;
+}
+
+/* An older firmware does not run on newer settings: it says so and changes nothing (REQ-0051) */
 static void test_newer_format(void)
 {
     char err[200];
-    config_version_t v[4];
     new_card();
+    CHECK(config_newer_format() == 0);          /* no config.json */
     firmware(3);
     boot();
-    CHECK(config_set_from_text(MINE, 0, err, sizeof(err)) == ESP_OK);
+    CHECK(config_newer_format() == 0 && config_set_from_text(MINE, 0, err, sizeof(err)) == ESP_OK && config_newer_format() == 0);
     char *newer = strdup(slurp(CONFIG_FILE_PATH));
     firmware(1);
     for (int i = 0; i < 2; i++) {
-        boot();
-        CHECK(running(default_page()) && s_info.degraded && s_info.newer_format == 3 && !s_info.config_recovered);
+        CHECK(boot_refused(3));
         CHECK(holds(CONFIG_FILE_PATH, newer) && holds(CONFIG_BAD_PATH, NULL) && holds(KEPT(3), NULL));
     }
     firmware(3);                                /* the newer one again */
     boot();
     CHECK(running("Two Mine") && !s_info.degraded && !s_info.converted_from && holds(CONFIG_FILE_PATH, newer));
 
-    firmware(1);                                /* only a save replaces it, and only after it was copied */
-    boot();
-    CHECK(mkdir(KEPT(3), 0755) == 0);
-    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_ERR_INVALID_STATE && holds(CONFIG_FILE_PATH, newer));
-    CHECK(s_info.degraded && s_info.newer_format == 3);
-    CHECK(rmdir(KEPT(3)) == 0);
-    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK && running("Next") && stored_format(1));
-    CHECK(!s_info.degraded && !s_info.newer_format && holds(KEPT(3), newer));
-    firmware(3);                                /* and it can be had back from the history */
-    boot();
-    CHECK(running("Two Next") && s_info.converted_from == 1);
-    int n = config_history_list(v, 4);
-    CHECK(n == 2 && config_history_restore(v[0].id, 0, err, sizeof(err)) == ESP_OK && running("Two Mine"));
+    firmware(1);                                /* the newer firmware was interrupted while it saved */
+    CHECK(rename(CONFIG_FILE_PATH, STORAGE_DATA_DIR "/x") == 0);
+    put(CONFIG_FILE_PATH, "{\"pag");
+    CHECK(rename(STORAGE_DATA_DIR "/x", CONFIG_FILE_PATH ".tmp") == 0);
+    CHECK(config_newer_format() == 3 && holds(CONFIG_FILE_PATH, "{\"pag") && holds(CONFIG_FILE_PATH ".tmp", newer));
+    CHECK(remove(CONFIG_FILE_PATH ".tmp") == 0);
+
+    static const char *const no[] = { "", "{\"pag", "[3]", "{\"format\":\"9\"}", "{\"format\":1}", MINE };     /* broken or of today */
+    for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); i++) {
+        put(CONFIG_FILE_PATH, no[i]);
+        CHECK(config_newer_format() == 0);
+    }
     free(newer);
 }
 
@@ -401,7 +407,7 @@ static void test_broken_format(void)
         put(CONFIG_FILE_PATH, bad[i]);
         firmware(2);
         boot();
-        CHECK(running(default_page()) && s_info.degraded && s_info.config_recovered && !s_info.converted_from && !s_info.newer_format);
+        CHECK(running(default_page()) && s_info.degraded && s_info.config_recovered && !s_info.converted_from);
         CHECK(holds(CONFIG_FILE_PATH, bad[i]) && holds(CONFIG_BAD_PATH, bad[i]) && holds(KEPT(1), NULL));
     }
 }

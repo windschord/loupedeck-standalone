@@ -66,18 +66,28 @@ idf.py -p /dev/ttyUSBx flash monitor
 | `idf.py flash` で書き込み直す | 残る | 残る |
 | `idf.py erase-flash`、`--erase-all` 付きの書き込み、`idf.py merge-bin` で 1 つにまとめた `.bin` (既定の raw 形式) の書き込み | 残る | **消える** (初回設定と連携のやり直しになる) |
 | 新しいファームウェアで設定の形式が変わった | 残る。元のファイルを `config.json.format-番号` に控えてから、新しい形式に変換して使う | 残る |
-| 古いファームウェアに戻して、設定の形式が新しすぎる | 残る。初期設定で動くが `config.json` は変えず、新しいファームウェアを書き込み直すと元に戻る。その間に保存した時だけ置き換わり、元の設定は `config.json.format-番号` に残る | 残る |
-| 設定が壊れていると判定される (形式の番号ができる前のファームウェアの間で、知らない種類の操作がある時も含む) | 残る。初期設定で動くが `config.json` は変えず、控えを `config.json.bad` に残す。その間に保存、履歴からの復元、バックアップの読み込み、「既定に戻す」をした時だけ置き換わり、元の設定は「設定の履歴」(新しく保存する設定の `history` が 0 でなければ) と `config.json.bad` に残る。履歴の数の上限も新しく保存する設定の値 (初期設定では 10) になる。その間に作った「バックアップ」に入るのは初期設定 | 残る |
-| 設定を SD カードに置く前のファームウェアに戻す | カードの内容は残るが使われず、内蔵フラッシュの古い設定で動く。戻すとカードの設定に戻る | 残る |
+| 古いリリースを書き込んだ | 残る。起動せず、キーに「新しいファームウェアを書き込んでください」と出る。新しいファームウェアを書き込めば元に戻る (下の「ファームウェアはアップグレードだけ」) | 残る |
+| 設定が壊れていると判定される | 残る。初期設定で動くが `config.json` は変えず、控えを `config.json.bad` に残す。その間に保存、履歴からの復元、バックアップの読み込み、「既定に戻す」をした時だけ置き換わり、元の設定は「設定の履歴」(新しく保存する設定の `history` が 0 でなければ) と `config.json.bad` に残る。履歴の数の上限も新しく保存する設定の値 (初期設定では 10) になる。その間に作った「バックアップ」に入るのは初期設定 | 残る |
 | 別の SD カードを挿す、カードを初期化する | そのカードには設定がないので初期設定になる (内蔵フラッシュに SD カードを使う前の設定があれば、それを写す)。元のカードを挿せば戻る | 残る |
-| NVS を使えない状態で起動した (空きページなし、新しい形式で書かれている) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
+| NVS に空きページがない状態で起動した | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
 
 * ふだんの書き込みでは全消去をしない。必要な時は先に Web UI の「バックアップ」で連携情報も含めて保存しておく (パスワードと API トークンは入らないので、設定し直す)。
-* 形式の番号を見る動きと、壊れた設定を残す動きは、2026-12-24 より後のファームウェアから。それより前のファームウェアは番号を見ず、受け付けない設定は壊れているとみなす。その時は初期設定が `config.json` に書かれ、元の設定は `config.json.bad` に残る。戻すには、カードを PC に挿して `config.json.bad` を `config.json` に写す。
 * 確認用のファームウェア (`CONFIG_LDP_TEST_DEFAULTS`) が作った `main.be` は、通常のファームウェアを書き込み直しても残って動く。要らなければ「スクリプト」タブで消す。
 * `ld.save` の値は、どのファームウェアも同じ形式で読み書きするので残る (`script-data.json` が壊れている時の扱いは「保存先と config.json の保護」)。
 * `ld.save` の値・パスワード・API トークン・連携情報の形式を変えるファームウェアを作る時は、元のデータを失わないようにしてから変換する処理を必ず付ける (REQ-0037)。アイコン・フォント・スクリプトは変えない。
 * `partitions.csv` の `nvs` と `littlefs` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
+
+### ファームウェアはアップグレードだけ
+
+古いリリースへ戻すこと (ダウングレード) は認めない。戻せるようにすると、変えるたびに過去のリリースとの組み合わせを考えることになり、漏れがあれば設定が壊れるため (2026-12-26 の決定、REQ-0051)。
+
+* **古いリリースを書き込むと**、設定やパスワードには触らずに起動を止め、キーに「新しいファームウェアを書き込んでください」と出す。Web UI は開けない。
+* **直し方**: 前に動いていたものと同じか、それより新しいファームウェアを `idf.py flash` で書き込む。設定もパスワードもそのまま使える。`idf.py erase-flash` はしない。
+* **新しいリリースに不具合があった時**は、前に戻さず、直した新しいリリースを出す。
+* 比べるのはリリースのタグからビルドしたものだけで、開発中のビルドはどの順番でも書き込める。ただし、`config.json` か NVS の形式が新しすぎる時は、開発中のビルドでも止まる。
+* USB での書き込みそのものは止められない。この仕組みが入る前のファームウェアを書き込んだ時も止まらない。
+
+見分け方、決めた経緯、この仕組みの前のファームウェアの動きは [`docs/UPGRADE.md`](docs/UPGRADE.md)。
 
 managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `espressif/usb`, `espressif/ip101`, `espressif/usb_host_cdc_acm`, `espressif/mdns`, `espressif/esp_jpeg`, `joltwallet/littlefs`, `lvgl/lvgl`。版の固定は次の節。
 パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
@@ -95,7 +105,8 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 | `main/` | `app_main`: NVS, event loop, 各コンポーネント初期化、イベント配線、UIタスク |
 | `components/loupedeck/` | USBホスト + CDC-ACM、ハンドシェイク、0x82フレーミング、RX再構成、API、イベント |
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
-| `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、電源断に耐えるファイルの置き換え、カードがない時のキー表示 |
+| `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、電源断に耐えるファイルの置き換え、起動しない時のキー表示 (カードがない、ファームウェアが古い) |
+| `components/upgrade/` | 古いリリースが書き込まれたことを見つける ([`docs/UPGRADE.md`](docs/UPGRADE.md)) |
 | `components/config/` | `config.json` の読込・検証・保存、内蔵フラッシュからの引き継ぎ |
 | `components/crashlog/` | 落ちた理由の記録: RTC メモリに手がかりを置き、次の起動で NVS と SD カードに残す |
 | `components/actions/` | アクションレジストリ (`http`, `mqtt`, `wol`, `page`, `pc`) とワーカータスク |
@@ -486,6 +497,7 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 設定・アイコン・スクリプトなどのデータは全て SD カードの `loupedeck/` フォルダに置く。内蔵フラッシュ (NVS) に置くのは次のものだけで、どれも書くのはまれなので、フラッシュの劣化は避けられる。
 
 * スクリプトのセーフモードの印と、落ちた理由の要点 (落ちた時と解除した時だけ書く)
+* これまでに動いた最も新しいリリースの番号 (新しいリリースが初めて起動した時に 1 回だけ書く)。古いリリースを動かさないため。
 * PC エージェントとのペアリングを解除した印 (最初の解除か全消去の時に 1 回だけ書く)。別のカードを挿した時に、以前のファームウェアのペアリングが戻らないようにする
 * パスワードと API トークンの記録 ([docs/AUTH.md](docs/AUTH.md))、外部サービスの Client ID と refresh token ([docs/SERVICES.md](docs/SERVICES.md))。抜けるカードに置くと他の機器で読めてしまうことと、全消去でパスワードまで消えないようにするため
 
@@ -493,7 +505,7 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 |---|---|
 | `loupedeck/config.json` | 設定 |
 | `loupedeck/config.json.bad` | 壊れていた設定の控え (最新の 1 つ) |
-| `loupedeck/config.json.format-N` | 形式の番号が N の設定の控え (変換する前か、新しすぎる形式を置き換える前) |
+| `loupedeck/config.json.format-N` | 形式の番号が N の設定の控え (変換する前のファイル) |
 | `loupedeck/history/NNNNNN.json` | 以前の設定 (番号が大きいほど新しい) |
 | `loupedeck/icons/*.rgb565` | アイコン |
 | `loupedeck/fonts/label.ttf` | ラベル用フォント |
@@ -510,12 +522,12 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
 * **設定の形式**: `config.json` の `format` を、ファームウェアが扱う番号 (`components/config/config_format.h` の `CONFIG_FORMAT`) と比べる。
   * **小さい (古い形式)**: 元のファイルを `config.json.format-番号` に控えてから (番号ごとに最新の 1 つ)、1 つずつ順に変換して書く (`config_converted_from` が元の番号)。控えるか書くのに失敗した時は `config.json` を変えず、変換した設定を RAM 上で使い、次の起動でやり直す (`config_convert_failed=true`)。履歴から戻す設定、`PUT /api/config`、バックアップの読み込みも、古い形式なら変換する。
-  * **大きい (新しすぎる形式)**: 壊れているとは扱わず、`config.json` に触らずに初期設定を RAM 上だけで使う (`degraded=true`、`config_newer_format` がその番号)。保存する時は先に `config.json.format-番号` に写し、写せなければ保存を 409 で断る。
+  * **大きい (新しすぎる形式)**: ファームウェアのほうが古いので、`config.json` に触らずに起動を止める ([`docs/UPGRADE.md`](docs/UPGRADE.md))。Web UI や API から受け取った設定・バックアップ・履歴なら、今の設定を変えずに断る。
   * **番号を上げる時**: 新しいファームウェアが書く設定を、前のファームウェアが受け付けないか読み違えるなら (新しい種類の値、項目の移動や改名など)、`CONFIG_FORMAT` を 1 上げ、`config_format.c` に変換を足す。前のファームウェアが無視してよい項目を足すだけなら上げない。
 * **設定が壊れている** (JSON として読めない、`format` が番号でない、検証を通らない) 場合、`config.json.bad` に写し (最新の 1 つだけ保持)、`config.json` は変えずに初期設定を RAM 上だけで使う (`degraded=true`、`config_bad_saved=true`。Web UI に警告を出す)。部品が起動しなかっただけなら次の起動で元に戻り、Web UI で保存した時に初めて置き換わる (JSON として読める設定なら、置き換える時に「設定の履歴」にも入る)。`config.json.bad` に写せない場合と、読み取りエラーの場合は `config_invalid_kept=true` になり、Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
 * **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルと NVS は残る。パスワードでログインしたセッションだけが行える。
 
-`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_newer_format":0,"config_converted_from":0,"config_convert_failed":false,"migrated":false,"note":""}`
+`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_converted_from":0,"config_convert_failed":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
 
 ### 落ちた理由の調べ方
