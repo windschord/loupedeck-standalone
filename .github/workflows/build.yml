@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
-          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|storage|crashlog|auth|pclink|services|spotify|backup|berry/port))/" ; then
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|storage|crashlog|auth|pclink|services|spotify|backup|upgrade|berry/port))/" ; then
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi
@@ -57,6 +57,11 @@ jobs:
           fi
       - name: Flashing must not touch the stored settings (NVS, littlefs)
         run: python3 scripts/check_flash_layout.py build
+      - name: The version must be that of git, not version.txt (a development build must not count as a release, REQ-0051)
+        run: |
+          v=$(python3 -c "import json; print(json.load(open('build/project_description.json'))['project_version'])")
+          echo "$v"
+          [ -n "$v" ] && [ "$v" != unknown ] && [ "$v" != "$(cat version.txt)" ]
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt

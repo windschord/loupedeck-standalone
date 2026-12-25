@@ -82,10 +82,10 @@ idf.py -p /dev/ttyUSBx flash monitor
 古いリリースへ戻すこと (ダウングレード) は認めない。戻せるようにすると、変えるたびに過去のリリースとの組み合わせを考えることになり、漏れがあれば設定が壊れるため (2026-12-26 の決定、REQ-0051)。
 
 * **古いリリースを書き込むと**、設定やパスワードには触らずに起動を止め、キーに「新しいファームウェアを書き込んでください」と出す。Web UI は開けない。
-* **直し方**: 前に動いていたものと同じか、それより新しいファームウェアを `idf.py flash` で書き込む。設定もパスワードもそのまま使える。`idf.py erase-flash` はしない。
+* **直し方**: 前に動いていたものと同じか、それより新しいファームウェアを `idf.py flash` で書き込む。設定もパスワードもそのまま使える。`idf.py erase-flash` はしない。別の本体で使っていた SD カードを挿して止まった時は、元のカードに戻して電源を入れ直してもよい。
 * **新しいリリースに不具合があった時**は、前に戻さず、直した新しいリリースを出す。
 * 比べるのはリリースのタグからビルドしたものだけで、開発中のビルドはどの順番でも書き込める。ただし、`config.json` か NVS の形式が新しすぎる時は、開発中のビルドでも止まる。
-* USB での書き込みそのものは止められない。この仕組みが入る前のファームウェアを書き込んだ時も止まらない。
+* USB での書き込みそのものは止められない。この仕組みが入る前のファームウェアも止まらず、受け付けない設定を初期設定に置き換えることがある (元の設定は `config.json.bad` に残る)。
 
 見分け方、決めた経緯、この仕組みの前のファームウェアの動きは [`docs/UPGRADE.md`](docs/UPGRADE.md)。
 
@@ -563,7 +563,7 @@ ld_vibrate(0x01);
 
 release-please が Conventional Commits からリリース用PR（ブランチ `release-please--branches--main`）を作り、そのPRをマージするとタグと GitHub Release が作られる。トークンは GITHUB_TOKEN を使うので、合鍵の管理はいらない。
 
-今はプレリリース（RC）として出している。最初の版は `0.1.0-rc.1` で、GitHub Release には Pre-release の印が付く（`release-please-config.json` の `initial-version`・`versioning: prerelease`・`prerelease`）。以後は、`fix:`・`feat:`・破壊的変更のどれでも `0.1.0-rc.2`、`0.1.0-rc.3` と RC の番号だけが上がる。RC を外して `0.1.0` を出すときは、`release-please-config.json` の `prerelease` を `false` にして `main` に入れる（リリース用PRの版が `0.1.0` になり、Pre-release の印も付かなくなる）。最後の RC のあとに `fix:`・`feat:` が1つもないと、設定を変えただけではリリース用PRが作られないので、そのときは設定を変えるコミットの本文の末尾に `Release-As: 0.1.0` を付ける。そのあと RC に戻すなら `prerelease` を `true` に戻す（`fix:` なら `0.1.1-rc.1`、`feat:` なら `0.2.0-rc.1` から始まる）。なお、`0.1.1-rc.N` のように末尾が 0 でない RC のあとに `feat:` や破壊的変更が入ると `0.2.0-rc.N` になり、RC の番号は 1 に戻らない。1 から始めたいときは `Release-As: 0.2.0-rc.1` を付ける。版は `version.txt` に書かれ、ファームウェアの版（Web UI の `/api/state` の `version`）になる。
+今はプレリリース（RC）として出している。最初の版は `0.1.0-rc.1` で、GitHub Release には Pre-release の印が付く（`release-please-config.json` の `initial-version`・`versioning: prerelease`・`prerelease`）。以後は、`fix:`・`feat:`・破壊的変更のどれでも `0.1.0-rc.2`、`0.1.0-rc.3` と RC の番号だけが上がる。RC を外して `0.1.0` を出すときは、`release-please-config.json` の `prerelease` を `false` にして `main` に入れる（リリース用PRの版が `0.1.0` になり、Pre-release の印も付かなくなる）。最後の RC のあとに `fix:`・`feat:` が1つもないと、設定を変えただけではリリース用PRが作られないので、そのときは設定を変えるコミットの本文の末尾に `Release-As: 0.1.0` を付ける。そのあと RC に戻すなら `prerelease` を `true` に戻す（`fix:` なら `0.1.1-rc.1`、`feat:` なら `0.2.0-rc.1` から始まる）。なお、`0.1.1-rc.N` のように末尾が 0 でない RC のあとに `feat:` や破壊的変更が入ると `0.2.0-rc.N` になり、RC の番号は 1 に戻らない。1 から始めたいときは `Release-As: 0.2.0-rc.1` を付ける。`version.txt` は release-please が使う。ファームウェアの版（Web UI の `/api/state` の `version`）は `git describe` の結果で、リリースのタグからビルドした時に `v0.1.0-rc.1` のような番号になる（[`docs/UPGRADE.md`](docs/UPGRADE.md)）。
 
 初回だけ、次の2つを設定する。
 

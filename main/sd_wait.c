@@ -77,7 +77,7 @@ static void show(sd_message_t message)
 /* REQ-0051 */
 void old_firmware_wait(const char *why)
 {
-    ESP_LOGE(TAG, "this firmware is too old for this device: %s. Nothing was changed. Flash a newer firmware (README.md)", why);
+    ESP_LOGE(TAG, "this firmware is too old for this device: %s. The stored settings were not changed. Flash a newer firmware (docs/UPGRADE.md)", why);
     show_init();
     for (;;) {
         show(SD_MESSAGE_OLD_FIRMWARE);
