@@ -792,6 +792,17 @@ svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool act
     return idle ? SVC_DIAL_IDLE : SVC_DIAL_MODE;
 }
 
+bool svc_dial_pick(svc_dial_t *d, const svc_dial_cb_t *cb, int idx, uint64_t now)
+{
+    if (!d->cand_pending) {
+        return false;
+    }
+    d->cand = idx;
+    d->cancel_at = now + d->flush_ms[d->cur];
+    cb->changed(cb->ctx);
+    return true;
+}
+
 void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
     d->cand = -1;
@@ -888,7 +899,7 @@ bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint6
                 e->at = now;
                 return true;
             }
-            if (press && e->press && e->n_press < UINT8_MAX && e->gen == gen && !due(now, e->at + SVC_INQ_PRESS_MERGE_MS)) {
+            if (press && e->press && !e->pick && e->n_press < UINT8_MAX && e->gen == gen && !due(now, e->at + SVC_INQ_PRESS_MERGE_MS)) {
                 e->n_press++;   /* its age stays right for each of them: how old a press is decides whether it still counts */
                 return true;
             }
@@ -897,7 +908,19 @@ bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint6
     if (q->n >= SVC_INQ_LEN) {
         return false;
     }
-    *inq_at(q, q->n) = (svc_inq_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, press ? 0 : delta, now, gen };
+    *inq_at(q, q->n) = (svc_inq_evt_t){ .page = (int8_t)page, .knob = (int8_t)knob, .press = press, .n_press = press ? 1 : 0,
+                                        .delta = press ? 0 : delta, .at = now, .gen = gen };
+    q->n++;
+    return true;
+}
+
+bool svc_inq_push_pick(svc_inq_t *q, int page, int knob, int idx, uint32_t id, uint64_t now, uint32_t gen)
+{
+    if (q->n >= SVC_INQ_LEN) {
+        return false;
+    }
+    *inq_at(q, q->n) = (svc_inq_evt_t){ .page = (int8_t)page, .knob = (int8_t)knob, .press = true, .n_press = 1, .at = now, .gen = gen,
+                                        .pick = true, .pick_idx = idx, .pick_id = id };
     q->n++;
     return true;
 }
@@ -941,6 +964,47 @@ int svc_inq_drop_presses(svc_inq_t *q, int page, int knob)
     }
     q->n = kept;
     return dropped;
+}
+
+/* ---------------------------------------------------------------- candidates on keys */
+
+int svc_cand_slot(int slot, int slots, int cand, int count)
+{
+    if (slot < 0 || slot >= slots || cand < 0 || cand >= count) {
+        return -1;
+    }
+    const int before = slots >= 3 ? 1 : 0;   /* the keys before the highlighted one */
+    const int d = slot - before;
+    /* the next entry comes first, then the previous one, then what follows: a short list leaves the last keys alone */
+    const int need = d == 0 ? 1 : d == 1 ? 2 : d < 0 ? 3 : d + 1 + before;
+    return count < need ? -1 : (cand + d + count) % count;
+}
+
+uint32_t svc_cand_id(const svc_item_t *it)
+{
+    uint32_t h = 2166136261u;
+    for (const char *s = it->id; *s; s++) {
+        h = (h ^ (uint8_t)*s) * 16777619u;
+    }
+    return h ? h : 1;
+}
+
+void svc_keycand_drawn(svc_keycand_t *k, int page, int knob, int idx, uint32_t id, uint64_t now)
+{
+    if (id) {
+        *k = (svc_keycand_t){ page, knob, idx, id, 0 };
+    } else if (k->id) {
+        k->id = 0;
+        k->guard_until = now + SVC_CAND_GUARD_MS;
+    }
+}
+
+svc_touch_t svc_keycand_touch(const svc_keycand_t *k, int page, uint64_t now)
+{
+    if (k->id) {
+        return k->page == page ? SVC_TOUCH_PICK : SVC_TOUCH_IGNORE;   /* the page changed, but the key does not show it yet */
+    }
+    return k->page == page && !due(now, k->guard_until) ? SVC_TOUCH_IGNORE : SVC_TOUCH_OWN;
 }
 
 /* ---------------------------------------------------------------- PKCE / OAuth */

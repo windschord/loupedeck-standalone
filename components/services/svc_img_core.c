@@ -160,40 +160,57 @@ static void imgq_remove(svc_imgq_t *q, int i)
 
 void svc_imgq_drop(svc_imgq_t *q, int chooser, uint64_t keep)
 {
+    const uint32_t bit = 1u << chooser;
     for (int i = q->n - 1; i >= 0; i--) {
-        if (q->j[i].chooser == chooser && q->j[i].key != keep) {
-            imgq_remove(q, i);
+        if ((q->j[i].choosers & bit) && q->j[i].key != keep) {
+            q->j[i].choosers &= ~bit;
+            if (!q->j[i].choosers) {
+                imgq_remove(q, i);
+            }
         }
     }
 }
 
+/* 2 = a knob would choose it now, 1 = another candidate, 0 = nobody chooses by it */
+static int imgq_rank(uint32_t choosers)
+{
+    return choosers & ((1u << SVC_IMGQ_KNOBS) - 1) ? 2 : choosers ? 1 : 0;
+}
+
 bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser)
 {
+    uint32_t choosers = chooser ? 1u << chooser : 0;
+    const int rank = imgq_rank(choosers);
     if (chooser) {
         svc_imgq_drop(q, chooser, key);
     }
     for (int i = 0; i < q->n; i++) {
-        if (q->j[i].key == key && (!chooser || q->j[i].chooser)) {
+        if (q->j[i].key != key) {
+            continue;
+        }
+        choosers |= q->j[i].choosers;
+        if (imgq_rank(q->j[i].choosers) >= rank) {
+            q->j[i].choosers = choosers;
             return false;
         }
+        imgq_remove(q, i);   /* it waits behind others */
+        break;
     }
-    for (int i = q->n - 1; chooser && i >= 0; i--) {   /* the picture waits behind others */
-        if (q->j[i].key == key) {
-            imgq_remove(q, i);
-        }
+    int at = rank == 2 ? 0 : q->n;
+    while (rank == 1 && at > 0 && !q->j[at - 1].choosers) {
+        at--;
     }
     if (q->n == SVC_IMGQ_MAX) {
-        if (!chooser) {
+        if (at == q->n) {
             return false;
         }
         q->n--;   /* the last one asks again, too */
     }
-    const int at = chooser ? 0 : q->n;
     memmove(&q->j[at + 1], &q->j[at], sizeof(q->j[0]) * (size_t)(q->n - at));
     q->n++;
     q->j[at].key = key;
     q->j[at].owner = owner;
-    q->j[at].chooser = chooser;
+    q->j[at].choosers = choosers;
     snprintf(q->j[at].url, sizeof(q->j[at].url), "%s", url);
     return true;
 }

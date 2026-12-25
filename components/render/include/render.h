@@ -43,9 +43,13 @@ uint32_t render_side_sig(const config_knob_disp_t *d);
  * (face bg, else the key's), the picture (90x90 RGB565 LE, covers the key), a large built-in-font symbol centred, a caption on a
  * dark strip along the bottom (one line, or two with an ellipsis). A caption configured as the key's label wins over `caption`.
  * Text the font cannot draw is dropped (no tofu), like on the side screens.
+ * card (REQ-0048): a picture of RENDER_CARD_ART square with nothing over it, `caption` in one line below (whatever the key's label is).
  */
+#define RENDER_CARD_ART 56
 typedef struct {
-    const uint16_t *image;      /* RENDER_KEY_PIXELS or NULL */
+    bool card;
+    bool framed;                /* card: a frame along the edge of the key */
+    const uint16_t *image;      /* RENDER_KEY_PIXELS (card: RENDER_CARD_ART square) or NULL */
     const char *symbol;         /* UTF-8 LV_SYMBOL_*, or NULL */
     bool has_fg;                /* colour of symbol and caption (else the key's label colour) */
     uint8_t fg[3];

@@ -124,6 +124,8 @@ typedef struct {
 #define SVC_FACE_W 90
 #define SVC_FACE_H 90
 #define SVC_FACE_PIXELS (SVC_FACE_W * SVC_FACE_H)
+#define SVC_CARD_ART 56              /* side of the square picture of a card (svc_face_t) */
+#define SVC_CARD_ART_PIXELS (SVC_CARD_ART * SVC_CARD_ART)
 
 /** What a service wants a key to show instead of the configured label (symbol / album art / caption). All optional. */
 typedef struct {
@@ -134,8 +136,17 @@ typedef struct {
     uint16_t bg565;
     bool has_image;              /* the 90x90 RGB565 LE image buffer passed to the hook was filled */
     char caption[48];            /* one line at the bottom (ellipsis when too long); "" = none */
+    bool card;                   /* a candidate (services_key_cand()): the picture is SVC_CARD_ART square and the caption stands below it */
+    bool framed;                 /* card: the one that pressing the knob chooses */
     uint32_t sig;                /* changes whenever anything above changes (redraw signature) */
 } svc_face_t;
+
+/** One entry of the list of a SELECT mode. */
+typedef struct {
+    char name[64];
+    char art_url[SVC_IMG_URL_MAX];   /* "" = no picture, or not known (yet) */
+    char id[96];                     /* tells entries apart when the list changed meanwhile */
+} svc_item_t;
 
 /** A service-generated page of keys (e.g. Spotify track list): while active, it replaces the keys of the active config page. */
 typedef struct {
@@ -180,6 +191,9 @@ struct svc_service {
     /* cand: highlighted list index or -1; pending: ticks not yet sent (including the ones in flight) */
     void (*dial_view)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
                       svc_view_t *out);
+    /* Optional: entry idx of the list of this SELECT mode, for the keys that show the candidates (REQ-0048). false = there is no such entry, or
+     * entries of this mode have no pictures. Must not block, and changes nothing. */
+    bool (*dial_item)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx, svc_item_t *out);
     /* Optional: what a key bound to `op` shows. plain = the key has no label / icon of its own (an explicit label always wins over
      * automatic icons). img: SVC_FACE_PIXELS buffer for out->has_image. Called on the UI task: must not block on the network. */
     bool (*key_face)(const svc_service_t *s, const char *op, const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
@@ -283,6 +297,8 @@ bool svc_dial_press_idle(const svc_dial_t *d);
 /** A candidate is highlighted: commit it and stay in the mode. Otherwise send pending ticks and switch to the next mode
  *  (cycling); with one mode this reloads it. acted: the knob's "press" action was run for this press. */
 svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool acted, uint64_t now);
+/** Highlight entry idx (a key that shows it was pressed): the next svc_dial_press() commits it. false = nothing is being chosen any more. */
+bool svc_dial_pick(svc_dial_t *d, const svc_dial_cb_t *cb, int idx, uint64_t now);
 /** Drop a highlighted candidate. */
 void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
 /** What happens to another dial with a candidate (mode `other`) when a dial in mode `acting` was turned (or, committed, has just applied its
@@ -314,6 +330,9 @@ typedef struct {
     int delta;
     uint64_t at;                 /* presses: time of the first one, the others came within SVC_INQ_PRESS_MERGE_MS; rotation: of the last tick */
     uint32_t gen;                /* config_generation() when it was made */
+    bool pick;                   /* a press of the key that shows entry pick_idx, not of the knob itself */
+    int pick_idx;
+    uint32_t pick_id;            /* svc_cand_id() of what the key showed */
 } svc_inq_evt_t;
 typedef struct {
     svc_inq_evt_t e[SVC_INQ_LEN];
@@ -322,6 +341,8 @@ typedef struct {
 #define SVC_INQ_PRESS_MERGE_MS 200
 /** false only when the event could not be kept (queue full and the tail is not mergeable). */
 bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now, uint32_t gen);
+/** The key that shows entry idx (id: svc_cand_id()) of the list this knob is choosing from was pressed. false: the queue is full. */
+bool svc_inq_push_pick(svc_inq_t *q, int page, int knob, int idx, uint32_t id, uint64_t now, uint32_t gen);
 bool svc_inq_pop(svc_inq_t *q, svc_inq_evt_t *out);
 /** A press that waited longer than this behind another request no longer runs the knob's own action: a light must not switch long
  *  after the press (REQ-0049). */
@@ -332,6 +353,30 @@ bool svc_inq_action_late(const svc_inq_evt_t *e, uint64_t now);
 bool svc_inq_press_stale(const svc_inq_evt_t *e, const svc_dial_t *d, uint32_t gen);
 /** Forget the presses of this knob that were made before it was turned again (later ones: svc_dial_press_blind()). Returns how many. */
 int svc_inq_drop_presses(svc_inq_t *q, int page, int knob);
+
+/* ---------------------------------------------------------------- candidates on keys (REQ-0048)
+ * Which keys take part is decided in cand_keys() (svc_cand.c), which of them shows what in svc_cand_slot(). */
+
+/** Entry (0 .. count-1) for the slot-th of `slots` keys (in key order) while `cand` is highlighted, -1 = none: the key stays as it is.
+ *  Three keys or more: the previous entry, the highlighted one, the next ones; fewer: the highlighted one first. No entry twice. */
+int svc_cand_slot(int slot, int slots, int cand, int count);
+/** What identifies an entry on a key; never 0. */
+uint32_t svc_cand_id(const svc_item_t *it);
+
+/** What the user sees on one key. */
+typedef struct {
+    int page, knob, idx;         /* idx: entry of the list that this knob of this page is choosing from */
+    uint32_t id;                 /* 0 = no candidate */
+    uint64_t guard_until;
+} svc_keycand_t;
+/** After a candidate left a key, a press in this time was still meant for it (or is the second one of a double tap) and must not run what
+ *  the key does otherwise. Provisional value. */
+#define SVC_CAND_GUARD_MS 1000
+/** The key was drawn: with a candidate (id != 0) or without. */
+void svc_keycand_drawn(svc_keycand_t *k, int page, int knob, int idx, uint32_t id, uint64_t now);
+typedef enum { SVC_TOUCH_OWN = 0, SVC_TOUCH_PICK, SVC_TOUCH_IGNORE } svc_touch_t;
+/** The key was pressed while `page` is active: what it means. */
+svc_touch_t svc_keycand_touch(const svc_keycand_t *k, int page, uint64_t now);
 
 /* ---------------------------------------------------------------- text */
 

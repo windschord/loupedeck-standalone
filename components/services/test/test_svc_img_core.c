@@ -163,19 +163,25 @@ static void test_queue(void)
     CHECK(!svc_imgq_put(&q, 3, &q, u, 2) && !svc_imgq_put(&q, 3, &q, u, 0) && q.n == 3, "already first");
     CHECK(svc_imgq_put(&q, 4, &q, u, 2) && q.j[0].key == 4 && q.j[1].key == 1 && q.n == 3, "the next candidate replaces it");
     CHECK(svc_imgq_put(&q, 2, &q, u, 2) && q.j[0].key == 2 && q.j[1].key == 1 && q.n == 2, "one that waits moves to the front");
-    CHECK(svc_imgq_take(&q, &j) && j.key == 2 && j.chooser == 2 && j.owner == &q && !strcmp(j.url, u) && svc_imgq_take(&q, &j) && j.key == 1 &&
-          !j.chooser && !svc_imgq_take(&q, &j), "order");
+    CHECK(svc_imgq_take(&q, &j) && j.key == 2 && j.choosers == 1u << 2 && j.owner == &q && !strcmp(j.url, u) && svc_imgq_take(&q, &j) && j.key == 1 &&
+          !j.choosers && !svc_imgq_take(&q, &j), "order");
     svc_imgq_put(&q, 1, &q, u, 0);
     svc_imgq_put(&q, 10, &q, u, 1);
     CHECK(svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3 && !svc_imgq_put(&q, 10, &q, u, 1) && !svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3,
           "two knobs choose at a time: both pictures wait");
     CHECK(svc_imgq_put(&q, 11, &q, u, 1) && q.n == 3 && q.j[0].key == 11 && q.j[1].key == 20 && q.j[2].key == 1, "each drops only its own");
-    CHECK(!svc_imgq_put(&q, 20, &q, u, 1) && q.n == 2 && q.j[0].key == 20 && q.j[0].chooser == 2, "another knob waits for it already: the old one goes");
+    CHECK(!svc_imgq_put(&q, 20, &q, u, 1) && q.n == 2 && q.j[0].key == 20 && q.j[0].choosers == (1u << 1 | 1u << 2),
+          "another knob waits for it already: the old one goes");
     svc_imgq_drop(&q, 1, 0);
     svc_imgq_drop(&q, 2, 20);
     CHECK(q.n == 2, "nothing of its own to drop, or it is kept");
     svc_imgq_drop(&q, 2, 0);
     CHECK(q.n == 1 && q.j[0].key == 1, "it was chosen");
+    svc_imgq_put(&q, 30, &q, u, 1);
+    svc_imgq_put(&q, 30, &q, u, 2);
+    svc_imgq_drop(&q, 1, 0);
+    CHECK(q.n == 2 && q.j[0].key == 30, "one of two does not need it any more: the other one still does");
+    svc_imgq_drop(&q, 2, 0);
     while (svc_imgq_take(&q, &j)) {
     }
     for (int i = 0; i < SVC_IMGQ_MAX; i++) {
@@ -187,6 +193,41 @@ static void test_queue(void)
     CHECK(svc_imgq_put(&q, 100 + SVC_IMGQ_MAX - 2, NULL, u, 2) && q.n == SVC_IMGQ_MAX - 1 && q.j[0].key == 100 + SVC_IMGQ_MAX - 2, "the last one moves");
 }
 
+/* REQ-0048: the keys that show the candidates around the one of the knob */
+static void test_queue_keys(void)
+{
+    static svc_imgq_t q;
+    const char *u = "https://i.scdn.co/image/a";
+    svc_imgq_put(&q, 1, &q, u, 0);
+    CHECK(svc_imgq_put(&q, 10, &q, u, SVC_IMGQ_KEY(0)) && svc_imgq_put(&q, 11, &q, u, SVC_IMGQ_KEY(1)) && svc_imgq_put(&q, 12, &q, u, SVC_IMGQ_KEY(11)) &&
+          q.n == 4 && q.j[0].key == 10 && q.j[1].key == 11 && q.j[2].key == 12 && q.j[3].key == 1, "candidates in their order, then the rest");
+    CHECK(svc_imgq_put(&q, 11, &q, u, 3) && q.n == 4 && q.j[0].key == 11 && q.j[1].key == 10 && q.j[2].key == 12, "the one of the knob goes first");
+    CHECK(!svc_imgq_put(&q, 11, &q, u, SVC_IMGQ_KEY(1)) && !svc_imgq_put(&q, 11, &q, u, 0) && q.j[0].key == 11, "it stays first");
+    /* the knob goes on: key 0 shows 11, key 1 shows 12, key 11 shows 13 */
+    svc_imgq_put(&q, 11, &q, u, SVC_IMGQ_KEY(0));
+    svc_imgq_put(&q, 12, &q, u, SVC_IMGQ_KEY(1));
+    svc_imgq_put(&q, 13, &q, u, SVC_IMGQ_KEY(11));
+    svc_imgq_put(&q, 12, &q, u, 3);
+    CHECK(q.n == 4 && q.j[0].key == 12 && q.j[1].key == 11 && q.j[2].key == 13 && q.j[3].key == 1,
+          "what moved to another key still waits, what left the screen does not");
+    /* the same picture on two keys (songs of one album): the first key goes on to another one */
+    svc_imgq_put(&q, 13, &q, u, SVC_IMGQ_KEY(0));
+    svc_imgq_put(&q, 14, &q, u, SVC_IMGQ_KEY(11));
+    CHECK(q.n == 4 && q.j[1].key == 13 && q.j[2].key == 14, "one key still shows it");
+    for (int i = 0; i < 12; i++) {
+        svc_imgq_drop(&q, SVC_IMGQ_KEY(i), 0);
+    }
+    svc_imgq_drop(&q, 3, 0);
+    CHECK(q.n == 1 && q.j[0].key == 1, "it was chosen");
+    for (int i = 1; i < SVC_IMGQ_MAX; i++) {
+        svc_imgq_put(&q, 100 + (uint64_t)i, NULL, u, SVC_IMGQ_KEY(i));
+    }
+    CHECK(q.n == SVC_IMGQ_MAX && q.j[SVC_IMGQ_MAX - 1].key == 1, "all wait");
+    CHECK(svc_imgq_put(&q, 7, NULL, u, SVC_IMGQ_KEY(20)) && q.n == SVC_IMGQ_MAX && q.j[SVC_IMGQ_MAX - 1].key == 7, "full: in place of one that nobody chooses by");
+    CHECK(!svc_imgq_put(&q, 8, NULL, u, SVC_IMGQ_KEY(21)) && q.n == SVC_IMGQ_MAX, "full of candidates");
+    CHECK(svc_imgq_put(&q, 9, NULL, u, 6) && q.j[0].key == 9 && q.n == SVC_IMGQ_MAX, "the one of a knob always fits");
+}
+
 int main(void)
 {
     test_url();
@@ -195,6 +236,7 @@ int main(void)
     test_cache();
     test_round();
     test_queue();
+    test_queue_keys();
     printf("svc_img_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -37,6 +37,7 @@ typedef struct {
     const cJSON *mcfg[SVC_DIAL_MAX_MODES];
     svc_dial_t st;
     int page, knob;
+    uint32_t turned;               /* s_turns when it was turned last: the keys show what the latest knob is choosing */
     bool failed;                   /* last hook failed: show "ERR" until err_until */
     uint64_t err_until;
 } dial_t;
@@ -46,6 +47,7 @@ static dial_t s_dials[CONFIG_MAX_PAGES][KNOBS];
 static uint32_t s_cfg_dirty;
 static uint32_t s_show_dirty;      /* services_dial_redraw(): show every bound dial of the active page again */
 static uint32_t s_seen_gen;
+static uint32_t s_turns;
 static TaskHandle_t s_task;
 
 /* 64-bit monotonic milliseconds (a 32-bit counter would wrap after 49 days and break the due() comparisons). */
@@ -477,12 +479,48 @@ static void relate(dial_t *d, bool committed)
     }
 }
 
+/* REQ-0048: the keys of the active page show what the knob that was turned last is choosing from. */
+static void show_cands(void)
+{
+    const int page = config_active_page();
+    const dial_t *o = NULL;
+    for (int k = 1; page >= 0 && page < CONFIG_MAX_PAGES && k < KNOBS; k++) {
+        const dial_t *d = &s_dials[page][k];
+        if (d->bound && !d->stale && d->st.cand_pending && (!o || (int32_t)(d->turned - o->turned) > 0)) {
+            o = d;
+        }
+    }
+    static svc_item_t it;          /* this task only; not on its stack */
+    const int m = o ? o->st.cur : 0;
+    if (o && o->svc->dial_item && o->svc->dial_item(o->svc, SVC_DIAL_KEY(page, o->knob), o->modes[m], o->mcfg[m], o->st.cand, &it)) {
+        svc_cand_show(o->svc, page, o->knob, o->modes[m], o->mcfg[m], o->st.cand);
+    } else {
+        svc_cand_hide();
+    }
+}
+
+/* A key that shows a candidate was pressed: highlight that one, for the press that follows. false = the list is another one by now, or nothing
+ * is being chosen any more. */
+static bool pick(dial_t *d, const svc_dial_cb_t *cb, const svc_inq_evt_t *ev)
+{
+    static svc_item_t it;
+    const int m = d->st.cur;
+    if (!d->st.cand_pending || !d->svc->dial_item ||
+        !d->svc->dial_item(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[m], d->mcfg[m], ev->pick_idx, &it) || svc_cand_id(&it) != ev->pick_id) {
+        ESP_LOGW(TAG, "knob %d: the candidate on the key is gone", d->knob);
+        return false;
+    }
+    d->err_until = 0;              /* as for a rotation: the new candidate, not the old error */
+    return svc_dial_pick(&d->st, cb, ev->pick_idx, now_ms());
+}
+
 static void task(void *arg)
 {
     (void)arg;
     for (;;) {
+        show_cands();
         uint64_t now = now_ms();
-        int wait = -1;
+        int wait = svc_cand_retry() ? 300 : -1;
         for (int p = 0; p < CONFIG_MAX_PAGES; p++) {
             for (int k = 1; k < KNOBS; k++) {
                 dial_t *d = &s_dials[p][k];
@@ -528,9 +566,12 @@ static void task(void *arg)
                 continue;
             }
             svc_dial_cb_t cb = cb_for(d);
+            if (ev.pick && !pick(d, &cb, &ev)) {
+                continue;
+            }
             if (ev.press) {
                 for (int n = 0; n < ev.n_press; n++) {
-                    if (svc_dial_press_blind(&d->st, ev.at)) {
+                    if (!ev.pick && svc_dial_press_blind(&d->st, ev.at)) {   /* what a key showed is known for sure */
                         ESP_LOGW(TAG, "knob %d: %d press(es) made before the screen changed ignored", d->knob, ev.n_press - n);
                         break;
                     }
@@ -559,6 +600,7 @@ static void task(void *arg)
                     }
                 }
             } else if (ev.delta) {
+                d->turned = ++s_turns;
                 d->err_until = 0;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046). "failed" stays
                                        set, so the screen is redrawn below even when the rotation changes nothing */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
@@ -568,6 +610,7 @@ static void task(void *arg)
                 }
             }
         }
+        show_cands();              /* before the ticks: one of them may wait for a request */
         now = now_ms();
         for (int p = 0; p < CONFIG_MAX_PAGES; p++) {
             for (int k = 1; k < KNOBS; k++) {
@@ -608,6 +651,7 @@ esp_err_t svc_task_start(void)
             s_side[k].page = -1;
         }
     }
+    svc_cand_init();
     if (xTaskCreate(task, "svc_dial", 12288, NULL, 4, &s_task) != pdPASS) {
         s_task = NULL;
         return ESP_ERR_NO_MEM;
@@ -648,6 +692,22 @@ bool services_dial_press(int knob_id)
         ESP_LOGW(TAG, "input queue full: press of knob %d dropped", knob_id);
     }
     return true;   /* see services_dial_rotate() */
+}
+
+void svc_task_pick(int page, int knob, int idx, uint32_t id)
+{
+    if (!s_task) {
+        return;
+    }
+    const uint64_t now = now_ms();
+    const uint32_t gen = config_generation();
+    portENTER_CRITICAL(&s_inq_mux);
+    const bool kept = svc_inq_push_pick(&s_inq, page, knob, idx, id, now, gen);
+    portEXIT_CRITICAL(&s_inq_mux);
+    xTaskNotifyGive(s_task);
+    if (!kept) {
+        ESP_LOGW(TAG, "input queue full: key press for knob %d dropped", knob);
+    }
 }
 
 void services_dial_redraw(void)

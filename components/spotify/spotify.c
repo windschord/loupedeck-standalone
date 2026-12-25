@@ -1714,6 +1714,62 @@ static void view_art(svc_view_t *out, const char *url)
     strlcpy(out->art_url, url, sizeof(out->art_url));
 }
 
+/* Entry idx of what a playlist or song dial chooses from (s_cache_lock held). false: there is none. An id of "" cannot be played. */
+static bool dial_item(const svc_mode_t *m, const cJSON *cfg, int idx, svc_item_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (idx < 0) {
+        return false;
+    }
+    if (is_mode(m, "song")) {
+        if (s_songs.gen != services_link_gen(&SPOTIFY) || idx >= spotify_songs_count(&s_songs)) {
+            return false;
+        }
+        const bool whole = s_songs.unavailable;
+        svc_utf8_copy(out->name, sizeof(out->name), whole ? "No song list" : s_songs.t[idx].title);
+        strlcpy(out->art_url, whole ? list_art(s_songs.ctx) : s_songs.t[idx].art, sizeof(out->art_url));
+        strlcpy(out->id, whole ? SONG_WHOLE : s_songs.t[idx].uri, sizeof(out->id));
+        return true;
+    }
+    if (!is_mode(m, "playlist")) {
+        return false;
+    }
+    if (!fixed_list(cfg)) {
+        if (idx >= s_npl) {
+            return false;
+        }
+        svc_utf8_copy(out->name, sizeof(out->name), s_pl[idx].name);
+        strlcpy(out->art_url, s_pl[idx].art, sizeof(out->art_url));
+        strlcpy(out->id, s_pl[idx].uri, sizeof(out->id));
+        return true;
+    }
+    if (idx >= cJSON_GetArraySize(fixed_list(cfg)) || idx >= FIXED_MAX) {
+        return false;
+    }
+    strlcpy(out->name, "?", sizeof(out->name));
+    if (fixed_norm(cfg, idx, out->id, sizeof(out->id)) != 0) {
+        out->id[0] = 0;
+        return true;
+    }
+    for (int i = 0; i < s_nnames; i++) {
+        if (!strcmp(s_names[i].uri, out->id)) {
+            svc_utf8_copy(out->name, sizeof(out->name), s_names[i].name);
+        }
+    }
+    strlcpy(out->art_url, list_art(out->id), sizeof(out->art_url));
+    return true;
+}
+_Static_assert(sizeof(((svc_item_t *)0)->id) >= SPOTIFY_URI_MAX, "the id of an entry is its URI");
+
+static bool sp_dial_item(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx, svc_item_t *out)
+{
+    (void)s; (void)knob;
+    CACHE_LOCK();
+    const bool ok = dial_item(m, cfg, idx, out);
+    CACHE_UNLOCK();
+    return ok;
+}
+
 static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
                          svc_view_t *out)
 {
@@ -1722,19 +1778,17 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
     bool read_on = false;
     CACHE_LOCK();
     spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);   /* set again below when a candidate of a shared list is shown */
-    if (is_mode(m, "song") && cand >= 0) {
-        if (s_songs.gen == services_link_gen(&SPOTIFY) && cand < spotify_songs_count(&s_songs)) {
-            const bool whole = s_songs.unavailable;
-            svc_utf8_copy(out->text, sizeof(out->text), whole ? "No song list" : s_songs.t[cand].title);
-            view_art(out, whole ? list_art(s_songs.ctx) : s_songs.t[cand].art);
-            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, whole ? SONG_WHOLE : s_songs.t[cand].uri);
-            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
-                s_cand_gen[knob] = s_songs.gen;
-            }
-            read_on = spotify_songs_near_end(&s_songs, cand, mono_ms() < s_songs_retry_ms);
-        } else {
-            strlcpy(out->text, "--", sizeof(out->text));
+    static svc_item_t it;   /* s_cache_lock; not on the stack */
+    if (dial_item(m, cfg, cand, &it)) {
+        svc_utf8_copy(out->text, sizeof(out->text), it.name);
+        view_art(out, it.art_url);
+        spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, it.id[0] ? it.id : NULL);   /* apply plays this one; the song dial of the page chooses from it */
+        if (knob >= 0 && knob < SVC_DIAL_KEYS) {
+            s_cand_gen[knob] = services_link_gen(&SPOTIFY);
         }
+        read_on = is_mode(m, "song") && spotify_songs_near_end(&s_songs, cand, mono_ms() < s_songs_retry_ms);
+    } else if (is_mode(m, "song") && cand >= 0) {
+        strlcpy(out->text, "--", sizeof(out->text));
     } else if (is_mode(m, "track") || is_mode(m, "song")) {
         if (s_np_valid && s_np.active && s_np.title[0]) {
             char both[200];
@@ -1765,33 +1819,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             strlcpy(out->text, "--", sizeof(out->text));
         }
     } else if (is_mode(m, "playlist")) {
-        const cJSON *l = fixed_list(cfg);
-        if (cand >= 0 && l) {
-            char norm[SPOTIFY_URI_MAX];
-            const char *nm = NULL;
-            bool known = false;
-            if (fixed_norm(cfg, cand, norm, sizeof(norm)) == 0) {
-                known = true;
-                for (int i = 0; i < s_nnames; i++) {
-                    if (!strcmp(s_names[i].uri, norm)) {
-                        nm = s_names[i].name;
-                    }
-                }
-            }
-            svc_utf8_copy(out->text, sizeof(out->text), nm ? nm : "?");
-            view_art(out, known ? list_art(norm) : "");
-            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, known ? norm : NULL);   /* the song dial of this page chooses from it */
-            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
-                s_cand_gen[knob] = services_link_gen(&SPOTIFY);
-            }
-        } else if (cand >= 0 && cand < s_npl) {
-            svc_utf8_copy(out->text, sizeof(out->text), s_pl[cand].name);
-            view_art(out, s_pl[cand].art);
-            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_pl[cand].uri);
-            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
-                s_cand_gen[knob] = services_link_gen(&SPOTIFY);
-            }
-        } else if (s_applied[0]) {
+        if (s_applied[0]) {
             svc_utf8_copy(out->text, sizeof(out->text), s_applied);
             view_art(out, list_art(s_applied_ctx));
         } else {
@@ -1838,6 +1866,7 @@ static const svc_service_t SPOTIFY = {
     .dial_current = sp_dial_current,
     .dial_apply = sp_dial_apply,
     .dial_view = sp_dial_view,
+    .dial_item = sp_dial_item,
     .key_face = sp_key_face,
     .key_state = sp_key_state,
     .vpage = &TL_VPAGE,

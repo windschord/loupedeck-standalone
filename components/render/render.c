@@ -299,6 +299,7 @@ typedef struct {
     const char *base_label;     /* side screens: the configured label */
     bool choosing, art;         /* side screens: see config_knob_disp_t */
     const uint16_t *art565;
+    bool card, framed;          /* key face: see render_face_t; the picture is art565 */
 } surface_t;
 
 static lv_color_t color565(uint16_t c)
@@ -689,15 +690,14 @@ static void put_press(lv_obj_t *root, const surface_t *sf, int h)
     lv_obj_set_pos(lb, 2, sf->h - h + (h - lv_font_get_line_height(font_for(CONFIG_LABEL_SMALL))) / 2);
 }
 
-/* REQ-0050: a playlist or a song: its picture (nothing is drawn over it), the name below in one line while choosing, else in two. */
-static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label, lv_image_dsc_t *dsc)
+/* sf->art565, `size` px square, centred at the top `ay`; a note in a grey box while there is no picture. */
+static void put_art(lv_obj_t *root, const surface_t *sf, int size, int ay, lv_image_dsc_t *dsc)
 {
-    const int ax = (sf->w - RENDER_SIDE_ART) / 2, ay = 2;
+    const int ax = (sf->w - size) / 2;
     if (sf->art565) {
         *dsc = (lv_image_dsc_t){
-            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = RENDER_SIDE_ART, .h = RENDER_SIDE_ART,
-                        .stride = RENDER_SIDE_ART * 2 },
-            .data_size = RENDER_SIDE_ART * RENDER_SIDE_ART * 2,
+            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = size, .h = size, .stride = size * 2 },
+            .data_size = (uint32_t)(size * size * 2),
             .data = (const uint8_t *)sf->art565,
         };
         lv_image_cache_drop(dsc);
@@ -705,12 +705,41 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
         lv_image_set_src(img, dsc);
         lv_obj_set_pos(img, ax, ay);
     } else {
-        lv_obj_t *box = new_rect(root, ax, ay, RENDER_SIDE_ART, RENDER_SIDE_ART, lv_color_make(0x33, 0x36, 0x3d));
+        lv_obj_t *box = new_rect(root, ax, ay, size, size, lv_color_make(0x33, 0x36, 0x3d));
         lv_obj_set_style_radius(box, 4, 0);
-        lv_obj_t *sy = new_line(root, sf, RENDER_SIDE_ART, CONFIG_LABEL_LARGE, LV_SYMBOL_AUDIO, false);
+        lv_obj_t *sy = new_line(root, sf, size, CONFIG_LABEL_LARGE, LV_SYMBOL_AUDIO, false);
         lv_obj_set_style_text_color(sy, lv_color_make(0x9c, 0xa3, 0xaf), 0);
-        lv_obj_set_pos(sy, ax, ay + (RENDER_SIDE_ART - lv_font_get_line_height(font_for(CONFIG_LABEL_LARGE))) / 2);
+        lv_obj_set_pos(sy, ax, ay + (size - lv_font_get_line_height(font_for(CONFIG_LABEL_LARGE))) / 2);
     }
+}
+
+/* REQ-0048: a candidate on a key: its picture, the name below in one line, a frame around the one that a press of the knob chooses. */
+static void draw_card(lv_obj_t *root, const surface_t *sf, lv_image_dsc_t *dsc)
+{
+    const int ay = 6;
+    put_art(root, sf, RENDER_CARD_ART, ay, dsc);
+    char clean[96];
+    const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
+    rt_sanitize(clean, sizeof(clean), sf->caption ? sf->caption : "", glyph_cb, (void *)f, NULL);
+    const int lh = lv_font_get_line_height(f), top = ay + RENDER_CARD_ART, room = sf->h - 4 - top;
+    lv_obj_t *lb = new_line(root, sf, sf->w - 10, CONFIG_LABEL_SMALL, clean, false);
+    lv_obj_set_pos(lb, 5, top + (room - lh) / 2);
+    if (sf->framed) {
+        lv_obj_t *fr = lv_obj_create(root);
+        lv_obj_remove_style_all(fr);
+        lv_obj_set_size(fr, sf->w, sf->h);
+        lv_obj_set_style_border_width(fr, 3, 0);
+        lv_obj_set_style_border_color(fr, lv_color_make(sf->r, sf->g, sf->b), 0);
+        lv_obj_set_style_border_opa(fr, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(fr, 6, 0);
+    }
+}
+
+/* REQ-0050: a playlist or a song: its picture (nothing is drawn over it), the name below in one line while choosing, else in two. */
+static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label, lv_image_dsc_t *dsc)
+{
+    const int ay = 2;
+    put_art(root, sf, RENDER_SIDE_ART, ay, dsc);
     const char *text = rt_skip_symbol_line(label, NULL);
     const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
     const int lh = lv_font_get_line_height(f), w = sf->w - 2, top = ay + RENDER_SIDE_ART, room = sf->h - top;
@@ -861,7 +890,7 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         lv_image_set_src(img, &dsc);
         lv_obj_set_pos(img, 0, 0);
     }
-    if (sf->present && (sf->symbol || (sf->caption && sf->caption[0]))) {
+    if (sf->present && !sf->card && (sf->symbol || (sf->caption && sf->caption[0]))) {
         draw_face(root, sf);
     }
     /* Side screens: replace what the font cannot draw (no tofu boxes; e.g. a Japanese track title without a user TTF). */
@@ -878,8 +907,10 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         text = clean;
     }
     lv_image_dsc_t art_dsc;   /* like dsc: valid until the screen was drawn */
-    const bool art = sf->present && sf->side && sf->art && !icon_src;
-    if (art) {
+    const bool art = sf->present && !icon_src && (sf->card || (sf->side && sf->art));
+    if (sf->card) {
+        draw_card(root, sf, &art_dsc);
+    } else if (art) {
         draw_art_side(root, sf, text, &art_dsc);
     } else if (state_key) {
         draw_state_key(root, sf, ic, text);
@@ -941,6 +972,15 @@ esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_
         .image = f->image, .symbol = f->symbol,
         .caption = k->label[0] ? k->label : f->caption,   /* a label the user configured wins over the service's caption */
     };
+    if (f->card) {   /* nothing of what is configured shows through */
+        sf.card = true;
+        sf.framed = f->framed;
+        sf.icon = "";
+        sf.image = NULL;
+        sf.symbol = NULL;
+        sf.art565 = f->image;
+        sf.caption = f->caption;
+    }
     return render_surface(&sf, out);
 }
 
@@ -949,7 +989,7 @@ uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f)
     uint32_t h = render_key_sig(k);
     h = fnv(h, "F", 1);
     h = fnv(h, &f->sig, sizeof(f->sig));
-    uint8_t t[7] = { f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL };
+    uint8_t t[9] = { f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL, f->card, f->framed };
     h = fnv(h, t, sizeof(t));
     h = fnv(h, &f->bg565, sizeof(f->bg565));
     if (f->symbol) {

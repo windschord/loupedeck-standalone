@@ -22,7 +22,7 @@
 
 static const char *TAG = "svc_img";
 
-#define IMG_SLOTS      16            /* 11 track-list covers + now playing + a few spare */
+#define IMG_SLOTS      24            /* more than one screen can show (15 keys, 6 side screens): one that is on the screen must never make room for another */
 #define IMG_JPEG_MAX   SVC_HTTP_LIMITED_MAX   /* the own pictures of playlists come only as 640 px */
 #define IMG_DIM_MAX    2048          /* refuse bigger pictures: the decode buffer is w*h*2 bytes */
 #define IMG_LOCK_WAIT_MS 3000
@@ -186,7 +186,7 @@ static void run_job(const svc_imgq_job_t *j, uint16_t *work)
 /* s_mx held: how long to leave the first job alone, 0 = take it now. */
 static int64_t settle_us(void)
 {
-    const int64_t left = s_q.n > 0 && s_q.j[0].chooser ? s_put_us + IMG_SETTLE_US - esp_timer_get_time() : 0;
+    const int64_t left = s_q.n > 0 && s_q.j[0].choosers ? s_put_us + IMG_SETTLE_US - esp_timer_get_time() : 0;
     return left > 0 ? left : 0;
 }
 
@@ -309,18 +309,18 @@ bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out)
     return image_get(owner, url, out, 0);
 }
 
-bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_t *out, int knob)
+bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_t *out, int chooser)
 {
-    return image_get(owner, url, out, knob);
+    return image_get(owner, url, out, chooser);
 }
 
-void svc_image_chosen(int knob)
+void svc_image_chosen(int chooser)
 {
-    if (!s_mx || knob <= 0) {
+    if (!s_mx || chooser <= 0) {
         return;
     }
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    svc_imgq_drop(&s_q, knob, 0);
+    svc_imgq_drop(&s_q, chooser, 0);
     xSemaphoreGive(s_mx);
 }
 

@@ -41,19 +41,22 @@ typedef struct {
 typedef struct {
     uint64_t key;
     const void *owner;               /* the service that asked */
-    int chooser;                     /* > 0: this knob is choosing by the picture; 0 = nobody is */
+    uint32_t choosers;               /* bit c: the picture is on the screen for chooser c; 0 = for nobody who is choosing */
     char url[SVC_IMG_URL_MAX];
 } svc_imgq_job_t;
-/** Pictures waiting to be fetched, in this order. */
+/** Who chooses by a picture: a knob (1..6), or the key that shows one of its candidates. */
+#define SVC_IMGQ_KNOBS 8
+#define SVC_IMGQ_KEY(idx) (SVC_IMGQ_KNOBS + (idx))   /* idx 0..23 */
+/** Pictures waiting to be fetched, in this order: what a knob would choose now, the other candidates, the rest. */
 typedef struct {
     svc_imgq_job_t j[SVC_IMGQ_MAX];
     int n;
 } svc_imgq_t;
-/** Ask for a picture (url: see svc_img_url_ok()). chooser > 0: before all others, and the picture the same
- *  chooser asked for before is dropped if it still waits (the choice went on). true = the queue changed: wake the worker; false = it waits
- *  already, or the queue is full. */
+/** Ask for a picture (url: see svc_img_url_ok()). chooser > 0: a knob's goes before all others, a key's before those that nobody chooses by, and
+ *  the picture the same chooser asked for before is dropped if it still waits and no other one wants it (the choice went on). true = the queue
+ *  changed: wake the worker; false = it waits already, or the queue is full. */
 bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser);
-/** This knob does not choose by the pictures it asked for before any more, except keep (0 = none). */
+/** This chooser does not need the pictures it asked for before any more, except keep (0 = none). */
 void svc_imgq_drop(svc_imgq_t *q, int chooser, uint64_t keep);
 bool svc_imgq_take(svc_imgq_t *q, svc_imgq_job_t *out);
 
