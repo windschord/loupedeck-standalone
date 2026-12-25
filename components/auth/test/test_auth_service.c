@@ -87,8 +87,7 @@ static void boot(void)
     free(s_rlock);
     memset(&s_auth, 0, sizeof(s_auth));
     s_done_ms = 0;
-    s_result = AUTH_RESET_SAVED;
-    s_reset_unsaved = false;
+    s_reset_ok = s_ops_unsaved = false;
     s_last_view_key = 0;
     g_us = 1000000;
     CHECK(auth_service_init(false) == ESP_OK);
@@ -174,63 +173,60 @@ static void test_reset_saved(void)
     new_device();
     CHECK(auth_service_set_ops_open(true) == AUTH_OK);
     press_reset();
-    CHECK(shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI") && !auth_service_reset_unsaved() && !g_nvs.ops);
+    CHECK(shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI") && !g_nvs.ops);
     pass_ms(DONE_SHOW_MS);
     CHECK(setup_screen("SETUP CODE"));
     boot();
     CHECK(auth_service_kind() == AUTH_UNSET && setup(PW2) == AUTH_OK && login(PW2) && !auth_service_ops_open());
 }
 
-/* The reset works until the restart, and that is said: for a moment as the result, then as long as it is so */
+#define FAILED "RESET FAILED|NOTHING CHANGED|RESTART AND|TRY AGAIN"
+/* Refused, and that is said: the old password works, now and after a restart. Nobody is locked out, as they would be without the
+ * old password and without a way to save a new one. */
 static void test_reset_not_saved(void)
 {
     for (int how = 0; how < 3; how++) {
         new_device();
+        CHECK(auth_service_set_ops_open(true) == AUTH_OK);
         *(how == 0 ? &g_read_only : how == 1 ? &g_rec_fails : &g_commit_fails) = true;
         const size_t before = g_nvs.n;
         g_notified = 0;
         press_reset();
-        CHECK(shows(AUTH_SCREEN_ALERT, "PASSWORD RESET|NOT SAVED|A RESTART|UNDOES IT") && g_notified > 0);
-        CHECK(auth_service_reset_unsaved() && auth_service_kind() == AUTH_UNSET && !login(PW1));
+        CHECK(shows(AUTH_SCREEN_ALERT, FAILED) && g_notified > 0);
+        CHECK(auth_service_kind() == AUTH_SET && login(PW1) && auth_service_ops_open());
         g_notified = 0;
         pass_ms(DONE_SHOW_MS);
-        CHECK(setup_screen("RESET NOT SAVED") && g_notified > 0);
-        CHECK(setup(PW2) == AUTH_E_IO && auth_service_reset_unsaved() && setup_screen("RESET NOT SAVED"));
-        press_reset();                                  /* the old password is still in NVS, though none is in use */
-        CHECK(auth_service_reset_unsaved() && shows(AUTH_SCREEN_ALERT, "PASSWORD RESET|NOT SAVED|A RESTART|UNDOES IT"));
+        CHECK(shows(0, "") && g_notified > 0);
         if (how == 2) {
             continue;       /* a commit that fails says nothing about what is stored */
         }
         CHECK(g_nvs.n == before);
         boot();
-        CHECK(!auth_service_reset_unsaved() && shows(0, "") && login(PW1));    /* as it was said */
-
+        CHECK(shows(0, "") && login(PW1) && auth_service_ops_open());
+        g_read_only = g_rec_fails = false;      /* "try again": it works now */
         press_reset();
-        g_read_only = g_rec_fails = false;                                      /* it works again: the new password is saved */
-        CHECK(auth_service_reset_unsaved() && setup(PW2) == AUTH_OK && !auth_service_reset_unsaved());
+        CHECK(shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI"));
         boot();
-        CHECK(login(PW2) && !login(PW1));
+        CHECK(auth_service_kind() == AUTH_UNSET && setup(PW2) == AUTH_OK && login(PW2) && !login(PW1));
     }
-    /* pressed again when it works */
-    new_device();
-    g_read_only = true;
-    press_reset();
-    g_read_only = false;
-    press_reset();
-    CHECK(!auth_service_reset_unsaved() && shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI"));
-    boot();
-    CHECK(auth_service_kind() == AUTH_UNSET);
 }
 
-/* No password that could come back: nothing to warn about */
-static void test_reset_without_password(void)
+/* "Credentials are needed" works at once, but a restart undoes it: said as long as it is so */
+static void test_ops_not_saved(void)
 {
-    memset(&g_nvs, 0, sizeof(g_nvs));
-    g_rec_fails = g_commit_fails = false;
+    new_device();
+    CHECK(auth_service_set_ops_open(true) == AUTH_OK && !auth_service_ops_unsaved());
     g_read_only = true;
+    CHECK(auth_service_set_ops_open(false) == AUTH_E_IO && !auth_service_ops_open() && auth_service_ops_unsaved());
     boot();
-    press_reset();
-    CHECK(!auth_service_reset_unsaved() && shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI"));
+    CHECK(auth_service_ops_open() && !auth_service_ops_unsaved());      /* as it was said */
+    CHECK(auth_service_set_ops_open(false) == AUTH_E_IO && auth_service_ops_unsaved());
+    g_read_only = false;
+    CHECK(auth_service_set_ops_open(false) == AUTH_OK && !auth_service_ops_unsaved());
+    boot();
+    CHECK(!auth_service_ops_open());
+    g_read_only = true;     /* off could not be saved: it stays on, also after a restart */
+    CHECK(auth_service_set_ops_open(true) == AUTH_E_IO && !auth_service_ops_open() && !auth_service_ops_unsaved());
 }
 
 static void test_reset_failed(void)
@@ -242,13 +238,13 @@ static void test_reset_failed(void)
     CHECK(shows(AUTH_SCREEN_ALERT, "RESET PW?|PRESS BTN 8|TO CONFIRM|15 s LEFT"));
     g_no_mem = 1;
     auth_service_button(AUTH_RESET_BUTTON_ID, true);
-    CHECK(shows(AUTH_SCREEN_ALERT, "RESET FAILED|NOTHING CHANGED|RESTART AND|TRY AGAIN"));
-    CHECK(!auth_service_reset_unsaved() && login(PW1));
+    CHECK(shows(AUTH_SCREEN_ALERT, FAILED));
+    CHECK(login(PW1));
     pass_ms(DONE_SHOW_MS);
     CHECK(shows(0, ""));
     s_crypto_ok = false;
     press_reset();
-    CHECK(shows(AUTH_SCREEN_ALERT, "RESET FAILED|NOTHING CHANGED|RESTART AND|TRY AGAIN"));
+    CHECK(shows(AUTH_SCREEN_ALERT, FAILED));
 }
 
 /* What the Web UI changes is refused and stays as it was, now and after a restart */
@@ -274,7 +270,7 @@ static void test_screen(void)
     auth_screen_t s;
     auth_reset_view_t v = { .state = AUTH_RST_HOLDING, .held_ms = 3900, .setup_active = true };
     CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_PROGRESS && strcmp(s.label[0], "RESET PW") == 0 && strcmp(s.label[2], "3 / 10 s") == 0);
-    v = (auth_reset_view_t){ .setup_locked = true, .reset_unsaved = true };
+    v = (auth_reset_view_t){ .setup_locked = true };
     CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_ALERT && strcmp(s.label[0], "SETUP LOCKED") == 0);
     v = (auth_reset_view_t){ .setup_active = true, .creds_lost = true, .setup_code = "123456" };
     CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_SETUP && strcmp(s.label[0], "CREDENTIALS LOST") == 0 && strcmp(s.label[1], "123456") == 0);
@@ -284,7 +280,7 @@ int main(void)
 {
     test_reset_saved();
     test_reset_not_saved();
-    test_reset_without_password();
+    test_ops_not_saved();
     test_reset_failed();
     test_refused();
     test_screen();

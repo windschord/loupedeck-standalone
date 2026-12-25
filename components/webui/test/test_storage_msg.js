@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'utf8');
 const m = html.match(/\/\* ==STORAGE-MSG-BEGIN== \*\/([\s\S]*?)\/\* ==STORAGE-MSG-END== \*\//);
 assert(m, 'pure block not found');
-const { storageMsg: msg, nvsMsg, linkMsg, RESET_UNSAVED } = new Function(m[1] + '\nreturn {storageMsg,nvsMsg,linkMsg,RESET_UNSAVED};')();
+const { storageMsg: msg, nvsMsg, linkMsg } = new Function(m[1] + '\nreturn {storageMsg,nvsMsg,linkMsg};')();
 const ok = { mounted: true, degraded: false, config_recovered: false, config_bad_saved: false, config_invalid_kept: false,
   config_newer_format: 0, config_converted_from: 0, config_convert_failed: false, migrated: false, note: '' };
 const of = o => msg(Object.assign({}, ok, o));
@@ -31,11 +31,16 @@ assert.strictEqual(nvsMsg({ read_only: false, links_not_saved: false }), '');
 assert(/保存できません/.test(nvsMsg({ read_only: true })) && !/\n/.test(nvsMsg({ read_only: true })));
 assert(/再起動すると連携が切れる/.test(nvsMsg({ links_not_saved: true })) && !/パスワード/.test(nvsMsg({ links_not_saved: true })));
 assert.strictEqual(nvsMsg({ read_only: true, links_not_saved: true }), nvsMsg({ read_only: true }) + '\n' + nvsMsg({ links_not_saved: true }));
+assert(/API の認証/.test(nvsMsg({ api_auth_not_saved: true })) && /オフに戻り/.test(nvsMsg({ api_auth_not_saved: true })));
 assert.strictEqual(linkMsg({}), '');
 assert.strictEqual(linkMsg({ linked: true, unlink_pending: false, not_saved: false }), '');
 assert(/解除を本体に保存できていません/.test(linkMsg({ linked: true, unlink_pending: true })));
 assert(/新しい連携情報/.test(linkMsg({ linked: true, not_saved: true })));
-// ... on the page: the warning line follows every poll, the service card and the setup screen show theirs
+// ... under the names that the firmware sends
+const src = f => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
+for (const k of ['nvs', 'read_only', 'links_not_saved', 'api_auth_not_saved']) assert(src('webui/webui.c').includes('ToObject(' + (k === 'nvs' ? 'j' : 'nv') + ', "' + k + '"'), k);
+for (const k of ['unlink_pending', 'not_saved']) assert(src('services/services.c').includes('ToObject(o, "' + k + '"'), k);
+// ... on the page: the warning line follows every poll, the service card shows its own
 const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
 (async () => {
   const page = () => { const els = {}; return id => els[id] || (els[id] = { textContent: '', className: '', value: '', style: {}, append() {} }); };
@@ -47,12 +52,6 @@ const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); a
     await poll(); assert(/保存できません/.test($('nvsWarn').textContent));
     nvs = { read_only: false, links_not_saved: false };
     await poll(); assert.strictEqual($('nvsWarn').textContent, '');
-  }
-  for (const [st, want] of [[{ state: 'unset', reset_unsaved: true }, RESET_UNSAVED], [{ state: 'unset', reset_unsaved: false }, ''], [{ state: 'set' }, '']]) {
-    const $ = page(); $('authWarn').textContent = 'old';
-    const check = new Function('$', 'fetch', 'document', 'clearSensitive', 'PW_RULE', 'ldHeaders', 'startApp', pure + 'let authMode,locked;' + between('function showAuth(', "$('authGo').onclick=") + '\nreturn checkAuth;')(
-      $, async () => ({ json: async () => st }), { body: { classList: { add() {}, remove() {} } } }, () => {}, '', () => ({}), () => {});
-    await check(); assert.strictEqual($('authWarn').textContent, want);
   }
   {
     const box = { querySelectorAll: () => [], replaceChildren() {}, append(...k) { this.kids = k; } };

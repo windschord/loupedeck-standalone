@@ -420,7 +420,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | メソッド | パス | 内容 |
 |---|---|---|
 | GET | `/` | Web UI (単一HTML埋め込み。認証不要) |
-| GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via,api_auth_required,reset_unsaved}` (`reset_unsaved`: パスワードの初期化を保存できておらず、再起動すると元のパスワードに戻る) |
+| GET | `/api/health`, `/api/auth/status` | 認証不要。`{"ok":true}` / `{state,authenticated,via,api_auth_required}` |
 | POST | `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout` | 初回パスワード設定 (未設定の間だけ。ボディ `{"password","code"}`、`code` は本体画面の 6 桁) / ログイン `{"password"}` / ログアウト (セッション Cookie) |
 | POST | `/api/auth/password` | `{"current","new"}`。要ログイン (トークン不可)。全セッション破棄 |
 | PUT | `/api/auth/settings` | `{"api_auth_required":bool}`。`false` で `GET /api/state` と `POST /api/press` だけ認証なしで使えるようにする (既定は `true`)。要ログイン (トークン不可) |
@@ -520,8 +520,8 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_newer_format":0,"config_converted_from":0,"config_convert_failed":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
 
-`/api/state` の `nvs` 例: `{"read_only":false,"links_not_saved":false}`
-(`read_only`: 内蔵フラッシュの NVS を直せず、パスワード・API トークン・連携の変更を断っている、`links_not_saved`: 新しい連携情報を保存できておらず、再起動すると連携が切れることがある)
+`/api/state` の `nvs` 例: `{"read_only":false,"links_not_saved":false,"api_auth_not_saved":false}`
+(`read_only`: 内蔵フラッシュの NVS を直せず、パスワード・API トークン・連携の変更を断っていて、落ちた記録も残せない、`links_not_saved`: 新しい連携情報を保存できておらず、再起動すると連携が切れることがある、`api_auth_not_saved`: 「API の認証」を必須に戻したことを保存できておらず、再起動するとオフに戻る)
 
 ### 本体に保存できない時の表示
 
@@ -529,13 +529,14 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 
 | 操作・出来事 | 出る場所 | 結果 |
 | --- | --- | --- |
-| Web UI でのパスワードの設定・変更、API トークンの発行・無効化、API の認証の切り替え | 操作した画面のエラー | 変更しない。今までのものが使える |
-| 本体のボタンでのパスワードの初期化 | キー画面に赤で `PASSWORD RESET / NOT SAVED / A RESTART / UNDOES IT`。続くセットアップコードの見出しが `RESET NOT SAVED`。Web UI の初回設定画面にも出す | 今は初期化されている。再起動すると元のパスワードに戻る |
+| Web UI でのパスワードの設定・変更、API トークンの発行・無効化、API の認証をオフにすること | 操作した画面のエラー | 変更しない。今までのものが使える |
+| API の認証を必須に戻すこと | 操作した画面のエラーと、Web UI の上 | 今は必須になっている。再起動するとオフに戻る |
+| 本体のボタンでのパスワードの初期化 | キー画面に赤で `RESET FAILED / NOTHING CHANGED / RESTART AND / TRY AGAIN` | 初期化しない。今までのパスワードが使える |
 | 連携先が裏で新しい更新トークンに替えた | Web UI の上と「連携」タブ | 今は使える。再起動すると連携が切れることがある。連携を使うたびに保存し直す |
 | 連携の解除 | 操作した画面のエラーと「連携」タブ | 今は止まっている。再起動すると連携が戻る |
-| PC 連携の解除 (`DELETE /api/pc`)、全消去 | API の応答 (500) | 解除はした。別のカードを挿すと、以前のファームウェアの時の PC 連携が戻ることがある |
+| PC 連携の解除 (`DELETE /api/pc`)、全消去 | API の応答の `warning` | 解除はした。別のカードを挿すと、以前のファームウェアの時の PC 連携が戻ることがある |
 | スクリプトが止まらずセーフモードに入った | 「スクリプト」タブのログ | 電源を切るとセーフモードが終わる |
-| 起動時に NVS を直せず、読むだけにした | Web UI の上 | 変更を断る。再起動すると、直すことをもう一度試す |
+| 起動時に NVS を直せず、読むだけにした | Web UI の上 | 変更を断る。落ちた記録も残せない。再起動すると、直すことをもう一度試す |
 
 ### 落ちた理由の調べ方
 
