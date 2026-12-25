@@ -914,7 +914,7 @@ function storageMsg(st){const note=st.note?' ('+st.note+')':'',f=st.config_newer
 /* What could not be saved in the internal flash (password, API tokens, service links); '' or one line each. Shown as long as it is so.
    nvsMsg: GET /api/state "nvs"; linkMsg: "status" of a service in GET /api/services. */
 function nvsMsg(n){const l=[];
- if(n&&n.read_only)l.push('本体の内蔵フラッシュに書き込めないため、パスワード・API トークン・連携の変更と、落ちた時の記録は保存できません。今の登録はそのまま使えます。再起動すると、直すことをもう一度試します。');
+ if(n&&n.read_only)l.push('本体の内蔵フラッシュに書き込めないため、パスワード・API トークン・連携の変更は保存できず、落ちた時の記録も一覧に残りません。今の登録はそのまま使えます。再起動すると、直すことをもう一度試します。');
  if(n&&n.links_not_saved)l.push('新しい連携情報を本体に保存できていません。今は使えますが、再起動すると連携が切れることがあります。詳しくは「連携」タブを見てください。');
  if(n&&n.api_auth_not_saved)l.push('API の認証を必須に戻したことを、本体に保存できていません。今は必須ですが、再起動するとオフに戻ります。再起動した後に、「アカウント」タブでもう一度必須にしてください。');
  return l.join('\n');}

@@ -177,7 +177,7 @@ static bool do_reset(void)
     if (saved && !ops_open_write(false)) {
         ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again before the next password is set)");
     }
-    s_creds_lost = false;
+    s_creds_lost = s_creds_lost && !saved;
     unlock();
     free(cand);
     if (saved) {
@@ -532,7 +532,7 @@ auth_err_t auth_service_set_ops_open(bool open)
             s_auth.ops_open = false;    /* takes effect even if it cannot be saved */
         }
         if (!ops_open_write(open)) {
-            e = AUTH_E_IO;
+            e = open || s_ops_unsaved ? AUTH_E_IO : AUTH_OK;    /* closed in NVS already: nothing had to be saved */
         } else {
             s_auth.ops_open = open;
         }

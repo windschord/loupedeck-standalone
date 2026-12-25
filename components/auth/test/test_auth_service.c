@@ -22,7 +22,7 @@ int test_pbkdf2(const uint8_t *pw, size_t pl, const uint8_t *salt, size_t sl, ui
 
 /* ---- NVS: the two keys of the namespace */
 static struct { char rec[4096]; size_t n; bool ops; } g_nvs;
-static bool g_read_only, g_rec_fails, g_commit_fails;
+static bool g_read_only, g_rec_fails, g_commit_fails, g_ops_fails;
 esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h)
 {
     CHECK(strcmp(ns, "auth") == 0);
@@ -66,6 +66,9 @@ esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v)
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
 {
     (void)h;
+    if (g_ops_fails) {
+        return ESP_FAIL;
+    }
     if (strcmp(key, NVS_KEY) == 0) {
         g_nvs.n = 0;
     } else {
@@ -227,6 +230,33 @@ static void test_ops_not_saved(void)
     CHECK(!auth_service_ops_open());
     g_read_only = true;     /* off could not be saved: it stays on, also after a restart */
     CHECK(auth_service_set_ops_open(true) == AUTH_E_IO && !auth_service_ops_open() && !auth_service_ops_unsaved());
+    CHECK(auth_service_set_ops_open(false) == AUTH_OK);     /* needed already, in NVS as well */
+    g_read_only = false;    /* reset, but the mark stays: without a password it says nothing, and the next password removes it */
+    CHECK(auth_service_set_ops_open(true) == AUTH_OK);
+    g_ops_fails = true;
+    press_reset();
+    CHECK(auth_service_kind() == AUTH_UNSET && g_nvs.ops && !auth_service_ops_unsaved() && setup(PW2) == AUTH_E_IO);
+    g_ops_fails = false;
+    CHECK(setup(PW2) == AUTH_OK && !g_nvs.ops && !auth_service_ops_unsaved());
+}
+
+/* NVS was erased at boot: a reset that fails does not hide that */
+static void test_creds_lost(void)
+{
+    char want[100];
+    memset(&g_nvs, 0, sizeof(g_nvs));
+    boot();
+    s_creds_lost = true;
+    g_read_only = true;
+    press_reset();
+    CHECK(shows(AUTH_SCREEN_ALERT, FAILED));
+    pass_ms(DONE_SHOW_MS);
+    snprintf(want, sizeof(want), "CREDENTIALS LOST|%s|ENTER IT IN|THE WEB UI", s_auth.setup_code);
+    CHECK(shows(AUTH_SCREEN_SETUP, want));
+    g_read_only = false;
+    press_reset();
+    pass_ms(DONE_SHOW_MS);
+    CHECK(setup_screen("SETUP CODE"));
 }
 
 static void test_reset_failed(void)
@@ -281,6 +311,7 @@ int main(void)
     test_reset_saved();
     test_reset_not_saved();
     test_ops_not_saved();
+    test_creds_lost();
     test_reset_failed();
     test_refused();
     test_screen();

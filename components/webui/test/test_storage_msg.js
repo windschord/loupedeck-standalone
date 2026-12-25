@@ -28,7 +28,7 @@ assert(of({ config_recovered: true, config_bad_saved: true }).bad);     // after
 // What the internal flash did not take (REQ-0037): said as long as it is so, and what happens at a restart
 assert.strictEqual(nvsMsg(undefined), '');      // an answer without a login
 assert.strictEqual(nvsMsg({ read_only: false, links_not_saved: false }), '');
-assert(/保存できません/.test(nvsMsg({ read_only: true })) && !/\n/.test(nvsMsg({ read_only: true })));
+assert(/変更は保存できず/.test(nvsMsg({ read_only: true })) && !/\n/.test(nvsMsg({ read_only: true })));
 assert(/再起動すると連携が切れる/.test(nvsMsg({ links_not_saved: true })) && !/パスワード/.test(nvsMsg({ links_not_saved: true })));
 assert.strictEqual(nvsMsg({ read_only: true, links_not_saved: true }), nvsMsg({ read_only: true }) + '\n' + nvsMsg({ links_not_saved: true }));
 assert(/API の認証/.test(nvsMsg({ api_auth_not_saved: true })) && /オフに戻り/.test(nvsMsg({ api_auth_not_saved: true })));
@@ -39,6 +39,7 @@ assert(/新しい連携情報/.test(linkMsg({ linked: true, not_saved: true })))
 // ... under the names that the firmware sends
 const src = f => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
 for (const k of ['nvs', 'read_only', 'links_not_saved', 'api_auth_not_saved']) assert(src('webui/webui.c').includes('ToObject(' + (k === 'nvs' ? 'j' : 'nv') + ', "' + k + '"'), k);
+assert(/"api_auth_not_saved", auth_service_ops_unsaved\(\)/.test(src('webui/webui.c')) && /"read_only", nvs_keep_read_only\(\)/.test(src('webui/webui.c')));
 for (const k of ['unlink_pending', 'not_saved']) assert(src('services/services.c').includes('ToObject(o, "' + k + '"'), k);
 // ... on the page: the warning line follows every poll, the service card shows its own
 const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
@@ -49,7 +50,7 @@ const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); a
     const $ = page(); let nvs = { read_only: true, links_not_saved: false };
     const poll = new Function('$', 'api', 'locked', 'saves', 'checkAuth', 'showSaved', 'msg', 'hasSide', pure + between('const told={};', '/* ---- authentication:') + '\nreturn pollState;')(
       $, async () => ({ authenticated: true, ip: '', loupedeck: {}, storage: ok, nvs }), false, 0, () => {}, () => {}, () => {}, true);
-    await poll(); assert(/保存できません/.test($('nvsWarn').textContent));
+    await poll(); assert(/変更は保存できず/.test($('nvsWarn').textContent));
     nvs = { read_only: false, links_not_saved: false };
     await poll(); assert.strictEqual($('nvsWarn').textContent, '');
   }

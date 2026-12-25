@@ -41,7 +41,7 @@ auth_err_t auth_service_token_revoke(uint32_t id);
 /** "The state / button press API needs no credentials" (AUTH_POLICY_OPERATION, REQ-0034). Off by default; kept in NVS next to the
  *  credentials. A password reset turns it off. AUTH_E_STATE unless a password is set, AUTH_E_IO if it could not be saved. */
 bool auth_service_ops_open(void);
-/** Turned off, but a restart turns it on again: that could not be saved. */
+/** Credentials are needed again now, but after a restart they are not: that could not be saved. */
 bool auth_service_ops_unsaved(void);
 auth_err_t auth_service_set_ops_open(bool open);
 
