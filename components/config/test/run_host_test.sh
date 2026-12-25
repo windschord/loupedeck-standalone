@@ -35,3 +35,24 @@ cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../../script
    "$here/test_script_data.c" "$here/../../storage/storage_fs.c" \
    "$here/../../storage/test/storage_stubs.c" -o "$out/test_script_data"
 "$out/test_script_data"
+# shellcheck disable=SC2086
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/.." "$cjflags" \
+   "$here/test_format.c" "$here/../config_format.c" $cjobj $cjlib -o "$out/test_format"
+"$out/test_format"
+# config.c at boot, as a normal and as a test build. Without --coverage: this is about what happens to the files at boot, and most
+# of config.c (accessors for the UI) would only dilute the report (scripts/host_coverage.sh).
+sflags=""
+[ "${SANITIZE:-0}" = 1 ] && sflags="-fsanitize=address,undefined -fno-sanitize-recover=all -g"
+plainobj=""     # cJSON.o may be built with --coverage
+if [ -n "$cj" ]; then
+    # shellcheck disable=SC2086
+    cc -std=gnu99 $sflags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON_plain.o"
+    plainobj="$out/cJSON_plain.o"
+fi
+for def in LDP_NORMAL_BUILD CONFIG_LDP_TEST_DEFAULTS; do
+    # shellcheck disable=SC2086
+    cc -std=gnu99 $sflags "-D$def" -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/.." -I"$here/../../script/include" -I"$here/../../storage/include" "$cjflags" \
+       "$here/test_keep_settings.c" "$here/../config_validate.c" "$here/../config_format.c" "$here/../config_history.c" "$here/../../storage/storage_fs.c" \
+       "$here/../../storage/test/storage_stubs.c" $plainobj $cjlib -o "$out/test_keep_settings"
+    "$out/test_keep_settings"
+done

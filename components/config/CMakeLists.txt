@@ -1,4 +1,4 @@
-idf_component_register(SRCS "config.c" "config_validate.c" "config_history.c" "flash_migrate.c"
+idf_component_register(SRCS "config.c" "config_validate.c" "config_format.c" "config_history.c" "flash_migrate.c"
                        INCLUDE_DIRS "include"
                        REQUIRES esp_event cjson storage
                        PRIV_REQUIRES littlefs esp_partition log)
