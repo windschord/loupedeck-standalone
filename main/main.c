@@ -283,7 +283,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         config_key_t k;
         svc_face_t f = { 0 };
         bool has_face = false;
-        const bool cand = services_key_cand(i, img, s_art, &f);   /* REQ-0048: a knob is choosing; the key shows one of the candidates */
+        const bool cand = services_key_cand(i, vpage, img, s_art, &f);   /* REQ-0048: a knob is choosing; the key shows one of the candidates */
         if (vpage) {
             memset(&k, 0, sizeof(k));
             k.label_r = k.label_g = k.label_b = 0xFF;

@@ -171,14 +171,13 @@ static uint32_t mix(uint32_t h, const char *s)
     return (h ^ 0xffu) * 16777619u;
 }
 
-bool services_key_cand(int idx, uint16_t *work, uint16_t *art, svc_face_t *out)
+bool services_key_cand(int idx, bool covered, uint16_t *work, uint16_t *art, svc_face_t *out)
 {
     memset(out, 0, sizeof(*out));
     if (!s_mx || idx < 0 || idx >= KEYS) {
         return false;
     }
     const int page = config_active_page();
-    const bool covered = services_vpage_active();
     static entry_t e;              /* UI task only; not on its stack */
     xSemaphoreTake(s_mx, portMAX_DELAY);
     const svc_service_t *s = s_board->page == page && !covered ? s_board->svc : NULL;

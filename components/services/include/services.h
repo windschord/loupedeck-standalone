@@ -94,9 +94,9 @@ bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_
 /** How many keys the connected device has (the UI task tells it before it draws them). */
 void services_set_key_count(int n);
 /** While a knob of the active page is choosing (REQ-0048): the candidate that key idx shows instead of what is configured. false = none.
- *  Call it for every key, then services_keys_shown(). work: SVC_FACE_PIXELS buffer, art: SVC_CARD_ART_PIXELS buffer for out->has_image.
+ *  covered: a generated page (services_vpage_active()) is drawn over the keys. Call it for every key, then services_keys_shown(). work: SVC_FACE_PIXELS buffer, art: SVC_CARD_ART_PIXELS buffer for out->has_image.
  *  UI task only. Never blocks on the network. */
-bool services_key_cand(int idx, uint16_t *work, uint16_t *art, svc_face_t *out);
+bool services_key_cand(int idx, bool covered, uint16_t *work, uint16_t *art, svc_face_t *out);
 /** What services_key_cand() said last about these keys (one bit each) is on the screen now: from here on a press means that. */
 void services_keys_shown(uint32_t keys);
 /** Key idx was pressed. true = it showed a candidate (which is chosen by this), or did a moment ago: the configured action must not run.
