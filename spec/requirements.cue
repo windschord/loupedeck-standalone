@@ -107,22 +107,22 @@ requirements: [
 	},
 	{
 		id:         "REQ-0006"
-		title:      "壊れた設定の退避"
-		statement:  "保存された設定が不正な時、システムは旧ファイルを同じフォルダの config.json.bad に退避してから初期設定で起動し、storage.config_recovered で報告しなければならない。退避できなかった時と、読み取りエラーで中身が分からない時は、旧ファイルを config.json のまま残して初期設定を RAM 上だけで使い、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に退避を再試行し、それでも失敗したら警告のうえ上書きしてよい。前の保存が途中で切れ、完全な設定が config.json.tmp にしかない時は、上書きせず保存を断る）"
+		title:      "壊れた設定の控え"
+		statement:  "保存された設定が壊れている時（JSON として読めない、大きすぎる、形式の番号が正しくない、REQ-0038 の変換ができない、または変換の後でも検証を通らない。新しすぎる形式は REQ-0039）、システムは config.json を同じフォルダの config.json.bad に写し、config.json は変えずに、初期設定を RAM 上だけで使って起動し、storage.config_recovered で報告しなければならない。config.json を置き換えるのは、利用者が保存・復元・初期化をした時だけとする。写せなかった時と、読み取りエラーで中身が分からない時は、storage.config_invalid_kept で報告しなければならない（Web UI からの保存時に写すのを再試行し、それでも失敗したら警告のうえ上書きしてよい。前の保存が途中で切れ、完全な設定が config.json.tmp にしかない時は、上書きせず保存を断る）"
 		type:       "functional"
 		status:     "active"
 		priority:   "must"
 		stories:    ["US-006"]
 		depends_on: ["REQ-0005"]
 		rationale: {
-			why:    "バックアップなしの上書きで利用者の設定が失われた不具合を再発させないため（退避できないときの保存による上書きは、Web UI で警告したうえで認める。2026-12-22 tsk の決定）"
-			source: "README.md 「保存先と config.json の保護」節"
+			why:    "設定は利用者が作ったものなので、壊れて読めなくなっても、本体の判断で消してはならない。壊れたと判断した原因がファイルでなく本体の側にあることもあるので、直して元に戻せる形で残し、置き換えるのは利用者が決めた時だけにする。設定が使えない間も本体は起動し、何が起きたかを知って直せるようにする。控えを残せない時の保存は、利用者に警告したうえで認める"
+			source: "バックアップなしの上書きで利用者の設定が失われた不具合、2026-12-22 の所有者の決定（控えを残せない時も、警告したうえで保存は認める）、2026-12-24 の所有者の決定（壊れている時は控えを残して初期設定で起動する）"
+			decided_at: "2026-12-24"
 		}
-		verification: [{
-			kind:   "manual"
-			ref:    "実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する"
-			method: "device"
-		}]
+		verification: [
+			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_rejected"},
+			{kind: "manual", ref: "実機で config.json を壊して起動し、config.json.bad に写ること、config.json が変わらないことと、/api/state の storage を確認する", method: "device"},
+		]
 	},
 	{
 		id:        "REQ-0007"
@@ -663,6 +663,72 @@ requirements: [
 		verification: [
 			{kind: "review", ref: "components/webui/webui.c の h_press が番号だけを受け取り、丸ボタンのイベントに remote を付け、main/main.c が remote のイベントを auth_service_button に渡さないことをコードで確認する"},
 			{kind: "manual", ref: "実機で、POST /api/press の key と button で、割り当てたアクションの実行とページの切り替えが起きることを確認する。起動から60秒以内に button 7 を送り続けても、パスワードの初期化が始まらないことを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0037"
+		title: "書き込み直しても利用者のデータを変えない"
+		statement: "保存するデータの形式が同じファームウェアを通常の手順で書き込み直した時、システムは利用者の操作なしに、SD カードの設定・アイコン・フォント・スクリプトとその保存値、内蔵フラッシュのパスワード・API トークン・連携情報を変えてはならない。形式が新しくなるファームウェアを書き込んだ時、システムは設定・スクリプトの保存値・パスワード・API トークン・連携情報を、元のデータを失わないようにしてから新しい形式に変換し、利用者がそのまま使えるようにしなければならない。利用者が入れたアイコン・フォント・スクリプトは、形式が変わる時も変えてはならない"
+		type: "quality"
+		status: "active"
+		priority: "must"
+		stories: ["US-006"]
+		depends_on: ["REQ-0022", "REQ-0027", "REQ-0032"]
+		rationale: {
+			why: "ファームウェアの更新は本体の機能を新しくするための操作で、利用者が作った設定や登録したパスワード・連携を失う理由にはならない。更新のたびに作り直しや登録のやり直しが要ると、利用者は安心して更新できない。保存の形式を変えるのはシステムの都合なので、新しい形式に合わせる手間もシステムが引き受ける。アイコン・フォント・スクリプトは利用者のファイルそのものなので、書き換えない"
+			source: "2026-12-23 の所有者の要望（書き込み直しても、変えた設定が消えないようにする）、2026-12-24 の所有者の決定（形式が変わる時の変換の対象を、設定だけに限らない）"
+			decided_at: "2026-12-24"
+			tradeoff: "設定以外の変換の仕組みは、その形式を初めて変えるファームウェアで作る。全消去を伴う書き込みは通常の手順に含めない。内蔵フラッシュの保存領域（NVS）に空きページがない時と、NVS そのものの形式が新しすぎる時に、全体を消す動きは、この要求をまだ満たしていない。パスワードと API トークンの分は Issue 45 で直し、連携情報の分は別に直す"
+		}
+		verification: [
+			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_flash_again"},
+			{kind: "review", ref: "scripts/check_flash_layout.py が、保存領域の位置が変わらないことと、通常の書き込みが保存領域に触れないことを CI で確認する"},
+			{kind: "manual", ref: "実機で、設定・アイコン・フォント・スクリプト・ld.save の値・パスワード・API トークン・連携を用意し、ファームウェアを idf.py flash で書き込み直して、すべてがそのまま使えることを確認する。保存の形式を変えるファームウェアを作った時は、前の形式のデータを入れた実機に書き込み、そのまま使えることと、元のデータが残ることを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0038"
+		title: "古い形式の設定の変換"
+		statement: "システムは、保存する設定に形式の番号（format、1 からの整数）を書かなければならない。番号のない設定は、最初の形式（番号 1）の設定として扱わなければならない。起動時に、config.json の番号がこのファームウェアの形式より小さい時、システムは元のファイルを config.json.format-<番号> に控えてから、今の形式に変換して SD カードに書き、変換した設定で動かなければならない。控えるか書くのに失敗した時は、config.json を変えずに、変換した設定を RAM 上で使い、次の起動でやり直さなければならない。履歴から戻す設定と、受け取った設定（バックアップの読み込みを含む）も、古い形式なら変換してから検証しなければならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-006"]
+		depends_on: ["REQ-0005", "REQ-0024", "REQ-0028", "REQ-0037"]
+		rationale: {
+			why: "設定の形式が変わるのはファームウェアの都合で、古い形式の設定は壊れているのではない。更新しても利用者が作った設定をそのまま使い続けられ、作り直しも変換の操作も求めないようにする。変換に誤りがあっても元に戻せるように、変える前のファイルを残す"
+			source: "2026-12-24 の所有者の決定（古い形式は、元のファイルを控えてから自動で新しい形式に変換して使う）"
+			decided_at: "2026-12-24"
+			tradeoff: "控えは形式の番号ごとに最新の1つだけ。番号のない設定は形式を変えないので、起動時には書き直さず、次に内容を変えて保存した時に番号が付く。変換した設定をカードに書けなかった時は、内容を変えない保存でも書き込み、日時も変わる"
+		}
+		verification: [
+			{kind: "test", ref: "components/config/test/test_format.c::main"},
+			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_no_number"},
+			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_older_format"},
+			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_convert_not_stored"},
+			{kind: "manual", ref: "実機で、番号のない config.json のカードを挿して起動し、設定がそのまま使え、何か1つ変えて保存すると format が書かれることを確認する。形式の番号を上げたファームウェアを作った時は、前の形式のカードで起動し、設定が使えることと、config.json.format-<番号> に元のファイルがあることを確認する", method: "device"},
+		]
+	},
+	{
+		id: "REQ-0039"
+		title: "新しすぎる形式の設定を残す"
+		statement: "起動時に、config.json の形式の番号がこのファームウェアの扱える番号より大きい時、システムはそれを壊れた設定として扱わず、config.json を変えずに、初期設定を RAM 上だけで使って起動し、設定が新しい形式で残っていることを Web UI で知らせなければならない。利用者が設定を保存・復元・初期化する時は、先に config.json を config.json.format-<番号> に写し、写せなければ保存を断らなければならない。扱える番号より大きい形式の設定を受け取った時（バックアップの読み込みと、履歴からの復元を含む）は、断らなければならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-006"]
+		depends_on: ["REQ-0038"]
+		rationale: {
+			why: "どのリリースのファームウェアを使うかは利用者が選べるべきで、古いほうに戻したことで設定を失ってはならない。設定が悪いのではなくファームウェアが古いだけなので、手を付けずに残し、新しいファームウェアを書き込み直せば元の設定で動くようにする"
+			source: "2026-12-24 の所有者の決定（ファームウェアを古いほうに戻した時の、新しすぎる形式の設定は触らずに残す）"
+			decided_at: "2026-12-24"
+			tradeoff: "形式の番号を知らない以前のファームウェアに戻した時は働かない。古いファームウェアで使い続けられるように、利用者の保存は控えたうえで認める"
+		}
+		verification: [
+			{kind: "test", ref: "components/config/test/test_format.c::main"},
+			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_newer_format"},
+			{kind: "test", ref: "components/webui/test/test_storage_msg.js::storageMsg"},
+			{kind: "manual", ref: "実機で、PC で config.json の format を 99 に書き換えて起動し、初期設定の表示と Web UI の案内が出ること、config.json が変わらないこと、番号を戻すと元の設定で動くことを確認する", method: "device"},
 		]
 	},
 	{
