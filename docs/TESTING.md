@@ -105,7 +105,7 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 
 ## 5. 今後の推奨 (優先順)
 
-1. `config.c` の保存経路のホストテスト (純粋な部分は `config_validate.c` でテスト済み)。
+1. `config.c` の表示用の読み出しのホストテスト (純粋な部分は `config_validate.c`、起動と保存は `test_keep_settings.c` でテスト済み)。
 2. `script_mods` の引数検証異常系 (`host_hardening.c` で追加済み、`ld_proto` の異常系は追加済み、カバレッジ閾値ゲートは導入済み。向上したら `LD_COV_MIN_LINE` を引き上げる)。
 3. `render` のゴールデン画像テスト、`actions` のスタブテスト。
 
@@ -118,6 +118,10 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 | `components/config/test/test_config.c` | `config_validate.c` (config.c から純粋部分を分離), `script_store.c` の `script_name_valid` | `config_parse_color`、アイコン名/スクリプト名の規則 (境界 32/33 文字、パストラバーサル、非 ASCII、二重拡張子)、ラベルサイズ/位置/バーのパーサ、ダイヤル横画面 (ノブ項目の label/icon/bg/label_color/label_size/label_pos/bar、47/48 バイト、ノブ 0 は不可) を含む `config_validate` の表駆動 (範囲/重複 index/型/長さ/ページ数 16・17/アクションバリデータ経由のエラー接頭辞/err バッファ切り詰め)、初期設定 (`default_config.h`: 有効であること、全部のアイコンがファームウェアにあること、どのキーとダイヤルにもラベルと動作があること)、JSON ネスト深さ事前チェック (文字列/エスケープ、閉じ括弧の過不足、100 万段の反復走査) と `config_json_parse_limited`、保存した日時 (`saved_at`) の付け方。**ページボタン**: `button_color` の検証 (正常・大文字・`red`/`#fff`/`#` なし/数値/null・2 ページ目の不正値、旧 `buttons[]` が引き続き受理されること) と、純関数 `config_page_button_leds()` (ページ 1 つのみ、アクティブ全輝度・他は 25% 減光 (最低値保持)・ページ無しは消灯、`button_color` 省略時の既定パレット、9 ページ以上 (ボタンは 0..7 のみ)、ちょうど 8 ページ、スクリプトのオーバーレイ優先、黒で消灯、解除で復帰、ページ 0 件) |
 | `components/config/test/test_script_data.c` | `script_datafile.c`, `script_data.c` | `script-data.json` がない・壊れている・読めない時の起動、`.bad` への写し、読めないファイルを上書きしないこと、メモリ不足を破損と取り違えないこと、書き込みタスクがない時に保存を断ること、値が変わった時だけ書くこと、失敗後のやり直し、全消去で値が戻らないことと、消せなかったファイルを上書きしないこと |
 | `components/crashlog/test/test_crash.c` | `crash_report.c` | どの再起動を記録するか、壊れた RTC メモリでも安全なこと、報告に必要な項目が全て入ること、最大の報告が収まること、直前の操作とログの順序、同じ場所で落ち続ける時に記録を増やさない判定 |
+| `components/config/test/test_format.c` | `config_format.c` | 設定の形式の番号の読み取り (番号なしは 1、番号でない値)、古い形式から 1 つずつ順に変換すること、変換の失敗、新しすぎる形式を変えないこと |
+| `components/webui/test/test_storage_msg.js` | `www/index.html` の `storageMsg` | 古い形式・壊れた設定・新しすぎる形式の案内を取り違えないこと |
+| `components/config/test/test_keep_settings.c` | `config.c` の起動と保存、`script_store.c` の `script_store_seed` | カードを一時フォルダに見立て、通常ビルドと `CONFIG_LDP_TEST_DEFAULTS` の両方で、起動し直しても変えた設定が初期設定に置き換わらないこと、不正と判定された設定を変えずに残し、受け付けるファームウェアで元に戻ること、保存した時だけ置き換わり `.bad` に残ること、`.bad` に写せない時、内蔵フラッシュから写せない時、古い形式を控えてから変換すること、変換を書けない時、新しすぎる形式に触らないこと、テストスクリプトが既存の `main.be` を上書きしないこと。カバレッジの集計には入れない |
+| `scripts/check_flash_layout.py` | `partitions.csv`、`build/flasher_args.json` | NVS と littlefs の位置が変わっていないこと、`idf.py flash` が書く範囲がそこに重ならないこと (後者は CI の `firmware` ジョブ) |
 | `components/config/test/test_history.c` | `config_history.c` | 世代の追加・番号・並び順・日時、上限を超えた分と上限を下げた時の削除、履歴でないファイルを消さないこと、番号の上限、最新の世代と同じ内容は増やさないこと |
 | `components/storage/test/test_storage.c` | `storage_fs.c`, `sd_message.c` | FatFs と同じく同期するまでファイルの大きさが 0 のままになるラッパーで、ファイルの置き換えとその復旧を途中のどこで止めても、最後の復旧後に旧版か新版の完全なファイルが残ること。空きが足りない時とカードが途中で壊れた時に旧版か新版が残ること。コピーとフォルダ削除の失敗。SD カードなし/読めない時のキー画像: どのキーに文字が出るか (4x3 と 5x3)、バッファ外に書かないこと、文字を置けないグリッド |
 | `components/webui/test/test_webui_util.c` (約 45 チェック) | `webui_util.c` | 有界ボディリーダ (連続タイムアウト上限と進捗でのリセット、全体期限によるスローロリス打ち切り、途中切断、over-delivery、sink ストリーミング/失敗)、CSRF ガード (ヘッダ必須、Origin と Host の一致/不一致/`null`/ポート違い/サフィックス偽装)、TTF 構造チェック (マジック、テーブル数、オフセット+長さのオーバーフロー、必須テーブル、段階的な読み込み要求) |
@@ -126,7 +130,7 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 | `components/spotify/test/test_spotify_view_core.c` (約 170 チェック) | `spotify_view_core.c` | コントロールキーのアイコン選択と状態の色、キャプション、曲リストのレイアウト・ページ送り、トラック一覧 JSON、選べる曲の一覧の読み足し・上限・取得できない時、URL と `offset.uri` の本文、ポーリングの間隔 / 失敗時の延長 / `Retry-After` / 操作後の追加ポーリング |
 | `components/spotify/test/test_spotify_core.c` (約 180 チェック) | `spotify_core.c` | URI / URL の正規化 (各形式・クエリ・地域・旧形式・不正 ID)、op / モードのスキーマ表の整合、音量・リピート・シークの計算、リクエスト本文、`GET /me/player` / プレイリスト / デバイスの JSON 解析 (null、エピソード、UTF-8 切り詰め)、デバイス検索。`host_coverage.sh` の対象にも含まれる |
 
-未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `svc_img.c` (JPEG デコードと PSRAM キャッシュ) / `spotify.c` (ポーリングタスク、曲リストの通信) / `render.c` の `render_key_face` (シンボル + ジャケット + キャプションの LVGL 描画) (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`config.c` の保存経路 (`.bad` 退避、読めない時の RAM 運用、既定に戻す、全消去)、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `svc_img.c` (JPEG デコードと PSRAM キャッシュ) / `spotify.c` (ポーリングタスク、曲リストの通信) / `render.c` の `render_key_face` (シンボル + ジャケット + キャプションの LVGL 描画) (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`config.c` のうち `config.json` を読めない時 (カードの読み取りエラー) の RAM 運用、既定に戻す、全消去、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
 
 ## 7. 認証: ホストテストで検証できないこと
 

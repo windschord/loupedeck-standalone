@@ -7,7 +7,7 @@
 | 未確認 | REQ-0001 | manual(実機に Loupedeck Live を接続し GET /api/state の接続状態を確認する, device) 未確認 |
 | 未確認 | REQ-0003 | manual(実機で Loupedeck を抜き差しし、再接続後にキー表示が復帰することを確認する, device) 未確認 |
 | 未確認 | REQ-0004 | manual(実機でキー操作を行い、HTTP / MQTT / WoL / page の各アクションの外部への効果を確認する, device) 未確認 |
-| 未確認 | REQ-0006 | manual(実機で config.json を壊して起動し、.bad の退避と /api/state の storage を確認する, device) 未確認 |
+| 未確認 | REQ-0006 | manual(実機で config.json を壊して起動し、config.json.bad に写ること、config.json が変わらないことと、/api/state の storage を確認する, device) 未確認 |
 | 未確認 | REQ-0008 | manual(実機を LAN に接続し http://loupedeck-standalone.local/ の表示を確認する, device) 未確認 |
 | 未確認 | REQ-0009 | manual(実機で curl により各エンドポイントの応答を確認する, device) 未確認 |
 | 未確認 | REQ-0012 | acceptance(実機で設定したラベル・アイコン・背景色のキー表示を目視する, device) 未確認 |
@@ -34,6 +34,10 @@
 | 未確認 | REQ-0034 | manual(実機で、アカウントタブの設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。認証なしの GET /api/state の応答に serial と note がなく、curl で Host ヘッダを evil.example に変えると 401 になることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する, device) 未確認 |
 | 検証手段の確認 | REQ-0035 | review(components/webui/webui.c の h_press が番号だけを受け取り、丸ボタンのイベントに remote を付け、main/main.c が remote のイベントを auth_service_button に渡さないことをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0035 | manual(実機で、POST /api/press の key と button で、割り当てたアクションの実行とページの切り替えが起きることを確認する。起動から60秒以内に button 7 を送り続けても、パスワードの初期化が始まらないことを確認する, device) 未確認 |
+| 検証手段の確認 | REQ-0037 | review(scripts/check_flash_layout.py が、保存領域の位置が変わらないことと、通常の書き込みが保存領域に触れないことを CI で確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0037 | manual(実機で、設定・アイコン・フォント・スクリプト・ld.save の値・パスワード・API トークン・連携を用意し、ファームウェアを idf.py flash で書き込み直して、すべてがそのまま使えることを確認する。保存の形式を変えるファームウェアを作った時は、前の形式のデータを入れた実機に書き込み、そのまま使えることと、元のデータが残ることを確認する, device) 未確認 |
+| 未確認 | REQ-0038 | manual(実機で、番号のない config.json のカードを挿して起動し、設定がそのまま使え、何か1つ変えて保存すると format が書かれることを確認する。形式の番号を上げたファームウェアを作った時は、前の形式のカードで起動し、設定が使えることと、config.json.format-<番号> に元のファイルがあることを確認する, device) 未確認 |
+| 未確認 | REQ-0039 | manual(実機で、PC で config.json の format を 99 に書き換えて起動し、初期設定の表示と Web UI の案内が出ること、config.json が変わらないこと、番号を戻すと元の設定で動くことを確認する, device) 未確認 |
 | 未確認 | REQ-0040 | acceptance(実機で、Web UI の一覧から内蔵アイコンを選んで色を付け、キーとダイヤル横の画面を見る, device) 未確認 |
 | 未確認 | REQ-0041 | acceptance(実機で Spotify を再生し、音量のダイヤルを回す。次に、スマホなど別の機器で音量を変える, device) 未確認 |
 | 未確認 | REQ-0042 | acceptance(実機で、Spotify の再生のキーをオン・オフを切り替えるキーに設定し、再生、一時停止、Spotify との連携の解除を順に行う, device) 未確認 |

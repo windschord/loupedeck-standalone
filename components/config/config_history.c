@@ -61,7 +61,7 @@ int config_history_ids(const char *dir, uint32_t *ids, int max)
     return n;
 }
 
-static bool same_content(const char *a, const char *b)
+bool config_same_content(const char *a, const char *b)
 {
     FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
     char ba[128], bb[sizeof(ba)];
@@ -71,7 +71,7 @@ static bool same_content(const char *a, const char *b)
         n = same ? fread(ba, 1, sizeof(ba), fa) : 0;
         same = same && fread(bb, 1, sizeof(bb), fb) == n && memcmp(ba, bb, n) == 0;
     } while (same && n > 0);
-    same = same && !ferror(fa) && !ferror(fb);
+    same = same && feof(fa) && feof(fb);    /* not only !ferror(): without memory for its buffer, Picolibc's fread() just returns 0 */
     if (fa) {
         fclose(fa);
     }
@@ -91,7 +91,7 @@ esp_err_t config_history_add(const char *dir, const char *src, uint32_t *id)
     uint32_t newest = 0;
     char path[STORAGE_PATH_MAX];
     if (config_history_ids(dir, &newest, 1) == 1 && config_history_path(dir, newest, path, sizeof(path)) &&
-        same_content(src, path)) {
+        config_same_content(src, path)) {
         *id = newest;       /* left by a save that a power failure interrupted before it replaced src */
         return ESP_OK;
     }
