@@ -2,8 +2,8 @@
  * The firmware is only upgraded, never downgraded (REQ-0051): a release that is older than one that already ran on this device does
  * not start. Nothing on the device can stop esptool from writing an old firmware, so the old firmware itself has to notice.
  *
- * The version is `git describe` of the built checkout (the CMakeLists.txt of the project, not version.txt). Only a clean build of a release tag has a plain number
- * (v0.1.0-rc.1, v1.2.0). Every other build (v0.1.0-rc.1-5-g1a2b3c4, 1a2b3c4-dirty) is made while developing: it is neither
+ * The version is `git describe` of the built checkout (the CMakeLists.txt of the project, not version.txt). Only a clean build of a
+ * release tag has a plain number (v0.1.0-rc.1, v1.2.0). Every other build (v0.1.0-rc.1-5-g1a2b3c4, 1a2b3c4-dirty) is made while developing: it is neither
  * compared nor remembered, so that branches can be tried in any order. The formats of the stored data protect the data then
  * (config_newer_format(), NVS).
  */

@@ -18,6 +18,8 @@ jobs:
         shell: bash
         run: |
           . $IDF_PATH/export.sh
+          # The container runs as root, the checkout has another owner: without this, git gives no version (CMakeLists.txt).
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           idf.py set-target esp32p4
           # Our components build with -Wall -Wextra -Werror (cmake/ld_strict.cmake); keep the log for the safety net below.
           idf.py build 2>&1 | tee build.log
