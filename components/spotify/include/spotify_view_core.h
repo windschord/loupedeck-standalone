@@ -80,7 +80,7 @@ typedef struct {
     char ctx[SPOTIFY_URI_MAX];          /* the playlist / album, "" = nothing loaded */
     char name[48];                      /* "" = unknown */
     uint32_t gen;                       /* services_link_gen() it belongs to */
-    bool unavailable;                   /* Spotify does not give out the songs (somebody else's playlist): it can only be played as a whole */
+    bool unavailable;                   /* Spotify does not give out the songs (a playlist made by Spotify, a private one of somebody else): it can only be played as a whole */
     bool more;                          /* the list goes on after next_offset */
     bool want;                          /* the next page is wanted now */
     int next_offset;
