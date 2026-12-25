@@ -66,6 +66,8 @@ cJSON *script_log_json(uint32_t since);
 bool script_name_valid(const char *name);
 /* ESP_ERR_INVALID_STATE: a script exists whose name differs only in upper/lower case (FAT cannot hold both) */
 esp_err_t script_store_write(const char *name, const char *data, size_t len);
+/** Write a script only if there is none of that name; ESP_ERR_INVALID_STATE: there is one (or it cannot be told). */
+esp_err_t script_store_seed(const char *name, const char *data, size_t len);
 esp_err_t script_store_read(const char *name, char **buf, size_t *len);   /* malloc'd, NUL-terminated */
 esp_err_t script_store_delete(const char *name);
 cJSON *script_store_list(void);                                            /* [{"name","size"}] */

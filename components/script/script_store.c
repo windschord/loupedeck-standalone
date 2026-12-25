@@ -47,6 +47,24 @@ esp_err_t script_store_write(const char *name, const char *data, size_t len)
     return err;
 }
 
+/* Never over a file of the user, whatever is in it. A save that failed half-way is still in the .tmp file. */
+esp_err_t script_store_seed(const char *name, const char *data, size_t len)
+{
+    if (!script_name_valid(name)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char path[80];
+    path_of(name, path, sizeof(path));
+    struct stat st;
+    storage_lock();
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (stat(path, &st) != 0 && errno == ENOENT && !storage_interrupted(path)) {
+        err = script_store_write(name, data, len);
+    }
+    storage_unlock();
+    return err;
+}
+
 static esp_err_t read_locked(const char *name, char **buf, size_t *len)
 {
     if (!script_name_valid(name)) {

@@ -40,7 +40,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
 
   [Waveshare の回路図](https://files.waveshare.com/wiki/ESP32-P4-ETH/ESP32-P4-ETH-datasheet.pdf)で確認した値。カード検出ピンは配線されていない。実機でマウントできることを確認した (2026-12-23、PR #68 の版)。
 * チップリビジョン: ESP32-P4 rev v3.x のみ対応 (rev v1.x は非対応、2026-12-18 決定)。実機の Waveshare ESP32-P4-ETH は rev v3.2。ESP-IDF 6.0.1 の既定の最小リビジョン (`CONFIG_ESP32P4_REV_MIN_301`) をそのまま使い、`CONFIG_ESP32P4_SELECTS_REV_LESS_V3` / `REV_MIN_100` は設定しない。
-* `CONFIG_LDP_TEST_DEFAULTS` (既定は無効。実機確認用のブランチだけ `sdkconfig.defaults` で有効にする): 初期値に実機確認用のデータを入れる。キー12個 (K0〜K11、ノブとは連動しない) とノブ6個、下部ボタン8個のテスト用 config.json と、SD カードに `loupedeck/scripts/main.be` が無いときに書き込まれるテストスクリプト (既存の `main.be` がこのテストスクリプトの旧版、つまり先頭のヘッダコメント行が同じで内容が異なる場合は、起動時に最新版へ上書きする。ヘッダが違うユーザー自身のスクリプトには触れない)。
+* `CONFIG_LDP_TEST_DEFAULTS` (既定は無効。実機確認用のブランチだけ `sdkconfig.defaults` で有効にする): 初期値に実機確認用のデータを入れる。キー12個 (K0〜K11、ノブとは連動しない) とノブ6個、下部ボタン8個のテスト用 config.json と、SD カードに `loupedeck/scripts/main.be` が無いときに書き込まれるテストスクリプト (既に `main.be` があれば、中身がこのテストスクリプトの以前のものでも上書きしない。最新のテストスクリプトにしたい時は `main.be` を消してから再起動する)。
   * キーに触れると緑になり、タッチ回数を表示する。
   * ノブは回すと値を一番近いキーに表示し、押すと 0 に戻る。
   * 下部ボタンは押すと LED の色が変わり、短く振動する。
@@ -56,6 +56,28 @@ idf.py set-target esp32p4
 idf.py build                   # 初回は managed components をレジストリから取得
 idf.py -p /dev/ttyUSBx flash monitor
 ```
+
+### 書き込み直した時に残るもの
+
+設定は SD カードにあり、`idf.py flash` が書くのは内蔵フラッシュのブートローダー・パーティション表・アプリの領域だけなので、書き込み直しても変えた設定は残る。初期設定 (デモの画面) を書くのは、カードに `config.json` がない時、「既定に戻す」、全消去の時だけ。
+
+| 場面 | 設定・アイコン・フォント・スクリプト・`ld.save` の値 (SD カード) | パスワード・API トークン・Spotify などの連携情報 (NVS) |
+|---|---|---|
+| `idf.py flash` で書き込み直す | 残る | 残る |
+| `idf.py erase-flash`、`--erase-all` 付きの書き込み、`idf.py merge-bin` で 1 つにまとめた `.bin` (既定の raw 形式) の書き込み | 残る | **消える** (初回設定と連携のやり直しになる) |
+| 新しいファームウェアで設定の形式が変わった | 残る。元のファイルを `config.json.format-番号` に控えてから、新しい形式に変換して使う | 残る |
+| 古いファームウェアに戻して、設定の形式が新しすぎる | 残る。初期設定で動くが `config.json` は変えず、新しいファームウェアを書き込み直すと元に戻る。その間に保存した時だけ置き換わり、元の設定は `config.json.format-番号` に残る | 残る |
+| 設定が壊れていると判定される (形式の番号ができる前のファームウェアの間で、知らない種類の操作がある時も含む) | 残る。初期設定で動くが `config.json` は変えず、控えを `config.json.bad` に残す。その間に保存、履歴からの復元、バックアップの読み込み、「既定に戻す」をした時だけ置き換わり、元の設定は「設定の履歴」(新しく保存する設定の `history` が 0 でなければ) と `config.json.bad` に残る。履歴の数の上限も新しく保存する設定の値 (初期設定では 10) になる。その間に作った「バックアップ」に入るのは初期設定 | 残る |
+| 設定を SD カードに置く前のファームウェアに戻す | カードの内容は残るが使われず、内蔵フラッシュの古い設定で動く。戻すとカードの設定に戻る | 残る |
+| 別の SD カードを挿す、カードを初期化する | そのカードには設定がないので初期設定になる (内蔵フラッシュに SD カードを使う前の設定があれば、それを写す)。元のカードを挿せば戻る | 残る |
+| NVS を使えない状態で起動した (空きページなし、新しい形式で書かれている) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
+
+* ふだんの書き込みでは全消去をしない。必要な時は先に Web UI の「バックアップ」で連携情報も含めて保存しておく (パスワードと API トークンは入らないので、設定し直す)。
+* 形式の番号を見る動きと、壊れた設定を残す動きは、2026-12-24 より後のファームウェアから。それより前のファームウェアは番号を見ず、受け付けない設定は壊れているとみなす。その時は初期設定が `config.json` に書かれ、元の設定は `config.json.bad` に残る。戻すには、カードを PC に挿して `config.json.bad` を `config.json` に写す。
+* 確認用のファームウェア (`CONFIG_LDP_TEST_DEFAULTS`) が作った `main.be` は、通常のファームウェアを書き込み直しても残って動く。要らなければ「スクリプト」タブで消す。
+* `ld.save` の値は、どのファームウェアも同じ形式で読み書きするので残る (`script-data.json` が壊れている時の扱いは「保存先と config.json の保護」)。
+* `ld.save` の値・パスワード・API トークン・連携情報の形式を変えるファームウェアを作る時は、元のデータを失わないようにしてから変換する処理を必ず付ける (REQ-0037)。アイコン・フォント・スクリプトは変えない。
+* `partitions.csv` の `nvs` と `littlefs` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
 
 managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `espressif/usb`, `espressif/ip101`, `espressif/usb_host_cdc_acm`, `espressif/mdns`, `espressif/esp_jpeg`, `joltwallet/littlefs`, `lvgl/lvgl`。版の固定は次の節。
 パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
@@ -106,6 +128,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 
 ```json
 {
+  "format": 1,
   "brightness": 6,
   "history": 10,
   "haptic": { "enabled": true, "strength": "short" },
@@ -131,6 +154,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 }
 ```
 
+* `format`: 設定の形式の番号。内容を変えて保存した時に機器が書く。番号のない設定 (2026-12-24 より前のファームウェアが書いたもの) は 1 とみなす。扱いは「保存先と config.json の保護」。
 * `brightness`: 0..10。`history`: 残す設定の世代数 0..100 (既定 10)。`active_page` は起動時のページ (ページ切替は実行時のみで保存しない)。
 * `saved_at`: この設定を保存した日時 (UNIX 秒)。保存した時に機器が書くので、PUT で送っても、手で書き換えても、次の保存で置き換わる。Web UI の保存ボタンの隣に「最後に保存: 2026/12/22 14:05:30」のように表示し、分からない時は「記録なし」と表示する。保存を押したブラウザの時計の時刻 (`X-LD-Time` ヘッダ) を使う。内容が変わらない保存では書き込まず、日時も変わらない。
 * `haptic`: 押したときの振動 (省略可。**既定はオン**: `haptic` キー自体が無い場合や `enabled` を省略した場合もオン、`enabled: false` を明示したときだけオフ)。オンのとき、キーのタップ (タッチ開始)・ノブの押し込み・下のボタンを**押した瞬間**に振動する (離したとき・ノブの回転では鳴らない。キー外のタッチも対象外)。`strength` は `short`/`medium`/`long` (= `ld.vibrate` のパターン 1/10/15、既定 `short`)。保存後、次の操作からすぐ反映される。Web UI の「押したときの振動」チェックボックスと「強さ」で設定できる。
@@ -479,6 +503,8 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 | SD カードのパス | 中身 |
 |---|---|
 | `loupedeck/config.json` | 設定 |
+| `loupedeck/config.json.bad` | 壊れていた設定の控え (最新の 1 つ) |
+| `loupedeck/config.json.format-N` | 形式の番号が N の設定の控え (変換する前か、新しすぎる形式を置き換える前) |
 | `loupedeck/history/NNNNNN.json` | 以前の設定 (番号が大きいほど新しい) |
 | `loupedeck/icons/*.rgb565` | アイコン |
 | `loupedeck/fonts/label.ttf` | ラベル用フォント |
@@ -493,10 +519,14 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 * **以前のファームウェアからの引き継ぎ**: 初めて使うカードで `config.json` がなく、内蔵フラッシュ (LittleFS) に以前の設定がある場合は、設定・アイコン・フォント・スクリプト・PC エージェントとのペアリング (一度でも解除か全消去をした機器では写さない) をカードに写してから起動する。フラッシュ側は読むだけで変えない。カードに既にある同じ名前のファイルは上書きしない。写せなかった場合は初期設定を RAM 上だけで使い (`main.be` は自動で動かさない)、次の起動でやり直す。それまで設定の保存は 409 で断る (引き継ぎを諦めるなら全消去する)。引き継ぎはカードごとに 1 回だけなので、後で古い内容が戻ることはない。FAT は大文字と小文字を区別しないため、`Lib.be` と `lib.be` のように大文字・小文字だけが違うファイルは片方だけ写す。登録する時も、大文字・小文字だけが違う名前が既にあれば 409 で断る。
 * **スクリプトのデータ**: `script-data.json` は、形が崩れていれば `script-data.json.bad` に写してから空で始め、読み取れなければ (メモリ不足も含む) 上書きしないように、次の起動か全消去まで `ld.save` を `io_error` で断る。PC で編集する時は 1 行に 1 つの形を保つ。
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
-* **設定が不正** (パース/検証失敗) の場合、旧ファイルを `config.json.bad` に退避 (最新の 1 つだけ保持) してから初期設定を書く。退避できない場合と、読み取りエラーの場合はファイルを変えず、初期設定を RAM 上だけで使う (`config_invalid_kept=true`。Web UI に警告を出す)。Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
+* **設定の形式**: `config.json` の `format` を、ファームウェアが扱う番号 (`components/config/config_format.h` の `CONFIG_FORMAT`) と比べる。
+  * **小さい (古い形式)**: 元のファイルを `config.json.format-番号` に控えてから (番号ごとに最新の 1 つ)、1 つずつ順に変換して書く (`config_converted_from` が元の番号)。控えるか書くのに失敗した時は `config.json` を変えず、変換した設定を RAM 上で使い、次の起動でやり直す (`config_convert_failed=true`)。履歴から戻す設定、`PUT /api/config`、バックアップの読み込みも、古い形式なら変換する。
+  * **大きい (新しすぎる形式)**: 壊れているとは扱わず、`config.json` に触らずに初期設定を RAM 上だけで使う (`degraded=true`、`config_newer_format` がその番号)。保存する時は先に `config.json.format-番号` に写し、写せなければ保存を 409 で断る。
+  * **番号を上げる時**: 新しいファームウェアが書く設定を、前のファームウェアが受け付けないか読み違えるなら (新しい種類の値、項目の移動や改名など)、`CONFIG_FORMAT` を 1 上げ、`config_format.c` に変換を足す。前のファームウェアが無視してよい項目を足すだけなら上げない。
+* **設定が壊れている** (JSON として読めない、`format` が番号でない、検証を通らない) 場合、`config.json.bad` に写し (最新の 1 つだけ保持)、`config.json` は変えずに初期設定を RAM 上だけで使う (`degraded=true`、`config_bad_saved=true`。Web UI に警告を出す)。部品が起動しなかっただけなら次の起動で元に戻り、Web UI で保存した時に初めて置き換わる (JSON として読める設定なら、置き換える時に「設定の履歴」にも入る)。`config.json.bad` に写せない場合と、読み取りエラーの場合は `config_invalid_kept=true` になり、Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
 * **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルと NVS は残る。パスワードでログインしたセッションだけが行える。
 
-`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"migrated":false,"note":""}`
+`/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_newer_format":0,"config_converted_from":0,"config_convert_failed":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
 
 ### 落ちた理由の調べ方
@@ -538,6 +568,7 @@ release-please が Conventional Commits からリリース用PR（ブランチ `
 
 - Settings > Actions > General > Workflow permissions で「Allow GitHub Actions to create and approve pull requests」を有効にする。
 - main のルールセットの必須チェックに `human-review-gate` を足す（通常のPRではスキップされて成功扱いになり、止まるのはリリース用PRだけ）。足さないと、CI を動かし忘れたままリリース用PRをマージできてしまう。必須チェックを足すと、そのチェックがまだ付いていない既存のPRはマージ待ちのままになるので、閉じて開き直すか `main` を取り込んでチェックを付ける。
+- 同じ必須チェックに `pr-checks`（プルリク本文の「作業時チェック」）を足す。リリース用PRは確かめる対象から外れ、成功になる。
 
 GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは、CI は承認待ちとして作られ、自動では動かない。リリース用PRの画面で、書き込み権限のある人が「Approve workflows to run」を押すと動く。Actions 画面の「Run workflow」（workflow_dispatch）で付いたチェックは必須チェックとして数えられないので、その代わりにはならない。マージする直前に、次の手順で CI を動かす。
 
@@ -552,7 +583,7 @@ GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは�
    release-please の実行中にリリース用PRを操作すると、release-please がリリース用PRを作り直したり、取り込みを上書きしたりする。PRが二重になったら、古い方は閉じたままにして、新しい方で2からやり直す。
 2. リリース用PRが `main` に追いついているかを見る。遅れていれば `gh pr update-branch <番号>`（REST なら `gh api -X PUT repos/windschord/loupedeck-standalone/pulls/<番号>/update-branch`）で取り込む（人の操作なので、これで CI が動く）。確認記録だけのマージ（`docs:`）では release-please がリリース用PRを更新しないことがあるので、このときも取り込む。
 3. 追いついていて CI がまだ動いていなければ、人がリリース用PRの画面で「Approve workflows to run」を押す（承認待ちの実行がまとめて動く）。
-4. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れ、1からやり直す。通ったのにマージ欄が必須チェックを待ったままなら、承認で動かしたチェックが必須チェックに数えられていない。そのときは下の「承認で動かしたチェックが数えられないとき」に切り替える。
+4. リリース用PRで、`firmware`・`host-tests`・`stage1-spec`〜`stage4-acceptance`・`human-review-gate`・`pr-checks` がすべて通ったことを確かめる。`human-review-gate` が落ちたら、実機確認をやり直して確認記録を `main` に入れ、1からやり直す。通ったのにマージ欄が必須チェックを待ったままなら、承認で動かしたチェックが必須チェックに数えられていない。そのときは下の「承認で動かしたチェックが数えられないとき」に切り替える。
 5. マージの直前に、リリース用PRがまだ `main` に追いついていることを確かめる（遅れていれば1から）。release-please がリリース用PRを更新した場合も、新しいコミットのCIはまた承認待ちになるので1からやり直す。
 6. リリース用PRのマージは人が行う。3の承認も人が画面で行う。Claude が1・2・4・5を代行したときは、結果を伝えて承認やマージを待つ。
 
@@ -560,7 +591,7 @@ GITHUB_TOKEN で作られたり更新されたりしたリリース用PRでは�
 
 ### 承認で動かしたチェックが数えられないとき
 
-リリース用PRを下書きで作らせ、人が「Ready for review」を押したときに CI を動かす。ワークフロー（build・quality-gates・release-please）は、すでに `ready_for_review` でも動くようにしてある。
+リリース用PRを下書きで作らせ、人が「Ready for review」を押したときに CI を動かす。ワークフロー（build・quality-gates・release-please・pr-checks）は、すでに `ready_for_review` でも動くようにしてある。
 
 - `release-please-config.json` に `"draft-pull-request": true` を足して `main` に入れる。以後、新しく作られるリリース用PRは下書きになる。すでに開いているリリース用PRは下書きにならないので、「Convert to draft」で下書きに戻してから次に進む。
 - 手順3の代わりに、リリース用PRの画面で「Ready for review」を押す（人の操作なので、これで CI が動く）。

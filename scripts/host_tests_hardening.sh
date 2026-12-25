@@ -2,7 +2,7 @@
 # Host tests for the SD card storage, the crash records, config validation / name rules / JSON depth guard, the web UI request guards
 # (CSRF, bounded body reader), the auth component (password/session/token/backoff/reset logic), the service registry core (schema
 # validation, dial state machine, OAuth PKCE helpers), the Spotify core (URI normalisation, JSON parsing) and the settings backup
-# (base64, credential envelope, AES-GCM known answers). Usage: host_tests_hardening.sh [outdir]; env: SANITIZE=1 (ASan+UBSan), COVERAGE=1.
+# (base64, credential envelope, AES-GCM known answers), and the partition table (flashing must not lose settings). Usage: host_tests_hardening.sh [outdir]; env: SANITIZE=1 (ASan+UBSan), COVERAGE=1.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$(mktemp -d)}
@@ -16,3 +16,4 @@ out=${1:-$(mktemp -d)}
 "$root/components/render/test/run_host_test.sh" "$out/render"
 "$root/components/backup/test/run_host_test.sh" "$out/backup"
 "$root/components/ipscreen/test/run_host_test.sh" "$out/ipscreen"
+"$root/scripts/check_flash_layout.py"
