@@ -42,6 +42,7 @@ policy:
     - components/actions
     - components/config
     - components/crashlog
+    - components/ipscreen
     - components/loupedeck
     - components/netif_eth
     - components/nvskeep
@@ -57,6 +58,7 @@ policy:
     - components/render/test
     - components/config/test
     - components/crashlog/test
+    - components/ipscreen/test
     - components/storage/test
     - components/webui/test
     - components/spotify/test
