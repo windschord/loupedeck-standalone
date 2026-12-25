@@ -1,6 +1,8 @@
 # Name,    Type, SubType, Offset,   Size,     Flags
-# 16MB flash layout. Remaining ~9MB after littlefs is free for OTA slots later (Roadmap).
+# 16MB flash layout. The ~9MB between littlefs and nvs_keep are free for OTA slots later (Roadmap).
+# nvs_keep: a copy of nvs while that is repaired (components/nvskeep), otherwise erased. At least 0x1000 larger than nvs.
 nvs,       data, nvs,     0x9000,   0x6000,
 phy_init,  data, phy,     0xf000,   0x1000,
 factory,   app,  factory, 0x10000,  3M,
 littlefs,  data, littlefs,,         4M,
+nvs_keep,  0x40, 0x00,    0xff8000, 0x8000,
