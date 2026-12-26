@@ -89,14 +89,16 @@ static void test_tables(void)
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
         CHECK(svc_find_op(&sp, ops[i]) != NULL, "op %s exists", ops[i]);
     }
-    static const char *const modes[] = { "track", "playlist", "device", "volume", "seek" };
+    static const char *const modes[] = { "track", "playlist", "song", "device", "volume", "seek" };
     for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
         CHECK(svc_find_mode(&sp, modes[i]) != NULL, "mode %s exists", modes[i]);
     }
     CHECK(svc_find_mode(&sp, "volume")->kind == SVC_MODE_DELTA && svc_find_mode(&sp, "playlist")->kind == SVC_MODE_SELECT &&
           svc_find_mode(&sp, "device")->kind == SVC_MODE_SELECT && svc_find_mode(&sp, "seek")->kind == SVC_MODE_DELTA, "kinds");
-    CHECK(svc_find_mode(&sp, "playlist")->flush_ms == SVC_DIAL_CANCEL_MS && svc_find_mode(&sp, "device")->flush_ms == SVC_DIAL_CANCEL_MS,
+    CHECK(svc_find_mode(&sp, "playlist")->flush_ms == SVC_DIAL_CANCEL_MS && svc_find_mode(&sp, "song")->flush_ms == SVC_DIAL_CANCEL_MS && svc_find_mode(&sp, "device")->flush_ms == SVC_DIAL_CANCEL_MS,
           "lists drop an unchosen candidate after 5 s (REQ-0046)");
+    CHECK(svc_find_mode(&sp, "song")->kind == SVC_MODE_SELECT && svc_find_mode(&sp, "song")->browse == SVC_BROWSE_CHILD &&
+          svc_find_mode(&sp, "playlist")->browse == SVC_BROWSE_PARENT && svc_find_mode(&sp, "device")->browse == SVC_BROWSE_NONE, "the song mode browses the playlist mode's candidate (REQ-0047)");
 
     char err[160];
     static const struct { const char *json; bool ok; } a[] = {
@@ -148,7 +150,7 @@ static void test_tables(void)
     CHECK(!dial("{\"service\":\"spotify\",\"modes\":[{\"mode\":\"volume\",\"step\":26}]}", err, sizeof(err)), "volume step range");
     CHECK(!dial("{\"service\":\"spotify\",\"modes\":[{\"mode\":\"seek\",\"seconds\":0}]}", err, sizeof(err)), "seek range");
     cJSON *d = svc_describe(&sp);
-    CHECK(d && cJSON_GetArraySize(cJSON_GetObjectItem(d, "ops")) == 15 && cJSON_GetArraySize(cJSON_GetObjectItem(d, "modes")) == 5, "describe");
+    CHECK(d && cJSON_GetArraySize(cJSON_GetObjectItem(d, "ops")) == 15 && cJSON_GetArraySize(cJSON_GetObjectItem(d, "modes")) == 6, "describe");
     cJSON_Delete(d);
 }
 
