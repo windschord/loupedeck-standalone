@@ -72,25 +72,32 @@ bool spotify_parse_album_art(const char *json, char *url, size_t cap);
 bool spotify_oembed_url(const char *uri, char *out, size_t cap);
 /** {"title":"...","thumbnail_url":"..."} of that answer; true: there is a picture. */
 bool spotify_parse_oembed(const char *json, char *name, size_t name_cap, char *art, size_t art_cap);
-/** Pictures of the playlists / albums that keys and dials are bound to (filled by the worker). */
-#define SPOTIFY_COVERS_MAX 20           /* 12 keys and the 8 fixed lists of a dial */
+/** Names and pictures of the playlists / albums that keys and dials are bound to (filled by the worker). */
+#define SPOTIFY_COVERS_MAX 96           /* a few pages of keys and of fixed lists of dials: going back and forth must not look them up again */
 #define SPOTIFY_COVER_FRESH_MS (6 * 3600 * 1000)      /* the addresses of the pictures expire within a day */
 #define SPOTIFY_COVER_RETRY_MS (10 * 60 * 1000)
 typedef struct {
     char uri[SPOTIFY_URI_MAX];          /* "" = free */
+    char name[48];                      /* "" = not known */
     char art[SVC_IMG_URL_MAX];          /* "" = none known */
     int64_t next_ms;                    /* look again when it is wanted after this */
     bool want;                          /* something on the screen asked for it, and it is time to look */
+    bool told;                          /* spotify_cover_expired() spoke about this next_ms */
     uint32_t used;
 } spotify_cover_t;
-/** The picture for uri ("" = not known yet), noting that it is wanted. *ask is set when the worker has something to do. A new uri takes
+/** The entry of uri (empty name / art = not known yet; NULL: not a uri), noting that it is wanted. *ask is set when the worker has something to do. A new uri takes
  *  the place that was not used for the longest time. */
-const char *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask);
+const spotify_cover_t *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask);
 /** Next one to look up (-1 = none). */
 int spotify_cover_due(const spotify_cover_t *c, int n);
-/** Answer for uri: art "" = no picture / failed; an address that is already known stays. retry_ms > 0: wait that long before the next try.
- *  true = the picture changed. */
-bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *art, int64_t now_ms, int retry_ms);
+/** true once per entry when it is time to look again (after a failure, or before the address expires): draw the screen again, and the entries
+ *  that are still on it ask for themselves. Without this a page that nothing redraws would never try again. */
+bool spotify_cover_expired(spotify_cover_t *c, int n, int64_t now_ms);
+/** Answer for uri: name / art "" = none / failed; what is already known stays. true = something changed. */
+bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *name, const char *art, int64_t now_ms);
+/** REQ-0050: what a playlist knob shows while nobody chooses: the playlist that plays, else the one chosen here last, else the first of its
+ *  list ("" = none for each; the result may be ""). listed: `playing` is in the list of the knob (which may hold albums and artists). */
+const char *spotify_idle_list(const char *playing, bool listed, const char *chosen, const char *first);
 /** {"context_uri":"...","offset":{"uri":"..."}} (malloc'd, NULL on failure). */
 char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
 

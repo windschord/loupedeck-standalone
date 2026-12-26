@@ -22,7 +22,7 @@
 
 static const char *TAG = "svc_img";
 
-#define IMG_SLOTS      24            /* 11 track-list covers, or the keys of a page, + the knobs + a few spare */
+#define IMG_SLOTS      40            /* two pages full of covers (12 keys and 6 knobs each): going back and forth does not fetch them again */
 #define IMG_JPEG_MAX   SVC_HTTP_LIMITED_MAX   /* the own pictures of playlists come only as 640 px */
 #define IMG_DIM_MAX    2048          /* refuse bigger pictures: the decode buffer is w*h*2 bytes */
 #define IMG_LOCK_WAIT_MS 3000

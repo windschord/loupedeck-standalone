@@ -326,10 +326,10 @@ bool spotify_parse_oembed(const char *json, char *name, size_t name_cap, char *a
     return art[0] != 0;
 }
 
-const char *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask)
+const spotify_cover_t *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask)
 {
     if (!c || n <= 0 || !uri || !uri[0] || strlen(uri) >= sizeof(c[0].uri)) {
-        return "";
+        return NULL;
     }
     int at = -1, old = 0;
     for (int i = 0; i < n && at < 0; i++) {
@@ -352,7 +352,7 @@ const char *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_
     if (ask && c[at].want) {
         *ask = true;
     }
-    return c[at].art;
+    return &c[at];
 }
 
 int spotify_cover_due(const spotify_cover_t *c, int n)
@@ -365,22 +365,47 @@ int spotify_cover_due(const spotify_cover_t *c, int n)
     return -1;
 }
 
-bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *art, int64_t now_ms, int retry_ms)
+bool spotify_cover_expired(spotify_cover_t *c, int n, int64_t now_ms)
+{
+    bool any = false;
+    for (int i = 0; c && i < n; i++) {
+        if (c[i].uri[0] && !c[i].want && !c[i].told && now_ms >= c[i].next_ms) {
+            c[i].told = any = true;
+        }
+    }
+    return any;
+}
+
+bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *name, const char *art, int64_t now_ms)
 {
     for (int i = 0; c && uri && uri[0] && i < n; i++) {
         if (strcmp(c[i].uri, uri)) {
             continue;
         }
+        bool changed = false;
         const bool have = art && art[0] && strlen(art) < sizeof(c[i].art);
-        c[i].want = false;
-        c[i].next_ms = now_ms + (have ? SPOTIFY_COVER_FRESH_MS : retry_ms > 0 ? retry_ms : SPOTIFY_COVER_RETRY_MS);
-        if (!have || !strcmp(c[i].art, art)) {
-            return false;
+        c[i].want = c[i].told = false;
+        c[i].next_ms = now_ms + (have ? SPOTIFY_COVER_FRESH_MS : SPOTIFY_COVER_RETRY_MS);
+        if (have && strcmp(c[i].art, art)) {
+            strcpy(c[i].art, art);
+            changed = true;
         }
-        strcpy(c[i].art, art);
-        return true;
+        if (name && name[0] && strlen(name) < sizeof(c[i].name) && strcmp(c[i].name, name)) {
+            strcpy(c[i].name, name);
+            changed = true;
+        }
+        return changed;
     }
     return false;
+}
+
+const char *spotify_idle_list(const char *playing, bool listed, const char *chosen, const char *first)
+{
+    char id[32];
+    if (playing && playing[0] && (listed || spotify_playlist_id(playing, id, sizeof(id)))) {
+        return playing;
+    }
+    return chosen && chosen[0] ? chosen : first ? first : "";
 }
 
 char *spotify_body_play_offset(const char *context_uri, const char *track_uri)

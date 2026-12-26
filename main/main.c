@@ -291,7 +291,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             config_get_key(-1, i, &k);
             pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
             if (k.present) {
-                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon) */
+                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon, nor over a picture from the PC) */
                 cJSON *act = config_dup_key_action(-1, i);
                 if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
                     char text[sizeof(k.state_text)];
@@ -301,7 +301,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                         strlcpy(k.state_text, text, sizeof(k.state_text));
                     }
                 }
-                has_face = act && services_key_face(act, (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0), img, &f);
+                has_face = act && !k.image565 && services_key_face(act, (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0), img, &f);
                 cJSON_Delete(act);
             }
         }

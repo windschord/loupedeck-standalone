@@ -367,35 +367,52 @@ static void test_covers(void)
 
     static spotify_cover_t c[3];
     bool ask = false;
-    CHECK(!spotify_cover_get(c, 3, "a", 1000, 1, &ask)[0] && ask && spotify_cover_due(c, 3) == 0, "a new one is looked up");
-    CHECK(spotify_cover_set(c, 3, "a", "https://1", 2000, 0) && spotify_cover_due(c, 3) == -1, "found");
+    const spotify_cover_t *g = spotify_cover_get(c, 3, "a", 1000, 1, &ask);
+    CHECK(g && !g->art[0] && !g->name[0] && ask && spotify_cover_due(c, 3) == 0, "a new one is looked up");
+    CHECK(!spotify_cover_expired(c, 3, 1000), "already wanted: no redraw for it");
+    CHECK(spotify_cover_set(c, 3, "a", "Jazz", "https://1", 2000) && spotify_cover_due(c, 3) == -1, "found");
     ask = false;
-    CHECK(!strcmp(spotify_cover_get(c, 3, "a", 3000, 2, &ask), "https://1") && !ask, "known: nobody is asked");
-    CHECK(!spotify_cover_set(c, 3, "a", "https://1", 4000, 0), "the same picture: no redraw");
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", 3000, 2, &ask)->art, "https://1") && !strcmp(g->name, "Jazz") && !ask, "known: nobody is asked");
+    CHECK(!spotify_cover_set(c, 3, "a", "Jazz", "https://1", 4000), "the same: no redraw");
+    CHECK(spotify_cover_set(c, 3, "a", "Cool Jazz", "https://1", 4000) && !strcmp(g->name, "Cool Jazz"), "renamed");
     const int64_t later = 4000 + SPOTIFY_COVER_FRESH_MS;
-    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later, 3, &ask), "https://1") && ask, "read again before the address expires, shown meanwhile");
-    CHECK(!spotify_cover_set(c, 3, "a", "", later, 0), "failed");
+    CHECK(!spotify_cover_expired(c, 3, later - 1) && spotify_cover_expired(c, 3, later) && !spotify_cover_expired(c, 3, later + 1), "one redraw when it is time");
+    CHECK(spotify_cover_due(c, 3) == -1, "not looked up while nothing on the screen asks for it");
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later, 3, &ask)->art, "https://1") && ask, "read again before the address expires, shown meanwhile");
+    CHECK(!spotify_cover_set(c, 3, "a", "", "", later) && !strcmp(g->name, "Cool Jazz"), "failed");
     ask = false;
-    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS - 1, 4, &ask), "https://1") && !ask, "the picture stays after a failure, with a pause");
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS - 1, 4, &ask)->art, "https://1") && !ask, "what is known stays after a failure, with a pause");
+    CHECK(!spotify_cover_expired(c, 3, later + SPOTIFY_COVER_RETRY_MS - 1) && spotify_cover_expired(c, 3, later + SPOTIFY_COVER_RETRY_MS), "a redraw to try again");
     spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS, 5, &ask);
     CHECK(ask, "tried again");
-    spotify_cover_set(c, 3, "a", NULL, later, 300000);
-    ask = false;
-    spotify_cover_get(c, 3, "a", later + 299999, 6, &ask);
-    CHECK(!ask, "as long as Spotify asks for");
+    spotify_cover_set(c, 3, "a", NULL, NULL, 0);
     spotify_cover_get(c, 3, "b", 0, 7, NULL);
+    CHECK(spotify_cover_set(c, 3, "b", "Name", "", 0) && !strcmp(c[1].name, "Name") && c[1].next_ms == SPOTIFY_COVER_RETRY_MS, "a name without a picture");
     spotify_cover_get(c, 3, "c", 0, 8, NULL);
     CHECK(!strcmp(c[0].uri, "a") && !strcmp(c[1].uri, "b") && !strcmp(c[2].uri, "c"), "free places first");
     spotify_cover_get(c, 3, "a", 0, 9, NULL);
     spotify_cover_get(c, 3, "d", 0, 10, NULL);
-    CHECK(!strcmp(c[1].uri, "d") && !c[1].art[0], "the longest unused one goes");
-    CHECK(!spotify_cover_set(c, 3, "b", "https://2", 0, 0), "an answer for one that is gone");
-    CHECK(!spotify_cover_get(NULL, 3, "a", 0, 0, NULL)[0] && !spotify_cover_get(c, 3, "", 0, 0, NULL)[0] && spotify_cover_due(NULL, 3) == -1, "nothing");
+    CHECK(!strcmp(c[1].uri, "d") && !c[1].name[0] && !c[1].art[0], "the longest unused one goes");
+    CHECK(!spotify_cover_set(c, 3, "b", "x", "https://2", 0), "an answer for one that is gone");
+    CHECK(!spotify_cover_get(NULL, 3, "a", 0, 0, NULL) && !spotify_cover_get(c, 3, "", 0, 0, NULL) && spotify_cover_due(NULL, 3) == -1 &&
+              !spotify_cover_expired(NULL, 3, 0), "nothing");
+}
+
+/* REQ-0050: which playlist a knob shows while nobody chooses */
+static void test_idle_list(void)
+{
+    static const char P[] = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", A[] = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy", C[] = "chosen", F[] = "first";
+    CHECK(spotify_idle_list(P, false, C, F) == P, "the playlist that plays, also when it is in no list");
+    CHECK(spotify_idle_list(A, false, C, F) == C && spotify_idle_list(A, true, C, F) == A, "an album only when the knob has it in its list");
+    CHECK(spotify_idle_list("", true, C, F) == C && spotify_idle_list(NULL, false, C, F) == C, "nothing plays: the one chosen last");
+    CHECK(spotify_idle_list("", false, "", F) == F && spotify_idle_list("", false, NULL, F) == F, "nothing chosen yet: the first");
+    CHECK(!spotify_idle_list("", false, "", "")[0] && !spotify_idle_list(NULL, false, NULL, NULL)[0], "no list");
 }
 
 int main(void)
 {
     test_covers();
+    test_idle_list();
     test_icons();
     test_op_state();
     test_caption();
