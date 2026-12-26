@@ -6,7 +6,7 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'u
 const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
 const src = between('/* ==API-ERR-BEGIN==', '/* ==API-ERR-END== */') + between('/* ==BACKUP-PURE-BEGIN== */', '/* ==BACKUP-PURE-END== */') + between('/* ---- バックアップ / 復元', "$('bkReset').onclick=");
 
-// answers: url -> value, Error, or missing (then {}). confirms: what the user answers, one after the other.
+// answers: url -> value, Error, a promise of one, or missing (then {}). confirms: what the user answers, one after the other.
 function page({ answers = {}, confirms = [] }) {
   const els = {}, calls = [], asked = [], files = [];
   const el = () => ({ value: '', textContent: '', innerHTML: '', className: '', disabled: false, checked: false, style: {}, kids: [],
@@ -14,7 +14,7 @@ function page({ answers = {}, confirms = [] }) {
   const $ = id => els[id] || (els[id] = el());
   const api = async (url, opt = {}) => {
     calls.push((opt.method || 'GET') + ' ' + url);
-    const a = answers[(opt.method || 'GET') + ' ' + url];
+    const a = await answers[(opt.method || 'GET') + ' ' + url];
     if (a instanceof Error) throw a;
     return a === undefined ? {} : a;
   };
@@ -125,13 +125,15 @@ t('restore: a file with settings of a newer format says what to do, whatever els
     p = await choose(wrong(c), answer);
     assert(/pages 配列がありません/.test(says(p)) && !/NEWER/.test(says(p)), JSON.stringify(c));
   }
-  p = page({});                         // another file is chosen before the answer comes
+  let answer;                           // another file is chosen before the answer comes
+  p = page({ answers: { 'POST /api/config/validate': new Promise(r => { answer = r; }) } });
   const [a, b] = [wrong({ format: 3 }), FILE].map(text => ({ name: 'b.json', size: text.length, text: async () => text }));
   p.$('bkFile').files = [a];
   const first = p.$('bkFile').onchange();
-  await null; await null;
   p.$('bkFile').files = [b];
   await p.$('bkFile').onchange();
+  assert.strictEqual(p.calls.length, 1);
+  answer(newer);
   await first;
   assert(!says(p) && p.$('bkImpOpt').style.display === '', says(p));
   p = await choose('not json', newer);
