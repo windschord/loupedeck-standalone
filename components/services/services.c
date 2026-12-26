@@ -1094,7 +1094,7 @@ esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *i
     if (e == ESP_OK) {
         e = nvs_put(r, NVS_KEY_CLIENT, in->client_id);
         if (e != ESP_OK && r->refresh[0]) {
-            (void)refresh_put(r, r->refresh);
+            r->refresh_dirty = refresh_put(r, r->refresh) != ESP_OK;    /* as in services_set_client_id() */
         }
     }
     if (e != ESP_OK) {
@@ -1129,6 +1129,7 @@ void services_status(const svc_service_t *s, svc_status_t *out)
     ST_LOCK(r);
     out->linked = s->auth == SVC_AUTH_NONE || r->refresh[0] != 0 || r->unlink_pending;   /* unlink not yet persisted: still linked */
     out->unlink_pending = r->unlink_pending;
+    out->not_saved = r->refresh_dirty && r->refresh[0] != 0;
     out->client_id_set = r->client_id[0] != 0;
     strlcpy(out->client_id, r->client_id, sizeof(out->client_id));
     out->auth_pending = r->pending_us && esp_timer_get_time() - r->pending_us < PENDING_MAX_US;
@@ -1151,6 +1152,7 @@ cJSON *services_list_json(void)
         if (o) {
             cJSON_AddBoolToObject(o, "linked", st.linked);
             cJSON_AddBoolToObject(o, "unlink_pending", st.unlink_pending);
+            cJSON_AddBoolToObject(o, "not_saved", st.not_saved);
             cJSON_AddBoolToObject(o, "client_id_set", st.client_id_set);
             cJSON_AddStringToObject(o, "client_id", st.client_id);
             cJSON_AddBoolToObject(o, "auth_pending", st.auth_pending);

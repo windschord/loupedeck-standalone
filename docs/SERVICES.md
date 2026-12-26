@@ -133,7 +133,7 @@ static const svc_mode_t MODES[] = {
 
 | メソッド | パス | 内容 |
 |---|---|---|
-| GET | `/api/services` | `[ {id, name, auth, setup_help, redirect_uri?, ops:[{id,label,inputs:["key","rotate","press"],params:[…]}], modes:[{id,label,kind:"delta"|"select",params:[…]}], status:{linked, client_id_set, client_id, auth_pending, last_error}} ]`。パラメータは `{name,label,type,required,min/max/default | choices | max_len,max_items,hint}`。**トークン類は含まない** |
+| GET | `/api/services` | `[ {id, name, auth, setup_help, redirect_uri?, ops:[{id,label,inputs:["key","rotate","press"],params:[…]}], modes:[{id,label,kind:"delta"|"select",params:[…]}], status:{linked, unlink_pending, not_saved, client_id_set, client_id, auth_pending, last_error}} ]`。パラメータは `{name,label,type,required,min/max/default | choices | max_len,max_items,hint}`。`unlink_pending`: 解除を NVS に保存できておらず、再起動すると連携が戻る。`not_saved`: 新しい refresh token を NVS に保存できておらず、再起動すると連携が切れることがある (連携を使うたびに保存し直す)。どちらも「連携」タブに出す。**トークン類は含まない** |
 | POST | `/api/services/<id>/client` | `{"client_id":"…"}` |
 | POST | `/api/services/<id>/auth/start` | `{"url":"…"}` |
 | POST | `/api/services/<id>/auth/finish` | `{"input":"…"}` (最大 14 秒待つ。タイムアウトは 504。504 を返した時点でその認可 (同じ世代・試行番号のもの。より新しい認可や保存済みの連携は消さない) は破棄され、遅れて終わったトークン交換の結果は保存されない。ワーカーはキューから取り出した時点で期限を確認し、io ロック待ちとトークン交換 (`http_do`) には同じ絶対期限の残り時間だけを使う (新しい 15 秒を与えない)。逆に保存が始まっていれば 504 ではなく実際の結果 (成功) を返す) |
