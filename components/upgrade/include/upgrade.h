@@ -20,6 +20,6 @@ int upgrade_compare(const upgrade_release_t *a, const upgrade_release_t *b);
 
 /**
  * True: `version` (this firmware) is a release, and a newer one already ran here; its number is in newest. Otherwise remembers this
- * release in NVS if it is the newest one. Call it after nvs_flash_init(), before anything reads or changes stored data.
+ * release in NVS if it is the newest one. Call it after nvs_keep_init(), before anything reads or changes stored data.
  */
 bool upgrade_is_downgrade(const char *version, char *newest, size_t newest_len);

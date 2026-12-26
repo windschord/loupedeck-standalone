@@ -23,6 +23,21 @@ static int g_fail, g_checks;
 #define CHECK(cond) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
 /* ---- the parts of the firmware around config.c */
+static int g_syncs, g_bad_first, g_bad_last;    /* the card does not store the files written as number first..last from now on */
+int fsync(int fd)
+{
+    (void)fd;
+    g_syncs++;
+    return g_syncs >= g_bad_first && g_syncs <= g_bad_last ? -1 : 0;
+}
+
+static void bad_card(int first, int last)
+{
+    g_syncs = 0;
+    g_bad_first = first;
+    g_bad_last = last;
+}
+
 static bool g_flash_has_old, g_flash_fails;
 static int g_flash_reads;
 esp_err_t flash_migrate_to_card(bool *found, int *skipped, bool pairing)
@@ -49,7 +64,7 @@ static esp_err_t validator(const cJSON *a, char *err, size_t err_len)
 /* ---- helpers */
 static char *slurp(const char *path)    /* static buffer; NULL: no such file */
 {
-    static char b[4][32768];
+    static char b[4][CONFIG_MAX_FILE_BYTES + 1];
     static int next;
     char *p = b[next++ % 4];
     FILE *f = fopen(path, "rb");
@@ -363,6 +378,157 @@ static bool boot_refused(int format)
     return config_newer_format() == format && config_init() == ESP_ERR_NOT_SUPPORTED && !s_root;
 }
 
+/* The card fails while config.json is overwritten with the converted settings: the old file comes back and is converted again.
+ * Files written: .format-1.tmp, .format-1, config.json.tmp, config.json (fails), and config.json with the old content. */
+static void test_convert_interrupted(void)
+{
+    char err[200];
+    new_card();
+    boot();
+    put(CONFIG_FILE_PATH, MINE);
+    const struct utimbuf when = { 1766366000, 1766366000 };
+    CHECK(utime(CONFIG_FILE_PATH, &when) == 0);
+    firmware(2);
+    bad_card(4, 4);
+    boot();
+    struct stat st;
+    CHECK(stat(CONFIG_FILE_PATH, &st) == 0 && st.st_mtime == when.modtime);
+    CHECK(g_syncs == 5 && running("Two Mine") && s_info.converted_from == 1 && s_info.convert_failed && !s_info.degraded);
+    CHECK(holds(CONFIG_FILE_PATH, MINE) && holds(CONFIG_FILE_PATH ".tmp", NULL) && holds(KEPT(1), MINE));
+    bad_card(0, 0);
+    boot();
+    CHECK(running("Two Mine") && s_info.converted_from == 1 && !s_info.convert_failed && stored_format(2));
+
+    /* the old file cannot be put back either: nothing is lost, the next boot finishes the converted one */
+    put(CONFIG_FILE_PATH, MINE);
+    CHECK(unlink(KEPT(1)) == 0);
+    bad_card(4, 5);
+    boot();
+    CHECK(running("Two Mine") && s_info.convert_failed && holds(CONFIG_FILE_PATH, NULL) && holds(KEPT(1), MINE));
+    bad_card(0, 0);
+    boot();
+    CHECK(running("Two Mine") && !s_info.convert_failed && !s_info.degraded && stored_format(2) && holds(KEPT(1), MINE));
+
+    /* or a save does */
+    put(CONFIG_FILE_PATH, MINE);
+    CHECK(unlink(KEPT(1)) == 0);
+    bad_card(4, 5);
+    boot();
+    bad_card(0, 0);
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK && running("Two Next") && holds(KEPT(1), MINE));
+    CHECK(!strstr(slurp(CONFIG_FILE_PATH), "Mine") && holds(CONFIG_FILE_PATH ".tmp", NULL));
+}
+
+/* `len` bytes, of which `tail` is the end */
+static char *sized(size_t len, const char *tail)
+{
+    char *t = malloc(len + 1);
+    const int n = snprintf(t, len + 1, "{\"pages\":[{\"name\":\"Mine\"}],\"x\":\"");
+    memset(t + n, 'x', len - (size_t)n);
+    strcpy(t + len - strlen(tail), tail);
+    return t;
+}
+
+static void put_sized(const char *path, size_t len, const char *tail)
+{
+    char *t = sized(len, tail);
+    put(path, t);
+    free(t);
+}
+
+/* Settings that fit without "format", "saved_at" and "history" can be loaded, saved, exported and restored; one byte more is refused everywhere */
+static void test_size_limit(void)
+{
+    char err[200];
+    config_version_t v[4];
+    new_card();
+    boot();
+    char *full = sized(CONFIG_MAX_BYTES, "\"}");
+    put(CONFIG_FILE_PATH, full);
+    boot();
+    CHECK(running("Mine") && !s_info.degraded);
+    char *t = config_to_text();                 /* the backup */
+    CHECK(strlen(t) > CONFIG_MAX_BYTES && strlen(t) <= CONFIG_MAX_FILE_BYTES);
+    CHECK(config_set_from_text(NEXT, 1766366000, err, sizeof(err)) == ESP_OK && running("Next"));
+    CHECK(config_check_text(t, err, sizeof(err)) == ESP_OK && running("Next"));
+    CHECK(config_set_from_text(t, 1766366000, err, sizeof(err)) == ESP_OK && running("Mine"));
+    free(t);
+    boot();                                     /* now the file has both */
+    CHECK(running("Mine") && !s_info.degraded && strstr(slurp(CONFIG_FILE_PATH), "\"saved_at\":1766366000"));
+    t = config_to_text();
+    CHECK(config_set_from_text(NEXT, 1766366001, err, sizeof(err)) == ESP_OK);
+    CHECK(config_history_list(v, 4) == 3 && config_history_restore(v[0].id, 1766366002, err, sizeof(err)) == ESP_OK && running("Mine"));
+    CHECK(config_set_from_text(t, 0, err, sizeof(err)) == ESP_OK && running("Mine"));
+    free(t);
+    free(full);
+
+    /* a version without "history" gets today's */
+    put_sized(CONFIG_HISTORY_DIR "/000099.json", CONFIG_MAX_BYTES, "\"}");
+    CHECK(config_set_from_text("{\"history\":100,\"pages\":[{\"name\":\"Next\"}]}", 1766366003, err, sizeof(err)) == ESP_OK);
+    CHECK(config_history_restore(99, 1766366004, err, sizeof(err)) == ESP_OK && running("Mine"));
+    boot();
+    CHECK(running("Mine") && !s_info.degraded && strstr(slurp(CONFIG_FILE_PATH), "\"history\":100"));
+
+    /* the conversion has the same limit */
+    put_sized(CONFIG_FILE_PATH, CONFIG_MAX_BYTES + 11, "\",\"format\":2}");
+    firmware(3);
+    boot();
+    CHECK(running("Mine") && s_info.converted_from == 2 && !s_info.convert_failed && stored_format(3));
+    firmware(1);
+    /* one byte more in a newer format: too new, not broken */
+    put_sized(CONFIG_FILE_PATH, CONFIG_MAX_BYTES + 12, "\",\"format\":3}");
+    CHECK(boot_refused(3));
+    new_card();
+    boot();
+
+    static const char *const tails[] = { "\"}", "\",\"format\":1}", "\",\"saved_at\":1766366000,\"format\":1}",
+                                         "\",\"history\":100,\"saved_at\":1766366000,\"format\":1}" };
+    static const size_t own[] = { 0, 11, 11 + 22, 11 + 22 + 14 };
+    for (size_t i = 0; i < 4; i++) {
+        full = sized(CONFIG_MAX_BYTES + own[i], tails[i]);
+        CHECK(config_check_text(full, err, sizeof(err)) == ESP_OK);
+        put(CONFIG_FILE_PATH, full);
+        boot();
+        CHECK(running("Mine") && !s_info.degraded);
+        free(full);
+        full = sized(CONFIG_MAX_BYTES + own[i] + 1, tails[i]);
+        CHECK(config_check_text(full, err, sizeof(err)) == ESP_ERR_INVALID_ARG && strstr(err, "larger"));
+        CHECK(config_set_from_text(full, 1766366000, err, sizeof(err)) == ESP_ERR_INVALID_ARG && strstr(err, "larger"));
+        put(CONFIG_FILE_PATH, full);
+        boot();
+        CHECK(running(default_page()) && s_info.config_recovered && strstr(s_info.note, "larger"));
+        free(full);
+    }
+    CHECK(config_check_text("{", err, sizeof(err)) != ESP_OK && config_check_text("{\"pages\":[]}", err, sizeof(err)) != ESP_OK);
+    CHECK(config_check_text("{\"format\":2,\"pages\":[{\"name\":\"X\"}]}", err, sizeof(err)) != ESP_OK);
+}
+
+/* A restore asks first whether the config can be replaced: the answer is that of the save, and nothing is replaced yet */
+static void test_prepare(void)
+{
+    char err[200] = "";
+    new_card();
+    boot();
+    put(CONFIG_FILE_PATH, MINE);
+    boot();
+    CHECK(config_prepare_save(err, sizeof(err)) == ESP_OK && holds(CONFIG_FILE_PATH, MINE) && running("Mine"));
+
+    CHECK(mkdir(KEPT(1), 0755) == 0);           /* the old file cannot be kept, so the converted settings are only in RAM */
+    firmware(2);
+    boot();
+    CHECK(config_prepare_save(err, sizeof(err)) == ESP_ERR_INVALID_STATE && strstr(err, "format-1") && holds(CONFIG_FILE_PATH, MINE));
+    CHECK(rmdir(KEPT(1)) == 0);
+    CHECK(config_prepare_save(err, sizeof(err)) == ESP_OK && holds(KEPT(1), MINE) && holds(CONFIG_FILE_PATH, MINE));
+    CHECK(running("Two Mine") && s_info.convert_failed);        /* as before */
+    CHECK(config_set_from_text(NEXT, 0, err, sizeof(err)) == ESP_OK && running("Two Next") && holds(KEPT(1), MINE));
+    firmware(1);
+
+    new_card();
+    g_flash_has_old = g_flash_fails = true;
+    boot();
+    CHECK(config_prepare_save(err, sizeof(err)) == ESP_ERR_INVALID_STATE && holds(CONFIG_FILE_PATH, NULL));
+}
+
 /* An older firmware does not run on newer settings: it says so and changes nothing (REQ-0051) */
 static void test_newer_format(void)
 {
@@ -466,6 +632,9 @@ int main(void)
     test_no_number();
     test_older_format();
     test_convert_not_stored();
+    test_convert_interrupted();
+    test_size_limit();
+    test_prepare();
     test_newer_format();
     test_newer_received();
     test_broken_format();

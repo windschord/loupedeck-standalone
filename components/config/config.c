@@ -103,11 +103,16 @@ static esp_err_t save_text(const char *text)
     return err;
 }
 
+static void format_path(char out[STORAGE_PATH_MAX])
+{
+    snprintf(out, STORAGE_PATH_MAX, CONFIG_FILE_PATH ".format-%d", s_file_format);
+}
+
 /* REQ-0038: a config.json of an older format is kept as it was, one file per format (the last one) */
 static esp_err_t keep_format_file(void)
 {
     char path[STORAGE_PATH_MAX];
-    snprintf(path, sizeof(path), CONFIG_FILE_PATH ".format-%d", s_file_format);
+    format_path(path);
     if (config_same_content(CONFIG_FILE_PATH, path)) {
         return ESP_OK;
     }
@@ -125,6 +130,33 @@ esp_err_t config_check(cJSON *j, char *err, size_t err_len)
     return r == ESP_OK ? config_validate(j, err, err_len) : r;
 }
 
+/* The firmware sets the format, the time of saving and (when a version is restored) the number of versions by itself. They do not
+ * count for the limit: else settings that were accepted once could not be saved or restored any more. */
+static size_t own_bytes(const cJSON *root)
+{
+    static const char *const own[] = { "format", "saved_at", "history" };
+    size_t sum = 0;
+    for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        const cJSON *n = cJSON_GetObjectItem(root, own[i]);
+        char *v = cJSON_IsNumber(n) ? cJSON_PrintUnformatted(n) : NULL;
+        if (v) {
+            sum += strlen(",\"\":") + strlen(own[i]) + strlen(v);
+        }
+        free(v);
+    }
+    return sum;
+}
+
+/* `len`: the size of `root` as text */
+static esp_err_t check_size(const cJSON *root, size_t len, char *err, size_t err_len)
+{
+    if (len > CONFIG_MAX_BYTES + own_bytes(root)) {
+        SET_ERR("config larger than %d bytes", CONFIG_MAX_BYTES);
+        return ESP_ERR_INVALID_ARG;
+    }
+    return ESP_OK;
+}
+
 /* LOAD_OLD: valid after the conversion, which is only in RAM yet */
 typedef enum { LOAD_MISSING, LOAD_UNREADABLE, LOAD_INVALID, LOAD_NEWER, LOAD_OLD, LOAD_OK } load_result_t;
 
@@ -133,13 +165,13 @@ int config_newer_format(void)
 {
     static const char *const paths[] = { CONFIG_FILE_PATH, CONFIG_FILE_PATH STORAGE_TMP_SUFFIX /* a save that was interrupted */ };
     int newer = 0;
-    char *buf = malloc(CONFIG_MAX_BYTES + 1);
+    char *buf = malloc(CONFIG_MAX_FILE_BYTES + 1);
     for (size_t i = 0; buf && i < sizeof(paths) / sizeof(paths[0]); i++) {
         FILE *f = fopen(paths[i], "r");
         if (!f) {
             continue;
         }
-        buf[fread(buf, 1, CONFIG_MAX_BYTES, f)] = 0;
+        buf[fread(buf, 1, CONFIG_MAX_FILE_BYTES, f)] = 0;
         fclose(f);
         cJSON *j = config_json_parse_limited(buf, NULL, 0);     /* broken or cut short: config_init() looks at it */
         const int n = j ? config_format_of(j) : 0;
@@ -161,13 +193,13 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
         snprintf(why, why_len, "%s", strerror(errno));
         return missing && !storage_interrupted(CONFIG_FILE_PATH) ? LOAD_MISSING : LOAD_UNREADABLE;
     }
-    char *buf = malloc(CONFIG_MAX_BYTES + 2);
+    char *buf = malloc(CONFIG_MAX_FILE_BYTES + 2);
     if (!buf) {
         fclose(f);
         snprintf(why, why_len, "out of memory");
         return LOAD_UNREADABLE;
     }
-    size_t n = fread(buf, 1, CONFIG_MAX_BYTES + 1, f);
+    size_t n = fread(buf, 1, CONFIG_MAX_FILE_BYTES + 1, f);
     bool read_error = ferror(f) != 0 || (n == 0 && storage_interrupted(CONFIG_FILE_PATH));
     fclose(f);
     if (read_error) {
@@ -177,12 +209,14 @@ static load_result_t load_file(cJSON **out, char *why, size_t why_len)
     }
     buf[n] = 0;
     load_result_t r = LOAD_INVALID;
-    if (n > CONFIG_MAX_BYTES) {
-        snprintf(why, why_len, "file larger than %d bytes", CONFIG_MAX_BYTES);
+    if (n > CONFIG_MAX_FILE_BYTES) {
+        snprintf(why, why_len, "config larger than %d bytes", CONFIG_MAX_BYTES);
     } else {
         cJSON *j = config_json_parse_limited(buf, why, why_len);
         s_file_format = j ? config_format_of(j) : 0;
-        esp_err_t e = j ? config_check(j, why, why_len) : ESP_FAIL;
+        /* a newer format may have another limit: that file is not broken */
+        esp_err_t e = !j ? ESP_FAIL : s_file_format > s_format ? ESP_OK : check_size(j, n, why, why_len);
+        e = e == ESP_OK ? config_check(j, why, why_len) : e;
         if (e == ESP_OK) {
             *out = j;
             r = s_file_format < s_format ? LOAD_OLD : LOAD_OK;
@@ -223,23 +257,31 @@ static void note(const char *what, const char *detail)
 }
 
 /* REQ-0038: put the converted settings on the card, but only after the file they come from was kept. If that fails, config.json
- * stays as it is and the next boot converts it again. */
+ * stays as it is and the next boot converts it again. Only if the card fails while config.json is overwritten and then cannot
+ * take the old file back either, the next boot finishes writing the converted one instead; the old one is in .format-N. */
 static void store_converted(cJSON *root)
 {
     s_info.converted_from = s_file_format;
     struct stat st;
     const bool have_time = stat(CONFIG_FILE_PATH, &st) == 0;
+    const struct utimbuf saved = { .actime = have_time ? st.st_mtime : 0, .modtime = have_time ? st.st_mtime : 0 };
     char *t = cJSON_PrintUnformatted(root);
     bool ok = keep_format_file() == ESP_OK;
     s_save_mode = ok ? SAVE_NORMAL : SAVE_KEEP_FORMAT;
-    ok = ok && t && strlen(t) <= CONFIG_MAX_BYTES && save_text(t) == ESP_OK;
+    ok = ok && t && check_size(root, strlen(t), NULL, 0) == ESP_OK && save_text(t) == ESP_OK;
     free(t);
     if (!ok) {
+        if (s_save_mode == SAVE_NORMAL) {
+            char kept[STORAGE_PATH_MAX];
+            format_path(kept);
+            if (storage_undo_write(CONFIG_FILE_PATH, kept) == ESP_OK && have_time) {
+                utime(CONFIG_FILE_PATH, &saved);
+            }
+        }
         s_info.convert_failed = true;
         note("the converted settings could not be stored", NULL);
     } else if (have_time) {     /* when these settings were saved, for the history */
-        const struct utimbuf u = { .actime = st.st_mtime, .modtime = st.st_mtime };
-        utime(CONFIG_FILE_PATH, &u);
+        utime(CONFIG_FILE_PATH, &saved);
     }
     ESP_LOGW(TAG, "config.json converted from format %d to %d%s", s_info.converted_from, s_format, ok ? "" : ", NOT STORED");
 }
@@ -533,11 +575,9 @@ static esp_err_t set_from_json(cJSON *j, time_t now, char *err, size_t err_len)
     xSemaphoreGive(s_lock);
     char *t = cJSON_PrintUnformatted(j);
     esp_err_t r = ESP_ERR_NO_MEM;
-    if (t && strlen(t) > CONFIG_MAX_BYTES) {        /* the next boot would refuse it */
-        SET_ERR("config larger than %d bytes", CONFIG_MAX_BYTES);
-        r = ESP_ERR_INVALID_ARG;
-    } else if (t) {
-        r = save_version(t, j, now, err, err_len);
+    if (t) {
+        r = check_size(j, strlen(t), err, err_len);     /* the next boot would refuse it */
+        r = r == ESP_OK ? save_version(t, j, now, err, err_len) : r;
     }
     storage_unlock();
     free(t);
@@ -560,6 +600,27 @@ esp_err_t config_set_from_text(const char *text, time_t now, char *err, size_t e
 {
     cJSON *j = config_json_parse_limited(text, err, err_len);
     return j ? set_from_json(j, now, err, err_len) : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t config_check_text(const char *text, char *err, size_t err_len)
+{
+    cJSON *j = config_json_parse_limited(text, err, err_len);
+    esp_err_t r = j ? config_check(j, err, err_len) : ESP_ERR_INVALID_ARG;
+    char *t = r == ESP_OK ? cJSON_PrintUnformatted(j) : NULL;
+    if (r == ESP_OK) {
+        r = t ? check_size(j, strlen(t), err, err_len) : ESP_ERR_NO_MEM;
+    }
+    free(t);
+    cJSON_Delete(j);
+    return r;
+}
+
+esp_err_t config_prepare_save(char *err, size_t err_len)
+{
+    storage_lock();
+    esp_err_t r = keep_old_before_save(err, err_len);
+    storage_unlock();
+    return r;
 }
 
 /* ---------------------------------------------------------------- history */
@@ -590,10 +651,10 @@ char *config_history_text(uint32_t id)
     if (!config_history_path(CONFIG_HISTORY_DIR, id, path, sizeof(path))) {
         return NULL;
     }
-    char *buf = malloc(CONFIG_MAX_BYTES + 1);
+    char *buf = malloc(CONFIG_MAX_FILE_BYTES + 1);
     storage_lock();
     FILE *f = buf ? fopen(path, "rb") : NULL;
-    size_t n = f ? fread(buf, 1, CONFIG_MAX_BYTES, f) : 0;
+    size_t n = f ? fread(buf, 1, CONFIG_MAX_FILE_BYTES, f) : 0;
     bool ok = f && !ferror(f) && n > 0;
     if (f) {
         fclose(f);

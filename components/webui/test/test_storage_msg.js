@@ -19,7 +19,7 @@ assert(r.bad && r.repeat && /退避を試し/.test(r.text) && !/\(\)/.test(r.tex
 r = of({ config_converted_from: 1 });
 assert(!r.bad && !r.repeat && /変換しました/.test(r.text) && /config\.json\.format-1/.test(r.text));
 r = of({ config_converted_from: 1, config_convert_failed: true });
-assert(r.bad && !r.repeat && /書き込めませんでした/.test(r.text));
+assert(r.bad && !r.repeat && /書き込めませんでした/.test(r.text) && /残っていて/.test(r.text) && !/変わって/.test(r.text));
 r = of({ migrated: true });
 assert(!r.bad && !r.repeat && /内蔵フラッシュ/.test(r.text));
 assert(of({ config_recovered: true, config_bad_saved: true }).bad);     // after the save that replaced a broken file
