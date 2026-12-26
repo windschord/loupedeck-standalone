@@ -38,15 +38,14 @@
  table.tok{border-collapse:collapse;width:100%;margin-top:6px} table.tok td,table.tok th{border-bottom:1px solid #333;padding:4px 6px;text-align:left}
  #newTok{display:none;margin:8px 0;padding:8px;background:#102010;border:1px solid #3a6;border-radius:4px;word-break:break-all}
  #newTok code{user-select:all}
- .deck{display:flex;gap:6px;align-items:flex-start;background:#000;padding:0 4px;width:min-content}
- .deck .grid{padding:4px 0;background:none}
+ /* one grid for the keys and the knobs, so that a row is as high as its longest text */
+ .deck{display:grid;grid-template-columns:60px repeat(4,90px) 60px;gap:6px 4px;background:#000;padding:4px;width:min-content}
+ .deck .grid,.kcol{display:contents}
  .cell{display:flex;flex-direction:column}
- /* the assigned function below each key / side screen: 3 lines, the rest in the tooltip */
- .cell .fn{height:39px;margin-top:2px;font-size:10px;line-height:13px;color:#9fd3ff;text-align:center;overflow:hidden;overflow-wrap:anywhere;
-      display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;cursor:pointer}
+ /* the assigned function below each key / side screen */
+ .cell .fn{flex:1;min-height:13px;margin-top:2px;font-size:10px;line-height:13px;color:#9fd3ff;text-align:center;overflow-wrap:anywhere;white-space:pre-line;cursor:pointer}
  .auto{position:relative;color:#888;font-size:10px;text-align:center}
  .done{color:#8f8;margin-left:8px;align-self:center} .done.err{color:#f88}
- .kcol{display:flex;flex-direction:column;gap:4px;padding:4px 0}
  .knob{width:60px;height:90px;background:#111;border:2px solid #333;box-sizing:border-box;color:#fff;font-size:11px;
       display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
  .knob.sel{border-color:#ff0}
@@ -308,7 +307,8 @@ async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
 /* a key / side screen (d) with the assigned function below it (REQ-0052) */
-function cell(d,fn,pick){const c=document.createElement('div');c.className='cell';const f=document.createElement('div');f.className='fn';f.textContent=fn;f.title=d.title=fn;
+function cell(d,fn,row,col,pick){const c=document.createElement('div');c.className='cell';c.style.gridArea=row+' / '+col;
+ const f=document.createElement('div');f.className='fn';f.textContent=fn;
  d.onclick=f.onclick=pick;c.append(d,f);return c;}
 /* the device draws something here by itself (a cover, the state, the mode of a dial); the page does not know what */
 function autoNote(){const s=document.createElement('span');s.className='auto';s.textContent='本体で表示';return s;}
@@ -318,7 +318,7 @@ async function drawGrid(){
  const g=$('grid');g.innerHTML='';
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
-  const c0=cell(d,fnKey(k,pageNames()),()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();});
+  const c0=cell(d,fnKey(k,pageNames()),1+(i>>2),2+i%4,()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();});
   if(k&&(builtinName(k.icon)||(k.toggle&&!k.icon))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(c0);continue;}
   if(k&&!k.icon&&!k.label&&k.action&&k.action.type==='service'){d.appendChild(autoNote());g.appendChild(c0);continue;}
   if(k&&k.icon){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
@@ -344,9 +344,9 @@ async function drawKnobs(){
    if(k&&builtinName(k.icon)&&hasSide){d.appendChild(builtinView(k,26,false));}
    else if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
    const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
-   const c0=cell(d,fnKnob(k,pageNames()),()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();});
+   const c0=cell(d,fnKnob(k,pageNames()),1+(i-1)%3,i<4?1:6,()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();});
    if(k&&k.dial&&hasSide&&!k.icon){d.appendChild(autoNote());g.appendChild(c0);continue;}   /* the dial takes the place of the label */
-   const s=document.createElement('span');s.textContent=(k&&!(hasSide&&builtinName(k.icon))&&k.label)||'';
+   const s=document.createElement('span');s.textContent=(k&&!(hasSide&&(builtinName(k.icon)||k.dial))&&k.label)||'';
    if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'11px',medium:'14px',large:'18px'}[k.label_size||'small'];
     d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
    d.appendChild(s);g.appendChild(c0);}}
@@ -374,24 +374,31 @@ function pCheck(p,v,e){const bytes=x=>new TextEncoder().encode(x).length;
  else if(p.type==='enum'){if(!p.choices.some(c=>c.value===v))e(p.name,p.label+' は '+p.choices.map(c=>c.value).join(' / ')+' のいずれかです');}
  else if(p.type==='urilist'){if(!Array.isArray(v)||v.length<1||v.length>p.max_items||v.some(x=>typeof x!=='string'||x===''||bytes(x)>p.max_len))e(p.name,p.label+' は 1〜'+p.max_items+' 件の文字列にしてください');}
  else if(typeof v!=='string'||v===''||bytes(v)>p.max_len)e(p.name,p.label+' は 1〜'+p.max_len+' バイトの文字列にしてください');}
-/* what a key / knob does, in one line, for the preview (REQ-0052). Never '' for something that is assigned; addresses only by host (a URL can
- * hold a secret), and names the page does not know as they are. */
-function fnAct(a,pages){if(!isObj(a)||!a.type)return '設定あり';const t=a.type;
- if(t==='service'){const s=svcFind(a.service),o=opFind(s,a.op);return (s?s.name:a.service||'サービス')+': '+(o?o.label:a.op||'?');}
- if(t==='page'){if(a.page!==undefined){const n=typeof a.page==='number'?pages[a.page]:a.page;return 'ページ: '+(n===undefined?a.page:n);}return a.delta<0?'前のページ':'次のページ';}
- if(t==='script')return 'スクリプト: '+(a.fn||'?');
- if(t==='mqtt')return 'MQTT: '+(a.topic||'?');
- if(t==='wol')return 'PCの起動 (WoL)';
- if(t==='http'){let h='';try{h=new URL(a.url).hostname;}catch(e){}return 'HTTP: '+(h||(a.method||'GET'));}
- if(t==='pc')return 'PC: '+(a.cmd==='hotkey'?(Array.isArray(a.keys)?a.keys.join('+'):'ショートカット'):({text:'文字の入力',launch:'開く',media:'メディア操作',run:'実行 '+(a.id||'?')}[a.cmd]||a.cmd||'?'));
- return String(t);}
+/* what a key / knob does, for the preview (REQ-0052). Never '' for something that is assigned; addresses only by host and typed text not at all
+ * (they can hold a secret), and names the page does not know as they are. */
+const PC_CMD={text:'文字の入力',launch:'開く'}, PC_MEDIA={play_pause:'再生 / 一時停止',next:'次の曲',prev:'前の曲',vol_up:'音量を上げる',vol_down:'音量を下げる',mute:'ミュート'};
+const nameOf=(map,v)=>Object.prototype.hasOwnProperty.call(map,v)?map[v]:String(v||'?');
+/* [what it goes through ('' = none), what it does] */
+function fnParts(a,pages){if(!isObj(a)||!a.type)return ['','設定あり'];const t=a.type;
+ if(t==='service'){const s=svcFind(a.service),o=opFind(s,a.op);return [s?s.name:String(a.service||'サービス'),o?o.label:String(a.op||'?')];}
+ if(t==='page'){if(a.page!==undefined)return ['ページ',(typeof a.page==='number'?pages[a.page]:a.page)||String(a.page)];
+  const n=a.delta;return ['',n===1?'次のページ':n===-1?'前のページ':n>0?n+'ページ先':n<0?-n+'ページ前':'ページ移動 (設定なし)'];}
+ if(t==='script')return ['スクリプト',a.fn||'?'];
+ if(t==='mqtt')return ['MQTT',a.topic||'?'];
+ if(t==='wol')return ['','PCの起動 (WoL)'];
+ if(t==='http'){let h='';try{h=new URL(a.url).hostname;}catch(e){}return ['HTTP',h||a.method||'GET'];}
+ if(t==='pc')return ['PC',a.cmd==='hotkey'?(Array.isArray(a.keys)?a.keys.join('+'):'ショートカット'):a.cmd==='media'?nameOf(PC_MEDIA,a.action):a.cmd==='run'?'実行 '+(a.id||'?'):nameOf(PC_CMD,a.cmd)];
+ return ['',String(t)];}
+const fnAct=(a,pages)=>fnParts(a,pages).filter(x=>x).join(': ');
 const fnKey=(k,pages)=>k&&k.action?fnAct(k.action,pages):'';
+/* one line for each direction; what all of them go through is named once */
 function fnKnob(k,pages){if(!k)return '';
- if(k.dial){const d=k.dial,s=svcFind(d.service),l=(Array.isArray(d.modes)?d.modes:[]).map(m=>{const id=isObj(m)?m.mode:'?',f=modeFind(s,id);return f?f.label:id;});
-  return (s?s.name:d.service||'サービス')+': '+l.join('・');}
- const p=[];const w=k.cw&&fnAct(k.cw,pages),c=k.ccw&&fnAct(k.ccw,pages);
- if(w&&c)p.push(w===c?'回す '+w:'右 '+w,...(w===c?[]:['左 '+c]));else if(w)p.push('右 '+w);else if(c)p.push('左 '+c);
- if(k.press)p.push('押す '+fnAct(k.press,pages));return p.join(' / ');}
+ if(k.dial){const d=k.dial,s=svcFind(d.service),l=(Array.isArray(d.modes)?d.modes:[]).map(m=>{const id=isObj(m)?String(m.mode):'?',f=modeFind(s,id);return f?f.label:id;});
+  return (s?s.name:String(d.service||'サービス'))+': '+l.join('・');}
+ const same=k.cw&&JSON.stringify(k.cw)===JSON.stringify(k.ccw);
+ const p=[[same?'回す':'右',k.cw],['左',same?null:k.ccw],['押す',k.press]].filter(x=>x[1]).map(([n,a])=>[n,...fnParts(a,pages)]);
+ const via=p.length>1&&p[0][1]&&p.every(x=>x[1]===p[0][1])?p[0][1]:'';
+ return (via?[via]:[]).concat(p.map(x=>x[0]+' '+(!via&&x[1]?x[1]+': ':'')+x[2])).join('\n');}
 const HTTP_METHODS=['GET','POST','PUT','PATCH','DELETE','HEAD'];   /* act_http.c parse_method (case-insensitive) */
 const ACT_HTTP_TIMEOUT_MAX=10000, SCRIPT_MAX_ARGS=8, SCRIPT_FN_MAX=63;
 const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -682,7 +689,7 @@ const afMsg=(label,errors)=>label+': '+errors.map(e=>e.msg).join(' / ');
 async function afTest(c){const r=c.get(true);if(r.errors.length)return msg(afMsg('入力エラー',r.errors),1);if(!r.action)return msg('action が空です',1);
  try{await api('/api/actions/test',{method:'POST',body:JSON.stringify(r.action)});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}}
 const pageNames=()=>cfg.pages.map(p=>p.name);
-/* the answer to a press of 反映 / 削除, next to the button: what the page shows is not on the device until 保存 */
+/* the answer to a press of 反映, next to the button: what the page shows is not on the device until 保存 */
 function done(id,t,err){const e=$(id);e.textContent=t;e.className='done'+(err?' err':'');}
 function fail(id,t){msg(t,1);done(id,t,1);}
 const AFO=input=>({pages:pageNames,input});
@@ -739,7 +746,7 @@ async function loadIcons(){try{const all=await api('/api/icons');icons=all.filte
 $('page').onchange=e=>{pg=+e.target.value;sel=-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();};
 $('pageBtnColor').oninput=e=>{cfg.pages[pg].button_color=e.target.value;drawBtnPreview();};
 $('pageBtnDefault').onclick=()=>{delete cfg.pages[pg].button_color;drawBtnPreview();};
-$('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();};
+$('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();drawGrid();drawKnobs();};
 const utf8len=v=>new TextEncoder().encode(v).length;
 const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
 $('label').oninput=lbl;
@@ -751,9 +758,9 @@ $('histKeep').onchange=e=>{if(e.target.value.trim()===''){e.target.value=cfg.his
 const setHap=()=>{cfg.haptic={enabled:$('hapOn').checked,strength:$('hapStr').value};};
 $('hapOn').onchange=setHap;$('hapStr').onchange=setHap;
 $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
-$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[]});pg=cfg.pages.length-1;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();};
-$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();}};
-$('apply').onclick=()=>{if(sel<0)return;const ar=afKey.get(true);
+$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[]});pg=cfg.pages.length-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();};
+$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();}};
+$('apply').onclick=()=>{if(sel<0)return fail('done','先に、絵のキーを選んでください');const ar=afKey.get(true);
  if(ar.errors.length)return fail('done',afMsg('action',ar.errors));const a=ar.action;
  const k={index:sel,bg:$('bg').value};const l=$('label').value;
  if(utf8len(l)>47)return fail('done','ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)');
@@ -791,7 +798,7 @@ $('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName'
 $('kdelIcon').onclick=async()=>{const n=$('kicon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete sideCache[n];delete iconCache[n];$('kicon').value='';await loadIcons();msg('削除しました');drawKnobs();drawGrid();}catch(e){msg(e.message,1);}};
 $('save').onclick=async()=>{if(cfg.unloaded)return msg('設定を読み込めていないので保存できません。画面を開き直してください',1);
  try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
- const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});afterSave(r.saved_at);msg(r.changed===false?'変更がないので、書き込みませんでした':'保存しました'+noHist(r),r.history===false);}catch(e){msg('保存失敗: '+e.message,1);}};
+ const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});afterSave(r.saved_at);done('done','');done('kdone','');msg(r.changed===false?'変更がないので、書き込みませんでした':'保存しました'+noHist(r),r.history===false);}catch(e){msg('保存失敗: '+e.message,1);}};
 /* show cfg from the start: first page, nothing selected */
 function showCfg(){pg=0;sel=-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();}
 async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e){return;}
@@ -802,7 +809,7 @@ async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e)
 /* the device holds other settings now: what the page has must not be saved over them, even if reading them fails */
 async function reloadCfg(){cfg=blankCfg();try{cfg=await api('/api/config');}catch(e){showCfg();throw Object.assign(new Error('設定を戻しましたが、読み込めませんでした。画面を開き直してください'),{done:true});}}
 async function restoreHist(id,name){if(!confirm(name+'に戻しますか？\n今の設定は履歴に残ります。画面で編集中の内容は消えます。'))return;
- try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});await reloadCfg();showCfg();afterSave(r.saved_at);msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg((e.done?'':'戻せませんでした: ')+e.message,1);}}
+ try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});await reloadCfg();showCfg();afterSave(r.saved_at);done('done','');done('kdone','');msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg((e.done?'':'戻せませんでした: ')+e.message,1);}}
 async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
  try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};
