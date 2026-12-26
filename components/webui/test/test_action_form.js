@@ -140,7 +140,7 @@ t('press action beside a dial (REQ-0049)', () => {
   assert.strictEqual(use('volume'), 'free');
   assert.strictEqual(use('volume', 'pl'), 'mode');
 });
-t('what the preview says about a key / knob (REQ-0052)', () => {
+t('what the preview says about a key / knob (REQ-0054)', () => {
   const P = ['Home', 'Music'], act = a => F.fnAct(a, P);
   assert.strictEqual(act({ type: 'service', service: 'sp', op: 'next' }), 'Sp: 次');
   assert.strictEqual(act({ type: 'page', page: 1 }), 'ページ: Music');

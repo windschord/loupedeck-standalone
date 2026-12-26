@@ -1,4 +1,4 @@
-// Tests for the picture of the device in www/index.html (REQ-0052): every key and knob with a function shows its name, and a press of 反映
+// Tests for the picture of the device in www/index.html (REQ-0054): every key and knob with a function shows its name, and a press of 反映
 // changes the picture at once. drawGrid(), drawKnobs() and the handlers run on a small stand-in for the DOM. Usage: node test_preview.js
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert');
