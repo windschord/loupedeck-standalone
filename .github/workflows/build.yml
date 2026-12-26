@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           # Vendored Berry (components/berry/berry), managed_components and LVGL are excluded on purpose.
-          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|storage|crashlog|auth|pclink|services|spotify|backup|upgrade|berry/port))/" ; then
+          if grep -E 'warning:' build.log | grep -E "(^|/)(main|components/(loupedeck|netif_eth|config|actions|render|webui|script|storage|nvskeep|crashlog|auth|pclink|services|spotify|backup|ipscreen|upgrade|berry/port))/" ; then
             echo "::error::compiler warnings found in project sources"
             exit 1
           fi
@@ -64,6 +64,8 @@ jobs:
           v=$(python3 -c "import json; print(json.load(open('build/project_description.json'))['project_version'])")
           echo "$v"
           [ -n "$v" ] && [ "$v" != unknown ] && [ "$v" != "$(cat version.txt)" ]
+      - name: NVS repair test with the NVS library of this ESP-IDF (power cuts and write errors at every step)
+        run: SANITIZE=1 components/nvskeep/test/run_host_test.sh /tmp/nvskeep
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt

@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'utf8');
 const m = html.match(/\/\* ==STORAGE-MSG-BEGIN== \*\/([\s\S]*?)\/\* ==STORAGE-MSG-END== \*\//);
 assert(m, 'pure block not found');
-const msg = new Function(m[1] + '\nreturn storageMsg;')();
+const { storageMsg: msg, nvsMsg, linkMsg } = new Function(m[1] + '\nreturn {storageMsg,nvsMsg,linkMsg};')();
 const ok = { mounted: true, degraded: false, config_recovered: false, config_bad_saved: false, config_invalid_kept: false,
   config_converted_from: 0, config_convert_failed: false, migrated: false, note: '' };
 const of = o => msg(Object.assign({}, ok, o));
@@ -23,4 +23,41 @@ assert(r.bad && !r.repeat && /書き込めませんでした/.test(r.text));
 r = of({ migrated: true });
 assert(!r.bad && !r.repeat && /内蔵フラッシュ/.test(r.text));
 assert(of({ config_recovered: true, config_bad_saved: true }).bad);     // after the save that replaced a broken file
-console.log('test_storage_msg: OK');
+// What the internal flash did not take (REQ-0037): said as long as it is so, and what happens at a restart
+assert.strictEqual(nvsMsg(undefined), '');      // an answer without a login
+assert.strictEqual(nvsMsg({ read_only: false, links_not_saved: false }), '');
+assert(/変更は保存できず/.test(nvsMsg({ read_only: true })) && !/\n/.test(nvsMsg({ read_only: true })));
+assert(/再起動すると連携が切れる/.test(nvsMsg({ links_not_saved: true })) && !/パスワード/.test(nvsMsg({ links_not_saved: true })));
+assert.strictEqual(nvsMsg({ read_only: true, links_not_saved: true }), nvsMsg({ read_only: true }) + '\n' + nvsMsg({ links_not_saved: true }));
+assert(/API の認証/.test(nvsMsg({ api_auth_not_saved: true })) && /オフに戻り/.test(nvsMsg({ api_auth_not_saved: true })));
+assert.strictEqual(linkMsg({}), '');
+assert.strictEqual(linkMsg({ linked: true, unlink_pending: false, not_saved: false }), '');
+assert(/解除を本体に保存できていません/.test(linkMsg({ linked: true, unlink_pending: true })));
+assert(/新しい連携情報/.test(linkMsg({ linked: true, not_saved: true })));
+// ... under the names that the firmware sends
+const src = f => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
+for (const k of ['nvs', 'read_only', 'links_not_saved', 'api_auth_not_saved']) assert(src('webui/webui.c').includes('ToObject(' + (k === 'nvs' ? 'j' : 'nv') + ', "' + k + '"'), k);
+assert(/"api_auth_not_saved", auth_service_ops_unsaved\(\)/.test(src('webui/webui.c')) && /"read_only", nvs_keep_read_only\(\)/.test(src('webui/webui.c')));
+for (const k of ['unlink_pending', 'not_saved']) assert(src('services/services.c').includes('ToObject(o, "' + k + '"'), k);
+// ... on the page: the warning line follows every poll, the service card shows its own
+const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
+(async () => {
+  const page = () => { const els = {}; return id => els[id] || (els[id] = { textContent: '', className: '', value: '', style: {}, append() {} }); };
+  const pure = '/* ==STORAGE-MSG-BEGIN== */' + m[1];
+  {
+    const $ = page(); let nvs = { read_only: true, links_not_saved: false };
+    const poll = new Function('$', 'api', 'locked', 'saves', 'checkAuth', 'showSaved', 'msg', 'hasSide', pure + between('const told={};', '/* ---- authentication:') + '\nreturn pollState;')(
+      $, async () => ({ authenticated: true, ip: '', loupedeck: {}, storage: ok, nvs }), false, 0, () => {}, () => {}, () => {}, true);
+    await poll(); assert(/変更は保存できず/.test($('nvsWarn').textContent));
+    nvs = { read_only: false, links_not_saved: false };
+    await poll(); assert.strictEqual($('nvsWarn').textContent, '');
+  }
+  {
+    const box = { querySelectorAll: () => [], replaceChildren() {}, append(...k) { this.kids = k; } };
+    const el = () => ({ style: {}, dataset: {}, kids: [], append(...k) { this.kids.push(...k); } });
+    const load = new Function('$', 'document', 'SVC', 'svcLoad', pure + between('async function spLoad()', '/* ---- scripts tab ---- */') + '\nreturn spLoad;')(
+      () => box, { createElement: el }, [{ id: 's', name: 'S', auth: 'x', ops: [], status: { linked: true, not_saved: true } }], async () => {});
+    await load(); assert(box.kids[0].kids.some(k => k.textContent === linkMsg({ not_saved: true }) && k.className === 'err'));
+  }
+  console.log('test_storage_msg: OK');
+})().catch(e => { console.error(e); process.exit(1); });

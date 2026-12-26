@@ -14,9 +14,8 @@ extern "C" {
 #endif
 
 /** Seed the RNG, run the PBKDF2 self-test (failure: AUTH_CORRUPT, fail closed), load the credential record from NVS (call
- *  after nvs_flash_init()), create the reset timer. nvs_was_erased: nvs_flash_erase() ran at boot, so any stored
- *  credentials are gone: logged as an error and shown on the device ("CREDENTIALS LOST") until a password is set. */
-esp_err_t auth_service_init(bool nvs_was_erased);
+ *  after nvs_keep_init()), create the reset timer. */
+esp_err_t auth_service_init(void);
 auth_kind_t auth_service_kind(void);
 
 auth_decision_t auth_service_decide(auth_policy_t policy, bool mutating, const char *cookie_hdr, const char *authz_hdr,
@@ -41,6 +40,8 @@ auth_err_t auth_service_token_revoke(uint32_t id);
 /** "The state / button press API needs no credentials" (AUTH_POLICY_OPERATION, REQ-0034). Off by default; kept in NVS next to the
  *  credentials. A password reset turns it off. AUTH_E_STATE unless a password is set, AUTH_E_IO if it could not be saved. */
 bool auth_service_ops_open(void);
+/** Credentials are needed again now, but after a restart they are not: that could not be saved. */
+bool auth_service_ops_unsaved(void);
 auth_err_t auth_service_set_ops_open(bool open);
 
 /** Let a browser set the wall clock once (the device has no RTC/SNTP); only values after 2024-01-01 are taken. */
@@ -52,9 +53,9 @@ typedef struct {
     auth_rst_state_t state;
     uint32_t held_ms, confirm_left_ms;
     bool done_recent;           /* the reset happened a moment ago (show the result) */
+    bool reset_failed;          /* ... and nothing was changed (NVS could not be written, no memory, crypto self-test failed at boot) */
     bool setup_active;          /* no password yet: show the one-time setup code */
     bool setup_locked;          /* no password yet, too many wrong codes: show SETUP LOCKED, the button reopens */
-    bool creds_lost;            /* NVS was erased at boot and no password has been set since */
     char setup_code[AUTH_SETUP_CODE_LEN + 1];
 } auth_reset_view_t;
 /** Feed a Loupedeck button event. true = swallow it (it belongs to the reset sequence). */

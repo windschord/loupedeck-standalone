@@ -21,11 +21,12 @@ static SemaphoreHandle_t s_lock;     /* s_auth */
 static SemaphoreHandle_t s_rlock;    /* s_reset and the view bookkeeping */
 static auth_reset_t s_reset;
 static uint64_t s_done_ms;
+static bool s_reset_ok;       /* of the reset at s_done_ms */
 static void (*s_notify)(void);
 static esp_timer_handle_t s_timer;
 static uint32_t s_last_view_key;
 static bool s_crypto_ok;      /* RNG seeded and PBKDF2 self-test passed; otherwise every credential operation is refused */
-static bool s_creds_lost;     /* nvs_flash_erase() ran at boot: the credential record (if any) was wiped */
+static bool s_ops_unsaved;    /* s_lock: credentials are needed again for every API, but NVS still says that they are not */
 
 /* ---- credential storage: NVS namespace "auth", key "rec" (not LittleFS: POST /api/storage/format must not erase it).
  * One blob per commit: NVS keeps the old value until the new one is written, so a power cut leaves one complete record. */
@@ -98,7 +99,7 @@ static bool ops_open_read(void)
     return v == 1;
 }
 
-static bool ops_open_write(bool open)
+static bool ops_open_put(bool open)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
@@ -113,6 +114,13 @@ static bool ops_open_write(bool open)
     }
     nvs_close(h);
     return e == ESP_OK;
+}
+
+static bool ops_open_write(bool open)
+{
+    const bool ok = ops_open_put(open);
+    s_ops_unsaved = !ok && ops_open_read();     /* after a failure s_auth.ops_open is always false */
+    return ok;
 }
 
 static const auth_backend_t s_nvs = { .read = nvs_rd, .write = nvs_wr, .erase = nvs_er, .ctx = NULL };
@@ -148,31 +156,34 @@ static auth_err_t commit_locked(const auth_t *cand)
     return AUTH_OK;
 }
 
-static void do_reset(void)
+/* False: nothing was changed, like every other change that cannot be saved: without the old password, and with no way to save a new
+ * one, nobody could log in until the restart that brings the old one back. */
+static bool do_reset(void)
 {
     if (!s_crypto_ok) {
         ESP_LOGE(TAG, "reset refused: crypto self-test/RNG failed, credentials stay disabled");
-        return;
+        return false;
     }
     auth_t *cand = malloc(sizeof(*cand));
     if (!cand) {
         ESP_LOGE(TAG, "reset: out of memory");
-        return;
+        return false;
     }
     lock();
     memcpy(cand, &s_auth, sizeof(*cand));
     auth_reset_password(cand);
-    if (auth_store_save_b(cand, &s_nvs) != AUTH_OK) {
-        ESP_LOGE(TAG, "reset: could not save; the password is cleared in RAM only");
-    }
-    memcpy(&s_auth, cand, sizeof(s_auth));   /* cleared in RAM regardless: the owner is physically present */
-    if (!ops_open_write(false)) {
+    const bool saved = commit_locked(cand) == AUTH_OK;
+    if (saved && !ops_open_write(false)) {
         ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again before the next password is set)");
     }
-    s_creds_lost = false;
     unlock();
     free(cand);
-    ESP_LOGW(TAG, "password reset by the physical button (API tokens kept)");
+    if (saved) {
+        ESP_LOGW(TAG, "password reset by the physical button (API tokens kept)");
+    } else {
+        ESP_LOGE(TAG, "reset: could not save; nothing was changed");
+    }
+    return saved;
 }
 
 static void notify_ui(void)
@@ -199,17 +210,12 @@ static void timer_cb(void *arg)
     }
 }
 
-esp_err_t auth_service_init(bool nvs_was_erased)
+esp_err_t auth_service_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
     s_rlock = xSemaphoreCreateMutex();
     if (!s_lock || !s_rlock) {
         return ESP_ERR_NO_MEM;
-    }
-    s_creds_lost = nvs_was_erased;
-    if (nvs_was_erased) {
-        ESP_LOGE(TAG, "CREDENTIALS LOST: the NVS partition had to be erased at boot (no free pages); "
-                      "the password and all API tokens are gone and the device is back in first-time setup");
     }
     /* Seed the RNG first (before anything that could use the ADC), then prove the PBKDF2 backend. Either failing
      * disables all credential handling (fail closed): the state becomes AUTH_CORRUPT and the physical reset is refused. */
@@ -307,9 +313,6 @@ static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bo
         }
     }
     e = commit_locked(neu);            /* sessions are not copied: every session is dropped */
-    if (e == AUTH_OK) {
-        s_creds_lost = false;
-    }
     if (e == AUTH_OK && sid_out) {
         e = auth_session_create(&s_auth, now_ms(), sid_out);
     }
@@ -500,6 +503,14 @@ bool auth_service_ops_open(void)
     return open;
 }
 
+bool auth_service_ops_unsaved(void)
+{
+    lock();
+    const bool unsaved = s_ops_unsaved && s_auth.kind == AUTH_SET;
+    unlock();
+    return unsaved;
+}
+
 auth_err_t auth_service_set_ops_open(bool open)
 {
     lock();
@@ -511,7 +522,7 @@ auth_err_t auth_service_set_ops_open(bool open)
             s_auth.ops_open = false;    /* takes effect even if it cannot be saved */
         }
         if (!ops_open_write(open)) {
-            e = AUTH_E_IO;
+            e = open || s_ops_unsaved ? AUTH_E_IO : AUTH_OK;    /* closed in NVS already: nothing had to be saved */
         } else {
             s_auth.ops_open = open;
         }
@@ -547,11 +558,14 @@ bool auth_service_button(uint8_t id, bool pressed)
     bool done = st == AUTH_RST_DONE;
     if (done) {
         auth_reset_ack(&s_reset);
-        s_done_ms = t;
     }
     xSemaphoreGive(s_rlock);
     if (done) {
-        do_reset();
+        const bool ok = do_reset();
+        xSemaphoreTake(s_rlock, portMAX_DELAY);     /* shown only now: until here it is not known what to show */
+        s_done_ms = t;
+        s_reset_ok = ok;
+        xSemaphoreGive(s_rlock);
     }
     if (done || st != before) {
         notify_ui();
@@ -578,10 +592,10 @@ void auth_service_reset_view(auth_reset_view_t *v)
     v->held_ms = auth_reset_held_ms(&s_reset, t);
     v->confirm_left_ms = auth_reset_confirm_left_ms(&s_reset, t);
     v->done_recent = s_done_ms != 0 && t - s_done_ms < DONE_SHOW_MS;
+    v->reset_failed = v->done_recent && !s_reset_ok;
     xSemaphoreGive(s_rlock);
     lock();
     v->setup_locked = auth_setup_is_locked(&s_auth);
-    v->creds_lost = s_creds_lost;
     v->setup_active = s_auth.kind == AUTH_UNSET && s_auth.setup_code_valid;
     memcpy(v->setup_code, s_auth.setup_code, sizeof(v->setup_code));
     unlock();

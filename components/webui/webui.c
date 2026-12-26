@@ -26,6 +26,7 @@
 #include "webui_util.h"
 #include "auth_service.h"
 #include "backup.h"
+#include "nvs_keep.h"
 #include "lwip/sockets.h"
 
 static const char *TAG = "webui";
@@ -410,6 +411,16 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddBoolToObject(st, "migrated", si.migrated); /* settings copied from the internal flash at this boot */
     if (known) {
         cJSON_AddStringToObject(st, "note", si.note);   /* free text: may quote the settings */
+        cJSON *nv = cJSON_AddObjectToObject(j, "nvs");  /* password, API tokens and service links in the internal flash */
+        bool unsaved = false;
+        for (int i = 0; i < svc_count(); i++) {
+            svc_status_t ss;
+            services_status(svc_at(i), &ss);
+            unsaved |= ss.not_saved;
+        }
+        cJSON_AddBoolToObject(nv, "read_only", nvs_keep_read_only());
+        cJSON_AddBoolToObject(nv, "links_not_saved", unsaved);
+        cJSON_AddBoolToObject(nv, "api_auth_not_saved", auth_service_ops_unsaved());
     }
     char *t = cJSON_PrintUnformatted(j);
     esp_err_t r = send_json(req, "200 OK", t ? t : "{}");
@@ -821,6 +832,9 @@ static esp_err_t h_press(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
+/* the PC link is gone, but the record of that in the flash is missing: only what an older firmware left there could come back */
+#define UNPAIR_NOT_SAVED "{\"ok\":true,\"warning\":\"PC 連携は解除しましたが、そのことを本体に保存できませんでした。別の SD カードを挿すと、以前のファームウェアの時の PC 連携が戻ることがあります。その時はもう一度解除してください\"}"
+
 /* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts and their saved
  * values, crash reports and the PC pairing record. Destructive like pair / unpair, so password session only (an API token must
  * not be able to drop the PC link). */
@@ -842,12 +856,13 @@ static esp_err_t h_storage_format(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
     bool erased = false;
+    esp_err_t unpaired = ESP_OK;
     storage_lock();
     esp_err_t r = config_storage_format(&erased);
     script_data_clear();        /* also after an error: what is gone must not come back */
     storage_unlock();
     if (erased) {               /* not with the storage locked: pclink takes its own lock first */
-        pclink_unpair();        /* its record is gone: forget it in RAM as well */
+        unpaired = pclink_unpair();     /* its record is gone: forget it in RAM as well */
         request_redraw();
     }
     if (r != ESP_OK) {
@@ -855,7 +870,7 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
     request_redraw();
-    return send_json(req, "200 OK", "{\"ok\":true}");
+    return send_json(req, "200 OK", unpaired == ESP_ERR_NOT_FINISHED ? UNPAIR_NOT_SAVED : "{\"ok\":true}");
 }
 
 /* ---- scripts: /api/scripts, /api/scripts/{name}.be, /api/scripts/reload, /api/scripts/log ---- */
@@ -1113,7 +1128,9 @@ static esp_err_t h_pc_unpair(httpd_req_t *req)
     AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
     esp_err_t r = pclink_unpair();
     request_redraw();
-    return r == ESP_OK ? send_json(req, "200 OK", "{\"ok\":true}") : send_error(req, "500 Internal Server Error", "could not delete the pairing record");
+    return r == ESP_OK ? send_json(req, "200 OK", "{\"ok\":true}")
+           : r == ESP_ERR_NOT_FINISHED ? send_json(req, "200 OK", UNPAIR_NOT_SAVED)
+                                       : send_error(req, "500 Internal Server Error", "could not delete the pairing record");
 }
 
 /* ---- /api/auth/ endpoints: login, setup, logout, password, tokens ---- */
@@ -1613,7 +1630,7 @@ static esp_err_t h_services_post(httpd_req_t *req)
     }
     if (!strcmp(what, "unlink")) {
         if (services_unlink(s) != ESP_OK) {
-            return send_error(req, "500 Internal Server Error", "NVS delete failed: the link is disabled but still stored, retry unlink");
+            return send_error(req, "500 Internal Server Error", "連携は止めましたが、解除を本体に保存できませんでした。再起動すると連携が戻るので、もう一度「連携を解除」を押してください");
         }
         return send_json(req, "200 OK", "{\"ok\":true}");
     }
