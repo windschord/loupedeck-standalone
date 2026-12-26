@@ -16,3 +16,14 @@ cc -std=gnu99 -D_GNU_SOURCE $flags -Wall -Wextra -Werror -I"$here/../include" \
 cc -std=gnu99 -D_GNU_SOURCE $flags -Wall -Wextra -Werror -I"$here/../include" \
    "$here/test_auth_ops.c" "$here/auth_crypto_host.c" "$here/../auth_core.c" -o "$out/test_auth_ops"
 "$out/test_auth_ops"
+# auth_service.c with NVS in RAM: what is said when something cannot be saved. Without --coverage: most of the file is glue. The test
+# puts itself in front of PBKDF2 to use fewer iterations (it sets and checks many passwords).
+sflags="-O1"
+[ "${SANITIZE:-0}" = 1 ] && sflags="-O1 -fsanitize=address,undefined -fno-sanitize-recover=all -g"
+# shellcheck disable=SC2086
+cc -std=gnu99 -D_GNU_SOURCE $sflags -Wall -Wextra -Werror -I"$here/../include" -c "$here/auth_crypto_host.c" -o "$out/crypto.o"
+# shellcheck disable=SC2086
+cc -std=gnu99 -D_GNU_SOURCE $sflags -Dauth_pbkdf2_sha256=test_pbkdf2 -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" \
+   -I"$here/../../config/test/stubs" "$here/test_auth_service.c" "$here/../auth_core.c" "$here/../auth_store.c" \
+   "$here/../auth_reset.c" "$here/../auth_screen.c" "$out/crypto.o" -o "$out/test_auth_service"
+"$out/test_auth_service"
