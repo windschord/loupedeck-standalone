@@ -14,6 +14,7 @@
 #include "esp_netif.h"
 #include "esp_heap_caps.h"
 #include "nvs_flash.h"
+#include "nvs_keep.h"
 #include "loupedeck.h"
 #include "netif_eth.h"
 #include "config.h"
@@ -27,7 +28,9 @@
 #include "storage.h"
 #include "crashlog.h"
 #include "sd_wait.h"
+#include "auth_screen.h"
 #include "auth_service.h"
+#include "ip_screen_ui.h"
 
 static const char *TAG = "main";
 
@@ -112,6 +115,11 @@ static void run_action(cJSON *a)
 
 /* ------------------------------------------------------------------ event handlers (default event loop task) */
 
+_Static_assert(IP_SCREEN_BUTTON_ID == LD_ID_BUTTON_FIRST, "the leftmost round button");
+_Static_assert((int)IP_TOUCH_START == LD_TOUCH_START && (int)IP_TOUCH_MOVE == LD_TOUCH_MOVE && (int)IP_TOUCH_END == LD_TOUCH_END, "same phases");
+#define SETUP_KEYS 12   /* keys 0..11 are hidden while the setup code and the address are shown */
+static volatile bool s_setup_shown;     /* written by the ui task */
+
 /* REQ-0004: run the configured action for key / knob / button input */
 static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -119,6 +127,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     switch (id) {
     case LD_EVT_CONNECTED:
         crashlog_input("usb", 0, 1);
+        ip_screen_ui_reset();
         auth_service_ld_connected(true);   /* (re)opens the 60 s window for the physical password reset */
         ui_notify(UI_REDRAW | UI_FORCE);
         break;
@@ -126,13 +135,24 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         ESP_LOGW(TAG, "Loupedeck disconnected");
         crashlog_input("usb", 0, 0);
         auth_service_ld_connected(false);
+        ip_screen_ui_reset();
         break;
     case LD_EVT_BUTTON: {
         const ld_button_evt_t *e = data;
         crashlog_input("button", e->id, e->pressed);
         /* Physical password reset (docs/AUTH.md): the reset button is swallowed during its 60 s window and while a reset is in progress. */
         if (!e->remote && auth_service_button(e->id, e->pressed)) {
+            ip_screen_ui_taken(e->pressed);
             break;
+        }
+        if (!e->remote) {
+            if (e->pressed) {
+                haptic_press();
+            }
+            /* REQ-0036: only the device itself opens and closes the IP address screen; the API has no way to hold a button */
+            if (ip_screen_ui_button(e->id, e->pressed) == IP_INPUT_SWALLOW) {
+                break;
+            }
         }
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
         /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
@@ -140,9 +160,6 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
          * continues). */
         cJSON *act = NULL;
         bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
-        if (e->pressed && !e->remote) {
-            haptic_press();
-        }
         if (e->pressed && !dial) {
             if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
                 act = page_button_action(e->id - LD_ID_BUTTON_FIRST);
@@ -161,6 +178,9 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     case LD_EVT_KNOB: {
         const ld_knob_evt_t *e = data;
         crashlog_input("knob", e->id, e->delta);
+        if (ip_screen_ui_rotate() == IP_INPUT_SWALLOW) {
+            break;
+        }
         bool paged = services_vpage_rotate(e->delta);   /* a generated page (Spotify track list) takes the rotation to turn its pages */
         /* cw/ccw run once per detent step by default (knob "repeat": "step"), or once per event ("once"); capped */
         cJSON *acts[CONFIG_KNOB_REPEAT_MAX];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
@@ -179,6 +199,12 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         const ld_touch_evt_t *e = data;
         if (e->phase != LD_TOUCH_MOVE) {
             crashlog_input("touch", e->key, e->phase);
+        }
+        if (!e->remote) {
+            const bool covered = s_setup_shown && e->key >= 0 && e->key < SETUP_KEYS;
+            if (ip_screen_ui_touch(e->touch_id, (ip_touch_t)e->phase, covered) == IP_INPUT_SWALLOW) {
+                break;
+            }
         }
         /* a generated page of keys (Spotify track list) consumes the touch: the configured key underneath must not fire */
         bool consumed = e->phase == LD_TOUCH_START && e->key >= 0 && services_vpage_touch(e->key);
@@ -241,6 +267,13 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 static uint16_t *pc_scratch;   /* ui task only */
 
+static bool setup_pending(void)
+{
+    auth_reset_view_t v;
+    auth_service_reset_view(&v);
+    return v.setup_active || v.setup_locked;
+}
+
 /* REQ-0012: redraw only the keys that changed */
 static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
 {
@@ -252,7 +285,14 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         s_sent_brightness = -1;
         memset(s_sent_btn_valid, 0, sizeof(s_sent_btn_valid));
     }
+    ip_view_t ip;
+    ip_screen_ui_view(setup_pending(), &ip);
+    ip_cell_t probe;
+    s_setup_shown = ip.setup && ip_view_cell(&ip, 0, info.key_cols, info.key_rows, &probe);     /* a smaller grid shows nothing */
     int bright = config_brightness();
+    if (bright == 0 && (ip.open || ip.setup)) {
+        bright = 6;     /* the default: the address must be readable whatever is configured */
+    }
     if (bright != s_sent_brightness) {
         s_sent_brightness = ld_set_brightness((uint8_t)bright) == ESP_OK ? bright : -1;
     }
@@ -275,8 +315,22 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
         svc_face_t f = { 0 };
+        ip_cell_t cell;
         bool has_face = false;
-        if (vpage) {
+        if (ip_view_cell(&ip, i, info.key_cols, info.key_rows, &cell)) {
+            memset(&k, 0, sizeof(k));
+            k.present = true;
+            k.bg565 = cell.bg565;
+            k.label_r = k.label_g = k.label_b = 0xFF;
+            k.label_size = cell.large ? CONFIG_LABEL_LARGE : CONFIG_LABEL_SMALL;
+            k.label_pos = CONFIG_LABEL_CENTER;
+            strlcpy(k.label, cell.text, sizeof(k.label));
+            if (cell.bits) {
+                ip_cell_draw(&cell, img);
+                has_face = f.has_image = true;
+                f.sig = cell.sig;
+            }
+        } else if (vpage) {
             memset(&k, 0, sizeof(k));
             k.label_r = k.label_g = k.label_b = 0xFF;
             k.label_size = CONFIG_LABEL_SMALL;
@@ -397,9 +451,9 @@ static void draw_auth_overlay(uint16_t *buf, uint16_t *img)
         return;
     }
     auth_reset_view_t v;
+    auth_screen_t scr;
     auth_service_reset_view(&v);
-    bool show = v.state == AUTH_RST_HOLDING || v.state == AUTH_RST_CONFIRM || v.done_recent || v.setup_active || v.setup_locked;
-    if (!show) {
+    if (!auth_screen(&v, &scr)) {
         if (s_auth_overlay) {   /* overlay just ended: restore the configured keys */
             s_auth_overlay = false;
             redraw_all(buf, img, true);
@@ -410,42 +464,17 @@ static void draw_auth_overlay(uint16_t *buf, uint16_t *img)
         return;
     }
     s_auth_overlay = true;
-    char l[48];
-    if (v.state == AUTH_RST_HOLDING) {
-        const uint16_t bg = 0xFC00;   /* orange */
-        overlay_key(buf, 4, "RESET PW", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 5, "KEEP HOLDING", bg, CONFIG_LABEL_SMALL);
-        snprintf(l, sizeof(l), "%u / %u s", (unsigned)(v.held_ms / 1000), (unsigned)(AUTH_RESET_HOLD_MS / 1000));
-        overlay_key(buf, 6, l, bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 7, "RELEASE=CANCEL", bg, CONFIG_LABEL_SMALL);
-    } else if (v.state == AUTH_RST_CONFIRM) {
-        const uint16_t bg = 0xC000;   /* red */
-        overlay_key(buf, 4, "RESET PW?", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 5, "PRESS BTN 8", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 6, "TO CONFIRM", bg, CONFIG_LABEL_SMALL);
-        snprintf(l, sizeof(l), "%u s LEFT", (unsigned)((v.confirm_left_ms + 999) / 1000));
-        overlay_key(buf, 7, l, bg, CONFIG_LABEL_SMALL);
-    } else if (v.setup_locked) {   /* too many wrong codes since boot: only the physical button reopens setup */
-        const uint16_t bg = 0xC000;   /* red */
-        overlay_key(buf, 4, "SETUP LOCKED", bg, CONFIG_LABEL_SMALL);
-        /* ASCII only: the on-device font has no Japanese glyphs (the Web UI says 右端の丸ボタンを押す) */
-        overlay_key(buf, 5, "PRESS ROUND", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 6, "BUTTON AT", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 7, "RIGHT END", bg, CONFIG_LABEL_SMALL);
-    } else if (!v.done_recent) {   /* no password yet: the one-time owner-verification code (docs/AUTH.md) */
-        const uint16_t bg = 0x001F;   /* blue */
-        overlay_key(buf, 4, v.creds_lost ? "CREDENTIALS LOST" : "SETUP CODE", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 5, v.setup_code, bg, CONFIG_LABEL_MEDIUM);
-        overlay_key(buf, 6, "ENTER IT IN", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 7, "THE WEB UI", bg, CONFIG_LABEL_SMALL);
-    } else {
-        const uint16_t bg = 0x0400;   /* green */
-        overlay_key(buf, 4, "PASSWORD", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 5, "CLEARED", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 6, "SET A NEW ONE", bg, CONFIG_LABEL_SMALL);
-        overlay_key(buf, 7, "IN THE WEB UI", bg, CONFIG_LABEL_SMALL);
+    static const uint16_t bg[] = { [AUTH_SCREEN_PROGRESS] = 0xFC00 /* orange */, [AUTH_SCREEN_ALERT] = 0xC000 /* red */,
+                                   [AUTH_SCREEN_SETUP] = 0x001F /* blue */, [AUTH_SCREEN_DONE] = 0x0400 /* green */ };
+    for (int i = 0; i < 4; i++) {
+        overlay_key(buf, 4 + i, scr.label[i], bg[scr.kind], i == scr.large ? CONFIG_LABEL_MEDIUM : CONFIG_LABEL_SMALL);
     }
     ld_refresh();
+}
+
+static void ip_ui_notify(void)
+{
+    ui_notify(UI_REDRAW);
 }
 
 static void ui_task(void *arg)
@@ -471,6 +500,9 @@ static void ui_task(void *arg)
             config_mqtt_uri(uri, sizeof(uri));
             actions_mqtt_set_uri(uri);
         }
+        if ((bits & UI_AUTH) && setup_pending() != s_setup_shown) {
+            bits |= UI_REDRAW;      /* the rows around the setup code appear or go */
+        }
         if (bits & UI_REDRAW) {
             redraw_all(buf, img, bits & UI_FORCE);
         }
@@ -482,9 +514,10 @@ static void ui_task(void *arg)
 
 void app_main(void)
 {
-    esp_err_t err = nvs_flash_init();
+    nvs_keep_result_t kept;     /* logged there */
+    esp_err_t err = nvs_keep_init(&kept);   /* NVS without a free page is repaired, or only read: nothing is erased (REQ-0037) */
     bool nvs_was_erased = false;   /* the credential record lives in NVS: an erase is not silent (auth_service_init) */
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGE(TAG, "nvs_flash_init: %s: erasing NVS (stored password and API tokens, if any, are lost)", esp_err_to_name(err));
         nvs_was_erased = true;
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -546,6 +579,10 @@ void app_main(void)
     if (xTaskCreate(haptic_task, "haptic", 3072, NULL, 4, &s_haptic_task) != pdPASS) {
         ESP_LOGE(TAG, "haptic task (continuing without press feedback)");
     }
+    err = ip_screen_ui_init(ip_ui_notify);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ip screen: %s (continuing without it)", esp_err_to_name(err));
+    }
     ESP_ERROR_CHECK(esp_event_handler_register(CONFIG_EVENT, ESP_EVENT_ANY_ID, on_config_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(LD_EVENT, ESP_EVENT_ANY_ID, on_ld_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip_event, NULL));
@@ -577,6 +614,7 @@ void app_main(void)
     crashlog_start();
     char page[48];
     crashlog_page(config_active_page_info(page, sizeof(page)));     /* the event of config_init() came before that */
+    netif_eth_set_notify(ip_ui_notify);
     err = netif_eth_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ethernet: %s (continuing without network)", esp_err_to_name(err));

@@ -70,19 +70,29 @@ idf.py -p /dev/ttyUSBx flash monitor
 | 設定が壊れていると判定される (形式の番号ができる前のファームウェアの間で、知らない種類の操作がある時も含む) | 残る。初期設定で動くが `config.json` は変えず、控えを `config.json.bad` に残す。その間に保存、履歴からの復元、バックアップの読み込み、「既定に戻す」をした時だけ置き換わり、元の設定は「設定の履歴」(新しく保存する設定の `history` が 0 でなければ) と `config.json.bad` に残る。履歴の数の上限も新しく保存する設定の値 (初期設定では 10) になる。その間に作った「バックアップ」に入るのは初期設定 | 残る |
 | 設定を SD カードに置く前のファームウェアに戻す | カードの内容は残るが使われず、内蔵フラッシュの古い設定で動く。戻すとカードの設定に戻る | 残る |
 | 別の SD カードを挿す、カードを初期化する | そのカードには設定がないので初期設定になる (内蔵フラッシュに SD カードを使う前の設定があれば、それを写す)。元のカードを挿せば戻る | 残る |
-| NVS を使えない状態で起動した (空きページなし、新しい形式で書かれている) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
+| NVS に空きページがない | 残る | 残る。起動時に控えを取って書き直し、空きを作る。直せない時は消さずに読むだけにする (パスワード・トークン・連携の変更は、エラーを出して断り、元のままにする。Web UI の上に、保存できないことを出し続ける。起動のたびにもう一度直すことを試す) |
+| NVS の形式が新しすぎる (将来の ESP-IDF が書いたもの) | 残る | **消える** ([docs/AUTH.md](docs/AUTH.md)。起動ログと画面に `CREDENTIALS LOST` と出る) |
 
 * ふだんの書き込みでは全消去をしない。必要な時は先に Web UI の「バックアップ」で連携情報も含めて保存しておく (パスワードと API トークンは入らないので、設定し直す)。
 * 形式の番号を見る動きと、壊れた設定を残す動きは、2026-12-24 より後のファームウェアから。それより前のファームウェアは番号を見ず、受け付けない設定は壊れているとみなす。その時は初期設定が `config.json` に書かれ、元の設定は `config.json.bad` に残る。戻すには、カードを PC に挿して `config.json.bad` を `config.json` に写す。
 * 確認用のファームウェア (`CONFIG_LDP_TEST_DEFAULTS`) が作った `main.be` は、通常のファームウェアを書き込み直しても残って動く。要らなければ「スクリプト」タブで消す。
 * `ld.save` の値は、どのファームウェアも同じ形式で読み書きするので残る (`script-data.json` が壊れている時の扱いは「保存先と config.json の保護」)。
 * `ld.save` の値・パスワード・API トークン・連携情報の形式を変えるファームウェアを作る時は、元のデータを失わないようにしてから変換する処理を必ず付ける (REQ-0037)。アイコン・フォント・スクリプトは変えない。
-* `partitions.csv` の `nvs` と `littlefs` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
+* `partitions.csv` の `nvs`・`littlefs`・`nvs_keep` の位置は変えない (`scripts/check_flash_layout.py` が CI で検査する)。
 
 managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `espressif/usb`, `espressif/ip101`, `espressif/usb_host_cdc_acm`, `espressif/mdns`, `espressif/esp_jpeg`, `joltwallet/littlefs`, `lvgl/lvgl`。版の固定は次の節。
-パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB (`partitions.csv`)。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
+パーティション (16MB): nvs / phy_init / factory 3MB / littlefs 4MB / nvs_keep 32KB (`partitions.csv`)。nvs_keep は NVS を直す間の控えで、ふだんは空。残りの約9MBは OTA 用に空けてある。littlefs は以前のファームウェアの設定を読み出すためだけに残している。
 
 起動後、DHCP で IP を取得し、`http://loupedeck-standalone.local/` (mDNS) で Web UI にアクセスできる。
+
+### 本体で IP アドレスを確かめる
+
+**左端の丸ボタンを 10 秒押し続ける**と、離さなくてもキー上に IP アドレスとホスト名が出る (設定の内容によらない)。ボタンの普段の動作 (1 ページ目への切り替えとスクリプトの `on_button`) は、長押しの時も押した時に動く。キー・丸ボタン・ダイヤルのどれかを押すか、30 秒たつと元の表示に戻る。戻すために押した操作の割り当ては動かず、表示中はダイヤルを回しても何も起きない。
+
+* IP アドレスがない時は、代わりに「IPアドレスを取得中です」「LANケーブルを挿してください」「有線LANを使えません」(Ethernet を初期化できなかった) のどれかが出る。状態が変われば表示も変わる。
+* パスワードが未設定の間 (初回と、パスワードの初期化の後) は、長押ししなくてもセットアップコードの上下のキーに出る。その間、隠れているキー 0〜11 を押しても割り当ては動かない。
+* 表示はそばにいる人にも見える。パスワードと API トークンは出さない。`brightness` が 0 でも、表示中は 6 の明るさになる。
+* `POST /api/press` では開かない。SD カードがない時は Ethernet を起動しないので使えない。
 
 > **ホスト名について**: mDNS / DHCP のホスト名は `idf.py menuconfig` → `Loupedeck-Standalone Ethernet` → `LDP_HOSTNAME` (既定 `loupedeck-standalone`) で決まる。カスタムのホスト名を使う場合や、古い `sdkconfig` (旧名称 `loupedeck-p4` など) を引き継いでビルドする場合は、**ビルド・書き込みの前に** `LDP_HOSTNAME` を確認/変更すること。`sdkconfig` に保存済みの値が優先されるため、既定値を変えても反映されず、上記 URL で接続できないことがある (その場合は `idf.py menuconfig` で直すか `sdkconfig` を削除して `idf.py set-target esp32p4` からやり直す)。
 
@@ -95,6 +105,8 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 | `main/` | `app_main`: NVS, event loop, 各コンポーネント初期化、イベント配線、UIタスク |
 | `components/loupedeck/` | USBホスト + CDC-ACM、ハンドシェイク、0x82フレーミング、RX再構成、API、イベント |
 | `components/netif_eth/` | 内蔵EMAC + IP101、DHCP、mDNS (`loupedeck-standalone`) |
+| `components/nvskeep/` | 起動時に NVS を開く。空きページがない時に、パスワードや連携情報を消さずに直す |
+| `components/ipscreen/` | 本体の画面での IP アドレスの確認: 左端の丸ボタンの長押しの判定と、キーごとの表示内容 |
 | `components/storage/` | SD カード (SDMMC 4bit, FAT) のマウント (`/sd`)、電源断に耐えるファイルの置き換え、カードがない時のキー表示 |
 | `components/config/` | `config.json` の読込・検証・保存、内蔵フラッシュからの引き継ぎ |
 | `components/crashlog/` | 落ちた理由の記録: RTC メモリに手がかりを置き、次の起動で NVS と SD カードに残す |
@@ -178,6 +190,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
   * `bar`: 値を表示するときの形 (`none` = 数字だけ / `horizontal` = 下に横バー (既定) / `vertical` = 右端に縦バー)。値そのものは Berry の `ld.knob_value()` で渡す (設定ファイルには書かない)。
   * ページを切り替えると、ダイヤル横の表示もそのページの内容に切り替わる。再描画は変化した枠だけ (キーと同じ署名方式)。
 * **下の丸ボタン (8 個) はページ切替専用**: ボタン `i` (0..7) を押すと、ページ `i` (0 始まり) が存在すればそのページへ切り替える (`page` アクションと同じ実行時の切替で、保存しない)。ページが無いボタンを押しても何もしない (ログのみ)。9 ページ目以降には丸ボタンでは行けない (キーの `page` アクションで切り替える)。
+  * 左端のボタン (0) は、10 秒押し続けると IP アドレスも表示する (「[本体で IP アドレスを確かめる](#本体で-ip-アドレスを確かめる)」)。
   * LED: ページが存在するボタンはそのページの色で点灯する。**アクティブなページのボタンは全輝度、それ以外は 25% に減光** (各チャンネル。点灯チャンネルは暗い色でも消えないよう最低 16 を保つ)。ページが無いボタンは**消灯** (`#000000`)。ページ切替・設定保存・スクリプト再読込・Loupedeck 再接続のたびに更新される。
   * ページの `button_color` (`#RRGGBB`, 省略可): そのページのボタンの色。省略時はページ番号ごとの固定パレット: 0=白 `#FFFFFF`, 1=赤 `#FF0000`, 2=緑 `#00C800`, 3=青 `#0064FF`, 4=黄 `#FFC800`, 5=紫 `#C800FF`, 6=シアン `#00C8C8`, 7=橙 `#FF6400`。Web UI のページ設定で色を選べる (8 個のボタンのプレビュー付き)。
   * 旧 `buttons[]` (`index`/`color`/`action`) は後方互換のため検証には通るが、**アクションも色も無視される**。Web UI では編集できない。
@@ -273,7 +286,7 @@ end
 
 | 関数 | 呼ばれるとき |
 |---|---|
-| `on_button(id, pressed)` | 丸ボタン `id` 0..7 の押下/離上 |
+| `on_button(id, pressed)` | 丸ボタン `id` 0..7 の押下/離上。左端 (`id` 0) は 10 秒押し続けると IP アドレスも表示する。その画面を閉じるために押した時は、どのボタンも届かない |
 | `on_knob(id, delta)` | ノブ回転 (`id` 1..6 = ハードウェア ID, `delta` は符号付き) |
 | `on_knob_press(id, pressed)` | ノブ押し込み |
 | `on_touch(key, kind)` | `kind` = `"start"`/`"move"`/`"end"`、`key` はキー番号 (キー外は -1) |
@@ -434,12 +447,12 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/backup/secrets/import` | `{"secrets":{...},"passphrase":"...","dry_run":bool}`。連携情報の検査 / 復元。サービスごとの結果 `results[]` を返す。パスフレーズ違い・改ざんは 400 |
 | GET | `/api/crashes` | 落ちた記録の要点。直近 4 件、新しい順 |
 | GET | `/api/crashes/{id}` | 記録の全文 (text/plain)。カードになければ NVS の要点だけを返す。どちらにもなければ 404 |
-| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note` を含まない |
+| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage`, `nvs` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note`・`nvs` を含まない |
 | GET | `/api/icons` | アイコン一覧 `[{name,size}]` (`size` が 16200 ならキー用、10800 なら横画面用。Web UI のキー用アイコン選択は 16200 のものだけを出す) |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは RGB565 LE の生データで、**16200 バイト** (90x90 キー用) か **10800 バイト** (60x90 横画面用)。用途はサイズで決まる) / 削除 |
 | GET | `/api/pc` | PC エージェントとの接続状態 (`state`, `paired`, 相手の名前とアドレス, ペアリングの進み具合など。トークンは返さない) |
 | GET | `/api/pc/discover` | LAN 内の PC エージェントを mDNS で探す |
-| POST / DELETE | `/api/pc/pair` / `/api/pc` | ペアリング開始 `{"code","host"?,"port"?,"agent_id"?}` (202。結果は `GET /api/pc`、ペアリング済みなら 409) / 解除。要ログイン (トークン不可) |
+| POST / DELETE | `/api/pc/pair` / `/api/pc` | ペアリング開始 `{"code","host"?,"port"?,"agent_id"?}` (202。結果は `GET /api/pc`、ペアリング済みなら 409) / 解除。要ログイン (トークン不可)。解除したことを NVS に記録できなかった時は `{"ok":true,"warning":"…"}` |
 | GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
 | GET | `/api/scripts` | スクリプト一覧 `[{name,size}]` |
 | GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |
@@ -453,7 +466,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/services/<id>/auth/start` | 認可 URL `{"url":"..."}` を返す |
 | POST | `/api/services/<id>/auth/finish` | `{"input":"<貼り付けた URL または code>"}` でトークン交換 (最大 14 秒待つ) |
 | POST | `/api/services/<id>/unlink` | 連携解除 (refresh token を消す) |
-| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。要ログイン (トークン不可)。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録・PC エージェントとのペアリングが全て消える。NVS にあるもの (パスワードと API トークン、外部サービスの連携、落ちた記録の要点) は残る |
+| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。要ログイン (トークン不可)。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録・PC エージェントとのペアリングが全て消える。NVS にあるもの (パスワードと API トークン、外部サービスの連携、落ちた記録の要点) は残る。PC 連携を解除したことを NVS に記録できなかった時は `{"ok":true,"warning":"…"}` |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
 **認証 (#14, #21)**: `/` ・`/api/health`・`/api/auth/status`・ログイン系以外は**すべて認証必須** (読み取りの GET も)。状態の確認 (`GET /api/state`) とボタン操作 (`POST /api/press`) の 2 つだけは、「アカウント」タブの「API の認証」でオフにできる (既定は必須)。ブラウザは Web UI でパスワードログイン (初回は設定画面で、Loupedeck の画面に出る 6 桁のコードが必要。パスワードは 12 文字以上、半角英数字と記号のみ)、スクリプトや PC アプリは「アカウント」タブで名前付きトークンを発行して `Authorization: Bearer <token>` で呼ぶ。仕様・保存形式・パスワードを忘れたときの物理リセット手順は [docs/AUTH.md](docs/AUTH.md)。通信は当面 HTTP (LAN 内前提) なので、盗聴され得ることには変わりない。スクリプトに書いた外部サービスのトークンは、API にログインできる人だけが読める。
@@ -512,13 +525,31 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 * **カードが抜けた時**: カード検出の配線がないため、書き込みに失敗してカードが応答しない時に抜けたと判断する。要求元へエラーを返した後に再起動し、キー上に「SDカードを挿してください」と表示する。
 * **設定の形式**: `config.json` の `format` を、ファームウェアが扱う番号 (`components/config/config_format.h` の `CONFIG_FORMAT`) と比べる。
   * **小さい (古い形式)**: 元のファイルを `config.json.format-番号` に控えてから (番号ごとに最新の 1 つ)、1 つずつ順に変換して書く (`config_converted_from` が元の番号)。控えるか書くのに失敗した時は `config.json` を変えず (上書きの途中で失敗した時は控えから元に戻す)、変換した設定を RAM 上で使い、次の起動でやり直す (`config_convert_failed=true`)。カードが壊れていて元にも戻せない時は、書き切れている変換後の設定を次の起動で書く (元の設定は控えにある)。履歴から戻す設定、`PUT /api/config`、バックアップの読み込みも、古い形式なら変換する。
-  * **大きい (新しすぎる形式)**: 壊れているとは扱わず、`config.json` に触らずに初期設定を RAM 上だけで使う (`degraded=true`、`config_newer_format` がその番号)。保存する時は先に `config.json.format-番号` に写し、写せなければ保存を 409 で断る。
+  * **大きい (新しすぎる形式)**: 壊れているとは扱わず、`config.json` に触らずに初期設定を RAM 上だけで使う (`degraded=true`、`config_newer_format` がその番号)。保存する時は先に `config.json.format-番号` に写し、写せなければ保存を 409 で断る。ただし 32KB + 128 バイトより大きいファイルは番号を読まないので、壊れているものとして扱う (下の `.bad`)。
   * **番号を上げる時**: 新しいファームウェアが書く設定を、前のファームウェアが受け付けないか読み違えるなら (新しい種類の値、項目の移動や改名など)、`CONFIG_FORMAT` を 1 上げ、`config_format.c` に変換を足す。前のファームウェアが無視してよい項目を足すだけなら上げない。
 * **設定が壊れている** (JSON として読めない、`format` が番号でない、検証を通らない) 場合、`config.json.bad` に写し (最新の 1 つだけ保持)、`config.json` は変えずに初期設定を RAM 上だけで使う (`degraded=true`、`config_bad_saved=true`。Web UI に警告を出す)。部品が起動しなかっただけなら次の起動で元に戻り、Web UI で保存した時に初めて置き換わる (JSON として読める設定なら、置き換える時に「設定の履歴」にも入る)。`config.json.bad` に写せない場合と、読み取りエラーの場合は `config_invalid_kept=true` になり、Web UI で保存すると退避をもう一度試し、だめなら警告どおり上書きする (`note` に残る)。ただし、前回の保存が途中で切れて `config.json.tmp` だけに完全な設定がある時は、上書きせず保存を 409 で断る (カードの空きを作って保存し直すか、全消去する)。
 * **全消去** (`POST /api/storage/format`) が消すのは `loupedeck/` フォルダだけで、カードの他のファイルと NVS は残る。パスワードでログインしたセッションだけが行える。
 
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_newer_format":0,"config_converted_from":0,"config_convert_failed":false,"migrate_failed":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
+
+`/api/state` の `nvs` 例: `{"read_only":false,"links_not_saved":false,"api_auth_not_saved":false}`
+(`read_only`: 内蔵フラッシュの NVS を直せず、パスワード・API トークン・連携の変更を断っていて、落ちた記録も一覧に残らない、`links_not_saved`: 新しい連携情報を保存できておらず、再起動すると連携が切れることがある、`api_auth_not_saved`: 「API の認証」を必須に戻したことを保存できておらず、再起動するとオフに戻る)
+
+### 本体に保存できない時の表示
+
+パスワード・API トークン・連携などを内蔵フラッシュに保存できない時は、保存できていないことと、再起動するとどうなるかを、操作した場所に出す。
+
+| 操作・出来事 | 出る場所 | 結果 |
+| --- | --- | --- |
+| Web UI でのパスワードの設定・変更、API トークンの発行・無効化、API の認証をオフにすること | 操作した画面のエラー | 変更しない。今までのものが使える |
+| API の認証を必須に戻すこと | 操作した画面のエラーと、Web UI の上 | 今は必須になっている。再起動するとオフに戻る |
+| 本体のボタンでのパスワードの初期化 | キー画面に赤で `RESET FAILED / NOTHING CHANGED / RESTART AND / TRY AGAIN` | 初期化しない。今までのパスワードが使える |
+| 連携先が裏で新しい更新トークンに替えた | Web UI の上と「連携」タブ | 今は使える。再起動すると連携が切れることがある。連携を使うたびに保存し直す |
+| 連携の解除 | 操作した画面のエラーと「連携」タブ | 今は止まっている。再起動すると連携が戻る |
+| PC 連携の解除 (`DELETE /api/pc`)、全消去 | API の応答の `warning` | 解除はした。別のカードを挿すと、以前のファームウェアの時の PC 連携が戻ることがある |
+| スクリプトが止まらずセーフモードに入った | 「スクリプト」タブのログ | 電源を切るとセーフモードが終わる |
+| 起動時に NVS を直せず、読むだけにした | Web UI の上 | 変更を断る。落ちた記録も一覧に残らない。再起動すると、直すことをもう一度試す |
 
 ### 落ちた理由の調べ方
 

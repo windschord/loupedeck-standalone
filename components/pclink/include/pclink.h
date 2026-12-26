@@ -71,7 +71,8 @@ bool pclink_connected(void);
  * running, ESP_ERR_NOT_SUPPORTED when the link is disabled (self-test failed), ESP_ERR_INVALID_ARG for malformed arguments.
  */
 esp_err_t pclink_pair_start(const char *code, const char *host, uint16_t port, const char *agent_id);
-/** Forget the pairing: disconnect, drop overlays, delete the token file. */
+/** Forget the pairing: disconnect, drop overlays, delete the token file. ESP_ERR_NOT_FINISHED: done, but not recorded in NVS, so that the
+ *  pairing of an older firmware (pclink_old_pairing_gone()) can come back with a blank card. ESP_FAIL: the file is still there. */
 esp_err_t pclink_unpair(void);
 /** mDNS scan for _ldpagent._tcp. Blocks at most min(timeout_ms, 2 s) in total; a scan younger than 5 s is answered from the
  *  cache. Returns the number of agents written to out (names are valid labels or ""). */

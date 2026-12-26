@@ -64,7 +64,7 @@ bool storage_finish(FILE *f, bool ok);
 esp_err_t storage_write_file(const char *path, const void *data, size_t len);
 /**
  * After a storage_write_file() that failed and left `path` interrupted (storage_interrupted()): put `old`, a copy of the version
- * before, back and give up the new version. ESP_FAIL: not possible, the new version still waits in path.tmp. Otherwise does nothing.
+ * before, back and give up the new version. ESP_FAIL: not possible, the new version still waits in path.tmp for the next boot. Otherwise does nothing.
  */
 esp_err_t storage_undo_write(const char *path, const char *old);
 /** True if `path` is empty or gone because overwriting it failed half-way and could not be repeated yet. */

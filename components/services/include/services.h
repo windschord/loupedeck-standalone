@@ -109,6 +109,8 @@ bool services_network_ready(void);
 typedef struct {
     bool linked;                                  /* a refresh token is stored (auth none: always true) */
     bool unlink_pending;                          /* unlinked in RAM (operations fail) but the NVS delete failed: retry */
+    bool not_saved;                               /* linked, but only until the next restart: the newest token could not be written to NVS
+                                                   * (tried again at every request) */
     bool client_id_set;
     char client_id[SVC_CLIENT_ID_MAX + 1];        /* not a secret */
     bool auth_pending;                            /* authorization started and not yet finished */

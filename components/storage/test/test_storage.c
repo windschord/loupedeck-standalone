@@ -261,13 +261,28 @@ static void test_undo(void)
         s_ops_left = -1;
         CHECK(ops >= 0 || (ok && has("u", "old") && has("u.tmp", NULL)));
         CHECK(!ok || !storage_interrupted(at("u")));
-        CHECK(ok || storage_interrupted(at("u")));
+        CHECK(ok || storage_interrupted(at("u")) || !has("u.tmp", NULL));
         storage_recover_dir(s_dir);
         CHECK((has("u", "old") || has("u", "new")) && has("u.tmp", NULL) && has("u.kept", "old"));
         undone |= ops >= 0 && has("u", "old");
         finished |= has("u", "new");
     }
     CHECK(undone && finished);
+    /* a u.tmp that cannot be deleted must not bring the new version back: it is emptied. If that fails too, say so. */
+    for (int syncs = 2; syncs >= 1; syncs--) {
+        put("u", "old");
+        s_syncs_left = 1;
+        CHECK(storage_write_file(at("u"), "new", 3) == ESP_FAIL && storage_interrupted(at("u")));
+        s_undeletable = "u.tmp";
+        s_ops_left = syncs + 1;                 /* open and sync u, open u.tmp */
+        s_syncs_left = -1;
+        const bool ok = storage_undo_write(at("u"), at("u.kept")) == ESP_OK;
+        s_undeletable = NULL;
+        s_ops_left = -1;
+        CHECK(ok == (syncs == 2) && has("u", "old"));
+        storage_recover_dir(s_dir);
+        CHECK(has("u", ok ? "old" : "new") && has("u.tmp", NULL));
+    }
     /* without the old version nothing is given up; if nothing was interrupted, nothing is done */
     s_syncs_left = 1;
     CHECK(storage_write_file(at("u"), "more", 4) == ESP_FAIL);

@@ -61,10 +61,13 @@ for (const [name, o] of [['too new', { config_newer_format: 3 }], ['broken', { c
   });
 }
 t('backup: without the state it is not known what the file would hold: no file', async () => {
-  const p = page({ answers: { ...state({}), 'GET /api/state': new Error('gone') } });
-  await p.bkBackup();
-  assert.strictEqual(p.files.length, 0);
-  assert(/失敗/.test(p.$('bkMsg').textContent));
+  for (const s of [new Error('gone'), {}, { storage: null }, { storage: {} }, { storage: { degraded: 'false' } }]) {
+    const p = page({ answers: { ...state({}), 'GET /api/state': s }, confirms: [true] });
+    await p.bkBackup();
+    assert.strictEqual(p.files.length, 0);
+    assert(/失敗/.test(p.$('bkMsg').textContent));
+    assert.strictEqual(p.$('bkBackup').disabled, false);
+  }
 });
 
 const FILE = JSON.stringify({ format: 'loupedeck-standalone-backup', version: 1, config: { pages: [{ name: 'Home' }] },

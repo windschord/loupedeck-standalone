@@ -187,7 +187,13 @@ esp_err_t storage_undo_write(const char *path, const char *old)
     if (pending(tmp, path)) {
         bool touched;
         if (file_size(old) > 0 && copy_data(old, path, &touched)) {
-            unlink(tmp);        /* only now: until `path` is complete, tmp is what the next boot needs */
+            /* only now: until `path` is complete, tmp is what the next boot needs. A tmp that stays would replace `path` then. */
+            unlink(tmp);
+            FILE *f = file_size(tmp) > 0 ? fopen(tmp, "wb") : NULL;
+            if (f) {
+                storage_finish(f, true);
+            }
+            err = file_size(tmp) > 0 ? ESP_FAIL : ESP_OK;
         } else {
             unlink(path);       /* it was empty or gone before as well */
             err = ESP_FAIL;

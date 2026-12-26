@@ -428,7 +428,7 @@ static void put_sized(const char *path, size_t len, const char *tail)
     free(t);
 }
 
-/* Settings that fit without "format" and "saved_at" can be loaded, saved, exported and restored; one byte more is refused everywhere */
+/* Settings that fit without "format", "saved_at" and "history" can be loaded, saved, exported and restored; one byte more is refused everywhere */
 static void test_size_limit(void)
 {
     char err[200];
