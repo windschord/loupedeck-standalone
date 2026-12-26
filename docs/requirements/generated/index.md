@@ -9,7 +9,7 @@
 | US-003 | Loupedeck Live の所有者 | Web UI から設定とキー表示を編集したい | ファームウェアを書き換えずに構成を変えられる | 起案中 | REQ-0005, REQ-0008, REQ-0009, REQ-0026, REQ-0028, REQ-0029, REQ-0033, REQ-0034, REQ-0035, REQ-0036 |
 | US-004 | Loupedeck Live の所有者 | キーのラベル・アイコン・背景色（日本語を含む）を好みに合わせて表示したい | 各キーの役割をひと目で判別できる | 起案中 | REQ-0012, REQ-0013, REQ-0040, REQ-0041, REQ-0042, REQ-0043 |
 | US-005 | 上級ユーザー | 組み込みスクリプトで操作や HTTP 結果に応じた処理とキー表示更新を書きたい | 設定だけでは表せない動作を実現できる | 起案中 | REQ-0014, REQ-0015, REQ-0030, REQ-0031, REQ-0042 |
-| US-006 | Loupedeck Live の所有者 | 誤った設定やスクリプトの暴走があっても機器が使い続けられ、設定を失いたくない | 設置後に手を触れず安定して運用できる | 起案中 | REQ-0003, REQ-0005, REQ-0006, REQ-0011, REQ-0015, REQ-0016, REQ-0017, REQ-0022, REQ-0023, REQ-0024, REQ-0025, REQ-0026, REQ-0027, REQ-0028, REQ-0029, REQ-0030, REQ-0031, REQ-0032, REQ-0037, REQ-0038, REQ-0039 |
+| US-006 | Loupedeck Live の所有者 | 誤った設定やスクリプトの暴走があっても機器が使い続けられ、設定を失いたくない | 設置後に手を触れず安定して運用できる | 起案中 | REQ-0003, REQ-0005, REQ-0006, REQ-0011, REQ-0015, REQ-0016, REQ-0017, REQ-0022, REQ-0023, REQ-0024, REQ-0025, REQ-0026, REQ-0027, REQ-0028, REQ-0029, REQ-0030, REQ-0031, REQ-0032, REQ-0037, REQ-0038, REQ-0039, REQ-0055 |
 | US-007 | LAN 管理者 | LAN 内の他サイトの悪意あるページや過大な入力から機器を守りたい | 意図しない操作や停止を受けない | 起案中 | REQ-0010, REQ-0011, REQ-0020, REQ-0034 |
 | US-008 | 開発者 | ビルド・ホストテストの品質基準を CI で維持したい | 実機を使わずに回帰を検出できる | 起案中 | REQ-0018, REQ-0019 |
 
@@ -60,6 +60,7 @@
 | REQ-0041 | functional | must | 有効 | 内蔵アイコンを設定したダイヤルで、音量のように大小のある量を扱う時、システムは、実際の量が分かっている間、ダイヤル横の画面にアイコンと一緒に量の数字とバーを表示しなければならない。量が分からない間は、数字もバーも表示してはならない | 音量が今どのくらいかを、回す前にひと目で分かるようにするため | US-004 | test:components/config/test/test_config.c::test_builtin_icon_refs, acceptance:実機で Spotify を再生し、音量のダイヤルを回す。次に、スマホなど別の機器で音量を変える |
 | REQ-0042 | functional | must | 有効 | オン・オフを切り替えると設定したキーについて、システムは今の状態をキーの色と文字で表示しなければならない。状態が届いていない間と、状態の送り手とつながらなくなった後は、オンともオフとも表示してはならない | 照明や再生が今どうなっているかを、押す前に分かるようにするため。古い状態や推測を本当の状態のように見せない | US-004, US-005 | test:components/config/test/test_config.c::test_key_state, test:components/spotify/test/test_spotify_view_core.c::test_op_state, test:components/script/test/host_smoke.c::key_state, acceptance:実機で、Spotify の再生のキーをオン・オフを切り替えるキーに設定し、再生、一時停止、Spotify との連携の解除を順に行う |
 | REQ-0043 | functional | must | 有効 | 設定ファイルのない SD カードで起動した時と「既定に戻す」を行った時、システムは、内蔵アイコンとラベルを付けたキーとダイヤルの例を持つ設定を入れなければならない。使える設定ファイルがカードにある時は、起動時にその設定を変えてはならない | 最初に見る画面で、実際に使う時の形と、できることが分かるようにするため。これまでの初期設定は文字だけのキー3つだった | US-004 | test:components/config/test/test_config.c::test_default_config, acceptance:設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する |
+| REQ-0055 | functional | must | 有効 | 利用者の操作や登録した情報を本体に保存できない時、システムは、保存できていないことと、再起動するとどうなるかを、本体の画面か Web UI で知らせなければならない | 利用者は、変えたものが残ると思って次の行動を決めるので、残らないことはその場で分かるべきだから | US-006 | test:components/auth/test/test_auth_service.c::test_reset_not_saved, test:components/auth/test/test_auth_service.c::test_ops_not_saved, test:components/auth/test/test_auth_service.c::test_refused, test:components/webui/test/test_storage_msg.js, manual:docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にどうなるかが読める形で出ることを確認する |
 
 ## 廃止・置換された要求（墓標）
 
