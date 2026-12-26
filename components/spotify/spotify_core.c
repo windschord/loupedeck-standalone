@@ -30,7 +30,7 @@ static const svc_param_t P_CONTEXT[] = {
       .hint = "spotify:playlist:... または https://open.spotify.com/playlist/...", .check = spotify_check_context },
 };
 static const svc_param_t P_NOWPLAYING[] = {
-    { .name = "caption", .label = "ジャケットに重ねる文字", .type = SVC_P_ENUM, .choices = "none|title|artist",
+    { .name = "caption", .label = "ジャケットの下に出す文字", .type = SVC_P_ENUM, .choices = "none|title|artist",
       .choice_labels = "なし|曲名|アーティスト" },
 };
 static const svc_param_t P_TRACKLIST[] = {
@@ -72,11 +72,12 @@ static const svc_param_t PM_PLAYLIST[] = {
 };
 
 const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES] = {
-    { "track", "曲送り", SVC_MODE_DELTA, 300, NULL, 0, SVC_SYM_AUDIO },
-    { "playlist", "プレイリスト", SVC_MODE_SELECT, 1000, PM_PLAYLIST, 1, SVC_SYM_LIST },
-    { "device", "デバイス", SVC_MODE_SELECT, 1000, NULL, 0, SVC_SYM_WIFI },
-    { "volume", "音量", SVC_MODE_DELTA, 250, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX },
-    { "seek", "シーク", SVC_MODE_DELTA, 300, PM_SEEK, 1, SVC_SYM_NEXT },
+    { "track", "曲送り", SVC_MODE_DELTA, 300, NULL, 0, SVC_SYM_AUDIO, SVC_BROWSE_NONE },
+    { "playlist", "プレイリスト", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, PM_PLAYLIST, 1, SVC_SYM_LIST, SVC_BROWSE_PARENT },
+    { "song", "プレイリストの曲", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_AUDIO, SVC_BROWSE_CHILD },
+    { "device", "デバイス", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_WIFI, SVC_BROWSE_NONE },
+    { "volume", "音量", SVC_MODE_DELTA, 250, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX, SVC_BROWSE_NONE },
+    { "seek", "シーク", SVC_MODE_DELTA, 300, PM_SEEK, 1, SVC_SYM_NEXT, SVC_BROWSE_NONE },
 };
 
 /* ---------------------------------------------------------------- URI / URL */
@@ -498,6 +499,7 @@ int spotify_parse_playlists(const char *json, spotify_playlist_t *out, int max)
         }
         svc_utf8_copy(out[n].name, sizeof(out[n].name), nm);
         strcpy(out[n].uri, norm);
+        spotify_pick_image(cJSON_GetObjectItem(it, "images"), SPOTIFY_ART_MIN_PX, out[n].art, sizeof(out[n].art));   /* null: no picture */
         n++;
     }
     cJSON_Delete(root);

@@ -683,15 +683,18 @@ static void dial_flush(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
     cb->changed(cb->ctx);
 }
 
-static void dial_apply_cand(svc_dial_t *d, const svc_dial_cb_t *cb)
+/* The candidate stays highlighted when the commit failed (the user can press again). REQ-0046 */
+static svc_dial_press_t dial_commit(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
 {
-    int idx = d->cand;
-    d->cand_pending = false;
-    if (idx >= 0) {
-        cb->apply(cb->ctx, d->cur, idx);
+    bool done = cb->apply(cb->ctx, d->cur, d->cand);
+    if (done) {
+        d->cand = -1;
+        d->cand_pending = false;
+    } else {
+        d->cancel_at = now + d->flush_ms[d->cur];
     }
-    d->cand = -1;
     cb->changed(cb->ctx);
+    return done ? SVC_DIAL_COMMIT : SVC_DIAL_COMMIT_FAILED;
 }
 
 void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
@@ -699,6 +702,28 @@ void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
     d->enter_at = now;
     cb->enter(cb->ctx, d->cur);
     cb->changed(cb->ctx);
+}
+
+/* A new choice starts: load the list it is made from when that is needed. false: there is none (yet). REQ-0047 */
+static bool dial_load(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
+{
+    if (!cb->prepare(cb->ctx, d->cur, false)) {
+        d->prep_failed = false;
+        return true;
+    }
+    if (d->prep_failed && !due(now, d->enter_at + SVC_DIAL_REENTER_MS)) {
+        return false;
+    }
+    d->loading = true;
+    d->enter_at = now;
+    cb->changed(cb->ctx);
+    cb->prepare(cb->ctx, d->cur, true);
+    d->loading = false;
+    d->prep_ran = true;
+    /* still wanted = it did not get to it (busy, replaced config): the list that is there is not the one asked for */
+    d->prep_failed = cb->prepare(cb->ctx, d->cur, false) || cb->count(cb->ctx, d->cur) <= 0;
+    cb->changed(cb->ctx);
+    return !d->prep_failed;
 }
 
 void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t now)
@@ -716,6 +741,9 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t
         }
         return;
     }
+    if (!d->cand_pending && cb->prepare && !dial_load(d, cb, now)) {
+        return;
+    }
     int n = cb->count(cb->ctx, d->cur);
     if (n <= 0 && due(now, d->enter_at + SVC_DIAL_REENTER_MS)) {   /* the list never loaded (offline at boot?): try again */
         d->enter_at = now;
@@ -724,33 +752,91 @@ void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t
         cb->changed(cb->ctx);
     }
     if (n <= 0) {
+        if (d->cand_pending) {
+            svc_dial_cancel(d, cb, now);   /* the list is gone */
+        }
         return;
     }
     if (d->cand < 0 || d->cand >= n) {
         int c = cb->current(cb->ctx, d->cur);
-        d->cand = (c >= 0 && c < n) ? c : 0;
+        d->cand = (c >= 0 && c < n) ? c : (delta > 0 ? -1 : 0);   /* nothing active: the first tick shows the first (or last) item */
     }
     long c = (long)(d->cand + delta % n) % n;   /* wraps around the list */
     d->cand = (int)(c < 0 ? c + n : c);
     d->cand_pending = true;
-    d->apply_at = now + d->flush_ms[d->cur];
+    d->cancel_at = now + d->flush_ms[d->cur];
     cb->changed(cb->ctx);
 }
 
-void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
+bool svc_dial_press_idle(const svc_dial_t *d)
 {
+    return d->n == 1 && !d->cand_pending;
+}
+
+svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool acted, uint64_t now)
+{
+    if (d->cand_pending) {
+        return dial_commit(d, cb, now);   /* the press chose what is shown; the mode stays, so the list can be browsed on */
+    }
     if (d->kind[d->cur] == SVC_MODE_DELTA) {
         dial_flush(d, cb, now);
-    } else if (d->cand_pending) {
-        dial_apply_cand(d, cb);
     }
-    d->acc = 0;
-    d->cand = -1;
-    d->cand_pending = false;
+    bool idle = svc_dial_press_idle(d);
+    if (idle && acted && (d->kind[d->cur] == SVC_MODE_DELTA || !due(now, d->enter_at + SVC_DIAL_REFRESH_MS))) {
+        return SVC_DIAL_IDLE;   /* the press was used by the knob's own action: do not reload the list every time */
+    }
     d->cur = (d->cur + 1) % d->n;
     d->enter_at = now;
     cb->enter(cb->ctx, d->cur);
     cb->changed(cb->ctx);
+    return idle ? SVC_DIAL_IDLE : SVC_DIAL_MODE;
+}
+
+void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
+{
+    d->cand = -1;
+    d->cand_pending = false;
+    d->shown_at = now;   /* a press made before this meant the candidate, not what the knob does without one */
+    cb->changed(cb->ctx);
+}
+
+svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *other, bool committed)
+{
+    if (acting->browse == SVC_BROWSE_NONE || other->browse == SVC_BROWSE_NONE) {
+        return SVC_REL_NONE;
+    }
+    if (committed) {
+        return SVC_REL_CANCEL;
+    }
+    if (acting->browse == SVC_BROWSE_CHILD) {
+        return other->browse == SVC_BROWSE_PARENT ? SVC_REL_TOUCH : SVC_REL_CANCEL;   /* two children share one list */
+    }
+    return SVC_REL_CANCEL;   /* one parent at a time decides the list */
+}
+
+void svc_dial_touch(svc_dial_t *d, uint64_t now)
+{
+    if (d->cand_pending) {
+        d->cancel_at = now + d->flush_ms[d->cur];
+    }
+}
+
+void svc_dial_shown(svc_dial_t *d, uint64_t now)
+{
+    if (d->prep_ran) {
+        d->enter_at = now;
+        d->shown_at = now;   /* also when it failed: a press made while it was loading means nothing */
+        d->prep_ran = false;
+    }
+    if (d->cand_pending) {
+        d->shown_at = now;
+        svc_dial_touch(d, now);
+    }
+}
+
+bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at)
+{
+    return at < d->shown_at;
 }
 
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
@@ -759,8 +845,8 @@ void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now)
         if (d->acc != 0 && due(now, d->last_flush + d->flush_ms[d->cur])) {
             dial_flush(d, cb, now);
         }
-    } else if (d->cand_pending && due(now, d->apply_at)) {
-        dial_apply_cand(d, cb);
+    } else if (d->cand_pending && due(now, d->cancel_at)) {   /* only looked at: nothing was chosen */
+        svc_dial_cancel(d, cb, now);
     }
 }
 
@@ -773,7 +859,7 @@ int svc_dial_wait_ms(const svc_dial_t *d, uint64_t now)
         }
         at = d->last_flush + d->flush_ms[d->cur];
     } else if (d->cand_pending) {
-        at = d->apply_at;
+        at = d->cancel_at;
     } else {
         return -1;
     }
@@ -782,6 +868,79 @@ int svc_dial_wait_ms(const svc_dial_t *d, uint64_t now)
     }
     uint64_t w = at - now;
     return w > INT32_MAX ? INT32_MAX : (int)w;
+}
+
+/* ---------------------------------------------------------------- dial input queue */
+
+static svc_inq_evt_t *inq_at(svc_inq_t *q, int i)
+{
+    return &q->e[(q->head + i) % SVC_INQ_LEN];
+}
+
+bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now, uint32_t gen)
+{
+    if (q->n > 0) {   /* only the queue TAIL: merging with an older entry would reorder the input around the events in between */
+        svc_inq_evt_t *e = inq_at(q, q->n - 1);
+        if (e->knob == knob && e->page == page) {
+            if (!press && !e->press) {
+                long v = (long)e->delta + delta;
+                e->delta = v > SVC_INQ_ROT_MAX ? SVC_INQ_ROT_MAX : (v < -SVC_INQ_ROT_MAX ? -SVC_INQ_ROT_MAX : (int)v);
+                e->at = now;
+                return true;
+            }
+            if (press && e->press && e->n_press < UINT8_MAX && e->gen == gen && !due(now, e->at + SVC_INQ_PRESS_MERGE_MS)) {
+                e->n_press++;   /* its age stays right for each of them: how old a press is decides whether it still counts */
+                return true;
+            }
+        }
+    }
+    if (q->n >= SVC_INQ_LEN) {
+        return false;
+    }
+    *inq_at(q, q->n) = (svc_inq_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, press ? 0 : delta, now, gen };
+    q->n++;
+    return true;
+}
+
+bool svc_inq_pop(svc_inq_t *q, svc_inq_evt_t *out)
+{
+    if (q->n <= 0) {
+        return false;
+    }
+    *out = *inq_at(q, 0);
+    q->head = (q->head + 1) % SVC_INQ_LEN;
+    q->n--;
+    return true;
+}
+
+bool svc_inq_action_late(const svc_inq_evt_t *e, uint64_t now)
+{
+    return due(now, e->at + SVC_INQ_ACTION_MAX_AGE_MS);
+}
+
+bool svc_inq_press_stale(const svc_inq_evt_t *e, const svc_dial_t *d, uint32_t gen)
+{
+    return !d->cand_pending && e->gen != gen;
+}
+
+int svc_inq_drop_presses(svc_inq_t *q, int page, int knob)
+{
+    int kept = 0, dropped = 0;
+    bool turned = false;
+    for (int i = 0; i < q->n; i++) {
+        svc_inq_evt_t e = *inq_at(q, i);
+        bool mine = e.page == page && e.knob == knob;
+        if (mine && !e.press) {
+            turned = true;
+        }
+        if (mine && e.press && !turned) {
+            dropped += e.n_press;
+        } else {
+            *inq_at(q, kept++) = e;
+        }
+    }
+    q->n = kept;
+    return dropped;
 }
 
 /* ---------------------------------------------------------------- PKCE / OAuth */

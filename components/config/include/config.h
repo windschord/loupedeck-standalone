@@ -22,8 +22,8 @@
  *                 "label_color": "#RRGGBB", "label_size": "small|medium|large", "label_pos": "top|center|bottom",
  *                 "bar": "none|horizontal|vertical",
  *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event),
- *                 "dial": {"type":"service_dial","service":"spotify","modes":[{"mode":"volume"},..]} (index 1..6; service dial: press
- *                 cycles modes, rotation acts in the current mode, replaces cw/ccw/press; see docs/SERVICES.md) } ],
+ *                 "dial": {"type":"service_dial","service":"spotify","modes":[{"mode":"volume"},..]} (index 1..6; service dial: replaces
+ *                 cw/ccw, and with more than one mode also press; see docs/SERVICES.md) } ],
  *     "button_color": "#RRGGBB",   (optional: LED colour of this page's round button, default: palette by page index)
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]   (legacy: accepted, but IGNORED)
  *   } ]
@@ -115,6 +115,13 @@ typedef struct {
     double value, vmin, vmax;
     const uint16_t *image565;   /* RAM image (PC agent overlay), RGB565 LE 60x90; see config_key_t */
     uint32_t image_gen;
+    /* a service dial: filled just before drawing (main.c) */
+    bool choosing;              /* a candidate that a press of the knob chooses */
+    bool art;                   /* picture above the text; art565 NULL = not there (yet) */
+    bool art_tag;               /* the symbol of the label stands before the text */
+    const uint16_t *art565;     /* RENDER_SIDE_ART square, RGB565 LE; valid during the render call */
+    uint32_t art_gen;           /* changes whenever the picture does */
+    uint8_t row;                /* place of the side screen: 0 top, 1 middle, 2 bottom */
 } config_knob_disp_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;

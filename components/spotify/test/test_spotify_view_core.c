@@ -225,6 +225,44 @@ static void test_tracks(void)
     CHECK(!spotify_parse_album_art("bad", art, sizeof(art)) && !spotify_parse_album_art(NULL, art, sizeof(art)) && !spotify_parse_album_art("{}", NULL, 0), "bad album art json");
 }
 
+/* REQ-0047 */
+static void test_songs(void)
+{
+    static spotify_track_t buf[SPOTIFY_SONGS_MAX], page[SPOTIFY_SONGS_PAGE];
+    for (int i = 0; i < SPOTIFY_SONGS_PAGE; i++) {
+        snprintf(page[i].uri, sizeof(page[i].uri), "spotify:track:%d", i);
+    }
+    spotify_songs_t l = { .t = buf };
+    CHECK(spotify_songs_count(&l) == 0 && !spotify_songs_match(&l, "", 0), "nothing loaded matches nothing");
+    spotify_songs_reset(&l, "spotify:playlist:" PLS, "朝", 7);
+    CHECK(l.t == buf && l.more && spotify_songs_match(&l, "spotify:playlist:" PLS, 7) && !strcmp(l.name, "朝"), "reset");
+    CHECK(!spotify_songs_match(&l, "spotify:playlist:" PLS, 8) && !spotify_songs_match(&l, "spotify:album:" PLS, 7), "another link / another list");
+    spotify_songs_add(&l, page, 17, SPOTIFY_SONGS_PAGE, 45);   /* 3 local files left out */
+    CHECK(l.n == 17 && l.next_offset == 20 && l.more, "the next page starts after the places read, not after the songs kept");
+    CHECK(!spotify_songs_near_end(&l, 6, false) && !l.want && spotify_songs_near_end(&l, 7, false) && l.want, "read on 10 before the end");
+    CHECK(!spotify_songs_near_end(&l, 16, true) && !l.want, "not right after a failure");
+    CHECK(spotify_retry_ms(0) == 3000 && spotify_retry_ms(-1) == 30000 && spotify_retry_ms(1) == 3000 && spotify_retry_ms(45) == 45000 && spotify_retry_ms(86400) == 300000, "pause after a failure");
+    CHECK(spotify_songs_find(&l, "spotify:track:16") == 16 && spotify_songs_find(&l, "spotify:track:17") == -1 && spotify_songs_find(&l, "") == -1 &&
+          spotify_songs_find(&l, NULL) == -1, "find");
+    spotify_songs_add(&l, page, 20, SPOTIFY_SONGS_PAGE, 45);
+    CHECK(l.n == 37 && l.more && !l.want && !strcmp(l.t[17].uri, "spotify:track:0") && !strcmp(l.t[3].uri, "spotify:track:3"), "appended, old places unchanged");
+    spotify_songs_add(&l, page, 5, SPOTIFY_SONGS_PAGE, 45);
+    CHECK(l.n == 42 && !l.more && !spotify_songs_near_end(&l, 41, false), "complete");
+    /* unknown length: until a page without songs; at most SPOTIFY_SONGS_MAX */
+    spotify_songs_reset(&l, "x", NULL, 1);
+    for (int i = 0; i < 15; i++) {
+        spotify_songs_add(&l, page, 20, SPOTIFY_SONGS_PAGE, -1);
+    }
+    CHECK(l.n == SPOTIFY_SONGS_MAX && !l.more, "limit");
+    spotify_songs_reset(&l, "x", NULL, 1);
+    spotify_songs_add(&l, page, 0, SPOTIFY_SONGS_PAGE, -1);
+    CHECK(spotify_songs_count(&l) == 0 && !l.more, "empty");
+    spotify_songs_reset(&l, "x", NULL, 1);
+    l.unavailable = true;
+    CHECK(spotify_songs_count(&l) == 1 && !spotify_songs_near_end(&l, 0, false), "only as a whole");
+    CHECK(spotify_songs_missing("{\"total\":3}") && !spotify_songs_missing("{\"items\":[]}") && !spotify_songs_missing("x") && !spotify_songs_missing(NULL), "no items field");
+}
+
 static void test_poll(void)
 {
     spotify_poll_t p;
@@ -311,14 +349,85 @@ static void test_poll(void)
     CHECK(spotify_poll_lost(&p, 32000), "a request that took too long");
 }
 
+/* REQ-0053 */
+static void test_covers(void)
+{
+    char url[200], name[48], art[SVC_IMG_URL_MAX];
+    CHECK(spotify_oembed_url("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", url, sizeof(url)) &&
+              !strcmp(url, "https://open.spotify.com/oembed?url=https%3A%2F%2Fopen.spotify.com%2Fplaylist%2F37i9dQZF1DXcBWIGoYBM5M"), "%s", url);
+    CHECK(!spotify_oembed_url("spotify:playlist:", url, sizeof(url)) && !spotify_oembed_url("spotify::x", url, sizeof(url)) &&
+              !spotify_oembed_url("spotify:playlist:a&b", url, sizeof(url)) && !spotify_oembed_url("spotify:a:b:c", url, sizeof(url)) &&
+              !spotify_oembed_url(NULL, url, sizeof(url)) && !spotify_oembed_url("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", url, 80), "not such a URI");
+    CHECK(spotify_parse_oembed("{\"title\":\"Jazz\",\"thumbnail_url\":\"https://i.scdn.co/image/a\"}", name, sizeof(name), art, sizeof(art)) &&
+              !strcmp(name, "Jazz") && !strcmp(art, "https://i.scdn.co/image/a"), "oembed");
+    CHECK(!spotify_parse_oembed("{\"title\":\"Jazz\",\"thumbnail_url\":null}", name, sizeof(name), art, sizeof(art)) && !strcmp(name, "Jazz") && !art[0],
+          "no picture");
+    CHECK(!spotify_parse_oembed("{\"thumbnail_url\":\"http://x/a\"}", name, sizeof(name), art, sizeof(art)) && !art[0], "only https");
+    CHECK(!spotify_parse_oembed("<html>", name, sizeof(name), art, sizeof(art)) && !spotify_parse_oembed(NULL, name, sizeof(name), art, sizeof(art)), "not JSON");
+
+    static spotify_cover_t c[3];
+    bool ask = false;
+    const spotify_cover_t *g = spotify_cover_get(c, 3, "a", 1000, 1, &ask);
+    CHECK(g && !g->art[0] && !g->name[0] && ask && spotify_cover_due(c, 3) == 0, "a new one is looked up");
+    CHECK(!spotify_cover_expired(c, 3, 1000), "already wanted: no redraw for it");
+    CHECK(spotify_cover_set(c, 3, "a", "Jazz", "https://1", 2000) && spotify_cover_due(c, 3) == -1, "found");
+    ask = false;
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", 3000, 2, &ask)->art, "https://1") && !strcmp(g->name, "Jazz") && !ask, "known: nobody is asked");
+    CHECK(!spotify_cover_set(c, 3, "a", "Jazz", "https://1", 4000), "the same: no redraw");
+    CHECK(spotify_cover_set(c, 3, "a", "Cool Jazz", "https://1", 4000) && !strcmp(g->name, "Cool Jazz"), "renamed");
+    const int64_t later = 4000 + SPOTIFY_COVER_FRESH_MS;
+    CHECK(!spotify_cover_expired(c, 3, later - 1) && spotify_cover_expired(c, 3, later) && !spotify_cover_expired(c, 3, later + 1), "one redraw when it is time");
+    CHECK(spotify_cover_due(c, 3) == -1, "not looked up while nothing on the screen asks for it");
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later, 3, &ask)->art, "https://1") && ask, "read again before the address expires, shown meanwhile");
+    CHECK(!spotify_cover_set(c, 3, "a", "", "", later) && !strcmp(g->name, "Cool Jazz"), "failed");
+    ask = false;
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS - 1, 4, &ask)->art, "https://1") && !ask, "what is known stays after a failure, with a pause");
+    CHECK(!spotify_cover_expired(c, 3, later + SPOTIFY_COVER_RETRY_MS - 1) && spotify_cover_expired(c, 3, later + SPOTIFY_COVER_RETRY_MS), "a redraw to try again");
+    spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS, 5, &ask);
+    CHECK(ask, "tried again");
+    spotify_cover_set(c, 3, "a", NULL, NULL, 0);
+    spotify_cover_get(c, 3, "b", 0, 7, NULL);
+    CHECK(spotify_cover_set(c, 3, "b", "Name", "", 0) && !strcmp(c[1].name, "Name") && c[1].next_ms == SPOTIFY_COVER_RETRY_MS, "a name without a picture");
+    spotify_cover_get(c, 3, "c", 0, 8, NULL);
+    CHECK(!strcmp(c[0].uri, "a") && !strcmp(c[1].uri, "b") && !strcmp(c[2].uri, "c"), "free places first");
+    spotify_cover_get(c, 3, "a", 0, 9, NULL);
+    spotify_cover_get(c, 3, "d", 0, 10, NULL);
+    CHECK(!strcmp(c[1].uri, "d") && !c[1].name[0] && !c[1].art[0], "the longest unused one goes");
+    CHECK(!spotify_cover_set(c, 3, "b", "x", "https://2", 0), "an answer for one that is gone");
+    static spotify_cover_t p[2];
+    spotify_cover_get(p, 2, "slow", 0, 1, NULL);
+    spotify_cover_get(p, 2, "next", 0, 2, NULL);
+    spotify_cover_put_off(p, 2, "slow", 90000);
+    CHECK(spotify_cover_due(p, 2) == 1, "one that is put off lets the others go first");
+    spotify_cover_get(p, 2, "slow", 89999, 3, NULL);
+    CHECK(!p[0].want && !spotify_cover_expired(p, 2, 89999) && spotify_cover_expired(p, 2, 90000), "and comes back later");
+    spotify_cover_put_off(NULL, 2, "slow", 0);
+    CHECK(!spotify_cover_get(NULL, 3, "a", 0, 0, NULL) && !spotify_cover_get(c, 3, "", 0, 0, NULL) && spotify_cover_due(NULL, 3) == -1 &&
+              !spotify_cover_expired(NULL, 3, 0), "nothing");
+}
+
+/* REQ-0050: which playlist a knob shows while nobody chooses */
+static void test_idle_list(void)
+{
+    static const char P[] = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", A[] = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy", C[] = "chosen", F[] = "first";
+    CHECK(spotify_idle_list(P, false, C, F) == P, "the playlist that plays, also when it is in no list");
+    CHECK(spotify_idle_list(A, false, C, F) == C && spotify_idle_list(A, true, C, F) == A, "an album only when the knob has it in its list");
+    CHECK(spotify_idle_list("", true, C, F) == C && spotify_idle_list(NULL, false, C, F) == C, "nothing plays: the one chosen last");
+    CHECK(spotify_idle_list("", false, "", F) == F && spotify_idle_list("", false, NULL, F) == F, "nothing chosen yet: the first");
+    CHECK(!spotify_idle_list("", false, "", "")[0] && !spotify_idle_list(NULL, false, NULL, NULL)[0], "no list");
+}
+
 int main(void)
 {
+    test_covers();
+    test_idle_list();
     test_icons();
     test_op_state();
     test_caption();
     test_layout();
     test_urls();
     test_tracks();
+    test_songs();
     test_poll();
     printf("spotify_view_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

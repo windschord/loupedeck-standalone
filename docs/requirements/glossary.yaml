@@ -7,6 +7,11 @@ terms:
     definition: キー・ノブ・ボタンの割り当て一式（config.json の pages[]）
   - name: セーフモード
     definition: 前回の起動がスクリプト実行中の異常で落ちた場合に main.be を自動読込しない状態
+  - name: ノブの役割
+    definition: ノブを回した時と押した時に何を操作するか（音量、曲送り、プレイリスト、再生先、シーク）。config.json の knobs[].dial.modes の1つ1つ。どのノブにも割り当てられる
+    aliases: [ダイヤルモード]
+  - name: 候補
+    definition: ノブを回して表示しているが、まだ決めていないプレイリスト・曲・再生先
 
 policy:
   ambiguous_words:
@@ -43,6 +48,8 @@ policy:
     - components/nvskeep
     - components/render
     - components/script
+    - components/services
+    - components/spotify
     - components/storage
     - components/webui
   trace_tests:
@@ -55,6 +62,7 @@ policy:
     - components/storage/test
     - components/webui/test
     - components/spotify/test
+    - components/services/test
     - components/nvskeep/test
     - components/auth/test/test_auth_ops.c
   # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）

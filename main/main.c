@@ -159,7 +159,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
          * hook is queued (the script task may switch the page right after and, on the other core, before this thread
          * continues). */
         cJSON *act = NULL;
-        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
+        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* a dial takes the press; with one mode it runs the knob's press action itself */
         if (e->pressed && !dial) {
             if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
                 act = page_button_action(e->id - LD_ID_BUTTON_FIRST);
@@ -266,6 +266,10 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
 static uint16_t *pc_scratch;   /* ui task only */
+static uint16_t *s_art;        /* ui task only: artwork at the size it is drawn */
+#define ART_PIXELS (RENDER_KEY_ART_MAX * RENDER_KEY_ART_MAX)
+_Static_assert(ART_PIXELS >= SVC_SIDE_ART_PIXELS, "one buffer for both");
+_Static_assert(SVC_SIDE_ART == RENDER_SIDE_ART, "the services fit the picture to what the renderer draws");
 
 static bool setup_pending(void)
 {
@@ -341,7 +345,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             config_get_key(-1, i, &k);
             pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
             if (k.present) {
-                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon) */
+                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon, nor over a picture from the PC) */
                 cJSON *act = config_dup_key_action(-1, i);
                 if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
                     char text[sizeof(k.state_text)];
@@ -351,13 +355,14 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                         strlcpy(k.state_text, text, sizeof(k.state_text));
                     }
                 }
-                has_face = act && services_key_face(act, !k.label[0] && !k.icon[0], img, &f);
+                has_face = act && !k.image565 && services_key_face(act, (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0), img, &f);
                 cJSON_Delete(act);
             }
         }
         render_face_t rf = { 0 };
         if (has_face) {
-            rf.image = f.has_image ? img : NULL;
+            rf.art = f.cover;
+            rf.image = !f.has_image ? NULL : f.cover ? s_art : img;
             rf.symbol = f.symbol;
             rf.has_fg = f.has_fg;
             memcpy(rf.fg, f.fg, sizeof(rf.fg));
@@ -369,6 +374,9 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
         if (!force && s_sig_valid[i] && s_sig[i] == sig) {
             continue; /* unchanged: skip LVGL render and USB transfer */
+        }
+        if (rf.art && rf.image) {
+            services_fit_art(img, s_art, render_face_art_size(&k, &rf), rf.has_bg ? rf.bg565 : k.bg565);
         }
         if ((has_face ? render_key_face(&k, &rf, buf) : render_key(&k, buf)) != ESP_OK) {
             ESP_LOGW(TAG, "render key %d failed", i);
@@ -389,7 +397,20 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
             config_knob_disp_t d;
             config_get_knob_display(-1, id, &d);
+            char own[sizeof(d.label)];
+            strlcpy(own, d.label, sizeof(own));
+            d.row = (uint8_t)((id - LD_KNOB_ID_FIRST) % 3);
             pclink_apply_side(id, &d, pc_scratch);
+            svc_side_face_t sf;
+            const bool builtin = config_icon_builtin(d.icon) != NULL;
+            /* not under what the PC shows or a picture of the user's */
+            if (!d.image565 && !strcmp(own, d.label) && (!d.icon[0] || builtin) && services_side_face(id, d.bg565, img, s_art, &sf)) {
+                d.choosing = sf.choosing;
+                d.art = sf.art && (sf.sig || !builtin);   /* nothing to show: the icon stays */
+                d.art_tag = sf.tag;
+                d.art565 = sf.has_image ? s_art : NULL;
+                d.art_gen = sf.sig;
+            }
             uint32_t sig = render_side_sig(&d);
             if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
                 continue;
@@ -482,7 +503,8 @@ static void ui_task(void *arg)
     (void)arg;
     uint16_t *buf = heap_caps_malloc(RENDER_KEY_PIXELS * sizeof(uint16_t), MALLOC_CAP_8BIT);
     uint16_t *img = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* cover art of one key at a time */
-    if (!buf || !img) {
+    s_art = heap_caps_malloc(ART_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf || !img || !s_art) {
         ESP_LOGE(TAG, "no memory for key buffers");
         vTaskDelete(NULL);
     }

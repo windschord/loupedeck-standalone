@@ -23,7 +23,7 @@ extern "C" {
 /* ---- tables handed to the service registry (spotify.c adds the hooks) ---- */
 extern const svc_oauth_t SPOTIFY_OAUTH;
 #define SPOTIFY_NOPS 15
-#define SPOTIFY_NMODES 5
+#define SPOTIFY_NMODES 6
 extern const svc_op_t SPOTIFY_OPS[SPOTIFY_NOPS];
 extern const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES];
 
@@ -97,6 +97,7 @@ bool spotify_parse_player(const char *json, spotify_np_t *out);
 typedef struct {
     char name[48];
     char uri[SPOTIFY_URI_MAX];
+    char art[SVC_IMG_URL_MAX];         /* "" none */
 } spotify_playlist_t;
 typedef struct {
     char id[64];
@@ -105,7 +106,7 @@ typedef struct {
     int volume;           /* -1 unknown */
 } spotify_device_t;
 
-/** GET /me/playlists: up to max entries ({"items":[{"name","uri"}...]}); entries without a name or uri are skipped. -1: bad JSON. */
+/** GET /me/playlists: up to max entries ({"items":[{"name","uri","images"}...]}); entries without a name or uri are skipped. -1: bad JSON. */
 int spotify_parse_playlists(const char *json, spotify_playlist_t *out, int max);
 /** True when a GET /me/playlists page has a further page ("next" is a non-empty string). */
 bool spotify_playlists_more(const char *json);

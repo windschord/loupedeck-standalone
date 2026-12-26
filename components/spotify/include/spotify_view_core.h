@@ -67,8 +67,77 @@ bool spotify_album_art_url(const char *id, char *out, size_t cap);   /* GET /alb
 int spotify_parse_tracklist(const char *json, bool album, spotify_track_t *out, int max, int *total);
 /** {"images":[...]} of an album -> cover URL (smallest >= SPOTIFY_ART_MIN_PX). */
 bool spotify_parse_album_art(const char *json, char *url, size_t cap);
+/** GET address of Spotify's oEmbed answer for a normalised URI (spotify:<type>:<id>); needs no token and also knows what the Web API does not
+ *  give out (playlists made by Spotify). false: not such a URI / does not fit. */
+bool spotify_oembed_url(const char *uri, char *out, size_t cap);
+/** {"title":"...","thumbnail_url":"..."} of that answer; true: there is a picture. */
+bool spotify_parse_oembed(const char *json, char *name, size_t name_cap, char *art, size_t art_cap);
+/** Names and pictures of the playlists / albums that keys and dials are bound to (filled by the worker). */
+#define SPOTIFY_COVERS_MAX 96           /* a few pages of keys and of fixed lists of dials: going back and forth must not look them up again */
+#define SPOTIFY_COVER_FRESH_MS (6 * 3600 * 1000)      /* the addresses of the pictures expire within a day */
+#define SPOTIFY_COVER_RETRY_MS (10 * 60 * 1000)
+typedef struct {
+    char uri[SPOTIFY_URI_MAX];          /* "" = free */
+    char name[48];                      /* "" = not known */
+    char art[SVC_IMG_URL_MAX];          /* "" = none known */
+    int64_t next_ms;                    /* look again when it is wanted after this */
+    bool want;                          /* something on the screen asked for it, and it is time to look */
+    bool told;                          /* spotify_cover_expired() spoke about this next_ms */
+    uint32_t used;
+} spotify_cover_t;
+/** The entry of uri (empty name / art = not known yet; NULL: not a uri), noting that it is wanted. *ask is set when the worker has something to do. A new uri takes
+ *  the place that was not used for the longest time. */
+const spotify_cover_t *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask);
+/** Next one to look up (-1 = none). */
+int spotify_cover_due(const spotify_cover_t *c, int n);
+/** true once per entry when it is time to look again (after a failure, or before the address expires): draw the screen again, and the entries
+ *  that are still on it ask for themselves. Without this a page that nothing redraws would never try again. */
+bool spotify_cover_expired(spotify_cover_t *c, int n, int64_t now_ms);
+/** Answer for uri: name / art "" = none / failed; what is already known stays. true = something changed. */
+bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *name, const char *art, int64_t now_ms);
+/** Spotify asked for a pause while uri was looked up: not again before next_ms, and the others go first (one that never answers must not hold
+ *  up the rest). */
+void spotify_cover_put_off(spotify_cover_t *c, int n, const char *uri, int64_t next_ms);
+/** REQ-0050: what a playlist knob shows while nobody chooses: the playlist that plays, else the one chosen here last, else the first of its
+ *  list ("" = none for each; the result may be ""). listed: `playing` is in the list of the knob (which may hold albums and artists). */
+const char *spotify_idle_list(const char *playing, bool listed, const char *chosen, const char *first);
 /** {"context_uri":"...","offset":{"uri":"..."}} (malloc'd, NULL on failure). */
 char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
+
+/* ---------------------------------------------------------------- songs of a playlist (REQ-0047, "song" dial mode) */
+
+#define SPOTIFY_SONGS_MAX 200           /* at most this many songs of one list can be chosen */
+#define SPOTIFY_SONGS_PAGE 20
+#define SPOTIFY_SONGS_AHEAD 10          /* read on when the candidate comes this close to the end of what is loaded */
+/* The list only grows while it is browsed: an index keeps meaning the same song. */
+typedef struct {
+    char ctx[SPOTIFY_URI_MAX];          /* the playlist / album, "" = nothing loaded */
+    char name[48];                      /* "" = unknown */
+    uint32_t gen;                       /* services_link_gen() it belongs to */
+    bool unavailable;                   /* Spotify does not give out the songs (a playlist made by Spotify, a private one of somebody else): it can only be played as a whole */
+    bool more;                          /* the list goes on after next_offset */
+    bool want;                          /* the next page is wanted now */
+    int next_offset;
+    int n;
+    spotify_track_t *t;                 /* SPOTIFY_SONGS_MAX entries (owned by the caller) */
+} spotify_songs_t;
+/** Start over for another list (keeps the buffer). */
+void spotify_songs_reset(spotify_songs_t *l, const char *ctx, const char *name, uint32_t gen);
+/** Append a page: n usable songs of `limit` list places read at next_offset; total: length of the list (-1 unknown: read on until a page has
+ *  no songs). */
+void spotify_songs_add(spotify_songs_t *l, const spotify_track_t *page, int n, int limit, int total);
+/** Candidates to choose from: the loaded songs, or one (the list itself) when the songs cannot be read. */
+int spotify_songs_count(const spotify_songs_t *l);
+/** Is this list the one of ctx (and the same link)? */
+bool spotify_songs_match(const spotify_songs_t *l, const char *ctx, uint32_t gen);
+int spotify_songs_find(const spotify_songs_t *l, const char *track_uri);   /* -1: not loaded */
+/** Candidate idx is shown: sets and returns want. blocked: a request failed a moment ago (see spotify_retry_ms()). */
+bool spotify_songs_near_end(spotify_songs_t *l, int idx, bool blocked);
+/** Pause after a failed request: 3 s, after a 429 what Retry-After says (retry_after_s > 0; -1 = 429 without a usable value: 30 s), at most
+ *  SPOTIFY_RETRY_AFTER_MAX_S. 0 = no 429. */
+int spotify_retry_ms(int retry_after_s);
+/** GET .../items answer of a list whose songs are not given out: no "items" at all. */
+bool spotify_songs_missing(const char *json);
 
 /* ---------------------------------------------------------------- now-playing poll schedule (times: monotonic ms) */
 

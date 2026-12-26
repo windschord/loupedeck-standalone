@@ -2,8 +2,9 @@
  * Service registry runtime (ESP-IDF side). A "service" (Spotify, ...) is a const svc_service_t table + hooks (svc_core.h)
  * registered with services_register(). This component provides everything around it:
  *   - the generic action type {"type":"service","service":"<id>","op":"<op>", ...params} (validated against the schema),
- *   - the knob config {"type":"service_dial",...} ("dial" key of a knob): press cycles modes, rotation acts in the current
- *     mode, state is runtime only; a dedicated service task does the (blocking) work so USB callbacks never wait,
+ *   - the knob config {"type":"service_dial",...} ("dial" key of a knob): rotation acts in the current mode or
+ *     moves a candidate, press commits the candidate / cycles the modes / (one mode) runs the knob's "press" action; state is
+ *     runtime only; a dedicated service task does the (blocking) work so USB callbacks never wait,
  *   - OAuth2 PKCE linking (client id + refresh token in NVS namespace "svc_<id>", never returned by any API),
  *   - HTTPS helpers with token handling (svc_api_call) and per-service locking / last-error text.
  * Threading: ops run on the actions worker (action type) or the script task (services_call); dial hooks run on the service
@@ -79,14 +80,32 @@ esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadli
  *  the cache. Otherwise false and a background fetch is queued (once; a failed URL is retried after a minute), run under
  *  `owner`'s io lock, and a redraw is requested when it arrives. Never blocks on the network. */
 bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out);
+/** svc_image_get() for the picture of a candidate that knob (> 0) is choosing: fetched before all others that wait, once the knob rests. */
+bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_t *out, int knob);
 /** Cached? (no copy, no fetch) */
 bool svc_image_cached(const char *url);
 
 /* ---- keys (main.c) ---- */
 
 /** What the service of a configured key action wants that key to show (symbol / album art / caption). action: the key's action
- *  object; plain: the key has no label / icon of its own. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
-bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
+ *  object; own: SVC_OWN_* of the key. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
+bool services_key_face(const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out);
+/** Scale a whole face picture (SVC_FACE_PIXELS) down to size x size with rounded corners on bg565. */
+void services_fit_art(const uint16_t *face, uint16_t *out, int size, uint16_t bg565);
+#define SVC_SIDE_ART 44              /* side of the square picture on a side screen */
+#define SVC_SIDE_ART_PIXELS (SVC_SIDE_ART * SVC_SIDE_ART)
+#define SVC_ART_RADIUS 4
+/** What the service dial on knob (1..6) of the active page shows besides its text. */
+typedef struct {
+    bool choosing;                   /* a candidate that is not chosen yet: pressing the knob decides */
+    bool art;                        /* the text belongs to a picture: leave the place for it even while it is not there yet */
+    bool tag;                        /* the knob has several modes: tell with the mode's symbol which one this is */
+    bool has_image;                  /* img was filled: SVC_SIDE_ART square, RGB565 LE, rounded corners on bg565 */
+    uint32_t sig;                    /* changes whenever the picture does; 0 = the text has none */
+} svc_side_face_t;
+/** work: SVC_FACE_PIXELS buffer, img: SVC_SIDE_ART_PIXELS buffer. false = no service dial, or nothing but its text. Never blocks on the
+ *  network. */
+bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out);
 /** State of a configured key action for an on/off key: 1 on, 0 off, -1 not known or not something a service switches. text (cap bytes)
  *  gets what to show instead of "On" / "Off" ("" = nothing special). */
 int services_key_state(const cJSON *action, char *text, size_t cap);
