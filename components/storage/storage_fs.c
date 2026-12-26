@@ -89,6 +89,9 @@ static esp_err_t apply_tmp(const char *tmp, const char *path, bool fresh)
     }
     const long next = file_size(tmp);
     if (next < 0) {
+        if (fresh) {
+            discard(tmp);
+        }
         return ESP_FAIL;
     }
     /* Overwriting frees the old version first, so make sure that the new one fits. */
