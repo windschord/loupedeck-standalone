@@ -38,30 +38,28 @@ bool svc_img_fit_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int 
     if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || sw > 4096 || sh > 4096) {
         return false;
     }
-    /* centre crop of the source to the aspect ratio dw:dh (compare sw*dh with sh*dw: no floating point) */
-    int cx = 0, cy = 0, cw = sw, ch = sh;
+    /* the part of the target that the whole picture covers (compare sw*dh with sh*dw: no floating point) */
+    int w = dw, h = dh;
     if ((long)sw * dh > (long)sh * dw) {
-        cw = (int)((long)sh * dw / dh);
-        if (cw < 1) {
-            cw = 1;
-        }
-        cx = (sw - cw) / 2;
-    } else if ((long)sw * dh < (long)sh * dw) {
-        ch = (int)((long)sw * dh / dw);
-        if (ch < 1) {
-            ch = 1;
-        }
-        cy = (sh - ch) / 2;
+        h = (int)((long)sh * dw / sw);
+        h = h < 1 ? 1 : h;
+    } else {
+        w = (int)((long)sw * dh / sh);
+        w = w < 1 ? 1 : w;
     }
-    for (int y = 0; y < dh; y++) {
-        int y0 = cy + (int)((long)y * ch / dh);
-        int y1 = cy + (int)((long)(y + 1) * ch / dh);
+    const int left = (dw - w) / 2, top = (dh - h) / 2;
+    if (w < dw || h < dh) {
+        memset(dst, 0, (size_t)dw * dh * sizeof(*dst));
+    }
+    for (int y = 0; y < h; y++) {
+        int y0 = (int)((long)y * sh / h);
+        int y1 = (int)((long)(y + 1) * sh / h);
         if (y1 <= y0) {
             y1 = y0 + 1;
         }
-        for (int x = 0; x < dw; x++) {
-            int x0 = cx + (int)((long)x * cw / dw);
-            int x1 = cx + (int)((long)(x + 1) * cw / dw);
+        for (int x = 0; x < w; x++) {
+            int x0 = (int)((long)x * sw / w);
+            int x1 = (int)((long)(x + 1) * sw / w);
             if (x1 <= x0) {
                 x1 = x0 + 1;
             }
@@ -75,7 +73,7 @@ bool svc_img_fit_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int 
                     n++;
                 }
             }
-            dst[(size_t)y * dw + x] = (uint16_t)((((r + n / 2) / n) << 11) | (((g + n / 2) / n) << 5) | ((b + n / 2) / n));
+            dst[(size_t)(top + y) * dw + left + x] = (uint16_t)((((r + n / 2) / n) << 11) | (((g + n / 2) / n) << 5) | ((b + n / 2) / n));
         }
     }
     return true;
@@ -160,57 +158,40 @@ static void imgq_remove(svc_imgq_t *q, int i)
 
 void svc_imgq_drop(svc_imgq_t *q, int chooser, uint64_t keep)
 {
-    const uint32_t bit = 1u << chooser;
     for (int i = q->n - 1; i >= 0; i--) {
-        if ((q->j[i].choosers & bit) && q->j[i].key != keep) {
-            q->j[i].choosers &= ~bit;
-            if (!q->j[i].choosers) {
-                imgq_remove(q, i);
-            }
+        if (q->j[i].chooser == chooser && q->j[i].key != keep) {
+            imgq_remove(q, i);
         }
     }
-}
-
-/* 2 = a knob would choose it now, 1 = another candidate, 0 = nobody chooses by it */
-static int imgq_rank(uint32_t choosers)
-{
-    return choosers & ((1u << SVC_IMGQ_KNOBS) - 1) ? 2 : choosers ? 1 : 0;
 }
 
 bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser)
 {
-    uint32_t choosers = chooser ? 1u << chooser : 0;
-    const int rank = imgq_rank(choosers);
     if (chooser) {
         svc_imgq_drop(q, chooser, key);
     }
     for (int i = 0; i < q->n; i++) {
-        if (q->j[i].key != key) {
-            continue;
-        }
-        choosers |= q->j[i].choosers;
-        if (imgq_rank(q->j[i].choosers) >= rank) {
-            q->j[i].choosers = choosers;
+        if (q->j[i].key == key && (!chooser || q->j[i].chooser)) {
             return false;
         }
-        imgq_remove(q, i);   /* it waits behind others */
-        break;
     }
-    int at = rank == 2 ? 0 : q->n;
-    while (rank == 1 && at > 0 && !q->j[at - 1].choosers) {
-        at--;
+    for (int i = q->n - 1; chooser && i >= 0; i--) {   /* the picture waits behind others */
+        if (q->j[i].key == key) {
+            imgq_remove(q, i);
+        }
     }
     if (q->n == SVC_IMGQ_MAX) {
-        if (at == q->n) {
+        if (!chooser) {
             return false;
         }
         q->n--;   /* the last one asks again, too */
     }
+    const int at = chooser ? 0 : q->n;
     memmove(&q->j[at + 1], &q->j[at], sizeof(q->j[0]) * (size_t)(q->n - at));
     q->n++;
     q->j[at].key = key;
     q->j[at].owner = owner;
-    q->j[at].choosers = choosers;
+    q->j[at].chooser = chooser;
     snprintf(q->j[at].url, sizeof(q->j[at].url), "%s", url);
     return true;
 }

@@ -208,8 +208,6 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         }
         /* a generated page of keys (Spotify track list) consumes the touch: the configured key underneath must not fire */
         bool consumed = e->phase == LD_TOUCH_START && e->key >= 0 && services_vpage_touch(e->key);
-        /* a key that shows a candidate chooses it (REQ-0048); who presses it from afar does not see that, and means the configured action */
-        consumed = consumed || (e->phase == LD_TOUCH_START && e->key >= 0 && !e->remote && services_key_cand_touch(e->key));
         cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0 && !consumed) ? config_dup_key_action(-1, e->key) : NULL;
         if (e->phase == LD_TOUCH_START && e->key >= 0 && !e->remote) {
             haptic_press();   /* key taps only; touches outside the key grid are not presses */
@@ -268,9 +266,10 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
 static uint16_t *pc_scratch;   /* ui task only */
-static uint16_t *s_art;        /* ui task only: the small picture of a side screen or a card */
-#define ART_PIXELS (SVC_CARD_ART_PIXELS > SVC_SIDE_ART_PIXELS ? SVC_CARD_ART_PIXELS : SVC_SIDE_ART_PIXELS)
-_Static_assert(SVC_SIDE_ART == RENDER_SIDE_ART && SVC_CARD_ART == RENDER_CARD_ART, "the services fit the picture to what the renderer draws");
+static uint16_t *s_art;        /* ui task only: artwork at the size it is drawn */
+#define ART_PIXELS (RENDER_KEY_ART_MAX * RENDER_KEY_ART_MAX)
+_Static_assert(ART_PIXELS >= SVC_SIDE_ART_PIXELS, "one buffer for both");
+_Static_assert(SVC_SIDE_ART == RENDER_SIDE_ART, "the services fit the picture to what the renderer draws");
 
 static bool setup_pending(void)
 {
@@ -315,18 +314,14 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     if (nkeys > MAX_KEYS) {
         nkeys = MAX_KEYS;
     }
-    services_set_key_count(nkeys);
     int drawn = 0;
-    uint32_t shown = 0;   /* keys that show on the device what was asked for below, once it refreshes */
     const bool vpage = services_vpage_active();   /* a service page (Spotify track list) replaces the keys of the config page */
     for (int i = 0; i < nkeys; i++) {
         config_key_t k;
         svc_face_t f = { 0 };
         ip_cell_t cell;
         bool has_face = false;
-        const bool ip_key = ip_view_cell(&ip, i, info.key_cols, info.key_rows, &cell);
-        const bool cand = services_key_cand(i, vpage || ip_key, img, s_art, &f);   /* REQ-0048: a knob is choosing; the key shows one of the candidates */
-        if (ip_key) {
+        if (ip_view_cell(&ip, i, info.key_cols, info.key_rows, &cell)) {
             memset(&k, 0, sizeof(k));
             k.present = true;
             k.bg565 = cell.bg565;
@@ -348,31 +343,26 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             k.present = has_face;   /* no face = a blank (black) key */
         } else {
             config_get_key(-1, i, &k);
-            if (cand) {
-                has_face = true;
-            } else {
-                pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
-                if (k.present) {
-                    /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon) */
-                    cJSON *act = config_dup_key_action(-1, i);
-                    if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
-                        char text[sizeof(k.state_text)];
-                        const int on = services_key_state(act, text, sizeof(text));
-                        if (on >= 0) {
-                            k.state = on ? CONFIG_STATE_ON : CONFIG_STATE_OFF;
-                            strlcpy(k.state_text, text, sizeof(k.state_text));
-                        }
+            pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
+            if (k.present) {
+                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon, nor over a picture from the PC) */
+                cJSON *act = config_dup_key_action(-1, i);
+                if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
+                    char text[sizeof(k.state_text)];
+                    const int on = services_key_state(act, text, sizeof(text));
+                    if (on >= 0) {
+                        k.state = on ? CONFIG_STATE_ON : CONFIG_STATE_OFF;
+                        strlcpy(k.state_text, text, sizeof(k.state_text));
                     }
-                    has_face = act && services_key_face(act, !k.label[0] && !k.icon[0], img, &f);
-                    cJSON_Delete(act);
                 }
+                has_face = act && !k.image565 && services_key_face(act, (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0), img, &f);
+                cJSON_Delete(act);
             }
         }
         render_face_t rf = { 0 };
         if (has_face) {
-            rf.image = !f.has_image ? NULL : f.card ? s_art : img;
-            rf.card = f.card;
-            rf.framed = f.framed;
+            rf.art = f.cover;
+            rf.image = !f.has_image ? NULL : f.cover ? s_art : img;
             rf.symbol = f.symbol;
             rf.has_fg = f.has_fg;
             memcpy(rf.fg, f.fg, sizeof(rf.fg));
@@ -383,8 +373,10 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
         uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
         if (!force && s_sig_valid[i] && s_sig[i] == sig) {
-            shown |= 1u << i;
             continue; /* unchanged: skip LVGL render and USB transfer */
+        }
+        if (rf.art && rf.image) {
+            services_fit_art(img, s_art, render_face_art_size(&k, &rf), rf.has_bg ? rf.bg565 : k.bg565);
         }
         if ((has_face ? render_key_face(&k, &rf, buf) : render_key(&k, buf)) != ESP_OK) {
             ESP_LOGW(TAG, "render key %d failed", i);
@@ -398,7 +390,6 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
         s_sig[i] = sig;
         s_sig_valid[i] = true;
-        shown |= 1u << i;
         drawn++;
     }
     if (ld_has_side_screens()) {
@@ -408,6 +399,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             config_get_knob_display(-1, id, &d);
             char own[sizeof(d.label)];
             strlcpy(own, d.label, sizeof(own));
+            d.row = (uint8_t)((id - LD_KNOB_ID_FIRST) % 3);
             pclink_apply_side(id, &d, pc_scratch);
             svc_side_face_t sf;
             const bool builtin = config_icon_builtin(d.icon) != NULL;
@@ -415,6 +407,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             if (!d.image565 && !strcmp(own, d.label) && (!d.icon[0] || builtin) && services_side_face(id, d.bg565, img, s_art, &sf)) {
                 d.choosing = sf.choosing;
                 d.art = sf.art && (sf.sig || !builtin);   /* nothing to show: the icon stays */
+                d.art_tag = sf.tag;
                 d.art565 = sf.has_image ? s_art : NULL;
                 d.art_gen = sf.sig;
             }
@@ -439,15 +432,12 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
     }
     if (drawn == 0 && !s_draw_pending) {
-        services_keys_shown(shown);
         return;
     }
     /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
     s_draw_pending = ld_refresh() != ESP_OK;
     if (s_draw_pending) {
         ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
-    } else {
-        services_keys_shown(shown);
     }
 }
 
