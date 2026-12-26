@@ -185,6 +185,16 @@ static void test_replace(void)
     s_unopenable = "/a";
     CHECK(storage_write_file(at("a"), "lost", 4) == ESP_FAIL && has("a", "three") && has("a.tmp", NULL));
     s_unopenable = NULL;
+    /* a save that was reported as failed must not appear at the next boot, also if the card does not delete a.tmp */
+    s_undeletable = "a.tmp";
+    for (int i = 0; i < 2; i++) {
+        s_unopenable = i ? "/a" : NULL;
+        s_free = i ? 1ULL << 30 : 1000;
+        CHECK(storage_write_file(at("a"), "longer", 6) == ESP_FAIL && has("a", "three") && has("a.tmp", ""));
+    }
+    s_unopenable = s_undeletable = NULL;
+    storage_recover_dir(s_dir);
+    CHECK(has("a", "three") && has("a.tmp", NULL));
 
     /* delete: also what the next boot would bring back */
     put("d", "1");

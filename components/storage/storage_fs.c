@@ -60,6 +60,17 @@ static bool copy_data(const char *from, const char *to, bool *touched)
     return ok;
 }
 
+/* Give up the version in `tmp`. If the card does not delete it, it is emptied: the next boot would use it. */
+static bool drop_tmp(const char *tmp)
+{
+    unlink(tmp);
+    FILE *f = file_size(tmp) > 0 ? fopen(tmp, "wb") : NULL;
+    if (f) {
+        storage_finish(f, true);
+    }
+    return file_size(tmp) <= 0;
+}
+
 /* REQ-0024: replace a file so that a power failure never loses both versions.
  * No rename: FatFs writes the new directory entry before it removes the old one, and a power failure in between leaves two
  * names for the same clusters; deleting one of them then destroys the other. So the complete new version waits in `tmp`
@@ -72,7 +83,7 @@ static esp_err_t apply_tmp(const char *tmp, const char *path, bool fresh)
     const long now = file_size(path);
     if (now < 0 && errno != ENOENT) {
         if (fresh) {
-            unlink(tmp);
+            drop_tmp(tmp);
         }
         return ESP_FAIL;        /* it is not known what would be overwritten */
     }
@@ -83,7 +94,7 @@ static esp_err_t apply_tmp(const char *tmp, const char *path, bool fresh)
     /* Overwriting frees the old version first, so make sure that the new one fits. */
     const long more = next - (now > 0 ? now : 0);
     if (fresh && more > 0 && storage_free_bytes() < (uint64_t)more + FREE_MARGIN) {
-        unlink(tmp);
+        drop_tmp(tmp);
         return ESP_FAIL;
     }
     bool touched = false;
@@ -92,7 +103,7 @@ static esp_err_t apply_tmp(const char *tmp, const char *path, bool fresh)
             unlink(path);   /* no part of the content may stay, also if storage_finish() could not empty it */
         }
         if (fresh && (!touched || now < 0)) {
-            unlink(tmp);    /* nothing is lost without it, and what was reported as failed must not appear at the next boot */
+            drop_tmp(tmp);  /* nothing is lost without it, and what was reported as failed must not appear at the next boot */
         }                   /* else keep tmp: it is the only complete version now */
         return ESP_FAIL;
     }
@@ -187,13 +198,7 @@ esp_err_t storage_undo_write(const char *path, const char *old)
     if (pending(tmp, path)) {
         bool touched;
         if (file_size(old) > 0 && copy_data(old, path, &touched)) {
-            /* only now: until `path` is complete, tmp is what the next boot needs. A tmp that stays would replace `path` then. */
-            unlink(tmp);
-            FILE *f = file_size(tmp) > 0 ? fopen(tmp, "wb") : NULL;
-            if (f) {
-                storage_finish(f, true);
-            }
-            err = file_size(tmp) > 0 ? ESP_FAIL : ESP_OK;
+            err = drop_tmp(tmp) ? ESP_OK : ESP_FAIL;    /* only now: until `path` is complete, tmp is what the next boot needs */
         } else {
             unlink(path);       /* it was empty or gone before as well */
             err = ESP_FAIL;
