@@ -66,6 +66,9 @@ const next = { type: 'service', service: 'sp', op: 'next' }, dial = { type: 'ser
   await wait(5); assert.strictEqual(caption($('kright').kids[2]), 'Spotify: プレイリスト'); assert($('kdone').textContent.includes('保存'));
   $('klabel').value = 'x'.repeat(48); $('kapply').onclick(); assert($('kdone').className.includes('err')); $('klabel').value = '';
   page.pickKnob(6, { service: 'sp', items: [{ mode: 'pl', on: false, params: {} }] }); $('kapply').onclick(); assert($('kdone').className.includes('err'));
+  assert(/\.deck \.grid,\.kcol\{display:contents\}/.test(html), 'keys and knobs share the rows of one grid');
+  assert(cut("$('pageName').onchange=", '\n').includes('drawGrid();drawKnobs();'), 'a new page name is on the keys that go there');
+
   /* the note goes away when something else is selected, and after 保存 */
   assert(cut("$('save').onclick=", "\n/* show cfg").includes("done('done','');done('kdone','')"));
   assert(cut('function fillKnob(){', 'function fillForm').includes("done('kdone','')") && cut('function fillForm(){', 'const BTN_PALETTE').includes("done('done','')"));
