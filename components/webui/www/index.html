@@ -1114,7 +1114,8 @@ $('bkFile').onchange=async()=>{const f=$('bkFile').files[0];bkState=null;bkLogCl
  if(f.size>16*1024*1024){bkNote('ファイルが大きすぎます (16MB まで)',1);return;}
  let text;try{text=await f.text();}catch(e){bkNote('ファイルを読めません: '+e.message,1);return;}
  const r=bkParse(text);$('bkImpBox').style.display='';$('bkImpSum').innerHTML='';$('bkImpErr').textContent='';
- if(!r.ok){const nw=await bkNewer(r.config);if(nw)r.errs=[nw];$('bkImpErr').textContent='このファイルは復元できません (本体は何も変更していません):\n'+r.errs.join('\n');$('bkImpErr').style.whiteSpace='pre-wrap';$('bkImpOpt').style.display='none';return;}
+ if(!r.ok){const nw=await bkNewer(r.config);if($('bkFile').files[0]!==f)return;   /* another file was chosen meanwhile */
+  if(nw)r.errs=[nw];$('bkImpErr').textContent='このファイルは復元できません (本体は何も変更していません):\n'+r.errs.join('\n');$('bkImpErr').style.whiteSpace='pre-wrap';$('bkImpOpt').style.display='none';return;}
  bkState=r;const sm=r.summary;$('bkImpOpt').style.display='';
  const ul=document.createElement('ul');[ 'ページ '+sm.pages+' 件のキー設定 (config.json)','スクリプト '+sm.scripts+' 件','アイコン '+sm.icons+' 件',
   '連携情報: '+(sm.secrets==='none'?'含まれていません (本体の連携情報はそのまま残します)':sm.secrets==='plain'?'含まれています (平文: '+(sm.services.join(', ')||'なし')+')':'含まれています (暗号化)')]

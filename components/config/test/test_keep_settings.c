@@ -375,6 +375,7 @@ static bool boot_refused(int format)
     cJSON_Delete(s_root);
     s_root = NULL;
     free(s_lock);
+    s_lock = NULL;
     return config_newer_format() == format && config_init() == ESP_ERR_NOT_SUPPORTED && !s_root;
 }
 

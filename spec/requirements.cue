@@ -887,7 +887,7 @@ requirements: [
 			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_newer_format"},
 			{kind: "test", ref: "components/storage/test/test_storage.c::test_sd_message"},
 			{kind: "review", ref: "main/main.c の app_main が、nvs_keep_init と storage_mount の後、保存したデータを使うものを起動する前に、古いファームウェアかどうかを確かめて止めることをコードで確認する"},
-			{kind: "manual", ref: "docs/TESTING.md 7章の「古いファームウェアを止める」の手順で、キーに案内が出て Web UI につながらないこと、新しいほうを書き込み直すと設定・パスワード・連携がそのまま使えること、開発中のビルドは止まらないことを確認する", method: "device"},
+			{kind: "manual", ref: "docs/TESTING.md 7章の「古いファームウェアを止める」と「NVS の形式が新しすぎる時」の手順で、キーに案内が出て Web UI につながらないこと、新しいほうを書き込み直すと設定・パスワード・連携がそのまま使えること、開発中のビルドは止まらないことを確認する", method: "device"},
 		]
 	},
 	{
@@ -909,6 +909,7 @@ requirements: [
 			{kind: "test", ref: "components/config/test/test_format.c::main"},
 			{kind: "test", ref: "components/config/test/test_keep_settings.c::test_newer_received"},
 			{kind: "test", ref: "components/webui/test/test_backup_ui.js"},
+			{kind: "test", ref: "components/webui/test/test_backup_flow.js"},
 			{kind: "manual", ref: "実機で、バックアップファイルの config の format を 99 に書き換えて読み込み、ファームウェアを新しくしてから読み込み直す案内が出て、今の設定が変わらないことを確認する", method: "device"},
 		]
 	},

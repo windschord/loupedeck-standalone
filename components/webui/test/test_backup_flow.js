@@ -125,6 +125,15 @@ t('restore: a file with settings of a newer format says what to do, whatever els
     p = await choose(wrong(c), answer);
     assert(/pages 配列がありません/.test(says(p)) && !/NEWER/.test(says(p)), JSON.stringify(c));
   }
+  p = page({});                         // another file is chosen before the answer comes
+  const [a, b] = [wrong({ format: 3 }), FILE].map(text => ({ name: 'b.json', size: text.length, text: async () => text }));
+  p.$('bkFile').files = [a];
+  const first = p.$('bkFile').onchange();
+  await null; await null;
+  p.$('bkFile').files = [b];
+  await p.$('bkFile').onchange();
+  await first;
+  assert(!says(p) && p.$('bkImpOpt').style.display === '', says(p));
   p = await choose('not json', newer);
   assert(/JSON として読めません/.test(says(p)) && !p.calls.length);
   p = await choose(FILE, newer);        // a file that looks right is asked about when it is applied
