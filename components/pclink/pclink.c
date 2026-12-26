@@ -428,11 +428,11 @@ bool pclink_old_pairing_gone(void)
     return v != 0;
 }
 
-static void set_old_pairing_gone(void)
+static esp_err_t set_old_pairing_gone(void)
 {
     nvs_handle_t h;
     if (pclink_old_pairing_gone()) {
-        return;
+        return ESP_OK;
     }
     esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (e == ESP_OK) {
@@ -443,6 +443,7 @@ static void set_old_pairing_gone(void)
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "unpair not recorded: %s", esp_err_to_name(e));
     }
+    return e;
 }
 
 static void load_pairing(void)
@@ -1273,8 +1274,8 @@ esp_err_t pclink_unpair(void)
         s_error[0] = 0;
     }
     UNLOCK(s_lock);
-    set_old_pairing_gone();
-    esp_err_t r = pl_tokfile_delete(PCLINK_TOKEN_PATH) == 0 ? ESP_OK : ESP_FAIL;
+    const bool recorded = set_old_pairing_gone() == ESP_OK;
+    esp_err_t r = pl_tokfile_delete(PCLINK_TOKEN_PATH) != 0 ? ESP_FAIL : recorded ? ESP_OK : ESP_ERR_NOT_FINISHED;
     UNLOCK(s_pair_lock);
     kick();
     revert_display();
