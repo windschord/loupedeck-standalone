@@ -1054,6 +1054,28 @@ requirements:
         ref: 実機で、四辺に模様か文字のあるジャケットのプレイリストを、ラベルのあるキーと、上・中・下のノブに割り当てる。正面と、普段座る位置から見る
         observable: キーとノブの横のどれでも、ジャケットの四辺が欠けずに見え、キーでは下にラベルが出る。何も押さず、回さなくても、ジャケットは出たままになる
         method: device
+  - id: REQ-0052
+    title: 割り当てた機能を設定画面の絵に出す
+    statement: Web UI の本体の絵で、システムは、絵にあるキーとノブのうち機能を割り当てたすべてに、その機能の名前を常に表示しなければならない。ラベルもアイコンも無いキーとノブ、画面の知らない機能を割り当てたキーとノブも、割り当ての無いものと見分けられなければならない。URL のパスと引数、送る文字など、秘密を含みうる値は表示してはならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-003
+    rationale:
+      why: 絵を見れば、どこに何を割り当てたかが、1つずつ選んで確かめなくても分かるべきため。何も出ない場所があると、設定していないように見える
+      source: 2026-12-26 の所有者の決定（何の機能が設定されているかは、必ず出す。ジャケットは出さなくてよい）。文字を絵のすぐ下に出すこと、秘密を含みうる値を出さないことは、開発側の案で、所有者の確認はまだない
+      decided_at: "2026-12-26"
+      tradeoff: 絵の縦の長さが、文字の分だけ増える。秘密を含みうる値を出さないので、同じ機器の同じ宛先へ別の値を送るキーは、同じ文字になる（見分けるにはラベルを付ける）
+    verification:
+      - kind: test
+        ref: components/webui/test/test_action_form.js
+      - kind: test
+        ref: components/webui/test/test_preview.js
+      - kind: acceptance
+        ref: Web UI で、ラベルもアイコンも付けずに、キーに「次の曲」、ノブに Spotify のプレイリストを割り当てて「反映」を押す
+        observable: '押すとすぐに、キーの下に「Spotify: 次の曲」、ノブの下に「Spotify: プレイリスト」と出る。割り当ての無いキーとノブの下には何も出ない'
+        method: manual
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者
