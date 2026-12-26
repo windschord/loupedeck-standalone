@@ -397,6 +397,25 @@ static void test_newer_format(void)
     free(newer);
 }
 
+/* Settings of a newer format that arrive while the device runs (an import, a version of the history) are refused with the way out, and
+ * nothing changes (REQ-0052) */
+static void test_newer_received(void)
+{
+    static const char newer[] = "{\"format\":3,\"pages\":[{\"name\":\"New\"}]}";
+    char err[200] = "";
+    new_card();
+    boot();
+    CHECK(config_set_from_text(MINE, 0, err, sizeof(err)) == ESP_OK);
+    char *before = strdup(slurp(CONFIG_FILE_PATH));
+    CHECK(config_set_from_text(newer, 0, err, sizeof(err)) == ESP_ERR_INVALID_ARG && strstr(err, "update the firmware, then load it again"));
+    CHECK(running("Mine") && holds(CONFIG_FILE_PATH, before));
+    put(CONFIG_HISTORY_DIR "/000099.json", newer);
+    err[0] = 0;
+    CHECK(config_history_restore(99, 0, err, sizeof(err)) == ESP_ERR_INVALID_ARG && strstr(err, "update the firmware, then load it again"));
+    CHECK(running("Mine") && holds(CONFIG_FILE_PATH, before) && holds(CONFIG_BAD_PATH, NULL) && holds(KEPT(3), NULL));
+    free(before);
+}
+
 /* A number that is none, or a file that is wrong after the conversion, is a broken file (REQ-0006) */
 static void test_broken_format(void)
 {
@@ -448,6 +467,7 @@ int main(void)
     test_older_format();
     test_convert_not_stored();
     test_newer_format();
+    test_newer_received();
     test_broken_format();
     test_seed_script();
     cJSON_Delete(s_root);

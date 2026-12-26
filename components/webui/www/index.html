@@ -277,9 +277,14 @@ function afterSave(t){saves++;showSaved(t);loadHist();}
 /* every request: the CSRF header (a custom header forces a CORS preflight) and the browser's clock, which dates saves */
 const ldHeaders=()=>({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))});
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
+/* ==API-ERR-BEGIN== (tested by components/webui/test/test_backup_ui.js) */
+/* REQ-0052: settings of a newer format are refused; what helps is a newer firmware */
+const NEWER_HINT='ファームウェアを新しくしてから読み込み直してください';
+const newerMsg=t=>{const m=/^format (\d+) is newer than this firmware/.exec(t);return m?'今のファームウェアより新しい形式 (番号 '+m[1]+') の設定です。'+NEWER_HINT:'';};
+/* ==API-ERR-END== */
 const NAME_CLASH={'a file exists whose name differs only in upper/lower case':'大文字・小文字だけが違う名前のファイルが既にあります'};
 async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign(ldHeaders(),opt.headers);const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
- if(!r.ok){const e=new Error((j&&NAME_CLASH[j.error])||(j&&j.error)||r.status);e.status=r.status;if(r.status===401&&!opt.noRedirect)checkAuth();throw e;}return j;}
+ if(!r.ok){const nw=j&&newerMsg(j.error),e=new Error(nw||(j&&NAME_CLASH[j.error])||(j&&j.error)||r.status);e.status=r.status;e.newer=!!nw;if(r.status===401&&!opt.noRedirect)checkAuth();throw e;}return j;}
 /* ==ICON-PURE-BEGIN== (tested by components/webui/test/test_builtin_icons.js) */
 const builtinName=v=>typeof v==='string'&&v.startsWith('builtin:')?v.slice(8):'';
 /* '' for anything that is not a built-in icon or not a colour: the result is used as HTML */
@@ -952,7 +957,7 @@ function bkParse(text){const errs=[],fail=()=>({ok:false,errs});const add=m=>{if
  let b;try{b=JSON.parse(text);}catch(e){add('JSON として読めません: '+e.message);return fail();}
  if(!b||typeof b!=='object'||Array.isArray(b)||b.format!==BK_FORMAT){add('このバックアップ形式ではありません (format が '+BK_FORMAT+' ではありません)');return fail();}
  if(!Number.isInteger(b.version)||b.version<1){add('version が不正です');return fail();}
- if(b.version>BK_VERSION){add('新しい形式 (version '+b.version+') のバックアップです。この本体の Web UI は version '+BK_VERSION+' までに対応しています。ファームウェアを更新してください');return fail();}
+ if(b.version>BK_VERSION){add('新しい形式 (version '+b.version+') のバックアップです。この本体の Web UI は version '+BK_VERSION+' までに対応しています。'+NEWER_HINT);return fail();}
  if(!b.config||typeof b.config!=='object'||Array.isArray(b.config)||!Array.isArray(b.config.pages))add('config が不正です (pages 配列がありません)');
  const scripts=b.scripts===undefined?[]:b.scripts,icons=b.icons===undefined?[]:b.icons;const seen=new Set();
  if(!Array.isArray(scripts))add('scripts が配列ではありません');
@@ -1116,7 +1121,7 @@ async function bkApply(){if(!bkState)return;const r=bkState,sm=r.summary,b=r.bun
  $('bkApply').disabled=true;
  try{bkNote('内容を検査中…');
   /* 1) validate everything and read the device lists; nothing is written or deleted yet */
-  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: キー設定: '+e.message,1);return;}
+  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote(e.newer?e.message+' (本体は何も変更していません)':'検査で不正が見つかりました。本体は何も変更していません: キー設定: '+e.message,1);return;}
   if(wantSec){try{await bkJson('/api/backup/secrets/import','POST',{secrets:b.secrets,passphrase:sm.secrets==='encrypted'?pw:undefined,dry_run:true});}
    catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: 連携情報: '+e.message,1);return;}}
   let devIcons,devScripts=null,scriptsOff=false;
