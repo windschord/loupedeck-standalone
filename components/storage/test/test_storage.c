@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,8 +70,17 @@ uint64_t storage_free_bytes(void) { return s_free; }
 
 static const char *s_unopenable;    /* end of the path of a file that cannot be opened for writing */
 
+static const char *s_half_open;     /* ... or is emptied, and then not opened */
+static bool s_partial;              /* the next write that fails leaves a part, which cannot be emptied until the file is opened again */
+static const char *s_stuck;         /* ... and the file with this end of the path cannot be opened again */
+static bool s_file_error;
+
 FILE *fat_fopen(const char *path, const char *mode)
 {
+    if (s_half_open && mode[0] != 'r' && strcmp(path + strlen(path) - strlen(s_half_open), s_half_open) == 0) {
+        CHECK(truncate(path, 0) == 0);
+        return NULL;
+    }
     size_t n = s_unopenable ? strlen(s_unopenable) : 0;
     if (n && mode[0] != 'r' && strcmp(path + strlen(path) - n, s_unopenable) == 0) {
         return NULL;
@@ -78,11 +88,27 @@ FILE *fat_fopen(const char *path, const char *mode)
     return mode[0] == 'r' || powered() ? fopen(path, mode) : NULL;
 }
 
-int fat_ftruncate(int fd, off_t len) { return powered() ? ftruncate(fd, len) : -1; }
+int fat_ftruncate(int fd, off_t len)
+{
+    if (s_file_error) {
+        s_file_error = false;
+        return -1;
+    }
+    return powered() ? ftruncate(fd, len) : -1;
+}
 
 int fat_fsync(int fd)
 {
     if (s_syncs_left == 0 || !powered()) {
+        if (s_partial) {
+            struct stat st;
+            CHECK(fstat(fd, &st) == 0 && ftruncate(fd, st.st_size / 2) == 0);
+            s_partial = false;
+            s_file_error = true;
+            s_unopenable = s_stuck;
+            s_syncs_left = -1;
+            return -1;
+        }
         CHECK(ftruncate(fd, 0) == 0);       /* the directory entry still says 0 bytes */
         return -1;
     }
@@ -92,14 +118,19 @@ int fat_fsync(int fd)
     return 0;
 }
 
-static const char *s_undeletable;   /* end of the path of a read-only file */
+static const char *s_undeletable;   /* end of the path of a file that the card does not delete */
 
 int fat_unlink(const char *path)
 {
     if (s_undeletable && strcmp(path + strlen(path) - strlen(s_undeletable), s_undeletable) == 0) {
+        errno = EIO;
         return -1;
     }
-    return powered() ? unlink(path) : -1;
+    if (!powered()) {
+        errno = EIO;
+        return -1;
+    }
+    return unlink(path);
 }
 
 static char s_dir[64];
@@ -192,9 +223,40 @@ static void test_replace(void)
         s_free = i ? 1ULL << 30 : 1000;
         CHECK(storage_write_file(at("a"), "longer", 6) == ESP_FAIL && has("a", "three") && has("a.tmp", ""));
     }
-    s_unopenable = s_undeletable = NULL;
+    s_unopenable = NULL;
+    /* the card fails while a.tmp is written: a part of it must not replace the old version either */
+    CHECK(storage_write_file(at("b"), "other!", 6) == ESP_OK);
+    for (int i = 0; i < 2; i++) {
+        s_syncs_left = 0;
+        s_partial = true;
+        CHECK((i ? storage_copy_file(at("b"), at("a")) : storage_write_file(at("a"), "longer", 6)) == ESP_FAIL && has("a", "three") && has("a.tmp", ""));
+    }
+    s_undeletable = NULL;
     storage_recover_dir(s_dir);
     CHECK(has("a", "three") && has("a.tmp", NULL));
+
+    /* opening the file fails after it was emptied: the new version is the only one, and is kept */
+    s_half_open = "/a";
+    CHECK(storage_write_file(at("a"), "longer", 6) == ESP_FAIL && storage_interrupted(at("a")));
+    s_half_open = NULL;
+    storage_recover_dir(s_dir);
+    CHECK(has("a", "longer") && storage_write_file(at("a"), "three", 5) == ESP_OK);
+    /* a part of the content that stays in the file itself must not count as a version */
+    s_partial = true;
+    s_syncs_left = 1;
+    s_undeletable = "/a";
+    CHECK(storage_write_file(at("a"), "longer", 6) == ESP_FAIL && has("a", "") && storage_interrupted(at("a")));
+    s_undeletable = NULL;
+    storage_recover_dir(s_dir);
+    CHECK(has("a", "longer") && storage_write_file(at("a"), "three", 5) == ESP_OK);
+    /* ... also of a new file whose part cannot be removed at all: the next boot completes it */
+    s_partial = true;
+    s_syncs_left = 1;
+    s_undeletable = s_stuck = "/new";
+    CHECK(storage_write_file(at("new"), "longer", 6) == ESP_FAIL && has("new", "lon") && has("new.tmp", "longer"));
+    s_undeletable = s_stuck = s_unopenable = NULL;
+    storage_recover_dir(s_dir);
+    CHECK(has("new", "longer") && has("new.tmp", NULL));
 
     /* delete: also what the next boot would bring back */
     put("d", "1");
@@ -279,17 +341,17 @@ static void test_undo(void)
     }
     CHECK(undone && finished);
     /* a u.tmp that cannot be deleted must not bring the new version back: it is emptied. If that fails too, say so. */
-    for (int syncs = 2; syncs >= 1; syncs--) {
+    for (int ops = 4; ops >= 2; ops -= 2) {        /* open and sync u; open and sync u.tmp */
         put("u", "old");
         s_syncs_left = 1;
         CHECK(storage_write_file(at("u"), "new", 3) == ESP_FAIL && storage_interrupted(at("u")));
         s_undeletable = "u.tmp";
-        s_ops_left = syncs + 1;                 /* open and sync u, open u.tmp */
+        s_ops_left = ops;
         s_syncs_left = -1;
         const bool ok = storage_undo_write(at("u"), at("u.kept")) == ESP_OK;
         s_undeletable = NULL;
         s_ops_left = -1;
-        CHECK(ok == (syncs == 2) && has("u", "old"));
+        CHECK(ok == (ops == 4) && has("u", "old"));
         storage_recover_dir(s_dir);
         CHECK(has("u", ok ? "old" : "new") && has("u.tmp", NULL));
     }

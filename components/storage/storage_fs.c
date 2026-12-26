@@ -60,15 +60,15 @@ static bool copy_data(const char *from, const char *to, bool *touched)
     return ok;
 }
 
-/* Give up the version in `tmp`. If the card does not delete it, it is emptied: the next boot would use it. */
-static bool drop_tmp(const char *tmp)
+/* Delete a file whose content must not be used any more. If the card does not delete it, empty it: a file with a size counts as
+ * complete at the next boot. */
+static bool discard(const char *path)
 {
-    unlink(tmp);
-    FILE *f = file_size(tmp) > 0 ? fopen(tmp, "wb") : NULL;
-    if (f) {
-        storage_finish(f, true);
+    if (unlink(path) == 0 || errno == ENOENT) {
+        return true;
     }
-    return file_size(tmp) <= 0;
+    FILE *f = fopen(path, "wb");
+    return f && storage_finish(f, true);
 }
 
 /* REQ-0024: replace a file so that a power failure never loses both versions.
@@ -83,7 +83,7 @@ static esp_err_t apply_tmp(const char *tmp, const char *path, bool fresh)
     const long now = file_size(path);
     if (now < 0 && errno != ENOENT) {
         if (fresh) {
-            drop_tmp(tmp);
+            discard(tmp);
         }
         return ESP_FAIL;        /* it is not known what would be overwritten */
     }
@@ -94,16 +94,18 @@ static esp_err_t apply_tmp(const char *tmp, const char *path, bool fresh)
     /* Overwriting frees the old version first, so make sure that the new one fits. */
     const long more = next - (now > 0 ? now : 0);
     if (fresh && more > 0 && storage_free_bytes() < (uint64_t)more + FREE_MARGIN) {
-        drop_tmp(tmp);
+        discard(tmp);
         return ESP_FAIL;
     }
     bool touched = false;
     if (!copy_data(tmp, path, &touched)) {
         if (touched) {
-            unlink(path);   /* no part of the content may stay, also if storage_finish() could not empty it */
+            discard(path);  /* no part of the content may stay, also if storage_finish() could not empty it */
         }
-        if (fresh && (!touched || now < 0)) {
-            drop_tmp(tmp);  /* nothing is lost without it, and what was reported as failed must not appear at the next boot */
+        /* fopen() may fail after it has emptied `path` (FatFs cannot read the FAT, Picolibc has no memory for its buffer) */
+        const long left = file_size(path);
+        if (fresh && (now < 0 ? left <= 0 : !touched && left == now)) {
+            discard(tmp);   /* nothing is lost without it, and what was reported as failed must not appear at the next boot */
         }                   /* else keep tmp: it is the only complete version now */
         return ESP_FAIL;
     }
@@ -180,7 +182,7 @@ esp_err_t storage_write_file(const char *path, const void *data, size_t len)
         if (storage_finish(f, fwrite(data, 1, len, f) == len)) {
             err = apply_tmp(tmp, path, true);
         } else {
-            unlink(tmp);
+            discard(tmp);       /* storage_finish() cannot empty it after an error of the card */
         }
     }
     storage_unlock();
@@ -198,9 +200,9 @@ esp_err_t storage_undo_write(const char *path, const char *old)
     if (pending(tmp, path)) {
         bool touched;
         if (file_size(old) > 0 && copy_data(old, path, &touched)) {
-            err = drop_tmp(tmp) ? ESP_OK : ESP_FAIL;    /* only now: until `path` is complete, tmp is what the next boot needs */
+            err = discard(tmp) ? ESP_OK : ESP_FAIL;    /* only now: until `path` is complete, tmp is what the next boot needs */
         } else {
-            unlink(path);       /* it was empty or gone before as well */
+            discard(path);      /* it was empty or gone before as well */
             err = ESP_FAIL;
         }
     }
@@ -223,7 +225,7 @@ esp_err_t storage_copy_file(const char *from, const char *to)
         if (copy_data(from, tmp, &touched)) {
             err = apply_tmp(tmp, to, true);
         } else {
-            unlink(tmp);
+            discard(tmp);       /* storage_finish() cannot empty it after an error of the card */
         }
     }
     storage_unlock();
