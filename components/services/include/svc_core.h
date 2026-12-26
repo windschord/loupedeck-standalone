@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "cJSON.h"
+#include "svc_img_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -115,6 +116,8 @@ typedef struct {
     char text[64];               /* UTF-8; shown under the mode label (cut to fit) */
     bool has_value;              /* also draw number + bar */
     double value, vmin, vmax;
+    bool art;                    /* the text names something with a picture (a playlist, a song): the side screen shows both */
+    char art_url[SVC_IMG_URL_MAX];   /* "" = it has none, or it is not known (yet) */
 } svc_view_t;
 
 /** Pixel size of a key image handed to / produced by key_face hooks (Loupedeck Live keys are 90x90). */

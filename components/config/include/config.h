@@ -115,6 +115,11 @@ typedef struct {
     double value, vmin, vmax;
     const uint16_t *image565;   /* RAM image (PC agent overlay), RGB565 LE 60x90; see config_key_t */
     uint32_t image_gen;
+    /* a service dial: filled just before drawing (main.c) */
+    bool choosing;              /* a candidate that a press of the knob chooses */
+    bool art;                   /* picture above the text; art565 NULL = not there (yet) */
+    const uint16_t *art565;     /* RENDER_SIDE_ART square, RGB565 LE; valid during the render call */
+    uint32_t art_gen;           /* changes whenever the picture does */
 } config_knob_disp_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;

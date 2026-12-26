@@ -297,6 +297,8 @@ typedef struct {
     const char *state_text;
     bool dimmed;
     const char *base_label;     /* side screens: the configured label */
+    bool choosing, art;         /* side screens: see config_knob_disp_t */
+    const uint16_t *art565;
 } surface_t;
 
 static lv_color_t color565(uint16_t c)
@@ -677,6 +679,59 @@ static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_ic
              LV_TEXT_ALIGN_LEFT);
 }
 
+/* "Press to choose" along the bottom of a side screen, `h` px high: the candidate above it is not chosen yet. */
+static void put_press(lv_obj_t *root, const surface_t *sf, int h)
+{
+    lv_obj_t *bar = new_rect(root, 2, sf->h - h, sf->w - 4, h, lv_color_make(sf->r, sf->g, sf->b));
+    lv_obj_set_style_radius(bar, 4, 0);
+    lv_obj_t *lb = new_line(root, sf, sf->w - 4, CONFIG_LABEL_SMALL, LV_SYMBOL_PLAY " Press", false);
+    lv_obj_set_style_text_color(lb, rt_dark_text_on(sf->r, sf->g, sf->b) ? lv_color_make(0x0b, 0x0c, 0x0f) : lv_color_white(), 0);
+    lv_obj_set_pos(lb, 2, sf->h - h + (h - lv_font_get_line_height(font_for(CONFIG_LABEL_SMALL))) / 2);
+}
+
+/* REQ-0050: a playlist or a song: its picture (nothing is drawn over it), the name below in one line while choosing, else in two. */
+static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label, lv_image_dsc_t *dsc)
+{
+    const int ax = (sf->w - RENDER_SIDE_ART) / 2, ay = 2;
+    if (sf->art565) {
+        *dsc = (lv_image_dsc_t){
+            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = RENDER_SIDE_ART, .h = RENDER_SIDE_ART,
+                        .stride = RENDER_SIDE_ART * 2 },
+            .data_size = RENDER_SIDE_ART * RENDER_SIDE_ART * 2,
+            .data = (const uint8_t *)sf->art565,
+        };
+        lv_image_cache_drop(dsc);
+        lv_obj_t *img = lv_image_create(root);
+        lv_image_set_src(img, dsc);
+        lv_obj_set_pos(img, ax, ay);
+    } else {
+        lv_obj_t *box = new_rect(root, ax, ay, RENDER_SIDE_ART, RENDER_SIDE_ART, lv_color_make(0x33, 0x36, 0x3d));
+        lv_obj_set_style_radius(box, 4, 0);
+        lv_obj_t *sy = new_line(root, sf, RENDER_SIDE_ART, CONFIG_LABEL_LARGE, LV_SYMBOL_AUDIO, false);
+        lv_obj_set_style_text_color(sy, lv_color_make(0x9c, 0xa3, 0xaf), 0);
+        lv_obj_set_pos(sy, ax, ay + (RENDER_SIDE_ART - lv_font_get_line_height(font_for(CONFIG_LABEL_LARGE))) / 2);
+    }
+    const char *text = rt_skip_symbol_line(label, NULL);
+    const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
+    const int lh = lv_font_get_line_height(f), w = sf->w - 2, top = ay + RENDER_SIDE_ART, room = sf->h - top;
+    if (sf->choosing) {
+        const int press = room - lh > lh ? lh : room > lh ? room - lh : 0;   /* a tall font of the user's: the bar gives way, not the name */
+        lv_obj_t *lb = new_line(root, sf, w, CONFIG_LABEL_SMALL, text, false);
+        lv_obj_set_pos(lb, 1, top + (room - press - lh) / 2);
+        if (press) {
+            put_press(root, sf, press);
+        }
+        return;
+    }
+    const bool two = 2 * lh <= room && text_width(text, f) > w && rt_words_fit(text, w, width_cb, (void *)f);
+    lv_obj_t *lb = two ? new_label(root, sf, w, CONFIG_LABEL_SMALL, text, false) : new_line(root, sf, w, CONFIG_LABEL_SMALL, text, false);
+    if (two) {
+        lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(lb, 2 * lh);
+    }
+    lv_obj_set_pos(lb, 1, top + (room - (two ? 2 : 1) * lh) / 2);
+}
+
 /* REQ-0040 / REQ-0041: side screen with a built-in icon. The symbol a service dial sends as its first line is left out (the icon
  * takes its place). Without a value: icon, text below. With a value: icon, number beside it, label, and the amount as a bar. */
 static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_icon_t *ic, const char *label)
@@ -699,8 +754,15 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         }
         const bool wrap = rt_words_fit(text, w, width_cb, (void *)f);   /* a word that is too long is cut with an ellipsis, not broken */
         const bool one = !wrap || (!strchr(text, '\n') && text_width(text, f) <= w);
-        const int lines = !text[0] ? 0 : one ? 1 : slash && text == two ? 2 : 3;
-        const int top = (sf->h - BUILTIN_ICON_SMALL - (lines ? 5 + lines * lh : 0)) / 2;
+        const int left = sf->h - BUILTIN_ICON_SMALL - 5 - lh;
+        const int press = !sf->choosing || left < 0 ? 0 : left < lh ? left : lh;   /* takes the place of the third line; gives way to a tall font of the user's */
+        const int fit = (sf->h - press - BUILTIN_ICON_SMALL - 5) / lh;
+        const int want = !text[0] ? 0 : one ? 1 : press || (slash && text == two) ? 2 : 3;
+        const int lines = want < fit ? want : fit;
+        const int top = (sf->h - press - BUILTIN_ICON_SMALL - (lines ? 5 + lines * lh : 0)) / 2;
+        if (press) {
+            put_press(root, sf, press);
+        }
         put_icon(root, ic, BUILTIN_ICON_SMALL, color, (sf->w - BUILTIN_ICON_SMALL) / 2, top);
         if (lines) {
             lv_obj_t *lb = new_label(root, sf, w, CONFIG_LABEL_SMALL, text, false);
@@ -815,7 +877,11 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(CONFIG_LABEL_SMALL), NULL);
         text = clean;
     }
-    if (state_key) {
+    lv_image_dsc_t art_dsc;   /* like dsc: valid until the screen was drawn */
+    const bool art = sf->present && sf->side && sf->art && !icon_src;
+    if (art) {
+        draw_art_side(root, sf, text, &art_dsc);
+    } else if (state_key) {
         draw_state_key(root, sf, ic, text);
     } else if (ic && sf->side) {
         draw_icon_side(root, sf, ic, text);
@@ -841,6 +907,9 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
     }
     lv_obj_clean(scr);                      /* drop references to icon/font before they can be freed */
     lv_image_cache_drop(&dsc);
+    if (art && sf->art565) {
+        lv_image_cache_drop(&art_dsc);
+    }
     xSemaphoreGive(s_lock);
     return ESP_OK;
 }
@@ -903,7 +972,7 @@ esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
         .r = d->label_r, .g = d->label_g, .b = d->label_b, .size = d->label_size, .pos = d->label_pos,
         .has_value = d->has_value, .value = d->value, .vmin = d->vmin, .vmax = d->vmax, .bar = d->bar,
         .ram_image = d->image565, .side = true, .ir = d->icon_r, .ig = d->icon_g, .ib = d->icon_b, .base_label = d->base_label,
-        .dimmed = d->dimmed,
+        .dimmed = d->dimmed, .choosing = d->choosing, .art = d->art, .art565 = d->art565,
     };
     return render_surface(&sf, out);
 }
@@ -927,6 +996,11 @@ uint32_t render_side_sig(const config_knob_disp_t *d)
     h = fnv(h, &has_img, 1);
     if (has_img) {
         h = fnv(h, &d->image_gen, sizeof(d->image_gen));
+    }
+    const uint8_t art[3] = { d->choosing, d->art, d->art565 != NULL };
+    h = fnv(h, art, sizeof(art));
+    if (d->art) {
+        h = fnv(h, &d->art_gen, sizeof(d->art_gen));
     }
     h = fnv(h, &d->has_value, 1);
     if (d->has_value) {
