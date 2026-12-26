@@ -13,8 +13,9 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SECTOR = 0x1000  # 消去の単位
-EXPECTED = {"nvs": (0x9000, 0x6000), "factory": (0x10000, 0x300000), "littlefs": (0x310000, 0x400000)}
-KEEP = ("nvs", "littlefs")
+EXPECTED = {"nvs": (0x9000, 0x6000), "factory": (0x10000, 0x300000), "littlefs": (0x310000, 0x400000),
+            "nvs_keep": (0xff8000, 0x8000)}
+KEEP = ("nvs", "littlefs", "nvs_keep")
 
 
 def number(text):

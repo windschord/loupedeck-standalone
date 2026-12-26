@@ -3,7 +3,8 @@
 # The host tests cannot see this (it is a property of the firmware's storage code), so check the sources instead:
 #   1. components/config and the h_storage_format handler (components/webui/webui.c) use no NVS API and never name the
 #      "auth" namespace;
-#   2. only main/main.c (boot-time recovery, which tells the auth service) and components/auth may erase NVS.
+#   2. only main/main.c (boot-time recovery, which tells the auth service) and components/auth may erase NVS; raw sectors only
+#      components/nvskeep (repair of NVS with a copy of all entries).
 set -eu
 cd "$(dirname "$0")/.."
 bad=0
@@ -22,6 +23,10 @@ fi
 if grep -rEn "nvs_flash_erase|nvs_erase_all|nvs_flash_erase_partition" --include='*.c' --include='*.h' main components \
     | grep -Ev '^(main/main\.c|components/auth/)'; then
     echo "::error::NVS erase outside main/main.c and components/auth"; bad=1
+fi
+if grep -rEn "esp_partition_(erase|write)|esp_flash_(erase|write)" --include='*.c' --include='*.h' main components \
+    | grep -Ev '^components/(nvskeep/|[a-z]+/test/)'; then
+    echo "::error::raw flash access outside components/nvskeep"; bad=1
 fi
 [ "$bad" = 0 ] && echo "auth storage check: ok"
 exit "$bad"
