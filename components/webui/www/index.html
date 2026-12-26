@@ -40,6 +40,12 @@
  #newTok code{user-select:all}
  .deck{display:flex;gap:6px;align-items:flex-start;background:#000;padding:0 4px;width:min-content}
  .deck .grid{padding:4px 0;background:none}
+ .cell{display:flex;flex-direction:column}
+ /* the assigned function below each key / side screen: 3 lines, the rest in the tooltip */
+ .cell .fn{height:39px;margin-top:2px;font-size:10px;line-height:13px;color:#9fd3ff;text-align:center;overflow:hidden;overflow-wrap:anywhere;
+      display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;cursor:pointer}
+ .auto{position:relative;color:#888;font-size:10px;text-align:center}
+ .done{color:#8f8;margin-left:8px;align-self:center} .done.err{color:#f88}
  .kcol{display:flex;flex-direction:column;gap:4px;padding:4px 0}
  .knob{width:60px;height:90px;background:#111;border:2px solid #333;box-sizing:border-box;color:#fff;font-size:11px;
       display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
@@ -143,7 +149,7 @@
   <label>押し込み press</label>
   <div id="kpressForm"></div>
   <div class="row"><button class="ktest" data-t="press">押し込みをテスト実行</button></div>
-  <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button></div>
+  <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button><span class="done" id="kdone" role="status"></span></div>
   <p style="color:#888">action は種類「なし」なら未設定。「詳細 (JSON)」で生の JSON も編集できる。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは右上の「保存」で書き込む。</p>
  </div>
  <div class="panel" id="keyPanel">
@@ -175,7 +181,7 @@
   </div>
   <label>action</label>
   <div id="actionForm"></div>
-  <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button></div>
+  <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button><span class="done" id="done" role="status"></span></div>
   <p style="color:#888">種類 (http / mqtt / wol / page / script / サービス) を選んで入力。「詳細 (JSON)」で生の JSON も編集できる。ダイヤルは左右の細い枠をクリックして編集。下の丸ボタンはページ切替専用です。</p>
  </div>
 </main>
@@ -301,19 +307,25 @@ async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');const d=x.createImageData(90,90);
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
+/* a key / side screen (d) with the assigned function below it (REQ-0052) */
+function cell(d,fn,pick){const c=document.createElement('div');c.className='cell';const f=document.createElement('div');f.className='fn';f.textContent=fn;f.title=d.title=fn;
+ d.onclick=f.onclick=pick;c.append(d,f);return c;}
+/* the device draws something here by itself (a cover, the state, the mode of a dial); the page does not know what */
+function autoNote(){const s=document.createElement('span');s.className='auto';s.textContent='本体で表示';return s;}
 let gridGen=0;
 async function drawGrid(){
  const gen=++gridGen;/* a newer redraw supersedes this one */
  const g=$('grid');g.innerHTML='';
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
-  d.onclick=()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();};
-  if(k&&(builtinName(k.icon)||(k.toggle&&!k.icon))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(d);continue;}
+  const c0=cell(d,fnKey(k,pageNames()),()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();});
+  if(k&&(builtinName(k.icon)||(k.toggle&&!k.icon))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(c0);continue;}
+  if(k&&!k.icon&&!k.label&&k.action&&k.action.type==='service'){d.appendChild(autoNote());g.appendChild(c0);continue;}
   if(k&&k.icon){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
   const s=document.createElement('span');s.textContent=(k&&k.label)||'';
   if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'14px',medium:'20px',large:'28px'}[k.label_size||'medium']+'';
    d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
-  d.appendChild(s);g.appendChild(d);}
+  d.appendChild(s);g.appendChild(c0);}
 }
 function knob(i){return (cfg.pages[pg].knobs||[]).find(k=>k.index===i);}
 async function loadSideIcon(name){ if(sideCache[name])return sideCache[name];
@@ -332,10 +344,12 @@ async function drawKnobs(){
    if(k&&builtinName(k.icon)&&hasSide){d.appendChild(builtinView(k,26,false));}
    else if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
    const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
+   const c0=cell(d,fnKnob(k,pageNames()),()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();});
+   if(k&&k.dial&&hasSide&&!k.icon){d.appendChild(autoNote());g.appendChild(c0);continue;}   /* the dial takes the place of the label */
    const s=document.createElement('span');s.textContent=(k&&!(hasSide&&builtinName(k.icon))&&k.label)||'';
    if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'11px',medium:'14px',large:'18px'}[k.label_size||'small'];
     d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
-   d.appendChild(s);d.onclick=()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();};g.appendChild(d);}}
+   d.appendChild(s);g.appendChild(c0);}}
 }
 /* ---- action form: pure functions (form model <-> action JSON). Extracted and unit-tested by components/webui/test/test_action_form.js ---- */
 /* ==ACTFORM-PURE-BEGIN== */
@@ -360,6 +374,24 @@ function pCheck(p,v,e){const bytes=x=>new TextEncoder().encode(x).length;
  else if(p.type==='enum'){if(!p.choices.some(c=>c.value===v))e(p.name,p.label+' は '+p.choices.map(c=>c.value).join(' / ')+' のいずれかです');}
  else if(p.type==='urilist'){if(!Array.isArray(v)||v.length<1||v.length>p.max_items||v.some(x=>typeof x!=='string'||x===''||bytes(x)>p.max_len))e(p.name,p.label+' は 1〜'+p.max_items+' 件の文字列にしてください');}
  else if(typeof v!=='string'||v===''||bytes(v)>p.max_len)e(p.name,p.label+' は 1〜'+p.max_len+' バイトの文字列にしてください');}
+/* what a key / knob does, in one line, for the preview (REQ-0052). Never '' for something that is assigned; addresses only by host (a URL can
+ * hold a secret), and names the page does not know as they are. */
+function fnAct(a,pages){if(!isObj(a)||!a.type)return '設定あり';const t=a.type;
+ if(t==='service'){const s=svcFind(a.service),o=opFind(s,a.op);return (s?s.name:a.service||'サービス')+': '+(o?o.label:a.op||'?');}
+ if(t==='page'){if(a.page!==undefined){const n=typeof a.page==='number'?pages[a.page]:a.page;return 'ページ: '+(n===undefined?a.page:n);}return a.delta<0?'前のページ':'次のページ';}
+ if(t==='script')return 'スクリプト: '+(a.fn||'?');
+ if(t==='mqtt')return 'MQTT: '+(a.topic||'?');
+ if(t==='wol')return 'PCの起動 (WoL)';
+ if(t==='http'){let h='';try{h=new URL(a.url).hostname;}catch(e){}return 'HTTP: '+(h||(a.method||'GET'));}
+ if(t==='pc')return 'PC: '+(a.cmd==='hotkey'?(Array.isArray(a.keys)?a.keys.join('+'):'ショートカット'):({text:'文字の入力',launch:'開く',media:'メディア操作',run:'実行 '+(a.id||'?')}[a.cmd]||a.cmd||'?'));
+ return String(t);}
+const fnKey=(k,pages)=>k&&k.action?fnAct(k.action,pages):'';
+function fnKnob(k,pages){if(!k)return '';
+ if(k.dial){const d=k.dial,s=svcFind(d.service),l=(Array.isArray(d.modes)?d.modes:[]).map(m=>{const id=isObj(m)?m.mode:'?',f=modeFind(s,id);return f?f.label:id;});
+  return (s?s.name:d.service||'サービス')+': '+l.join('・');}
+ const p=[];const w=k.cw&&fnAct(k.cw,pages),c=k.ccw&&fnAct(k.ccw,pages);
+ if(w&&c)p.push(w===c?'回す '+w:'右 '+w,...(w===c?[]:['左 '+c]));else if(w)p.push('右 '+w);else if(c)p.push('左 '+c);
+ if(k.press)p.push('押す '+fnAct(k.press,pages));return p.join(' / ');}
 const HTTP_METHODS=['GET','POST','PUT','PATCH','DELETE','HEAD'];   /* act_http.c parse_method (case-insensitive) */
 const ACT_HTTP_TIMEOUT_MAX=10000, SCRIPT_MAX_ARGS=8, SCRIPT_FN_MAX=63;
 const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -649,7 +681,11 @@ function afCreate(host,opts){
 const afMsg=(label,errors)=>label+': '+errors.map(e=>e.msg).join(' / ');
 async function afTest(c){const r=c.get(true);if(r.errors.length)return msg(afMsg('入力エラー',r.errors),1);if(!r.action)return msg('action が空です',1);
  try{await api('/api/actions/test',{method:'POST',body:JSON.stringify(r.action)});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}}
-const AFO=input=>({pages:()=>cfg.pages.map(p=>p.name),input});
+const pageNames=()=>cfg.pages.map(p=>p.name);
+/* the answer to a press of 反映 / 削除, next to the button: what the page shows is not on the device until 保存 */
+function done(id,t,err){const e=$(id);e.textContent=t;e.className='done'+(err?' err':'');}
+function fail(id,t){msg(t,1);done(id,t,1);}
+const AFO=input=>({pages:pageNames,input});
 const afKey=afCreate($('actionForm'),AFO('key')), afKnob={cw:afCreate($('kcwForm'),AFO('rotate')),ccw:afCreate($('kccwForm'),AFO('rotate')),press:afCreate($('kpressForm'),AFO('press'))};
 /* ---- service dial editor (schema-driven: modes and their options come from GET /api/services) ---- */
 let dialM={service:'',items:[]}, dialRaw=null;   /* dialRaw: a stored dial the form cannot show; kept as is until changed or cleared */
@@ -671,7 +707,7 @@ function dialRender(){
 }
 $('kdSvc').onchange=()=>{if($('kdSvc').value==='__keep')return;dialRaw=null;dialM=dialEmpty($('kdSvc').value);dialM.items.forEach(it=>it.on=true);dialRender();};
 function dialSet(d){const r=dialToForm(d);dialRaw=null;if(r.ok)dialM=r.m;else{dialM={service:'',items:[]};dialRaw={d,reason:r.reason};}dialRender();}
-function fillKnob(){const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
+function fillKnob(){done('kdone','');const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
  if(!on)return;$('kSelName').textContent=ksel+' ('+KNOB_TAG[ksel]+')';
  $('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';
  $('kbg').value=(k&&k.bg)||'#000000';$('klabel').value=(k&&k.label)||'';klbl();setIcon($('kicon'),(k&&k.icon)||'');
@@ -680,7 +716,7 @@ function fillKnob(){const k=knob(ksel);const on=ksel>0;$('knobPanel').style.disp
  $('kbar').value=(k&&k.bar)||'horizontal';$('krepeat').value=(k&&k.repeat)||'step';
  for(const f of ['cw','ccw','press'])afKnob[f].set(k&&k[f]);
  dialSet(k&&k.dial);}
-function fillForm(){const k=key(sel);$('selName').textContent=sel<0?'-':sel;
+function fillForm(){done('done','');const k=key(sel);$('selName').textContent=sel<0?'-':sel;
  $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();setIcon($('icon'),(k&&k.icon)||'');
  $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
  $('icolor').value=(k&&(k.icon_color||k.label_color))||'#ffffff';$('ktoggle').checked=!!(k&&k.toggle);
@@ -718,29 +754,29 @@ $('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
 $('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[]});pg=cfg.pages.length-1;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();};
 $('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;ksel=0;fillPages();fillKnob();drawGrid();drawKnobs();}};
 $('apply').onclick=()=>{if(sel<0)return;const ar=afKey.get(true);
- if(ar.errors.length)return msg(afMsg('action',ar.errors),1);const a=ar.action;
+ if(ar.errors.length)return fail('done',afMsg('action',ar.errors));const a=ar.action;
  const k={index:sel,bg:$('bg').value};const l=$('label').value;
- if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
+ if(utf8len(l)>47)return fail('done','ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)');
  if(l){k.label=l;
   if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}Object.assign(k,iconFields($('icon').value,$('icolor').value,k.label_color||'#ffffff',$('ktoggle').checked));if(a)k.action=a;
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
- msg('キーに反映 (未保存)');drawGrid();};
+ msg('キーに反映 (未保存)');drawGrid();done('done','絵に反映しました。本体に書き込むには、右上の「保存」を押してください');};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
 $('test').onclick=()=>afTest(afKey);
 /* ---- knob editor ---- */
 $('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
- for(const f of ['cw','ccw','press']){const r=afKnob[f].get(true);if(r.errors.length)return msg(afMsg(f,r.errors),1);if(r.action)k[f]=r.action;}
+ for(const f of ['cw','ccw','press']){const r=afKnob[f].get(true);if(r.errors.length)return fail('kdone',afMsg(f,r.errors));if(r.action)k[f]=r.action;}
  if($('krepeat').value!=='step')k.repeat=$('krepeat').value;
  if(dialRaw)k.dial=dialRaw.d;
- else if(dialM.service){const r=dialBuild(dialM);if(r.errs.length)return msg('dial: '+r.errs.map(e=>e.msg).join(' / '),1);k.dial=r.d;}
- if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);
+ else if(dialM.service){const r=dialBuild(dialM);if(r.errs.length)return fail('kdone','dial: '+r.errs.map(e=>e.msg).join(' / '));k.dial=r.d;}
+ if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return fail('kdone','ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)');
   if($('kbg').value!=='#000000')k.bg=$('kbg').value;
   if(l)k.label=l;/* style fields are independent of the label (label_color also colours the value/bar) */
   if($('klcolor').value!=='#ffffff')k.label_color=$('klcolor').value;if($('klsize').value!=='small')k.label_size=$('klsize').value;if($('klpos').value!=='center')k.label_pos=$('klpos').value;
   if($('kbar').value!=='horizontal')k.bar=$('kbar').value;Object.assign(k,iconFields($('kicon').value,$('kicolor').value,k.label_color||'#ffffff'));}
  else{const o=knob(ksel);if(o)for(const f of ['bg','label','label_color','label_size','label_pos','bar','icon','icon_color'])if(o[f]!==undefined)k[f]=o[f];}/* keep display fields already in the config */
  const ks=cfg.pages[pg].knobs=cfg.pages[pg].knobs||[];const i=ks.findIndex(x=>x.index===ksel);if(i>=0)ks[i]=k;else ks.push(k);
- msg('ダイヤルに反映 (未保存)');drawKnobs();};
+ msg('ダイヤルに反映 (未保存)');drawKnobs();done('kdone','絵に反映しました。本体に書き込むには、右上の「保存」を押してください');};
 $('kclear').onclick=()=>{if(ksel<1)return;cfg.pages[pg].knobs=(cfg.pages[pg].knobs||[]).filter(k=>k.index!==ksel);fillKnob();drawKnobs();msg('ダイヤル削除 (未保存)');};
 document.querySelectorAll('.ktest').forEach(b=>b.onclick=()=>afTest(afKnob[b.dataset.t]));
 $('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName').value.trim();

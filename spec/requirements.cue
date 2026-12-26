@@ -864,4 +864,31 @@ requirements: [
 			method:     "device"
 		}]
 	},
+	{
+		id:         "REQ-0052"
+		title:      "割り当てた機能を設定画面の絵に出す"
+		statement:  "Web UI の本体の絵で、システムは、機能を割り当てたすべてのキーとノブに、その機能の名前を常に表示しなければならない。ラベルもアイコンも無いキーとノブ、画面の知らない機能を割り当てたキーとノブも、割り当ての無いものと見分けられなければならない。URL のパスと引数、送る文字など、秘密を含みうる値は表示してはならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-003"]
+		rationale: {
+			why:        "絵を見れば、どこに何を割り当てたかが、1つずつ選んで確かめなくても分かるべきため。何も出ない場所があると、設定していないように見える"
+			source:     "2026-12-26 の所有者の決定（何の機能が設定されているかは、必ず出す。ジャケットは出さなくてよい）。文字を絵のすぐ下に出すこと、秘密を含みうる値を出さないことは、開発側の案で、所有者の確認はまだない"
+			decided_at: "2026-12-26"
+			tradeoff:   "文字は3行までで、入らない分は省く（重ねた時に出る説明では全部読める）。絵の縦の長さが、文字の分だけ増える"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/webui/test/test_action_form.js"
+		}, {
+			kind: "test"
+			ref:  "components/webui/test/test_preview.js"
+		}, {
+			kind:       "acceptance"
+			ref:        "Web UI で、ラベルもアイコンも付けずに、キーに「次の曲」、ノブに Spotify のプレイリストを割り当てて「反映」を押す"
+			observable: "押すとすぐに、キーの下に「Spotify: 次の曲」、ノブの下に「Spotify: プレイリスト」と出る。割り当ての無いキーとノブの下には何も出ない"
+			method:     "manual"
+		}]
+	},
 ]

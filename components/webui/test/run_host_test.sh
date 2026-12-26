@@ -21,3 +21,5 @@ if command -v node >/dev/null 2>&1; then node "$here/test_backup_ui.js"; else ec
 if command -v node >/dev/null 2>&1; then node "$here/test_auth_ui.js"; else echo "node not found: skipping test_auth_ui.js"; fi
 # Built-in icons (www/icons.js and the functions of www/index.html that use it); skipped when node is not installed.
 if command -v node >/dev/null 2>&1; then node "$here/test_builtin_icons.js"; else echo "node not found: skipping test_builtin_icons.js"; fi
+# Picture of the device: what is assigned is always shown (functions of www/index.html); skipped when node is not installed.
+if command -v node >/dev/null 2>&1; then node "$here/test_preview.js"; else echo "node not found: skipping test_preview.js"; fi
