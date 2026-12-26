@@ -3,7 +3,7 @@
  *  - the service / operation / dial-mode / parameter schema types and the registry,
  *  - validation of {"type":"service",...} actions and {"type":"service_dial",...} knob configs against that schema,
  *  - the JSON description served by GET /api/services (the Web UI builds its forms from it),
- *  - the dial mode state machine (press cycles modes, rotation is coalesced / debounced; time is injected),
+ *  - the dial mode state machine (rotation is coalesced or moves a candidate, press commits it or changes the mode; time is injected),
  *  - OAuth2 PKCE helpers (base64url, URL building, pasted redirect URL parsing, token JSON) and text helpers.
  * A service (components/spotify, ...) only fills in const tables + hooks; see docs/SERVICES.md.
  */
@@ -66,14 +66,14 @@ typedef struct {
 
 typedef enum {
     SVC_MODE_DELTA = 0,          /* rotation ticks are summed and handed over as one net value at most every flush_ms */
-    SVC_MODE_SELECT,             /* rotation browses a list locally; the candidate is applied flush_ms after the last tick */
+    SVC_MODE_SELECT,             /* rotation browses a list locally; a press commits the candidate, flush_ms without input drops it (REQ-0046) */
 } svc_mode_kind_t;
 
 typedef struct {
     const char *id;
     const char *label;           /* Japanese; first line of the side screen */
     svc_mode_kind_t kind;
-    uint16_t flush_ms;           /* DELTA: minimum interval between sends (0 = every event); SELECT: debounce before applying */
+    uint16_t flush_ms;           /* DELTA: minimum interval between sends (0 = every event); SELECT: SVC_DIAL_CANCEL_MS */
     const svc_param_t *params;   /* options of this mode inside the knob config */
     uint8_t nparams;
     const char *icon;            /* side screen head line: one SVC_SYM_* (LVGL built-in symbol, UTF-8), NULL = use label */
@@ -142,6 +142,8 @@ typedef struct {
     void (*close)(void);
 } svc_vpage_t;
 
+/** dial_apply(): the candidate is no longer in the list. Nothing was done, and trying again cannot help. */
+#define SVC_DIAL_GONE 1
 typedef struct svc_service svc_service_t;
 /* Hooks return 0 on success, else an esp_err_t value (ESP_ERR_NOT_FOUND etc. are only logged; the text goes through
  * svc_set_error()). All hooks except view/count/current may block on the network. */
@@ -162,7 +164,7 @@ struct svc_service {
     int (*dial_step)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int net);
     int (*dial_count)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_current)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);   /* -1 = unknown */
-    int (*dial_apply)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx);
+    int (*dial_apply)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx);   /* 0 = done, SVC_DIAL_GONE, other = failed (may be retried) */
     /* cand: highlighted list index or -1; pending: ticks not yet sent (including the ones in flight) */
     void (*dial_view)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
                       svc_view_t *out);
@@ -223,7 +225,8 @@ typedef struct {
     void (*step)(void *ctx, int mode, int net);         /* DELTA: net ticks (may block) */
     int (*count)(void *ctx, int mode);                  /* SELECT: list size */
     int (*current)(void *ctx, int mode);                /* SELECT: index of the active item or -1 */
-    void (*apply)(void *ctx, int mode, int idx);        /* SELECT: commit idx (may block) */
+    bool (*apply)(void *ctx, int mode, int idx);        /* SELECT: commit idx (may block). false = failed, keep the candidate so
+                                                           that the next press tries again */
     void (*changed)(void *ctx);                         /* the display state changed: redraw the side screen */
 } svc_dial_cb_t;
 
@@ -236,7 +239,8 @@ typedef struct {
     uint64_t last_flush;
     int cand;                    /* SELECT: highlighted index or -1 */
     bool cand_pending;
-    uint64_t apply_at;
+    uint64_t shown_at;           /* SELECT: when the candidate appeared on the screen or was dropped */
+    uint64_t cancel_at;          /* SELECT: when a candidate nobody chose is dropped */
     uint64_t enter_at;           /* time of the last enter() (rate limit of the SELECT list reload) */
 } svc_dial_t;
 
@@ -247,12 +251,63 @@ void svc_dial_start(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
  *  re-running enter() on rotation, at most every SVC_DIAL_REENTER_MS. */
 #define SVC_DIAL_REENTER_MS 3000
 void svc_dial_rotate(svc_dial_t *d, const svc_dial_cb_t *cb, int delta, uint64_t now);
-/** Commit anything pending, then switch to the next mode (cycling) and enter it. */
-void svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
-/** Flush / apply what is due. */
+/** Idle time after which a candidate that was only looked at is dropped (REQ-0046; provisional value). */
+#define SVC_DIAL_CANCEL_MS 5000
+/** A press that ran the knob's own action reloads the SELECT list only when it is older than this. */
+#define SVC_DIAL_REFRESH_MS 60000
+typedef enum {
+    SVC_DIAL_COMMIT = 0,         /* the candidate was applied (or no longer exists); the mode did not change */
+    SVC_DIAL_COMMIT_FAILED,      /* apply() failed: the candidate is still highlighted. Call svc_dial_touch() (apply() blocked) */
+    SVC_DIAL_MODE,               /* switched to the next mode */
+    SVC_DIAL_IDLE,               /* a dial with one mode and nothing to commit */
+} svc_dial_press_t;
+/** The next press neither commits nor changes the mode (one mode, no candidate): it is free for the knob's "press" action
+ *  (REQ-0049). */
+bool svc_dial_press_idle(const svc_dial_t *d);
+/** A candidate is highlighted: commit it and stay in the mode. Otherwise send pending ticks and switch to the next mode
+ *  (cycling); with one mode this reloads it. acted: the knob's "press" action was run for this press. */
+svc_dial_press_t svc_dial_press(svc_dial_t *d, const svc_dial_cb_t *cb, bool acted, uint64_t now);
+/** Restart the idle time of a highlighted candidate. */
+void svc_dial_touch(svc_dial_t *d, uint64_t now);
+/** The candidate svc_dial_rotate() chose is on the screen since `now` (hooks may have blocked): the idle time starts here too. */
+void svc_dial_shown(svc_dial_t *d, uint64_t now);
+/** A press made at `at`, before the candidate it would commit was on the screen, or before the candidate it was meant for was dropped (it
+ *  waited behind a request): it must be ignored, a press acts only on what the user saw (REQ-0046). */
+bool svc_dial_press_blind(const svc_dial_t *d, uint64_t at);
+/** Flush what is due / drop a candidate that was not chosen in time. */
 void svc_dial_tick(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
 /** Milliseconds until svc_dial_tick() has work to do, or -1 when idle. */
 int svc_dial_wait_ms(const svc_dial_t *d, uint64_t now);
+
+/* Input queue of the dials (the caller locks). A press is an ordering boundary: rotations are only summed with the directly
+ * preceding rotation of the same page and knob; consecutive presses of one knob are merged into one counted entry. */
+#define SVC_INQ_LEN 64
+#define SVC_INQ_ROT_MAX 1000
+typedef struct {
+    int8_t page, knob;
+    bool press;
+    uint8_t n_press;             /* press: how many presses this entry stands for */
+    int delta;
+    uint64_t at;                 /* presses: time of the first one, the others came within SVC_INQ_PRESS_MERGE_MS; rotation: of the last tick */
+    uint32_t gen;                /* config_generation() when it was made */
+} svc_inq_evt_t;
+typedef struct {
+    svc_inq_evt_t e[SVC_INQ_LEN];
+    int head, n;
+} svc_inq_t;
+#define SVC_INQ_PRESS_MERGE_MS 200
+/** false only when the event could not be kept (queue full and the tail is not mergeable). */
+bool svc_inq_push(svc_inq_t *q, int page, int knob, bool press, int delta, uint64_t now, uint32_t gen);
+bool svc_inq_pop(svc_inq_t *q, svc_inq_evt_t *out);
+/** A press that waited longer than this behind another request no longer runs the knob's own action: a light must not switch long
+ *  after the press (REQ-0049). */
+#define SVC_INQ_ACTION_MAX_AGE_MS 2000
+bool svc_inq_action_late(const svc_inq_evt_t *e, uint64_t now);
+/** A press made under another config (gen: config_generation() now) means nothing any more: the action or the modes may be others than the
+ *  user saw. It still chooses the candidate that is on the screen (REQ-0046, REQ-0049). */
+bool svc_inq_press_stale(const svc_inq_evt_t *e, const svc_dial_t *d, uint32_t gen);
+/** Forget the presses of this knob that were made before it was turned again. Returns how many. */
+int svc_inq_drop_presses(svc_inq_t *q, int page, int knob);
 
 /* ---------------------------------------------------------------- text */
 

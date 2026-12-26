@@ -128,11 +128,11 @@
    </div>
   </div>
   <p id="kNoDisp" style="display:none;color:#fa6">この機種 (Live S) にはダイヤル横の画面がないため、表示の項目は使われません。アクションだけ設定できます。</p>
-  <h4 style="margin:10px 0 4px">サービスダイヤル (回して操作・押してモード切替)</h4>
+  <h4 style="margin:10px 0 4px">サービスダイヤル (回して操作・押して決定)</h4>
   <div class="row"><label>サービス <select id="kdSvc"></select></label></div>
   <div id="kdModes"></div>
   <div class="fe" id="kdErr"></div>
-  <p class="hint" id="kdHint">サービスを選ぶと、そのダイヤルは「押す = モード切替 / 回す = 現在のモードの操作」になり、下の右回し・左回し・押し込みのアクションは使われません。現在のモードと値は横の画面に出ます。</p>
+  <p class="hint" id="kdHint">サービスを選ぶと、回す操作はサービスのものになり、下の右回し・左回しのアクションは使われません。「回して選択」のモードは、回して候補を選び、<b>押すと決まります</b> (5 秒さわらないと取り消し)。モードを 2 つ以上選ぶと、候補を選んでいない時に押すと次のモードに切り替わります。1 つだけなら、その時の押し込みに下の「押し込み press」のアクションを使えます。現在のモードと値は横の画面に出ます。</p>
   <label>回転の実行回数 (repeat)
    <select id="krepeat"><option value="step" selected>step (ひとコマごとに実行。1回の回転で最大10回)</option><option value="once">once (1回の回転イベントにつき1回だけ)</option></select>
   </label>
@@ -143,6 +143,7 @@
   <div id="kccwForm"></div>
   <div class="row"><button class="ktest" data-t="ccw">左回しをテスト実行</button></div>
   <label>押し込み press</label>
+  <div class="hint" id="kpNote"></div>
   <div id="kpressForm"></div>
   <div class="row"><button class="ktest" data-t="press">押し込みをテスト実行</button></div>
   <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button></div>
@@ -513,6 +514,8 @@ function dialToForm(d){
  return {ok:true,m:{service:d.service,items}};
 }
 function dialEmpty(service){const sv=svcFind(service);return {service:service||'',items:sv?sv.modes.map(md=>({mode:md.id,on:false,params:{}})):[]};}
+/* what the knob's own "press" action does beside this dial (REQ-0049): '' = no dial, 'free' = one mode, 'mode' = the press changes the mode */
+function dialPressUse(m){const n=m.items.filter(i=>i.on).length;return !m.service||!n?'':n>1?'mode':'free';}
 /* model -> {d: dial|undefined, errs}; checks what the firmware checks (svc_validate_dial) */
 function dialBuild(m){
  const errs=[];if(!m.service)return {d:undefined,errs};
@@ -660,10 +663,11 @@ function dialRender(){
  SVC.filter(x=>x.modes.length).forEach(x=>sel.append(new Option(x.name,x.id)));sel.value=dialM.service&&svcFind(dialM.service)?dialM.service:'';
  if(dialRaw){sel.append(new Option('(現在の設定を保持: フォームで表示できません)','__keep'));sel.value='__keep';}   /* distinct from "なし", which clears it */
  const box=$('kdModes');box.replaceChildren();$('kdErr').textContent='';
+ const pressNote=()=>{$('kpNote').textContent={mode:'モードを 2 つ以上選んでいるので、このアクションは使われません (押すと次のモードに切り替わります)。',free:'候補を選んでいない時に押すと、このアクションが動きます。'}[dialPressUse(dialM)]||'';};pressNote();
  const h=(tag,o,...kids)=>{const e=Object.assign(document.createElement(tag),o||{});kids.forEach(k=>e.append(k));return e;};
  if(dialRaw){box.append(h('p',{className:'fe',textContent:'この設定はフォームで表示できません ('+dialRaw.reason+')。そのまま保持されます。サービスを選ぶと置き換わり、「なし」を選ぶと解除されます。'}));return;}
  const sv=svcFind(dialM.service);if(!sv)return;
- const upd=()=>{const r=dialBuild(dialM);$('kdErr').textContent=r.errs.map(e=>e.msg).join(' / ');};
+ const upd=()=>{const r=dialBuild(dialM);$('kdErr').textContent=r.errs.map(e=>e.msg).join(' / ');pressNote();};
  dialM.items.forEach((it,i)=>{const md=modeFind(sv,it.mode);if(!md)return;
   const on=h('input',{type:'checkbox',checked:it.on});on.onchange=()=>{it.on=on.checked;upd();};
   const mv=d=>h('button',{type:'button',textContent:d<0?'↑':'↓',onclick:()=>{const j=i+d;if(j<0||j>=dialM.items.length)return;[dialM.items[i],dialM.items[j]]=[dialM.items[j],dialM.items[i]];dialRender();}});
