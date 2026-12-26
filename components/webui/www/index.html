@@ -308,7 +308,7 @@ async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');const d=x.createImageData(90,90);
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
-/* a key / side screen (d) with the assigned function below it (REQ-0052) */
+/* a key / side screen (d) with the assigned function below it (REQ-0054) */
 function cell(d,fn,row,col,pick){const c=document.createElement('div');c.className='cell';c.style.gridArea=row+' / '+col;
  const f=document.createElement('div');f.className='fn';f.textContent=fn;
  d.onclick=f.onclick=pick;c.append(d,f);return c;}
@@ -376,7 +376,7 @@ function pCheck(p,v,e){const bytes=x=>new TextEncoder().encode(x).length;
  else if(p.type==='enum'){if(!p.choices.some(c=>c.value===v))e(p.name,p.label+' は '+p.choices.map(c=>c.value).join(' / ')+' のいずれかです');}
  else if(p.type==='urilist'){if(!Array.isArray(v)||v.length<1||v.length>p.max_items||v.some(x=>typeof x!=='string'||x===''||bytes(x)>p.max_len))e(p.name,p.label+' は 1〜'+p.max_items+' 件の文字列にしてください');}
  else if(typeof v!=='string'||v===''||bytes(v)>p.max_len)e(p.name,p.label+' は 1〜'+p.max_len+' バイトの文字列にしてください');}
-/* what a key / knob does, for the preview (REQ-0052). Never '' for something that is assigned; addresses only by host and typed text not at all
+/* what a key / knob does, for the preview (REQ-0054). Never '' for something that is assigned; addresses only by host and typed text not at all
  * (they can hold a secret), and names the page does not know as they are. */
 const PC_CMD={text:'文字の入力',launch:'開く'}, PC_MEDIA={play_pause:'再生 / 一時停止',next:'次の曲',prev:'前の曲',vol_up:'音量を上げる',vol_down:'音量を下げる',mute:'ミュート'};
 const nameOf=(map,v)=>Object.prototype.hasOwnProperty.call(map,v)?map[v]:String(v||'?');

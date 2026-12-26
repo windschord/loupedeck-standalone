@@ -133,7 +133,7 @@ t('dial model <-> JSON', () => {
   assert.deepStrictEqual(F.dialBuild({ service: '', items: [] }), { d: undefined, errs: [] });
   assert.strictEqual(F.dialBuild({ service: 'zz', items: [] }).errs.length, 1);
 });
-t('what the preview says about a key / knob (REQ-0052)', () => {
+t('what the preview says about a key / knob (REQ-0054)', () => {
   const P = ['Home', 'Music'], act = a => F.fnAct(a, P);
   assert.strictEqual(act({ type: 'service', service: 'sp', op: 'next' }), 'Sp: 次');
   assert.strictEqual(act({ type: 'page', page: 1 }), 'ページ: Music');
