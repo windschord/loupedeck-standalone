@@ -1,6 +1,6 @@
 /*
- * Pure helpers of the image helper (components/services/svc_img.c): choice of the JPEG decode scale, fitting a decoded
- * RGB565 picture into a key (centre crop + box filter), the cache key of an image URL and the LRU bookkeeping of the
+ * Pure helpers of the image helper (components/services/svc_img.c): choice of the JPEG decode scale, fitting a whole decoded
+ * RGB565 picture into a key (box filter, nothing cut off), the cache key of an image URL and the LRU bookkeeping of the
  * cache slots. No ESP-IDF headers; unit tested on the host (components/services/test/test_svc_img_core.c).
  */
 #pragma once
@@ -21,8 +21,9 @@ bool svc_img_url_ok(const char *url);
  *  covers the target (cheaper decode, smaller buffer). 0 when the image is already smaller than target (never upscaled here). */
 int svc_img_pick_scale(int w, int h, int target);
 
-/** Fit a decoded RGB565 picture (sw x sh, row-major, tightly packed) into dw x dh: centre-crop to the target aspect ratio, then a
- *  box filter (average of the covered source pixels per channel) when shrinking, nearest when enlarging. false on bad arguments. */
+/** Fit a whole decoded RGB565 picture (sw x sh, row-major, tightly packed) into dw x dh: the picture keeps its aspect ratio and is
+ *  centred, what it does not cover is black. Box filter (average of the covered source pixels per channel) when shrinking, nearest when
+ *  enlarging. false on bad arguments. */
 bool svc_img_fit_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int dw, int dh);
 
 /** Round the corners of a w x h picture: what lies outside a circle of `radius` px in each corner takes the colour bg, the pixels on the

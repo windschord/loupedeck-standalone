@@ -297,7 +297,9 @@ typedef struct {
     const char *state_text;
     bool dimmed;
     const char *base_label;     /* side screens: the configured label */
-    bool choosing, art;         /* side screens: see config_knob_disp_t */
+    bool choosing, art, art_tag;   /* side screens: see config_knob_disp_t */
+    uint8_t row;
+    int art_size;               /* keys: art565 is artwork of this size, 0 = none */
     const uint16_t *art565;
 } surface_t;
 
@@ -679,25 +681,27 @@ static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_ic
              LV_TEXT_ALIGN_LEFT);
 }
 
-/* "Press to choose" along the bottom of a side screen, `h` px high: the candidate above it is not chosen yet. */
-static void put_press(lv_obj_t *root, const surface_t *sf, int h)
+#define SIDE_EDGE 7     /* left and right of a side screen, see RENDER_SIDE_ART */
+
+/* "Press to choose": a bar of `h` px that ends at `bottom`. The candidate above it is not chosen yet. */
+static void put_press(lv_obj_t *root, const surface_t *sf, int bottom, int h)
 {
-    lv_obj_t *bar = new_rect(root, 2, sf->h - h, sf->w - 4, h, lv_color_make(sf->r, sf->g, sf->b));
+    const int w = sf->w - 2 * SIDE_EDGE;
+    lv_obj_t *bar = new_rect(root, SIDE_EDGE, bottom - h, w, h, lv_color_make(sf->r, sf->g, sf->b));
     lv_obj_set_style_radius(bar, 4, 0);
-    lv_obj_t *lb = new_line(root, sf, sf->w - 4, CONFIG_LABEL_SMALL, LV_SYMBOL_PLAY " Press", false);
+    lv_obj_t *lb = new_line(root, sf, w, CONFIG_LABEL_SMALL, "Press", false);
     lv_obj_set_style_text_color(lb, rt_dark_text_on(sf->r, sf->g, sf->b) ? lv_color_make(0x0b, 0x0c, 0x0f) : lv_color_white(), 0);
-    lv_obj_set_pos(lb, 2, sf->h - h + (h - lv_font_get_line_height(font_for(CONFIG_LABEL_SMALL))) / 2);
+    lv_obj_set_pos(lb, SIDE_EDGE, bottom - h + (h - lv_font_get_line_height(font_for(CONFIG_LABEL_SMALL))) / 2);
 }
 
-/* REQ-0050: a playlist or a song: its picture (nothing is drawn over it), the name below in one line while choosing, else in two. */
-static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label, lv_image_dsc_t *dsc)
+/* sf->art565, `size` px square, centred at the top `ay`; a note in a grey box while there is no picture. */
+static void put_art(lv_obj_t *root, const surface_t *sf, int size, int ay, lv_image_dsc_t *dsc)
 {
-    const int ax = (sf->w - RENDER_SIDE_ART) / 2, ay = 2;
+    const int ax = (sf->w - size) / 2;
     if (sf->art565) {
         *dsc = (lv_image_dsc_t){
-            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = RENDER_SIDE_ART, .h = RENDER_SIDE_ART,
-                        .stride = RENDER_SIDE_ART * 2 },
-            .data_size = RENDER_SIDE_ART * RENDER_SIDE_ART * 2,
+            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = size, .h = size, .stride = size * 2 },
+            .data_size = (uint32_t)(size * size * 2),
             .data = (const uint8_t *)sf->art565,
         };
         lv_image_cache_drop(dsc);
@@ -705,21 +709,52 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
         lv_image_set_src(img, dsc);
         lv_obj_set_pos(img, ax, ay);
     } else {
-        lv_obj_t *box = new_rect(root, ax, ay, RENDER_SIDE_ART, RENDER_SIDE_ART, lv_color_make(0x33, 0x36, 0x3d));
+        lv_obj_t *box = new_rect(root, ax, ay, size, size, lv_color_make(0x33, 0x36, 0x3d));
         lv_obj_set_style_radius(box, 4, 0);
-        lv_obj_t *sy = new_line(root, sf, RENDER_SIDE_ART, CONFIG_LABEL_LARGE, LV_SYMBOL_AUDIO, false);
+        lv_obj_t *sy = new_line(root, sf, size, CONFIG_LABEL_LARGE, LV_SYMBOL_AUDIO, false);
         lv_obj_set_style_text_color(sy, lv_color_make(0x9c, 0xa3, 0xaf), 0);
-        lv_obj_set_pos(sy, ax, ay + (RENDER_SIDE_ART - lv_font_get_line_height(font_for(CONFIG_LABEL_LARGE))) / 2);
+        lv_obj_set_pos(sy, ax, ay + (size - lv_font_get_line_height(font_for(CONFIG_LABEL_LARGE))) / 2);
     }
-    const char *text = rt_skip_symbol_line(label, NULL);
+}
+
+/* REQ-0053: artwork on a key: the whole picture inside the frame, the name below in one line. */
+#define KEY_EDGE 7
+#define KEY_ART_NAMED 56
+static void draw_art_key(lv_obj_t *root, const surface_t *sf, lv_image_dsc_t *dsc)
+{
+    char clean[96] = "";
     const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
-    const int lh = lv_font_get_line_height(f), w = sf->w - 2, top = ay + RENDER_SIDE_ART, room = sf->h - top;
+    if (sf->caption) {
+        rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)f, NULL);
+    }
+    put_art(root, sf, sf->art_size, KEY_EDGE, dsc);
+    if (sf->art_size < RENDER_KEY_ART_MAX && clean[0]) {
+        const int top = KEY_EDGE + sf->art_size, room = sf->h - KEY_EDGE - top;
+        lv_obj_t *lb = new_line(root, sf, sf->w - 2 * KEY_EDGE, CONFIG_LABEL_SMALL, clean, false);
+        lv_obj_set_pos(lb, KEY_EDGE, top + (room - lv_font_get_line_height(f)) / 2);
+    }
+}
+
+/* REQ-0050, REQ-0053: a playlist or a song: its whole picture (nothing is drawn over it), the name below in one line while choosing, else in
+ * two. Both stay inside the part that the frame leaves visible: the upper and the lower side screen are shifted towards the middle one. */
+static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label, lv_image_dsc_t *dsc)
+{
+    const int height = 78, ay = sf->row == 0 ? 9 : sf->row == 1 ? 6 : 3;
+    put_art(root, sf, RENDER_SIDE_ART, ay, dsc);
+    const char *text = rt_skip_symbol_line(label, NULL);
+    char tagged[104];
+    if (sf->art_tag && text > label) {
+        snprintf(tagged, sizeof(tagged), "%.*s %s", (int)(text - label - 1), label, text);   /* without the line break */
+        text = tagged;
+    }
+    const lv_font_t *f = font_for(CONFIG_LABEL_SMALL);
+    const int lh = lv_font_get_line_height(f), w = sf->w - 2 * SIDE_EDGE, top = ay + RENDER_SIDE_ART, room = height - RENDER_SIDE_ART;
     if (sf->choosing) {
         const int press = room - lh > lh ? lh : room > lh ? room - lh : 0;   /* a tall font of the user's: the bar gives way, not the name */
         lv_obj_t *lb = new_line(root, sf, w, CONFIG_LABEL_SMALL, text, false);
-        lv_obj_set_pos(lb, 1, top + (room - press - lh) / 2);
+        lv_obj_set_pos(lb, SIDE_EDGE, top + (room - press - lh) / 2);
         if (press) {
-            put_press(root, sf, press);
+            put_press(root, sf, top + room, press);
         }
         return;
     }
@@ -729,7 +764,7 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
         lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
         lv_obj_set_height(lb, 2 * lh);
     }
-    lv_obj_set_pos(lb, 1, top + (room - (two ? 2 : 1) * lh) / 2);
+    lv_obj_set_pos(lb, SIDE_EDGE, top + (room - (two ? 2 : 1) * lh) / 2);
 }
 
 /* REQ-0040 / REQ-0041: side screen with a built-in icon. The symbol a service dial sends as its first line is left out (the icon
@@ -754,14 +789,15 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         }
         const bool wrap = rt_words_fit(text, w, width_cb, (void *)f);   /* a word that is too long is cut with an ellipsis, not broken */
         const bool one = !wrap || (!strchr(text, '\n') && text_width(text, f) <= w);
-        const int left = sf->h - BUILTIN_ICON_SMALL - 5 - lh;
+        const int sh = sf->h - (sf->choosing && sf->row == 2 ? 6 : 0);   /* the frame covers the last rows of the lower one */
+        const int left = sh - BUILTIN_ICON_SMALL - 5 - lh;
         const int press = !sf->choosing || left < 0 ? 0 : left < lh ? left : lh;   /* takes the place of the third line; gives way to a tall font of the user's */
-        const int fit = (sf->h - press - BUILTIN_ICON_SMALL - 5) / lh;
+        const int fit = (sh - press - BUILTIN_ICON_SMALL - 5) / lh;
         const int want = !text[0] ? 0 : one ? 1 : press || (slash && text == two) ? 2 : 3;
         const int lines = want < fit ? want : fit;
-        const int top = (sf->h - press - BUILTIN_ICON_SMALL - (lines ? 5 + lines * lh : 0)) / 2;
+        const int top = (sh - press - BUILTIN_ICON_SMALL - (lines ? 5 + lines * lh : 0)) / 2;
         if (press) {
-            put_press(root, sf, press);
+            put_press(root, sf, sh, press);
         }
         put_icon(root, ic, BUILTIN_ICON_SMALL, color, (sf->w - BUILTIN_ICON_SMALL) / 2, top);
         if (lines) {
@@ -861,7 +897,10 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         lv_image_set_src(img, &dsc);
         lv_obj_set_pos(img, 0, 0);
     }
-    if (sf->present && (sf->symbol || (sf->caption && sf->caption[0]))) {
+    lv_image_dsc_t art_dsc;   /* like dsc: valid until the screen was drawn */
+    if (sf->art_size) {
+        draw_art_key(root, sf, &art_dsc);
+    } else if (sf->present && (sf->symbol || (sf->caption && sf->caption[0]))) {
         draw_face(root, sf);
     }
     /* Side screens: replace what the font cannot draw (no tofu boxes; e.g. a Japanese track title without a user TTF). */
@@ -871,13 +910,12 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(CONFIG_LABEL_MEDIUM), NULL);
         text = clean;
     }
-    const builtin_icon_t *ic = icon_src || !sf->present || (sf->symbol && !sf->side) ? NULL : builtin_icon_find(config_icon_builtin(sf->icon));
-    const bool state_key = sf->present && !sf->side && !icon_src && !sf->symbol && sf->state != CONFIG_STATE_NONE;
+    const builtin_icon_t *ic = icon_src || !sf->present || sf->art_size || (sf->symbol && !sf->side) ? NULL : builtin_icon_find(config_icon_builtin(sf->icon));
+    const bool state_key = sf->present && !sf->side && !icon_src && !sf->symbol && !sf->art_size && sf->state != CONFIG_STATE_NONE;
     if (!sf->side && (ic || state_key)) {
         rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(CONFIG_LABEL_SMALL), NULL);
         text = clean;
     }
-    lv_image_dsc_t art_dsc;   /* like dsc: valid until the screen was drawn */
     const bool art = sf->present && sf->side && sf->art && !icon_src;
     if (art) {
         draw_art_side(root, sf, text, &art_dsc);
@@ -907,7 +945,7 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
     }
     lv_obj_clean(scr);                      /* drop references to icon/font before they can be freed */
     lv_image_cache_drop(&dsc);
-    if (art && sf->art565) {
+    if ((art || sf->art_size) && sf->art565) {
         lv_image_cache_drop(&art_dsc);
     }
     xSemaphoreGive(s_lock);
@@ -929,6 +967,11 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
     return render_surface(&sf, out);
 }
 
+int render_face_art_size(const config_key_t *k, const render_face_t *f)
+{
+    return k->label[0] || (f->caption && f->caption[0]) ? KEY_ART_NAMED : RENDER_KEY_ART_MAX;
+}
+
 esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out)
 {
     if (!k || !f || !out) {
@@ -938,7 +981,8 @@ esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_
         .w = KEY_W, .h = KEY_H, .present = true, .bg565 = f->has_bg ? f->bg565 : (k->present ? k->bg565 : 0), .icon = k->icon, .label = "",
         .r = f->has_fg ? f->fg[0] : k->label_r, .g = f->has_fg ? f->fg[1] : k->label_g, .b = f->has_fg ? f->fg[2] : k->label_b,
         .size = k->label_size, .pos = k->label_pos,
-        .image = f->image, .symbol = f->symbol,
+        .image = f->art ? NULL : f->image, .symbol = f->symbol,
+        .art565 = f->art ? f->image : NULL, .art_size = f->art ? render_face_art_size(k, f) : 0,
         .caption = k->label[0] ? k->label : f->caption,   /* a label the user configured wins over the service's caption */
     };
     return render_surface(&sf, out);
@@ -949,7 +993,7 @@ uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f)
     uint32_t h = render_key_sig(k);
     h = fnv(h, "F", 1);
     h = fnv(h, &f->sig, sizeof(f->sig));
-    uint8_t t[7] = { f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL };
+    uint8_t t[8] = { f->art, f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL };
     h = fnv(h, t, sizeof(t));
     h = fnv(h, &f->bg565, sizeof(f->bg565));
     if (f->symbol) {
@@ -972,7 +1016,7 @@ esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
         .r = d->label_r, .g = d->label_g, .b = d->label_b, .size = d->label_size, .pos = d->label_pos,
         .has_value = d->has_value, .value = d->value, .vmin = d->vmin, .vmax = d->vmax, .bar = d->bar,
         .ram_image = d->image565, .side = true, .ir = d->icon_r, .ig = d->icon_g, .ib = d->icon_b, .base_label = d->base_label,
-        .dimmed = d->dimmed, .choosing = d->choosing, .art = d->art, .art565 = d->art565,
+        .dimmed = d->dimmed, .choosing = d->choosing, .art = d->art, .art_tag = d->art_tag, .row = d->row, .art565 = d->art565,
     };
     return render_surface(&sf, out);
 }
@@ -997,7 +1041,7 @@ uint32_t render_side_sig(const config_knob_disp_t *d)
     if (has_img) {
         h = fnv(h, &d->image_gen, sizeof(d->image_gen));
     }
-    const uint8_t art[3] = { d->choosing, d->art, d->art565 != NULL };
+    const uint8_t art[5] = { d->choosing, d->art, d->art565 != NULL, d->art_tag, d->row };
     h = fnv(h, art, sizeof(art));
     if (d->art) {
         h = fnv(h, &d->art_gen, sizeof(d->art_gen));

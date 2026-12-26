@@ -74,26 +74,48 @@ static void test_fit(void)
     CHECK(svc_img_fit_rgb565(src2, 2, 2, up, 4, 4), "2x2 -> 4x4");
     CHECK(up[0] == 0x1111 && up[1] == 0x1111 && up[2] == 0x2222 && up[3] == 0x2222 && up[12] == 0x3333 && up[15] == 0x4444, "nearest enlarge");
 
-    /* wide source: centre crop. 8x2 -> 2x2, columns 3..4 of the source are the centre (width 2) */
+    /* REQ-0053: a wide picture is shown whole: 8x2 -> 4x4 keeps the first and the last column, black above and below */
     uint16_t wide[16];
     for (int y = 0; y < 2; y++) {
         for (int x = 0; x < 8; x++) {
-            wide[y * 8 + x] = (uint16_t)(x + 1) << 11;   /* red = column + 1 */
+            wide[y * 8 + x] = (uint16_t)(2 * x + 2) << 11;   /* red = 2, 4 .. 16 */
         }
     }
-    uint16_t w2[4];
-    CHECK(svc_img_fit_rgb565(wide, 8, 2, w2, 2, 2), "wide crop");
-    CHECK(((w2[0] >> 11) & 0x1f) == 4 && ((w2[1] >> 11) & 0x1f) == 5, "centre columns kept (%d %d)", (w2[0] >> 11) & 0x1f, (w2[1] >> 11) & 0x1f);
+    uint16_t w4[16];
+#define RED(c) (((c) >> 11) & 0x1f)
+    memset(w4, 0xff, sizeof(w4));
+    CHECK(svc_img_fit_rgb565(wide, 8, 2, w4, 4, 4), "wide");
+    CHECK(RED(w4[4]) == 3 && RED(w4[7]) == 15, "both ends are there (%d %d)", RED(w4[4]), RED(w4[7]));
+    CHECK(w4[0] == 0 && w4[3] == 0 && w4[8] == 0 && w4[15] == 0, "black above and below");
 
-    /* tall source: 2x8 -> 2x2, rows 3..4 */
+    /* a tall one: 2x8 -> 4x4 */
     uint16_t tall[16];
     for (int y = 0; y < 8; y++) {
         for (int x = 0; x < 2; x++) {
-            tall[y * 2 + x] = (uint16_t)(y + 1) << 11;
+            tall[y * 2 + x] = (uint16_t)(2 * y + 2) << 11;
         }
     }
-    CHECK(svc_img_fit_rgb565(tall, 2, 8, w2, 2, 2), "tall crop");
-    CHECK(((w2[0] >> 11) & 0x1f) == 4 && ((w2[2] >> 11) & 0x1f) == 5, "centre rows kept");
+    memset(w4, 0xff, sizeof(w4));
+    CHECK(svc_img_fit_rgb565(tall, 2, 8, w4, 4, 4), "tall");
+    CHECK(RED(w4[1]) == 3 && RED(w4[13]) == 15, "top and bottom are there");
+    CHECK(w4[0] == 0 && w4[2] == 0 && w4[12] == 0 && w4[15] == 0, "black left and right");
+
+    /* the size on a side screen: every edge of a square picture is still there */
+    for (int i = 0; i < 300 * 300; i++) {
+        big[i] = 0;
+    }
+    for (int i = 0; i < 300; i++) {
+        for (int j = 0; j < 9; j++) {
+            big[i + 300 * j] = big[i + 300 * (299 - j)] = big[i * 300 + j] = big[i * 300 + 299 - j] = 0xF800;
+        }
+    }
+    static uint16_t side[44 * 44];
+    CHECK(svc_img_fit_rgb565(big, 300, 300, dst, 90, 90) && svc_img_fit_rgb565(dst, 90, 90, side, 44, 44), "300 -> 90 -> 44");
+    int lost = 0;
+    for (int i = 0; i < 44; i++) {
+        lost += RED(side[i]) < 20 || RED(side[43 * 44 + i]) < 20 || RED(side[i * 44]) < 20 || RED(side[i * 44 + 43]) < 20;
+    }
+    CHECK(lost == 0, "the border of the picture is whole (%d lost)", lost);
 
     /* degenerate: 1 x 100 strip into 1x1 / 90x90 must not read out of bounds (ASan) */
     uint16_t strip[100];

@@ -98,7 +98,7 @@ static uint32_t fnv(const char *s)
 typedef struct {
     int page;                      /* -1 = nothing */
     const svc_service_t *svc;
-    bool choosing, art;
+    bool choosing, art, tag;
     char url[SVC_IMG_URL_MAX];
 } side_t;
 static side_t s_side[KNOBS];
@@ -120,7 +120,8 @@ static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
     o->page = d->page;
     o->svc = d->svc;
     o->choosing = choosing;
-    o->art = v->art && (choosing || d->st.n == 1);   /* a dial with several modes shows which one it is in (its symbol) */
+    o->art = v->art;
+    o->tag = v->art && !choosing && d->st.n > 1;
     strlcpy(o->url, o->art ? v->art_url : "", sizeof(o->url));
     xSemaphoreGive(s_side_mx);
 }
@@ -132,6 +133,13 @@ static void side_clear(int page, int knob)
         s_side[knob].page = -1;
     }
     xSemaphoreGive(s_side_mx);
+}
+
+void services_fit_art(const uint16_t *face, uint16_t *out, int size, uint16_t bg565)
+{
+    if (svc_img_fit_rgb565(face, SVC_FACE_W, SVC_FACE_H, out, size, size)) {
+        svc_img_round_rgb565(out, size, size, SVC_ART_RADIUS, bg565);
+    }
 }
 
 bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out)
@@ -152,13 +160,13 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
     }
     out->choosing = o.choosing;
     out->art = o.art;
+    out->tag = o.tag;
     if (o.art && o.url[0]) {
-        out->has_image = (o.choosing ? svc_image_get_choosing(o.svc, o.url, work, knob) : svc_image_get(o.svc, o.url, work)) &&
-                         svc_img_fit_rgb565(work, SVC_FACE_W, SVC_FACE_H, img, SVC_SIDE_ART, SVC_SIDE_ART);
+        out->has_image = (o.choosing ? svc_image_get_choosing(o.svc, o.url, work, knob) : svc_image_get(o.svc, o.url, work));
         out->sig = fnv(o.url);
     }
     if (out->has_image) {
-        svc_img_round_rgb565(img, SVC_SIDE_ART, SVC_SIDE_ART, SVC_SIDE_ART_RADIUS, bg565);
+        services_fit_art(work, img, SVC_SIDE_ART, bg565);
     }
     return true;
 }
