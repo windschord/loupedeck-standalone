@@ -865,4 +865,25 @@ requirements: [
 			method:     "device"
 		}]
 	},
+	{
+		id: "REQ-0055"
+		title: "本体に保存できない時の知らせ"
+		statement: "利用者の操作や登録した情報を本体に保存できない時、システムは、保存できていないことと、再起動するとどうなるかを、本体の画面か Web UI で知らせなければならない"
+		type: "functional"
+		status: "active"
+		priority: "must"
+		stories: ["US-006"]
+		rationale: {
+			why: "利用者は、変えたものが残ると思って次の行動を決めるので、残らないことはその場で分かるべきだから"
+			source: "2026-12-26 の所有者の決定（保存できない時は、保存できていないことと、再起動するとどうなるかを知らせることを要求にする）"
+			decided_at: "2026-12-26"
+		}
+		verification: [
+			{kind: "test", ref: "components/auth/test/test_auth_service.c::test_reset_not_saved"},
+			{kind: "test", ref: "components/auth/test/test_auth_service.c::test_ops_not_saved"},
+			{kind: "test", ref: "components/auth/test/test_auth_service.c::test_screen"},
+			{kind: "test", ref: "components/webui/test/test_storage_msg.js"},
+			{kind: "manual", ref: "docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にどうなるかが読める形で出ることを確認する", method: "device"},
+		]
+	},
 ]

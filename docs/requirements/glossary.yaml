@@ -57,6 +57,7 @@ policy:
     - components/spotify/test
     - components/nvskeep/test
     - components/auth/test/test_auth_ops.c
+    - components/auth/test/test_auth_service.c
   # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）
   trace_exclude: []
   trace_inline_tests: false
