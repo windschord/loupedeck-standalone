@@ -236,6 +236,8 @@ static int  op_nvs(void *c, bool on)
     esp_err_t e = nvs_safe_set(on);
     if (e != ESP_OK && on) {
         ESP_LOGE(TAG, "safe mode flag not stored in NVS (%s): using the RTC marker for the next boot", esp_err_to_name(e));
+        /* also in the log of the script tab; the marker carries it over a restart, but not over a power cycle */
+        script_log("ERROR: safe mode could not be saved (%s): it ends when the power is turned off", esp_err_to_name(e));
     }
     return (int)e;
 }

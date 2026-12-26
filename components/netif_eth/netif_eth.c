@@ -6,14 +6,33 @@
 #include "esp_eth_phy_ip101.h"
 #include "esp_netif.h"
 #include "esp_event.h"
+#include "esp_timer.h"
 #include "mdns.h"
 #include "netif_eth.h"
 
 static const char *TAG = "netif_eth";
 
+#define LINK_WAIT_MS 5000   /* the link takes a few seconds to come up: do not report a missing cable before */
+
 static esp_netif_t *s_netif;
 static volatile bool s_has_ip;
 static esp_ip4_addr_t s_ip;
+static volatile bool s_link, s_link_waited, s_failed;
+static void (*s_notify)(void);
+
+static void notify(void)
+{
+    if (s_notify) {
+        s_notify();
+    }
+}
+
+static void on_link_waited(void *arg)
+{
+    (void)arg;
+    s_link_waited = true;
+    notify();
+}
 
 static void on_eth_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -21,10 +40,15 @@ static void on_eth_event(void *arg, esp_event_base_t base, int32_t id, void *dat
     switch (id) {
     case ETHERNET_EVENT_CONNECTED:
         ESP_LOGI(TAG, "link up");
+        s_link = true;
+        notify();
         break;
     case ETHERNET_EVENT_DISCONNECTED:
         ESP_LOGW(TAG, "link down");
+        s_link = false;
+        s_link_waited = true;
         s_has_ip = false;
+        notify();
         break;
     default:
         break;
@@ -38,6 +62,16 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     s_ip = ev->ip_info.ip;
     s_has_ip = true;
     ESP_LOGI(TAG, "got ip " IPSTR " (hostname %s)", IP2STR(&s_ip), CONFIG_LDP_HOSTNAME);
+    notify();
+}
+
+/* The lease ended while the link stayed up: without this the old address would be reported for ever. */
+static void on_lost_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg; (void)base; (void)id; (void)data;
+    ESP_LOGW(TAG, "lost ip");
+    s_has_ip = false;
+    notify();
 }
 
 /* REQ-0008: mDNS host name loupedeck-standalone.local */
@@ -53,7 +87,7 @@ static esp_err_t start_mdns(void)
 }
 
 /* REQ-0008: Ethernet with an IP address from DHCP */
-esp_err_t netif_eth_start(void)
+static esp_err_t start(void)
 {
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_init());
     esp_netif_config_t cfg = ESP_NETIF_DEFAULT_ETH();
@@ -93,12 +127,28 @@ esp_err_t netif_eth_start(void)
 
     ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, on_eth_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_got_ip, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, on_lost_ip, NULL));
 
     err = start_mdns();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "mdns: %s", esp_err_to_name(err));
     }
     return esp_eth_start(eth);
+}
+
+esp_err_t netif_eth_start(void)
+{
+    const esp_timer_create_args_t args = { .callback = on_link_waited, .name = "eth_link" };
+    esp_timer_handle_t t = NULL;
+    if (esp_timer_create(&args, &t) != ESP_OK || esp_timer_start_once(t, LINK_WAIT_MS * 1000) != ESP_OK) {
+        s_link_waited = true;
+    }
+    esp_err_t err = start();
+    if (err != ESP_OK) {
+        s_failed = true;
+        notify();
+    }
+    return err;
 }
 
 bool netif_eth_has_ip(void)
@@ -113,4 +163,37 @@ void netif_eth_get_ip(char *buf, size_t len)
     } else {
         snprintf(buf, len, "0.0.0.0");
     }
+}
+
+/* REQ-0036 */
+netif_eth_status_t netif_eth_status(uint8_t ip[4])
+{
+    memset(ip, 0, 4);
+    if (s_failed) {
+        return NETIF_ETH_FAILED;
+    }
+    if (!s_link) {
+        return s_link_waited ? NETIF_ETH_NO_LINK : NETIF_ETH_ACQUIRING;
+    }
+    /* Ask the stack: IP_EVENT_ETH_LOST_IP comes up to two minutes after the lease ended. */
+    esp_netif_ip_info_t info;
+    if (!s_has_ip || esp_netif_get_ip_info(s_netif, &info) != ESP_OK || info.ip.addr == 0) {
+        return NETIF_ETH_ACQUIRING;
+    }
+    ip[0] = esp_ip4_addr1(&info.ip);
+    ip[1] = esp_ip4_addr2(&info.ip);
+    ip[2] = esp_ip4_addr3(&info.ip);
+    ip[3] = esp_ip4_addr4(&info.ip);
+    return NETIF_ETH_READY;
+}
+
+void netif_eth_hostname(char *buf, size_t len)
+{
+    char name[MDNS_NAME_BUF_LEN];
+    snprintf(buf, len, "%s.local", mdns_hostname_get(name) == ESP_OK ? name : CONFIG_LDP_HOSTNAME);
+}
+
+void netif_eth_set_notify(void (*fn)(void))
+{
+    s_notify = fn;
 }

@@ -42,8 +42,10 @@ policy:
     - components/actions
     - components/config
     - components/crashlog
+    - components/ipscreen
     - components/loupedeck
     - components/netif_eth
+    - components/nvskeep
     - components/render
     - components/script
     - components/services
@@ -56,10 +58,12 @@ policy:
     - components/render/test
     - components/config/test
     - components/crashlog/test
+    - components/ipscreen/test
     - components/storage/test
     - components/webui/test
     - components/spotify/test
     - components/services/test
+    - components/nvskeep/test
     - components/auth/test/test_auth_ops.c
   # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）
   trace_exclude: []
