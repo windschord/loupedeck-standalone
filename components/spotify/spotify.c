@@ -33,6 +33,8 @@
 #define TL_IO_WAIT_MS 6000
 #define TL_ERR_SHOW_MS 3000
 #define NEEDS_SCAN_MS 2000
+#define OEMBED_MAX (16 * 1024)
+#define LISTS_RETRY_MS 60000
 
 static const svc_service_t SPOTIFY;   /* defined at the bottom */
 static SemaphoreHandle_t s_cache_lock;
@@ -48,9 +50,12 @@ static int64_t s_np_read_us;    /* when s_np was read from Spotify (s_np_us also
 static uint32_t s_np_gen;                    /* services_link_gen() when s_np was read: a cache of an older link is never used */
 static spotify_playlist_t *s_pl;             /* PSRAM, SPOTIFY_PLAYLISTS_MAX entries (allocated on the first fetch) */
 static int s_npl = -1;                       /* -1 = not loaded */
+static int64_t s_pl_ms;                      /* when it was read */
+static spotify_cover_t *s_covers;            /* PSRAM, SPOTIFY_COVERS_MAX entries; NULL = no memory */
+static uint32_t s_covers_clock;
 static spotify_device_t s_dev[SPOTIFY_DEVICES_MAX];
 static int s_ndev = -1;
-static struct { char uri[SPOTIFY_URI_MAX]; char name[48]; char art[SVC_IMG_URL_MAX]; } s_names[NAME_CACHE_MAX];   /* fixed playlists */
+static struct { char uri[SPOTIFY_URI_MAX]; char name[48]; } s_names[NAME_CACHE_MAX];   /* fixed playlists */
 static int s_nnames;
 static char s_applied[48];                   /* name of the playlist the dial applied last */
 /* Identity (playlist URI / device id) of the candidate each dial binding (page + knob, SVC_DIAL_KEY) last SHOWED from a shared
@@ -299,13 +304,56 @@ static esp_err_t fetch_playlists(void)
     if (s_pl) {
         memcpy(s_pl, tmp, sizeof(tmp[0]) * (size_t)n);
         s_npl = n;
+        s_pl_ms = esp_timer_get_time() / 1000;
     }
     CACHE_UNLOCK();
     free(tmp);   /* heap_caps memory is released with free() as well */
     return s_pl ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-/* Name of a fixed playlist (cached); playlists get their real name, other kinds a generic one. */
+/* Picture and name of a playlist / album / artist ("" = not known). First the Web API, which also knows the private playlists of the user;
+ * it does not give out the playlists made by Spotify, so then oEmbed, which needs no token. Not an error of the user's: no error text.
+ * Returns the pause Spotify asks for after a 429, else 0. The io lock is held. */
+static int fetch_cover(const char *uri, char *name, size_t name_cap, char *art, size_t art_cap)
+{
+    char id[32], url[200] = "";
+    name[0] = art[0] = 0;
+    if (spotify_playlist_id(uri, id, sizeof(id))) {
+        snprintf(url, sizeof(url), API "/playlists/%s?fields=name,images(url,width)", id);
+    } else if (spotify_context_kind(uri, id, sizeof(id)) == SPOTIFY_CTX_ALBUM) {
+        spotify_album_art_url(id, url, sizeof(url));
+    }
+    svc_resp_t r;
+    if (url[0] && svc_api_call(&SPOTIFY, SVC_HTTP_GET, url, NULL, NULL, &r) == ESP_OK) {
+        const int status = r.status, after = r.retry_after;
+        if (status == 200) {
+            spotify_parse_name(r.body, name, name_cap);
+            spotify_parse_album_art(r.body, art, art_cap);   /* the same "images" */
+        }
+        svc_resp_free(&r);
+        if (status == 429) {
+            return spotify_retry_ms(after > 0 ? after : -1);
+        }
+        if (art[0]) {
+            return 0;
+        }
+    }
+    if (!spotify_oembed_url(uri, url, sizeof(url)) || svc_http_get_limited(url, OEMBED_MAX, 0, &r) != ESP_OK) {
+        return 0;
+    }
+    const int retry = r.status == 429 ? spotify_retry_ms(r.retry_after > 0 ? r.retry_after : -1) : 0;
+    if (r.status == 200) {
+        char title[48];
+        spotify_parse_oembed(r.body, title, sizeof(title), art, art_cap);
+        if (!name[0]) {
+            svc_utf8_copy(name, name_cap, title);
+        }
+    }
+    svc_resp_free(&r);
+    return retry;
+}
+
+/* Name and picture of a fixed playlist (cached); a generic name when there is none. */
 static void resolve_fixed_name(const char *uri)
 {
     CACHE_LOCK();
@@ -317,17 +365,7 @@ static void resolve_fixed_name(const char *uri)
     }
     CACHE_UNLOCK();
     char name[48] = "", art[SVC_IMG_URL_MAX] = "";
-    char id[32];
-    if (spotify_playlist_id(uri, id, sizeof(id))) {
-        char url[160];
-        snprintf(url, sizeof(url), API "/playlists/%s?fields=name,images(url,width)", id);
-        svc_resp_t r;
-        if (call(SVC_HTTP_GET, url, NULL, &r) == ESP_OK) {
-            spotify_parse_name(r.body, name, sizeof(name));
-            spotify_parse_album_art(r.body, art, sizeof(art));   /* the same "images" */
-            svc_resp_free(&r);
-        }
-    }
+    fetch_cover(uri, name, sizeof(name), art, sizeof(art));
     if (!name[0]) {
         const char *t = strchr(uri + 8, ':');
         snprintf(name, sizeof(name), "%.12s", t ? t + 1 : uri);
@@ -336,8 +374,12 @@ static void resolve_fixed_name(const char *uri)
     if (s_nnames < NAME_CACHE_MAX) {
         strlcpy(s_names[s_nnames].uri, uri, sizeof(s_names[0].uri));
         strlcpy(s_names[s_nnames].name, name, sizeof(s_names[0].name));
-        strlcpy(s_names[s_nnames].art, art, sizeof(s_names[0].art));
         s_nnames++;
+    }
+    const int64_t now = esp_timer_get_time() / 1000;
+    if (s_covers) {
+        spotify_cover_get(s_covers, SPOTIFY_COVERS_MAX, uri, now, ++s_covers_clock, NULL);
+        spotify_cover_set(s_covers, SPOTIFY_COVERS_MAX, uri, art, now, 0);
     }
     CACHE_UNLOCK();
 }
@@ -882,14 +924,13 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
     out->has_bg = true;
     out->bg565 = 0x0000;
     bool playing = cur[0] && !strcmp(cur, t.uri);
-    if (t.art[0] && svc_image_get(&SPOTIFY, t.art, img)) {
-        out->has_image = true;
-    } else {
-        out->symbol = SVC_SYM_AUDIO;
-    }
     if (failed) {
         out->symbol = SVC_SYM_WARNING;
-        out->has_image = false;
+    } else if (t.art[0]) {
+        out->cover = true;
+        out->has_image = svc_image_get(&SPOTIFY, t.art, img);
+    } else {
+        out->symbol = SVC_SYM_AUDIO;
     }
     if (playing || failed) {
         out->has_fg = true;
@@ -947,7 +988,45 @@ static const svc_vpage_t TL_VPAGE = {
 
 /* ---- key faces ---- */
 
-static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *action, bool plain, uint16_t *img, svc_face_t *out)
+/* Picture of a playlist / album (s_cache_lock held), "" = not known (yet): the worker looks it up. */
+static const char *list_art(const char *uri)
+{
+    for (int i = 0; i < s_npl; i++) {
+        if (!strcmp(s_pl[i].uri, uri) && s_pl[i].art[0]) {
+            return s_pl[i].art;
+        }
+    }
+    bool ask = false;
+    const char *art = s_covers ? spotify_cover_get(s_covers, SPOTIFY_COVERS_MAX, uri, mono_ms(), ++s_covers_clock, &ask) : "";
+    if (ask) {
+        wake_worker();
+    }
+    return art;
+}
+
+/* REQ-0051: a key that plays a playlist always shows the picture of it; until it is there, the key looks as configured. */
+static bool playlist_face(const svc_service_t *s, const cJSON *action, uint16_t *img, svc_face_t *out)
+{
+    const cJSON *p = cJSON_GetObjectItem(action, "uri");
+    char uri[SPOTIFY_URI_MAX], art[SVC_IMG_URL_MAX];
+    if (!cJSON_IsString(p) || !spotify_normalize_uri(p->valuestring, SPOTIFY_T_CONTEXT, uri, sizeof(uri), NULL, 0)) {
+        return false;
+    }
+    CACHE_LOCK();
+    strlcpy(art, list_art(uri), sizeof(art));
+    CACHE_UNLOCK();
+    if (!art[0] || !svc_image_get(s, art, img)) {
+        return false;
+    }
+    out->has_image = out->cover = true;
+    uint32_t h = 2166136261u;
+    MIX("P", 1);
+    MIX(art, strlen(art));
+    out->sig = h;
+    return true;
+}
+
+static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out)
 {
     spotify_np_t np;
     bool valid;
@@ -960,10 +1039,11 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         const char *which = svc_param_str(action, "caption");
         spotify_np_caption(&np, valid, which, out->caption, sizeof(out->caption));
         bool active = valid && np.active;
-        if (active && np.art[0] && svc_image_get(s, np.art, img)) {
-            out->has_image = true;
+        if (active && np.art[0]) {
+            out->cover = true;
+            out->has_image = svc_image_get(s, np.art, img);   /* false: not loaded (yet) */
         } else {
-            out->symbol = SVC_SYM_AUDIO;   /* nothing playing / cover not loaded (yet) */
+            out->symbol = SVC_SYM_AUDIO;   /* nothing playing */
         }
         MIX("N", 1);
         MIX(np.art, active ? strlen(np.art) : 0);
@@ -973,8 +1053,11 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         out->sig = h;
         return true;
     }
+    if (!strcmp(op, "play_playlist") && !(own & SVC_OWN_ICON) && playlist_face(s, action, img, out)) {
+        return true;
+    }
     spotify_icon_t ic;
-    if (!plain || !spotify_op_icon(op, valid, &np, &ic)) {
+    if (own || !spotify_op_icon(op, valid, &np, &ic)) {
         return false;   /* an explicit label / icon of the key always wins */
     }
     out->symbol = ic.symbol;
@@ -1285,8 +1368,9 @@ static int songs_apply(int knob, int idx)
 
 /* ---- the worker: now-playing poll + track list commands ---- */
 
-/* Does anything on screen depend on the player state? A key of the active page with a state-dependent face, a "track", "song" or "volume" dial, or
+/* Does anything on screen depend on the player state? A key of the active page with a state-dependent face, a dial that shows it, or
  * the track list page. Scanned every NEEDS_SCAN_MS (a few small config copies). */
+static bool s_need_lists;      /* worker: a knob of the active page shows the playlists of the user */
 static bool display_needs_state(void)
 {
     if (tl_active()) {
@@ -1300,16 +1384,19 @@ static bool display_needs_state(void)
         need = cJSON_IsString(sv) && !strcmp(sv->valuestring, "spotify") && cJSON_IsString(op) && spotify_op_needs_state(op->valuestring);
         cJSON_Delete(a);
     }
-    for (int k = 1; k <= 6 && !need; k++) {
+    bool lists = false;
+    for (int k = 1; k <= 6 && !(need && lists); k++) {
         cJSON *d = config_dup_knob_dial(-1, k);
         const cJSON *m;
         cJSON_ArrayForEach(m, cJSON_GetObjectItem(d, "modes")) {
             const cJSON *id = cJSON_GetObjectItem(m, "mode");
             need = need || (cJSON_IsString(id) && (!strcmp(id->valuestring, "track") || !strcmp(id->valuestring, "song") ||
-                                                       !strcmp(id->valuestring, "volume")));
+                                                       !strcmp(id->valuestring, "volume") || !strcmp(id->valuestring, "playlist")));
+            lists = lists || (cJSON_IsString(id) && !strcmp(id->valuestring, "playlist") && !cJSON_GetObjectItem(m, "uris"));
         }
         cJSON_Delete(d);
     }
+    s_need_lists = lists;
     return need;
 }
 
@@ -1317,6 +1404,7 @@ static bool np_changed(const spotify_np_t *a, const spotify_np_t *b)
 {
     return a->active != b->active || a->is_playing != b->is_playing || a->shuffle != b->shuffle || strcmp(a->repeat, b->repeat) ||
            strcmp(a->title, b->title) || strcmp(a->artist, b->artist) || strcmp(a->art, b->art) || strcmp(a->track_uri, b->track_uri) ||
+           strcmp(a->context_uri, b->context_uri) ||
            a->volume != b->volume;
 }
 
@@ -1388,6 +1476,77 @@ static void poll_once(void)
     }
 }
 
+/* ---- pictures that are always shown (REQ-0051): the lists they come from are read again before the addresses expire ---- */
+
+static int64_t s_lists_retry_ms;   /* worker only */
+
+static bool may_ask(void)
+{
+    svc_status_t st;
+    services_status(&SPOTIFY, &st);
+    return st.linked && st.client_id_set && services_network_ready();
+}
+
+/* The playlists of the user: a knob shows the first one before anything was chosen, also when the knob could not load them itself. */
+static void lists_work(void)
+{
+    const int64_t now = mono_ms();
+    CACHE_LOCK();
+    bool due = s_need_lists && now >= s_lists_retry_ms && (s_npl < 0 || now - s_pl_ms >= SPOTIFY_COVER_FRESH_MS);
+    for (int k = 0; k < SVC_DIAL_KEYS && due; k++) {
+        due = !s_cand[k].valid;   /* not while somebody is choosing: the candidates would move under the knob */
+    }
+    CACHE_UNLOCK();
+    if (!due || !may_ask()) {
+        return;
+    }
+    s_lists_retry_ms = now + 1000;
+    if (svc_io_lock(&SPOTIFY, POLL_IO_WAIT_MS) != ESP_OK) {
+        return;
+    }
+    const uint32_t gen = services_link_gen(&SPOTIFY);
+    const esp_err_t e = fetch_playlists();
+    svc_io_unlock(&SPOTIFY);
+    s_lists_retry_ms = e == ESP_OK ? 0 : mono_ms() + LISTS_RETRY_MS;
+    if (gen != services_link_gen(&SPOTIFY)) {
+        CACHE_LOCK();
+        s_npl = -1;   /* of another account */
+        CACHE_UNLOCK();
+    }
+    if (e == ESP_OK) {
+        ui_changed();
+    }
+}
+
+/* One picture per call; true = more are waiting. */
+static bool covers_work(void)
+{
+    char uri[SPOTIFY_URI_MAX] = "", name[48], art[SVC_IMG_URL_MAX];
+    CACHE_LOCK();
+    int i = spotify_cover_due(s_covers, s_covers ? SPOTIFY_COVERS_MAX : 0);
+    if (i >= 0) {
+        strlcpy(uri, s_covers[i].uri, sizeof(uri));
+    }
+    CACHE_UNLOCK();
+    if (i < 0 || !may_ask()) {
+        return false;
+    }
+    if (svc_io_lock(&SPOTIFY, POLL_IO_WAIT_MS) != ESP_OK) {
+        return true;
+    }
+    const uint32_t gen = services_link_gen(&SPOTIFY);
+    const int retry = fetch_cover(uri, name, sizeof(name), art, sizeof(art));
+    svc_io_unlock(&SPOTIFY);
+    CACHE_LOCK();
+    const bool changed = gen == services_link_gen(&SPOTIFY) && spotify_cover_set(s_covers, SPOTIFY_COVERS_MAX, uri, art, mono_ms(), retry);
+    i = spotify_cover_due(s_covers, SPOTIFY_COVERS_MAX);
+    CACHE_UNLOCK();
+    if (changed) {
+        ui_changed();
+    }
+    return i >= 0;
+}
+
 /* The link changed (unlinked, re-linked, client id changed): drop everything shown or cached for the old account, close the track
  * list and ask for one redraw (nothing else would redraw an unlinked device). */
 static void link_changed(void)
@@ -1408,6 +1567,10 @@ static void link_changed(void)
     s_nnames = 0;
     s_applied[0] = 0;
     s_applied_ctx[0] = 0;
+    if (s_covers) {
+        memset(s_covers, 0, sizeof(*s_covers) * SPOTIFY_COVERS_MAX);
+    }
+    s_lists_retry_ms = 0;
     s_songs_retry_ms = 0;
     spotify_songs_reset(&s_songs, "", "", g);
     for (int k = 0; k < SVC_DIAL_KEYS; k++) {
@@ -1449,6 +1612,8 @@ static void worker(void *arg)
         if (due) {
             poll_once();
         }
+        lists_work();
+        const bool more = covers_work();
         CACHE_LOCK();
         int wait = spotify_poll_wait_ms(&s_poll, mono_ms(), needed);
         bool tl_wait = s_songs.want || (s_tl.active && (s_tl.fail_idx >= 0 || s_tl.pending_delta || s_tl.play_req >= 0));
@@ -1456,7 +1621,7 @@ static void worker(void *arg)
         if (s_redraw_dirty) {
             wait = 100;
         }
-        if (tl_wait && wait > 100) {
+        if ((tl_wait || more) && wait > 100) {
             wait = 100;
         }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait > 0 ? wait : 20));
@@ -1692,82 +1857,57 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
     return e == ESP_OK ? 0 : (int)e;
 }
 
-/* Picture of a playlist this device knows (s_cache_lock held), "" otherwise. */
-static const char *list_art(const char *uri)
-{
-    for (int i = 0; i < s_nnames; i++) {
-        if (!strcmp(s_names[i].uri, uri) && s_names[i].art[0]) {
-            return s_names[i].art;
-        }
-    }
-    for (int i = 0; i < s_npl; i++) {
-        if (!strcmp(s_pl[i].uri, uri)) {
-            return s_pl[i].art;
-        }
-    }
-    return "";
-}
-
 static void view_art(svc_view_t *out, const char *url)
 {
     out->art = true;
     strlcpy(out->art_url, url, sizeof(out->art_url));
 }
 
-/* Entry idx of what a playlist or song dial chooses from (s_cache_lock held). false: there is none. An id of "" cannot be played. */
-static bool dial_item(const svc_mode_t *m, const cJSON *cfg, int idx, svc_item_t *out)
+static const char *list_name(const char *uri)
 {
-    memset(out, 0, sizeof(*out));
-    if (idx < 0) {
-        return false;
-    }
-    if (is_mode(m, "song")) {
-        if (s_songs.gen != services_link_gen(&SPOTIFY) || idx >= spotify_songs_count(&s_songs)) {
-            return false;
-        }
-        const bool whole = s_songs.unavailable;
-        svc_utf8_copy(out->name, sizeof(out->name), whole ? "No song list" : s_songs.t[idx].title);
-        strlcpy(out->art_url, whole ? list_art(s_songs.ctx) : s_songs.t[idx].art, sizeof(out->art_url));
-        strlcpy(out->id, whole ? SONG_WHOLE : s_songs.t[idx].uri, sizeof(out->id));
-        return true;
-    }
-    if (!is_mode(m, "playlist")) {
-        return false;
-    }
-    if (!fixed_list(cfg)) {
-        if (idx >= s_npl) {
-            return false;
-        }
-        svc_utf8_copy(out->name, sizeof(out->name), s_pl[idx].name);
-        strlcpy(out->art_url, s_pl[idx].art, sizeof(out->art_url));
-        strlcpy(out->id, s_pl[idx].uri, sizeof(out->id));
-        return true;
-    }
-    if (idx >= cJSON_GetArraySize(fixed_list(cfg)) || idx >= FIXED_MAX) {
-        return false;
-    }
-    strlcpy(out->name, "?", sizeof(out->name));
-    if (fixed_norm(cfg, idx, out->id, sizeof(out->id)) != 0) {
-        out->id[0] = 0;
-        return true;
-    }
     for (int i = 0; i < s_nnames; i++) {
-        if (!strcmp(s_names[i].uri, out->id)) {
-            svc_utf8_copy(out->name, sizeof(out->name), s_names[i].name);
+        if (!strcmp(s_names[i].uri, uri)) {
+            return s_names[i].name;
         }
     }
-    strlcpy(out->art_url, list_art(out->id), sizeof(out->art_url));
-    return true;
+    for (int i = 0; i < s_npl; i++) {
+        if (!strcmp(s_pl[i].uri, uri)) {
+            return s_pl[i].name;
+        }
+    }
+    return NULL;
 }
-_Static_assert(sizeof(((svc_item_t *)0)->id) >= SPOTIFY_URI_MAX, "the id of an entry is its URI");
 
-static bool sp_dial_item(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int idx, svc_item_t *out)
+/* REQ-0051: what a playlist knob shows while nobody chooses (s_cache_lock held): the playlist that plays, else the one chosen here last,
+ * else the first one of its list. */
+static void idle_playlist(const cJSON *cfg, svc_view_t *out)
 {
-    (void)s; (void)knob;
-    CACHE_LOCK();
-    const bool ok = dial_item(m, cfg, idx, out);
-    CACHE_UNLOCK();
-    return ok;
+    char first[SPOTIFY_URI_MAX];
+    const char *uri = NULL, *name = NULL;
+    const bool just_applied = s_applied_ctx[0] && mono_ms() - s_applied_ms < APPLIED_TRUST_MS;
+    if (!just_applied && np_recent() && s_np.active && s_np.context_uri[0]) {
+        uri = s_np.context_uri;
+        name = list_name(uri);
+    }
+    if (!name && s_applied[0]) {
+        uri = s_applied_ctx;
+        name = s_applied;
+    }
+    if (!name && fixed_list(cfg)) {
+        if (fixed_norm(cfg, 0, first, sizeof(first)) == 0) {
+            uri = first;
+            name = list_name(uri);
+        }
+    } else if (!name && s_npl > 0) {
+        uri = s_pl[0].uri;
+        name = s_pl[0].name;
+    }
+    if (!name) {
+        strlcpy(out->text, "Turn knob", sizeof(out->text));   /* the list is not there (yet) */
+        return;
+    }
+    svc_utf8_copy(out->text, sizeof(out->text), name);
+    view_art(out, list_art(uri));
 }
 
 static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
@@ -1778,17 +1918,19 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
     bool read_on = false;
     CACHE_LOCK();
     spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, NULL);   /* set again below when a candidate of a shared list is shown */
-    static svc_item_t it;   /* s_cache_lock; not on the stack */
-    if (dial_item(m, cfg, cand, &it)) {
-        svc_utf8_copy(out->text, sizeof(out->text), it.name);
-        view_art(out, it.art_url);
-        spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, it.id[0] ? it.id : NULL);   /* apply plays this one; the song dial of the page chooses from it */
-        if (knob >= 0 && knob < SVC_DIAL_KEYS) {
-            s_cand_gen[knob] = services_link_gen(&SPOTIFY);
+    if (is_mode(m, "song") && cand >= 0) {
+        if (s_songs.gen == services_link_gen(&SPOTIFY) && cand < spotify_songs_count(&s_songs)) {
+            const bool whole = s_songs.unavailable;
+            svc_utf8_copy(out->text, sizeof(out->text), whole ? "No song list" : s_songs.t[cand].title);
+            view_art(out, whole ? list_art(s_songs.ctx) : s_songs.t[cand].art);
+            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, whole ? SONG_WHOLE : s_songs.t[cand].uri);
+            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
+                s_cand_gen[knob] = s_songs.gen;
+            }
+            read_on = spotify_songs_near_end(&s_songs, cand, mono_ms() < s_songs_retry_ms);
+        } else {
+            strlcpy(out->text, "--", sizeof(out->text));
         }
-        read_on = is_mode(m, "song") && spotify_songs_near_end(&s_songs, cand, mono_ms() < s_songs_retry_ms);
-    } else if (is_mode(m, "song") && cand >= 0) {
-        strlcpy(out->text, "--", sizeof(out->text));
     } else if (is_mode(m, "track") || is_mode(m, "song")) {
         if (s_np_valid && s_np.active && s_np.title[0]) {
             char both[200];
@@ -1819,11 +1961,34 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             strlcpy(out->text, "--", sizeof(out->text));
         }
     } else if (is_mode(m, "playlist")) {
-        if (s_applied[0]) {
-            svc_utf8_copy(out->text, sizeof(out->text), s_applied);
-            view_art(out, list_art(s_applied_ctx));
+        const cJSON *l = fixed_list(cfg);
+        if (cand >= 0 && l) {
+            char norm[SPOTIFY_URI_MAX];
+            const char *nm = NULL;
+            bool known = false;
+            if (fixed_norm(cfg, cand, norm, sizeof(norm)) == 0) {
+                known = true;
+                for (int i = 0; i < s_nnames; i++) {
+                    if (!strcmp(s_names[i].uri, norm)) {
+                        nm = s_names[i].name;
+                    }
+                }
+            }
+            svc_utf8_copy(out->text, sizeof(out->text), nm ? nm : "?");
+            view_art(out, known ? list_art(norm) : "");
+            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, known ? norm : NULL);   /* the song dial of this page chooses from it */
+            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
+                s_cand_gen[knob] = services_link_gen(&SPOTIFY);
+            }
+        } else if (cand >= 0 && cand < s_npl) {
+            svc_utf8_copy(out->text, sizeof(out->text), s_pl[cand].name);
+            view_art(out, s_pl[cand].art);
+            spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_pl[cand].uri);
+            if (knob >= 0 && knob < SVC_DIAL_KEYS) {
+                s_cand_gen[knob] = services_link_gen(&SPOTIFY);
+            }
         } else {
-            strlcpy(out->text, "Turn knob", sizeof(out->text));
+            idle_playlist(cfg, out);
         }
     } else if (is_mode(m, "device")) {
         if (cand >= 0 && cand < s_ndev) {
@@ -1866,7 +2031,6 @@ static const svc_service_t SPOTIFY = {
     .dial_current = sp_dial_current,
     .dial_apply = sp_dial_apply,
     .dial_view = sp_dial_view,
-    .dial_item = sp_dial_item,
     .key_face = sp_key_face,
     .key_state = sp_key_state,
     .vpage = &TL_VPAGE,
@@ -1889,6 +2053,7 @@ esp_err_t spotify_start(void)
     }
     /* The worker reads the config at once (display_needs_state): it may only exist after config_init() created its lock. */
     s_seen_link_gen = services_link_gen(&SPOTIFY);
+    s_covers = heap_caps_calloc(SPOTIFY_COVERS_MAX, sizeof(*s_covers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (xTaskCreate(worker, "sp_worker", WORKER_STACK, NULL, 3, &s_worker) != pdPASS) {
         s_worker = NULL;
         ESP_LOGW("spotify", "worker task: no memory (no now-playing poll, no track list paging)");

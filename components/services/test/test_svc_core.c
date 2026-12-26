@@ -616,104 +616,6 @@ static void test_dial_prepare(void)
 }
 
 /* REQ-0049 */
-/* REQ-0048 */
-static void slots(char *out, int n, int cand, int count)
-{
-    for (int i = 0; i < n; i++) {
-        const int v = svc_cand_slot(i, n, cand, count);
-        *out++ = v < 0 ? '.' : (char)('0' + v);
-    }
-    *out = 0;
-}
-
-static void test_cand_slot(void)
-{
-    static const struct { int n, cand, count; const char *want; } T[] = {
-        { 1, 4, 9, "4" }, { 2, 4, 9, "45" }, { 3, 4, 9, "345" }, { 4, 4, 9, "3456" }, { 4, 0, 9, "8012" }, { 4, 8, 9, "7801" }, { 2, 8, 9, "80" },
-        { 4, 0, 1, ".0.." }, { 4, 0, 2, ".01." }, { 4, 1, 2, ".10." }, { 4, 1, 3, "012." }, { 4, 1, 4, "0123" }, { 4, 3, 4, "2301" },
-        { 2, 0, 1, "0." }, { 2, 1, 2, "10" }, { 6, 0, 4, "3012.." }, { 0, 0, 5, "" },
-    };
-    char got[16];
-    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
-        slots(got, T[i].n, T[i].cand, T[i].count);
-        CHECK(!strcmp(got, T[i].want), "%s (not %s)", T[i].want, got);
-    }
-    CHECK(svc_cand_slot(0, 4, -1, 5) == -1 && svc_cand_slot(0, 4, 5, 5) == -1 && svc_cand_slot(0, 4, 0, 0) == -1 && svc_cand_slot(4, 4, 0, 9) == -1 &&
-          svc_cand_slot(-1, 4, 0, 9) == -1, "nothing is highlighted, or no such key");
-    for (int n = 1; n <= 15; n++) {   /* never an entry twice, the highlighted one always once, and no gap before a key that shows one */
-        for (int count = 1; count <= 20; count++) {
-            for (int cand = 0; cand < count; cand++) {
-                uint32_t seen = 0;
-                bool twice = false;
-                for (int i = 0; i < n; i++) {
-                    const int v = svc_cand_slot(i, n, cand, count);
-                    twice = twice || v >= count || (v >= 0 && (seen >> v & 1));
-                    seen |= v >= 0 ? 1u << v : 0;
-                }
-                if (twice || !(seen >> cand & 1) || __builtin_popcount(seen) != (n < count ? n : count)) {
-                    CHECK(false, "every key shows another entry, as many as there are");
-                }
-            }
-        }
-    }
-    static svc_item_t a, b;
-    strcpy(a.id, "spotify:track:1");
-    strcpy(b.id, "spotify:track:2");
-    CHECK(svc_cand_id(&a) != svc_cand_id(&b) && svc_cand_id(&a) == svc_cand_id(&a), "entries are told apart");
-    a.id[0] = 0;
-    CHECK(svc_cand_id(&a) != 0, "0 is no entry");
-}
-
-static void test_keycand(void)
-{
-    svc_keycand_t k = { 0 };
-    CHECK(svc_keycand_touch(&k, 0, 0) == SVC_TOUCH_OWN, "a key that never showed one");
-    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 7, 99, 0 }, 10000);
-    CHECK(k.idx == 7 && k.knob == 4 && svc_keycand_touch(&k, 2, 99999) == SVC_TOUCH_PICK, "the entry on the key");
-    CHECK(svc_keycand_touch(&k, 1, 10000) == SVC_TOUCH_IGNORE, "another page is active, but not drawn yet");
-    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 0, 0, 0 }, 20000);
-    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 0, 0, 0 }, 20900);
-    CHECK(svc_keycand_touch(&k, 2, 20999) == SVC_TOUCH_IGNORE && svc_keycand_touch(&k, 2, 21000) == SVC_TOUCH_OWN,
-          "one second after it went, the key does what it is configured for; drawing it again does not count anew");
-    CHECK(svc_keycand_touch(&k, 1, 20500) == SVC_TOUCH_OWN, "the keys of another page work at once");
-    svc_keycand_shown(&k, &(svc_keycand_t){ 2, 4, 8, 98, 0 }, 20500);
-    CHECK(svc_keycand_touch(&k, 2, 20600) == SVC_TOUCH_PICK, "choosing again");
-}
-
-static void test_pick(void)
-{
-    static svc_inq_t q;
-    svc_inq_evt_t e;
-    CHECK(svc_inq_push(&q, 1, 2, true, 0, 100, 5) && svc_inq_push_pick(&q, 1, 2, 7, 42, 110, 5) && svc_inq_push(&q, 1, 2, true, 0, 120, 5) &&
-          svc_inq_push_pick(&q, 1, 2, 8, 43, 130, 5) && q.n == 4, "a press of a key and one of the knob stay apart");
-    CHECK(svc_inq_pop(&q, &e) && e.press && !e.pick && e.n_press == 1 && svc_inq_pop(&q, &e) && e.press && e.pick && e.n_press == 1 && e.pick_idx == 7 &&
-          e.pick_id == 42 && e.page == 1 && e.knob == 2 && e.at == 110 && e.gen == 5, "what the key showed");
-    CHECK(svc_inq_drop_presses(&q, 1, 2) == 2 && q.n == 0, "impatient presses of a key are forgotten, too");
-    for (int i = 0; i < SVC_INQ_LEN; i++) {
-        svc_inq_push_pick(&q, 0, 1, i, 1, 0, 0);
-    }
-    CHECK(q.n == SVC_INQ_LEN && !svc_inq_push_pick(&q, 0, 1, 0, 1, 0, 0), "full");
-
-    rec_t r = { .count = 10, .current = 3 };
-    svc_dial_cb_t cb = { &r, c_enter, c_step, c_count, c_current, c_apply, c_changed, NULL };
-    static const svc_mode_t sel = { .id = "p", .kind = SVC_MODE_SELECT, .flush_ms = 5000 };
-    const svc_mode_t *modes[1] = { &sel };
-    svc_dial_t d;
-    g_d = &d;
-    svc_dial_init(&d, modes, 1);
-    svc_dial_start(&d, &cb, 0);
-    CHECK(!svc_dial_pick(&d, &cb, 6, 1000) && d.cand == -1 && r.n_apply == 0, "nothing is being chosen");
-    svc_dial_rotate(&d, &cb, 1, 1000);
-    const int before = r.changed;
-    CHECK(d.cand == 4 && svc_dial_pick(&d, &cb, 6, 5000) && d.cand == 6 && r.changed == before + 1 && r.n_apply == 0, "another one is highlighted");
-    svc_dial_tick(&d, &cb, 9999);
-    CHECK(d.cand_pending, "the idle time starts again");
-    r.fail = true;
-    CHECK(svc_dial_press(&d, &cb, false, 9999) == SVC_DIAL_COMMIT_FAILED && d.cand == 6 && d.cand_pending, "failed: it stays highlighted");
-    r.fail = false;
-    CHECK(svc_dial_press(&d, &cb, false, 10000) == SVC_DIAL_COMMIT && r.n_apply == 2 && r.applies[1] == 6 && !d.cand_pending, "the pressed one is chosen");
-}
-
 static void test_inq(void)
 {
     static svc_inq_t q;
@@ -1126,9 +1028,6 @@ int main(void)
     test_dial();
     test_dial_prepare();
     test_inq();
-    test_cand_slot();
-    test_keycand();
-    test_pick();
     test_text();
     test_pkce();
     test_encode_and_urls();

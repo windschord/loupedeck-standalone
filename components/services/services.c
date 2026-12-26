@@ -1357,12 +1357,12 @@ static const svc_service_t *action_service(const cJSON *action, const char **op)
     return svc_find(sv->valuestring);
 }
 
-bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out)
+bool services_key_face(const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out)
 {
     memset(out, 0, sizeof(*out));
     const char *op = NULL;
     const svc_service_t *s = action_service(action, &op);
-    return s && s->key_face && s->key_face(s, op, action, plain, img, out);
+    return s && s->key_face && s->key_face(s, op, action, own, img, out);
 }
 
 /* REQ-0042 */

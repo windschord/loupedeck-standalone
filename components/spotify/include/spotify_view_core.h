@@ -67,6 +67,30 @@ bool spotify_album_art_url(const char *id, char *out, size_t cap);   /* GET /alb
 int spotify_parse_tracklist(const char *json, bool album, spotify_track_t *out, int max, int *total);
 /** {"images":[...]} of an album -> cover URL (smallest >= SPOTIFY_ART_MIN_PX). */
 bool spotify_parse_album_art(const char *json, char *url, size_t cap);
+/** GET address of Spotify's oEmbed answer for a normalised URI (spotify:<type>:<id>); needs no token and also knows what the Web API does not
+ *  give out (playlists made by Spotify). false: not such a URI / does not fit. */
+bool spotify_oembed_url(const char *uri, char *out, size_t cap);
+/** {"title":"...","thumbnail_url":"..."} of that answer; true: there is a picture. */
+bool spotify_parse_oembed(const char *json, char *name, size_t name_cap, char *art, size_t art_cap);
+/** Pictures of the playlists / albums that keys and dials are bound to (filled by the worker). */
+#define SPOTIFY_COVERS_MAX 20           /* 12 keys and the 8 fixed lists of a dial */
+#define SPOTIFY_COVER_FRESH_MS (6 * 3600 * 1000)      /* the addresses of the pictures expire within a day */
+#define SPOTIFY_COVER_RETRY_MS (10 * 60 * 1000)
+typedef struct {
+    char uri[SPOTIFY_URI_MAX];          /* "" = free */
+    char art[SVC_IMG_URL_MAX];          /* "" = none known */
+    int64_t next_ms;                    /* look again when it is wanted after this */
+    bool want;                          /* something on the screen asked for it, and it is time to look */
+    uint32_t used;
+} spotify_cover_t;
+/** The picture for uri ("" = not known yet), noting that it is wanted. *ask is set when the worker has something to do. A new uri takes
+ *  the place that was not used for the longest time. */
+const char *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask);
+/** Next one to look up (-1 = none). */
+int spotify_cover_due(const spotify_cover_t *c, int n);
+/** Answer for uri: art "" = no picture / failed; an address that is already known stays. retry_ms > 0: wait that long before the next try.
+ *  true = the picture changed. */
+bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *art, int64_t now_ms, int retry_ms);
 /** {"context_uri":"...","offset":{"uri":"..."}} (malloc'd, NULL on failure). */
 char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
 

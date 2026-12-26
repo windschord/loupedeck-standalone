@@ -349,8 +349,53 @@ static void test_poll(void)
     CHECK(spotify_poll_lost(&p, 32000), "a request that took too long");
 }
 
+/* REQ-0051 */
+static void test_covers(void)
+{
+    char url[200], name[48], art[SVC_IMG_URL_MAX];
+    CHECK(spotify_oembed_url("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", url, sizeof(url)) &&
+              !strcmp(url, "https://open.spotify.com/oembed?url=https%3A%2F%2Fopen.spotify.com%2Fplaylist%2F37i9dQZF1DXcBWIGoYBM5M"), "%s", url);
+    CHECK(!spotify_oembed_url("spotify:playlist:", url, sizeof(url)) && !spotify_oembed_url("spotify::x", url, sizeof(url)) &&
+              !spotify_oembed_url("spotify:playlist:a&b", url, sizeof(url)) && !spotify_oembed_url("spotify:a:b:c", url, sizeof(url)) &&
+              !spotify_oembed_url(NULL, url, sizeof(url)) && !spotify_oembed_url("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", url, 80), "not such a URI");
+    CHECK(spotify_parse_oembed("{\"title\":\"Jazz\",\"thumbnail_url\":\"https://i.scdn.co/image/a\"}", name, sizeof(name), art, sizeof(art)) &&
+              !strcmp(name, "Jazz") && !strcmp(art, "https://i.scdn.co/image/a"), "oembed");
+    CHECK(!spotify_parse_oembed("{\"title\":\"Jazz\",\"thumbnail_url\":null}", name, sizeof(name), art, sizeof(art)) && !strcmp(name, "Jazz") && !art[0],
+          "no picture");
+    CHECK(!spotify_parse_oembed("{\"thumbnail_url\":\"http://x/a\"}", name, sizeof(name), art, sizeof(art)) && !art[0], "only https");
+    CHECK(!spotify_parse_oembed("<html>", name, sizeof(name), art, sizeof(art)) && !spotify_parse_oembed(NULL, name, sizeof(name), art, sizeof(art)), "not JSON");
+
+    static spotify_cover_t c[3];
+    bool ask = false;
+    CHECK(!spotify_cover_get(c, 3, "a", 1000, 1, &ask)[0] && ask && spotify_cover_due(c, 3) == 0, "a new one is looked up");
+    CHECK(spotify_cover_set(c, 3, "a", "https://1", 2000, 0) && spotify_cover_due(c, 3) == -1, "found");
+    ask = false;
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", 3000, 2, &ask), "https://1") && !ask, "known: nobody is asked");
+    CHECK(!spotify_cover_set(c, 3, "a", "https://1", 4000, 0), "the same picture: no redraw");
+    const int64_t later = 4000 + SPOTIFY_COVER_FRESH_MS;
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later, 3, &ask), "https://1") && ask, "read again before the address expires, shown meanwhile");
+    CHECK(!spotify_cover_set(c, 3, "a", "", later, 0), "failed");
+    ask = false;
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS - 1, 4, &ask), "https://1") && !ask, "the picture stays after a failure, with a pause");
+    spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS, 5, &ask);
+    CHECK(ask, "tried again");
+    spotify_cover_set(c, 3, "a", NULL, later, 300000);
+    ask = false;
+    spotify_cover_get(c, 3, "a", later + 299999, 6, &ask);
+    CHECK(!ask, "as long as Spotify asks for");
+    spotify_cover_get(c, 3, "b", 0, 7, NULL);
+    spotify_cover_get(c, 3, "c", 0, 8, NULL);
+    CHECK(!strcmp(c[0].uri, "a") && !strcmp(c[1].uri, "b") && !strcmp(c[2].uri, "c"), "free places first");
+    spotify_cover_get(c, 3, "a", 0, 9, NULL);
+    spotify_cover_get(c, 3, "d", 0, 10, NULL);
+    CHECK(!strcmp(c[1].uri, "d") && !c[1].art[0], "the longest unused one goes");
+    CHECK(!spotify_cover_set(c, 3, "b", "https://2", 0, 0), "an answer for one that is gone");
+    CHECK(!spotify_cover_get(NULL, 3, "a", 0, 0, NULL)[0] && !spotify_cover_get(c, 3, "", 0, 0, NULL)[0] && spotify_cover_due(NULL, 3) == -1, "nothing");
+}
+
 int main(void)
 {
+    test_covers();
     test_icons();
     test_op_state();
     test_caption();

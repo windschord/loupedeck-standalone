@@ -74,26 +74,48 @@ static void test_fit(void)
     CHECK(svc_img_fit_rgb565(src2, 2, 2, up, 4, 4), "2x2 -> 4x4");
     CHECK(up[0] == 0x1111 && up[1] == 0x1111 && up[2] == 0x2222 && up[3] == 0x2222 && up[12] == 0x3333 && up[15] == 0x4444, "nearest enlarge");
 
-    /* wide source: centre crop. 8x2 -> 2x2, columns 3..4 of the source are the centre (width 2) */
+    /* REQ-0051: a wide picture is shown whole: 8x2 -> 4x4 keeps the first and the last column, black above and below */
     uint16_t wide[16];
     for (int y = 0; y < 2; y++) {
         for (int x = 0; x < 8; x++) {
-            wide[y * 8 + x] = (uint16_t)(x + 1) << 11;   /* red = column + 1 */
+            wide[y * 8 + x] = (uint16_t)(2 * x + 2) << 11;   /* red = 2, 4 .. 16 */
         }
     }
-    uint16_t w2[4];
-    CHECK(svc_img_fit_rgb565(wide, 8, 2, w2, 2, 2), "wide crop");
-    CHECK(((w2[0] >> 11) & 0x1f) == 4 && ((w2[1] >> 11) & 0x1f) == 5, "centre columns kept (%d %d)", (w2[0] >> 11) & 0x1f, (w2[1] >> 11) & 0x1f);
+    uint16_t w4[16];
+#define RED(c) (((c) >> 11) & 0x1f)
+    memset(w4, 0xff, sizeof(w4));
+    CHECK(svc_img_fit_rgb565(wide, 8, 2, w4, 4, 4), "wide");
+    CHECK(RED(w4[4]) == 3 && RED(w4[7]) == 15, "both ends are there (%d %d)", RED(w4[4]), RED(w4[7]));
+    CHECK(w4[0] == 0 && w4[3] == 0 && w4[8] == 0 && w4[15] == 0, "black above and below");
 
-    /* tall source: 2x8 -> 2x2, rows 3..4 */
+    /* a tall one: 2x8 -> 4x4 */
     uint16_t tall[16];
     for (int y = 0; y < 8; y++) {
         for (int x = 0; x < 2; x++) {
-            tall[y * 2 + x] = (uint16_t)(y + 1) << 11;
+            tall[y * 2 + x] = (uint16_t)(2 * y + 2) << 11;
         }
     }
-    CHECK(svc_img_fit_rgb565(tall, 2, 8, w2, 2, 2), "tall crop");
-    CHECK(((w2[0] >> 11) & 0x1f) == 4 && ((w2[2] >> 11) & 0x1f) == 5, "centre rows kept");
+    memset(w4, 0xff, sizeof(w4));
+    CHECK(svc_img_fit_rgb565(tall, 2, 8, w4, 4, 4), "tall");
+    CHECK(RED(w4[1]) == 3 && RED(w4[13]) == 15, "top and bottom are there");
+    CHECK(w4[0] == 0 && w4[2] == 0 && w4[12] == 0 && w4[15] == 0, "black left and right");
+
+    /* the size on a side screen: every edge of a square picture is still there */
+    for (int i = 0; i < 300 * 300; i++) {
+        big[i] = 0;
+    }
+    for (int i = 0; i < 300; i++) {
+        for (int j = 0; j < 9; j++) {
+            big[i + 300 * j] = big[i + 300 * (299 - j)] = big[i * 300 + j] = big[i * 300 + 299 - j] = 0xF800;
+        }
+    }
+    static uint16_t side[44 * 44];
+    CHECK(svc_img_fit_rgb565(big, 300, 300, dst, 90, 90) && svc_img_fit_rgb565(dst, 90, 90, side, 44, 44), "300 -> 90 -> 44");
+    int lost = 0;
+    for (int i = 0; i < 44; i++) {
+        lost += RED(side[i]) < 20 || RED(side[43 * 44 + i]) < 20 || RED(side[i * 44]) < 20 || RED(side[i * 44 + 43]) < 20;
+    }
+    CHECK(lost == 0, "the border of the picture is whole (%d lost)", lost);
 
     /* degenerate: 1 x 100 strip into 1x1 / 90x90 must not read out of bounds (ASan) */
     uint16_t strip[100];
@@ -163,25 +185,19 @@ static void test_queue(void)
     CHECK(!svc_imgq_put(&q, 3, &q, u, 2) && !svc_imgq_put(&q, 3, &q, u, 0) && q.n == 3, "already first");
     CHECK(svc_imgq_put(&q, 4, &q, u, 2) && q.j[0].key == 4 && q.j[1].key == 1 && q.n == 3, "the next candidate replaces it");
     CHECK(svc_imgq_put(&q, 2, &q, u, 2) && q.j[0].key == 2 && q.j[1].key == 1 && q.n == 2, "one that waits moves to the front");
-    CHECK(svc_imgq_take(&q, &j) && j.key == 2 && j.choosers == 1u << 2 && j.owner == &q && !strcmp(j.url, u) && svc_imgq_take(&q, &j) && j.key == 1 &&
-          !j.choosers && !svc_imgq_take(&q, &j), "order");
+    CHECK(svc_imgq_take(&q, &j) && j.key == 2 && j.chooser == 2 && j.owner == &q && !strcmp(j.url, u) && svc_imgq_take(&q, &j) && j.key == 1 &&
+          !j.chooser && !svc_imgq_take(&q, &j), "order");
     svc_imgq_put(&q, 1, &q, u, 0);
     svc_imgq_put(&q, 10, &q, u, 1);
     CHECK(svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3 && !svc_imgq_put(&q, 10, &q, u, 1) && !svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3,
           "two knobs choose at a time: both pictures wait");
     CHECK(svc_imgq_put(&q, 11, &q, u, 1) && q.n == 3 && q.j[0].key == 11 && q.j[1].key == 20 && q.j[2].key == 1, "each drops only its own");
-    CHECK(!svc_imgq_put(&q, 20, &q, u, 1) && q.n == 2 && q.j[0].key == 20 && q.j[0].choosers == (1u << 1 | 1u << 2),
-          "another knob waits for it already: the old one goes");
+    CHECK(!svc_imgq_put(&q, 20, &q, u, 1) && q.n == 2 && q.j[0].key == 20 && q.j[0].chooser == 2, "another knob waits for it already: the old one goes");
     svc_imgq_drop(&q, 1, 0);
     svc_imgq_drop(&q, 2, 20);
     CHECK(q.n == 2, "nothing of its own to drop, or it is kept");
     svc_imgq_drop(&q, 2, 0);
     CHECK(q.n == 1 && q.j[0].key == 1, "it was chosen");
-    svc_imgq_put(&q, 30, &q, u, 1);
-    svc_imgq_put(&q, 30, &q, u, 2);
-    svc_imgq_drop(&q, 1, 0);
-    CHECK(q.n == 2 && q.j[0].key == 30, "one of two does not need it any more: the other one still does");
-    svc_imgq_drop(&q, 2, 0);
     while (svc_imgq_take(&q, &j)) {
     }
     for (int i = 0; i < SVC_IMGQ_MAX; i++) {
@@ -193,41 +209,6 @@ static void test_queue(void)
     CHECK(svc_imgq_put(&q, 100 + SVC_IMGQ_MAX - 2, NULL, u, 2) && q.n == SVC_IMGQ_MAX - 1 && q.j[0].key == 100 + SVC_IMGQ_MAX - 2, "the last one moves");
 }
 
-/* REQ-0048: the keys that show the candidates around the one of the knob */
-static void test_queue_keys(void)
-{
-    static svc_imgq_t q;
-    const char *u = "https://i.scdn.co/image/a";
-    svc_imgq_put(&q, 1, &q, u, 0);
-    CHECK(svc_imgq_put(&q, 10, &q, u, SVC_IMGQ_KEY(0)) && svc_imgq_put(&q, 11, &q, u, SVC_IMGQ_KEY(1)) && svc_imgq_put(&q, 12, &q, u, SVC_IMGQ_KEY(11)) &&
-          q.n == 4 && q.j[0].key == 10 && q.j[1].key == 11 && q.j[2].key == 12 && q.j[3].key == 1, "candidates in their order, then the rest");
-    CHECK(svc_imgq_put(&q, 11, &q, u, 3) && q.n == 4 && q.j[0].key == 11 && q.j[1].key == 10 && q.j[2].key == 12, "the one of the knob goes first");
-    CHECK(!svc_imgq_put(&q, 11, &q, u, SVC_IMGQ_KEY(1)) && !svc_imgq_put(&q, 11, &q, u, 0) && q.j[0].key == 11, "it stays first");
-    /* the knob goes on: key 0 shows 11, key 1 shows 12, key 11 shows 13 */
-    svc_imgq_put(&q, 11, &q, u, SVC_IMGQ_KEY(0));
-    svc_imgq_put(&q, 12, &q, u, SVC_IMGQ_KEY(1));
-    svc_imgq_put(&q, 13, &q, u, SVC_IMGQ_KEY(11));
-    svc_imgq_put(&q, 12, &q, u, 3);
-    CHECK(q.n == 4 && q.j[0].key == 12 && q.j[1].key == 11 && q.j[2].key == 13 && q.j[3].key == 1,
-          "what moved to another key still waits, what left the screen does not");
-    /* the same picture on two keys (songs of one album): the first key goes on to another one */
-    svc_imgq_put(&q, 13, &q, u, SVC_IMGQ_KEY(0));
-    svc_imgq_put(&q, 14, &q, u, SVC_IMGQ_KEY(11));
-    CHECK(q.n == 4 && q.j[1].key == 13 && q.j[2].key == 14, "one key still shows it");
-    for (int i = 0; i < 12; i++) {
-        svc_imgq_drop(&q, SVC_IMGQ_KEY(i), 0);
-    }
-    svc_imgq_drop(&q, 3, 0);
-    CHECK(q.n == 1 && q.j[0].key == 1, "it was chosen");
-    for (int i = 1; i < SVC_IMGQ_MAX; i++) {
-        svc_imgq_put(&q, 100 + (uint64_t)i, NULL, u, SVC_IMGQ_KEY(i));
-    }
-    CHECK(q.n == SVC_IMGQ_MAX && q.j[SVC_IMGQ_MAX - 1].key == 1, "all wait");
-    CHECK(svc_imgq_put(&q, 7, NULL, u, SVC_IMGQ_KEY(20)) && q.n == SVC_IMGQ_MAX && q.j[SVC_IMGQ_MAX - 1].key == 7, "full: in place of one that nobody chooses by");
-    CHECK(!svc_imgq_put(&q, 8, NULL, u, SVC_IMGQ_KEY(21)) && q.n == SVC_IMGQ_MAX, "full of candidates");
-    CHECK(svc_imgq_put(&q, 9, NULL, u, 6) && q.j[0].key == 9 && q.n == SVC_IMGQ_MAX, "the one of a knob always fits");
-}
-
 int main(void)
 {
     test_url();
@@ -236,7 +217,6 @@ int main(void)
     test_cache();
     test_round();
     test_queue();
-    test_queue_keys();
     printf("svc_img_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

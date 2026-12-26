@@ -33,23 +33,26 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out);
  * (d->bar) filled according to [vmin, vmax]. !d->present renders black.
  */
 esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
-#define RENDER_SIDE_ART 48   /* side of d->art565; d->art draws it at the top, with the text (without its symbol line) below */
+/*
+ * The frame of the Loupedeck Live covers the edge of the screen (REQ-0051, measured on photos of the device): of a key 5 px on every
+ * side are hidden, of a side screen 6 px left and right, and the first 7 rows of the upper and the last 5 of the lower one. Pictures and
+ * their names keep a little more distance, so that they are whole also when looked at from the side.
+ */
+#define RENDER_SIDE_ART 44   /* side of d->art565; d->art draws it above the text (without its symbol line), inside the visible part */
 
 /** Signature of everything that influences render_side() (same rules as render_key_sig()). */
 uint32_t render_side_sig(const config_knob_disp_t *d);
 
 /**
  * What a service wants a key to show (cover art, symbol, caption; see svc_face_t in services). Same off-screen LVGL path: background
- * (face bg, else the key's), the picture (90x90 RGB565 LE, covers the key), a large built-in-font symbol centred, a caption on a
+ * (face bg, else the key's), the picture (90x90 RGB565 LE, covers the key; art: a smaller square, whole and with nothing over it, the
+ * caption in one line below), a large built-in-font symbol centred, a caption on a
  * dark strip along the bottom (one line, or two with an ellipsis). A caption configured as the key's label wins over `caption`.
  * Text the font cannot draw is dropped (no tofu), like on the side screens.
- * card (REQ-0048): a picture of RENDER_CARD_ART square with nothing over it, `caption` in one line below (whatever the key's label is).
  */
-#define RENDER_CARD_ART 56
 typedef struct {
-    bool card;
-    bool framed;                /* card: a frame along the edge of the key */
-    const uint16_t *image;      /* RENDER_KEY_PIXELS (card: RENDER_CARD_ART square) or NULL */
+    const uint16_t *image;      /* RENDER_KEY_PIXELS or NULL; art: render_face_art_size() square */
+    bool art;
     const char *symbol;         /* UTF-8 LV_SYMBOL_*, or NULL */
     bool has_fg;                /* colour of symbol and caption (else the key's label colour) */
     uint8_t fg[3];
@@ -58,6 +61,10 @@ typedef struct {
     const char *caption;        /* or NULL */
     uint32_t sig;               /* the service's signature of everything above (changes with the content) */
 } render_face_t;
+
+/** Side of the picture of a face with art: smaller when there is a name to show below. */
+#define RENDER_KEY_ART_MAX 76
+int render_face_art_size(const config_key_t *k, const render_face_t *f);
 
 esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out);
 /** Signature of render_key_face() (the key's own signature plus the face). */

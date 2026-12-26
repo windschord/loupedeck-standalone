@@ -118,8 +118,10 @@ typedef struct {
     /* a service dial: filled just before drawing (main.c) */
     bool choosing;              /* a candidate that a press of the knob chooses */
     bool art;                   /* picture above the text; art565 NULL = not there (yet) */
+    bool art_tag;               /* the symbol of the label stands before the text */
     const uint16_t *art565;     /* RENDER_SIDE_ART square, RGB565 LE; valid during the render call */
     uint32_t art_gen;           /* changes whenever the picture does */
+    uint8_t row;                /* place of the side screen: 0 top, 1 middle, 2 bottom */
 } config_knob_disp_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;
