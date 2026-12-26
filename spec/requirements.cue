@@ -881,7 +881,7 @@ requirements: [
 		verification: [
 			{kind: "test", ref: "components/auth/test/test_auth_service.c::test_reset_not_saved"},
 			{kind: "test", ref: "components/auth/test/test_auth_service.c::test_ops_not_saved"},
-			{kind: "test", ref: "components/auth/test/test_auth_service.c::test_screen"},
+			{kind: "test", ref: "components/auth/test/test_auth_service.c::test_refused"},
 			{kind: "test", ref: "components/webui/test/test_storage_msg.js"},
 			{kind: "manual", ref: "docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にどうなるかが読める形で出ることを確認する", method: "device"},
 		]

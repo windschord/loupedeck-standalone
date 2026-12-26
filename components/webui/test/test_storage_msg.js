@@ -28,19 +28,21 @@ assert(of({ config_recovered: true, config_bad_saved: true }).bad);     // after
 // What the internal flash did not take (REQ-0055): said as long as it is so, and what happens at a restart
 assert.strictEqual(nvsMsg(undefined), '');      // an answer without a login
 assert.strictEqual(nvsMsg({ read_only: false, links_not_saved: false }), '');
-assert(/変更は保存できず/.test(nvsMsg({ read_only: true })) && !/\n/.test(nvsMsg({ read_only: true })));
+assert(/変更は保存できず.*今の登録はそのまま使えます。再起動すると/.test(nvsMsg({ read_only: true })) && !/\n/.test(nvsMsg({ read_only: true })));
 assert(/再起動すると連携が切れる/.test(nvsMsg({ links_not_saved: true })) && !/パスワード/.test(nvsMsg({ links_not_saved: true })));
 assert.strictEqual(nvsMsg({ read_only: true, links_not_saved: true }), nvsMsg({ read_only: true }) + '\n' + nvsMsg({ links_not_saved: true }));
 assert(/API の認証/.test(nvsMsg({ api_auth_not_saved: true })) && /オフに戻り/.test(nvsMsg({ api_auth_not_saved: true })));
 assert.strictEqual(linkMsg({}), '');
 assert.strictEqual(linkMsg({ linked: true, unlink_pending: false, not_saved: false }), '');
-assert(/解除を本体に保存できていません/.test(linkMsg({ linked: true, unlink_pending: true })));
-assert(/新しい連携情報/.test(linkMsg({ linked: true, not_saved: true })));
+assert(/解除を本体に保存できていません。再起動すると連携が戻る/.test(linkMsg({ linked: true, unlink_pending: true })));
+assert(/新しい連携情報を本体に保存できていません。.*再起動の後に/.test(linkMsg({ linked: true, not_saved: true })));
 // ... under the names that the firmware sends
 const src = f => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
 for (const k of ['nvs', 'read_only', 'links_not_saved', 'api_auth_not_saved']) assert(src('webui/webui.c').includes('ToObject(' + (k === 'nvs' ? 'j' : 'nv') + ', "' + k + '"'), k);
 assert(/"api_auth_not_saved", auth_service_ops_unsaved\(\)/.test(src('webui/webui.c')) && /"read_only", nvs_keep_read_only\(\)/.test(src('webui/webui.c')));
 for (const k of ['unlink_pending', 'not_saved']) assert(src('services/services.c').includes('ToObject(o, "' + k + '"'), k);
+// ... and what was refused says that it was not saved (password, API without a login, new token, revoked token)
+assert.strictEqual((src('webui/webui.c').match(/"503 Service Unavailable", "(認証情報|設定)を保存できませんでした/g) || []).length, 4);
 // ... on the page: the warning line follows every poll, the service card shows its own
 const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
 (async () => {

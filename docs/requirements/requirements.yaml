@@ -893,7 +893,7 @@ requirements:
       - kind: test
         ref: components/auth/test/test_auth_service.c::test_ops_not_saved
       - kind: test
-        ref: components/auth/test/test_auth_service.c::test_screen
+        ref: components/auth/test/test_auth_service.c::test_refused
       - kind: test
         ref: components/webui/test/test_storage_msg.js
       - kind: manual
