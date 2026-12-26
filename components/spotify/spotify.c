@@ -999,7 +999,7 @@ static void list_info(const char *uri, const char **name, const char **art)
     }
 }
 
-/* REQ-0051: a key that plays a playlist always shows the picture of it; until it is there, the key looks as configured. */
+/* REQ-0053: a key that plays a playlist always shows the picture of it; until it is there, the key looks as configured. */
 static bool playlist_face(const svc_service_t *s, const cJSON *action, uint16_t *img, svc_face_t *out)
 {
     const cJSON *p = cJSON_GetObjectItem(action, "uri");
@@ -1466,7 +1466,7 @@ static void poll_once(void)
     }
 }
 
-/* ---- pictures that are always shown (REQ-0051): the lists they come from are read again before the addresses expire ---- */
+/* ---- pictures that are always shown (REQ-0053): the lists they come from are read again before the addresses expire ---- */
 
 static int64_t s_lists_retry_ms;   /* worker only */
 static int64_t s_back_off_ms;      /* worker only: Spotify asked for a pause: neither the lists nor the pictures are asked for before this */

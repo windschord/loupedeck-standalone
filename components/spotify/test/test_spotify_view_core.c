@@ -349,7 +349,7 @@ static void test_poll(void)
     CHECK(spotify_poll_lost(&p, 32000), "a request that took too long");
 }
 
-/* REQ-0051 */
+/* REQ-0053 */
 static void test_covers(void)
 {
     char url[200], name[48], art[SVC_IMG_URL_MAX];

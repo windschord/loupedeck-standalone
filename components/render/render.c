@@ -717,7 +717,7 @@ static void put_art(lv_obj_t *root, const surface_t *sf, int size, int ay, lv_im
     }
 }
 
-/* REQ-0051: artwork on a key: the whole picture inside the frame, the name below in one line. */
+/* REQ-0053: artwork on a key: the whole picture inside the frame, the name below in one line. */
 #define KEY_EDGE 7
 #define KEY_ART_NAMED 56
 static void draw_art_key(lv_obj_t *root, const surface_t *sf, lv_image_dsc_t *dsc)
@@ -735,7 +735,7 @@ static void draw_art_key(lv_obj_t *root, const surface_t *sf, lv_image_dsc_t *ds
     }
 }
 
-/* REQ-0050, REQ-0051: a playlist or a song: its whole picture (nothing is drawn over it), the name below in one line while choosing, else in
+/* REQ-0050, REQ-0053: a playlist or a song: its whole picture (nothing is drawn over it), the name below in one line while choosing, else in
  * two. Both stay inside the part that the frame leaves visible: the upper and the lower side screen are shifted towards the middle one. */
 static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label, lv_image_dsc_t *dsc)
 {

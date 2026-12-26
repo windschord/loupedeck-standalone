@@ -74,7 +74,7 @@ static void test_fit(void)
     CHECK(svc_img_fit_rgb565(src2, 2, 2, up, 4, 4), "2x2 -> 4x4");
     CHECK(up[0] == 0x1111 && up[1] == 0x1111 && up[2] == 0x2222 && up[3] == 0x2222 && up[12] == 0x3333 && up[15] == 0x4444, "nearest enlarge");
 
-    /* REQ-0051: a wide picture is shown whole: 8x2 -> 4x4 keeps the first and the last column, black above and below */
+    /* REQ-0053: a wide picture is shown whole: 8x2 -> 4x4 keeps the first and the last column, black above and below */
     uint16_t wide[16];
     for (int y = 0; y < 2; y++) {
         for (int x = 0; x < 8; x++) {

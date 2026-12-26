@@ -34,7 +34,7 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out);
  */
 esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
 /*
- * The frame of the Loupedeck Live covers the edge of the screen (REQ-0051, measured on photos of the device): of a key 5 px on every
+ * The frame of the Loupedeck Live covers the edge of the screen (REQ-0053, measured on photos of the device): of a key 5 px on every
  * side are hidden, of a side screen 6 px left and right, and the first 7 rows of the upper and the last 5 of the lower one. Pictures and
  * their names keep a little more distance, so that they are whole also when looked at from the side.
  */
