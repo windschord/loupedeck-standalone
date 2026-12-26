@@ -394,6 +394,14 @@ static void test_covers(void)
     spotify_cover_get(c, 3, "d", 0, 10, NULL);
     CHECK(!strcmp(c[1].uri, "d") && !c[1].name[0] && !c[1].art[0], "the longest unused one goes");
     CHECK(!spotify_cover_set(c, 3, "b", "x", "https://2", 0), "an answer for one that is gone");
+    static spotify_cover_t p[2];
+    spotify_cover_get(p, 2, "slow", 0, 1, NULL);
+    spotify_cover_get(p, 2, "next", 0, 2, NULL);
+    spotify_cover_put_off(p, 2, "slow", 90000);
+    CHECK(spotify_cover_due(p, 2) == 1, "one that is put off lets the others go first");
+    spotify_cover_get(p, 2, "slow", 89999, 3, NULL);
+    CHECK(!p[0].want && !spotify_cover_expired(p, 2, 89999) && spotify_cover_expired(p, 2, 90000), "and comes back later");
+    spotify_cover_put_off(NULL, 2, "slow", 0);
     CHECK(!spotify_cover_get(NULL, 3, "a", 0, 0, NULL) && !spotify_cover_get(c, 3, "", 0, 0, NULL) && spotify_cover_due(NULL, 3) == -1 &&
               !spotify_cover_expired(NULL, 3, 0), "nothing");
 }

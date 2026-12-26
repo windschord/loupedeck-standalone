@@ -95,6 +95,9 @@ int spotify_cover_due(const spotify_cover_t *c, int n);
 bool spotify_cover_expired(spotify_cover_t *c, int n, int64_t now_ms);
 /** Answer for uri: name / art "" = none / failed; what is already known stays. true = something changed. */
 bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *name, const char *art, int64_t now_ms);
+/** Spotify asked for a pause while uri was looked up: not again before next_ms, and the others go first (one that never answers must not hold
+ *  up the rest). */
+void spotify_cover_put_off(spotify_cover_t *c, int n, const char *uri, int64_t next_ms);
 /** REQ-0050: what a playlist knob shows while nobody chooses: the playlist that plays, else the one chosen here last, else the first of its
  *  list ("" = none for each; the result may be ""). listed: `playing` is in the list of the knob (which may hold albums and artists). */
 const char *spotify_idle_list(const char *playing, bool listed, const char *chosen, const char *first);

@@ -983,17 +983,19 @@ static void list_info(const char *uri, const char **name, const char **art)
             *art = s_pl[i].art;
         }
     }
-    if ((*name)[0] && (*art)[0]) {
+    const int64_t now = mono_ms();
+    const bool fresh = now - s_pl_ms < SPOTIFY_COVER_FRESH_MS;   /* only a page with a playlist knob reads the list again */
+    if ((*name)[0] && (*art)[0] && fresh) {
         return;
     }
     bool ask = false;
-    const spotify_cover_t *c = s_covers ? spotify_cover_get(s_covers, SPOTIFY_COVERS_MAX, uri, mono_ms(), ++s_covers_clock, &ask) : NULL;
+    const spotify_cover_t *c = s_covers ? spotify_cover_get(s_covers, SPOTIFY_COVERS_MAX, uri, now, ++s_covers_clock, &ask) : NULL;
     if (ask) {
         wake_worker();
     }
     if (c) {
         *name = (*name)[0] ? *name : c->name;
-        *art = (*art)[0] ? *art : c->art;
+        *art = (*art)[0] && (fresh || !c->art[0]) ? *art : c->art;
     }
 }
 
@@ -1533,11 +1535,13 @@ static bool covers_work(void)
     const int retry = fetch_cover(uri, name, sizeof(name), art, sizeof(art));
     svc_io_unlock(&SPOTIFY);
     if (retry > 0) {
-        s_back_off_ms = mono_ms() + retry;   /* this one stays wanted, and comes first after the pause */
-        return false;
+        s_back_off_ms = mono_ms() + retry;
     }
     CACHE_LOCK();
     const bool changed = gen == services_link_gen(&SPOTIFY) && spotify_cover_set(s_covers, SPOTIFY_COVERS_MAX, uri, name, art, mono_ms());
+    if (retry > 0) {
+        spotify_cover_put_off(s_covers, SPOTIFY_COVERS_MAX, uri, s_back_off_ms + 2 * retry);
+    }
     i = spotify_cover_due(s_covers, SPOTIFY_COVERS_MAX);
     CACHE_UNLOCK();
     if (changed) {
@@ -1569,6 +1573,7 @@ static void link_changed(void)
         memset(s_covers, 0, sizeof(*s_covers) * SPOTIFY_COVERS_MAX);
     }
     s_lists_retry_ms = 0;
+    s_back_off_ms = 0;
     s_songs_retry_ms = 0;
     spotify_songs_reset(&s_songs, "", "", g);
     for (int k = 0; k < SVC_DIAL_KEYS; k++) {

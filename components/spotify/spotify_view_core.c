@@ -399,6 +399,16 @@ bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *n
     return false;
 }
 
+void spotify_cover_put_off(spotify_cover_t *c, int n, const char *uri, int64_t next_ms)
+{
+    for (int i = 0; c && uri && uri[0] && i < n; i++) {
+        if (!strcmp(c[i].uri, uri)) {
+            c[i].want = c[i].told = false;
+            c[i].next_ms = next_ms;
+        }
+    }
+}
+
 const char *spotify_idle_list(const char *playing, bool listed, const char *chosen, const char *first)
 {
     char id[32];
