@@ -27,7 +27,7 @@ bool auth_screen(const auth_reset_view_t *v, auth_screen_t *out)
     } else if (v->done_recent) {
         put(out, AUTH_SCREEN_DONE, "PASSWORD", "CLEARED", "SET A NEW ONE", "IN THE WEB UI");
     } else if (v->setup_active) {   /* no password yet: the one-time owner-verification code */
-        put(out, AUTH_SCREEN_SETUP, v->creds_lost ? "CREDENTIALS LOST" : "SETUP CODE", v->setup_code, "ENTER IT IN", "THE WEB UI");
+        put(out, AUTH_SCREEN_SETUP, "SETUP CODE", v->setup_code, "ENTER IT IN", "THE WEB UI");
         out->large = 1;
     } else {
         return false;

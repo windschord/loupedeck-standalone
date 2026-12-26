@@ -5,7 +5,10 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'utf8');
 const m = html.match(/\/\* ==BACKUP-PURE-BEGIN== \*\/([\s\S]*?)\/\* ==BACKUP-PURE-END== \*\//);
 assert(m, 'pure block not found');
-const F = new Function(m[1] + '\nreturn {bkB64enc,bkB64dec,bkFileName,bkCheckPassphrase,bkBuild,bkParse,bkPlan,BK_FORMAT,BK_VERSION};')();
+const src = f => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
+const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
+const ERR = between('/* ==API-ERR-BEGIN==', 'const NAME_CLASH=');
+const F = new Function(ERR + m[1] + '\nreturn {newerMsg,bkB64enc,bkB64dec,bkFileName,bkCheckPassphrase,bkBuild,bkParse,bkPlan,BK_FORMAT,BK_VERSION};')();
 let n = 0; const t = (name, fn) => { fn(); n++; };
 
 const key = new Uint8Array(16200).map((_, i) => i * 7), side = new Uint8Array(10800).map((_, i) => i * 3);
@@ -73,7 +76,7 @@ t('whole-file rejections (nothing is written for any of them)', () => {
   assert(!F.bkParse('').ok); assert(!F.bkParse('[]').ok); assert(!F.bkParse('null').ok); assert(!F.bkParse('{}').ok);
   assert(!rtp({ ...good(), format: 'other' }).ok);
   assert(!rtp({ ...good(), version: 0 }).ok); assert(!rtp({ ...good(), version: 1.5 }).ok); assert(!rtp({ ...good(), version: '1' }).ok);
-  const v2 = rtp({ ...good(), version: 2 }); assert(!v2.ok && v2.errs[0].includes('新しい形式'));
+  const v2 = rtp({ ...good(), version: 2 }); assert(!v2.ok && v2.errs[0].includes('新しい形式') && v2.errs[0].endsWith('ファームウェアを新しくしてから読み込み直してください'));
   assert(!rtp({ ...good(), config: null }).ok); assert(!rtp({ ...good(), config: [] }).ok); assert(!rtp({ ...good(), config: {} }).ok); assert(!rtp({ ...good(), config: { pages: {} } }).ok);
 });
 t('scripts are checked', () => {
@@ -128,4 +131,25 @@ t('config of the SD card firmware ("saved_at", "history") survives the round tri
   const o = good(); Object.assign(o.config, { history: 5, saved_at: 1766366000 });
   const r = rtp(o); assert(r.ok, r.errs.join()); assert.deepStrictEqual(r.bundle.config, o.config);
 });
-console.log('test_backup_ui: ' + n + ' groups OK');
+// Settings of a newer format (REQ-0052): the refusal of the firmware reaches the user as what to do, and nothing is written
+(async () => {
+  const text = /SET_ERR\("(format %d is newer than this firmware[^"]*)", had, current\)/.exec(src('config/config_format.c'));
+  assert(text, 'the refusal in config_format.c');
+  const error = text[1].replace('%d', '3').replace('%d', '1'), says = /より新しい形式 \(番号 3\) の設定です。ファームウェアを新しくしてから読み込み直してください/;
+  assert(says.test(F.newerMsg(error)));
+  for (const x of ['config larger than 32768 bytes', 'my format 3 is newer than this firmware', undefined, null, 5]) assert.strictEqual(F.newerMsg(x), '');
+  const calls = [], notes = [], $ = () => ({ checked: false, value: '' });
+  const make = (status, body) => new Function('fetch', 'ldHeaders', 'checkAuth', '$', 'bkNote', 'bkLogClear', ERR + between('const NAME_CLASH=', '/* ==ICON-PURE-BEGIN==') +
+    'let bkState={summary:{secrets:"none"},bundle:{config:{}}};' + between('const bkJson=', '\n') + between('async function bkApply()', "$('bkApply').onclick") + '\nreturn {api,bkApply};')(
+    async (url, opt) => { calls.push((opt.method || 'GET') + ' ' + url); return { ok: false, status, text: async () => JSON.stringify(body) }; }, () => ({}), () => {}, $, (x, bad) => notes.push([x, bad]), () => {});
+  await assert.rejects(make(400, { error }).api('/api/config/history/9/restore', { method: 'POST' }), e => says.test(e.message) && e.newer === true && e.status === 400);
+  await assert.rejects(make(400, { error: 'x' }).api('/a'), e => e.message === 'x' && e.newer === false);
+  await assert.rejects(make(500, '').api('/a'), e => e.message === '500' && !e.newer);
+  calls.length = 0;
+  await make(400, { error }).bkApply();
+  assert.deepStrictEqual(calls, ['POST /api/config/validate']);
+  assert(says.test(notes[notes.length - 1][0]) && /本体は何も変更していません/.test(notes[notes.length - 1][0]) && !/不正/.test(notes[notes.length - 1][0]) && notes[notes.length - 1][1]);
+  await make(400, { error: 'x' }).bkApply();
+  assert(/不正が見つかりました.*: x$/.test(notes[notes.length - 1][0]));
+  console.log('test_backup_ui: ' + (n + 1) + ' groups OK');
+})().catch(e => { console.error(e); process.exit(1); });

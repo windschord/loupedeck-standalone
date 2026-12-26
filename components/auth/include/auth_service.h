@@ -14,9 +14,8 @@ extern "C" {
 #endif
 
 /** Seed the RNG, run the PBKDF2 self-test (failure: AUTH_CORRUPT, fail closed), load the credential record from NVS (call
- *  after nvs_flash_init()), create the reset timer. nvs_was_erased: nvs_flash_erase() ran at boot, so any stored
- *  credentials are gone: logged as an error and shown on the device ("CREDENTIALS LOST") until a password is set. */
-esp_err_t auth_service_init(bool nvs_was_erased);
+ *  after nvs_keep_init()), create the reset timer. */
+esp_err_t auth_service_init(void);
 auth_kind_t auth_service_kind(void);
 
 auth_decision_t auth_service_decide(auth_policy_t policy, bool mutating, const char *cookie_hdr, const char *authz_hdr,
@@ -57,7 +56,6 @@ typedef struct {
     bool reset_failed;          /* ... and nothing was changed (NVS could not be written, no memory, crypto self-test failed at boot) */
     bool setup_active;          /* no password yet: show the one-time setup code */
     bool setup_locked;          /* no password yet, too many wrong codes: show SETUP LOCKED, the button reopens */
-    bool creds_lost;            /* NVS was erased at boot and no password has been set since */
     char setup_code[AUTH_SETUP_CODE_LEN + 1];
 } auth_reset_view_t;
 /** Feed a Loupedeck button event. true = swallow it (it belongs to the reset sequence). */

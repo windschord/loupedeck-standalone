@@ -93,7 +93,7 @@ static void boot(void)
     s_reset_ok = s_ops_unsaved = false;
     s_last_view_key = 0;
     g_us = 1000000;
-    CHECK(auth_service_init(false) == ESP_OK);
+    CHECK(auth_service_init() == ESP_OK);
     auth_service_set_ui_notify(notified);
 }
 
@@ -240,25 +240,6 @@ static void test_ops_not_saved(void)
     CHECK(setup(PW2) == AUTH_OK && !g_nvs.ops && !auth_service_ops_unsaved());
 }
 
-/* NVS was erased at boot: a reset that fails does not hide that */
-static void test_creds_lost(void)
-{
-    char want[100];
-    memset(&g_nvs, 0, sizeof(g_nvs));
-    boot();
-    s_creds_lost = true;
-    g_read_only = true;
-    press_reset();
-    CHECK(shows(AUTH_SCREEN_ALERT, FAILED));
-    pass_ms(DONE_SHOW_MS);
-    snprintf(want, sizeof(want), "CREDENTIALS LOST|%s|ENTER IT IN|THE WEB UI", s_auth.setup_code);
-    CHECK(shows(AUTH_SCREEN_SETUP, want));
-    g_read_only = false;
-    press_reset();
-    pass_ms(DONE_SHOW_MS);
-    CHECK(setup_screen("SETUP CODE"));
-}
-
 static void test_reset_failed(void)
 {
     new_device();
@@ -302,8 +283,8 @@ static void test_screen(void)
     CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_PROGRESS && strcmp(s.label[0], "RESET PW") == 0 && strcmp(s.label[2], "3 / 10 s") == 0);
     v = (auth_reset_view_t){ .setup_locked = true };
     CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_ALERT && strcmp(s.label[0], "SETUP LOCKED") == 0);
-    v = (auth_reset_view_t){ .setup_active = true, .creds_lost = true, .setup_code = "123456" };
-    CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_SETUP && strcmp(s.label[0], "CREDENTIALS LOST") == 0 && strcmp(s.label[1], "123456") == 0);
+    v = (auth_reset_view_t){ .setup_active = true, .setup_code = "123456" };
+    CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_SETUP && strcmp(s.label[0], "SETUP CODE") == 0 && strcmp(s.label[1], "123456") == 0);
 }
 
 int main(void)
@@ -311,7 +292,6 @@ int main(void)
     test_reset_saved();
     test_reset_not_saved();
     test_ops_not_saved();
-    test_creds_lost();
     test_reset_failed();
     test_refused();
     test_screen();

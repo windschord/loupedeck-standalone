@@ -1,4 +1,4 @@
-/* Host tests for config_format.c: the format number of config.json and the conversion of older files (REQ-0038, REQ-0039) */
+/* Host tests for config_format.c: the format number of config.json and the conversion of older files (REQ-0038, REQ-0052) */
 #include <stdio.h>
 #include <string.h>
 #include "config_format.h"
@@ -17,13 +17,15 @@ static bool fails(cJSON *r) { (void)r; return false; }
 static const config_step_t steps[] = { NULL, add_a, NULL, a_to_b };
 static const config_step_t bad_steps[] = { NULL, fails };
 
+static char g_err[128];
 static void convert(const char *in, int current, const config_step_t *st, esp_err_t want, int want_from, const char *want_text)
 {
-    char err[96] = "";
+    char *const err = g_err;
+    err[0] = 0;
     int from = -1;
     cJSON *j = cJSON_Parse(in);
     CHECK(j != NULL);
-    CHECK(config_convert(j, current, st, &from, err, sizeof(err)) == want);
+    CHECK(config_convert(j, current, st, &from, err, sizeof(g_err)) == want);
     CHECK(from == want_from);
     CHECK((want == ESP_OK) == (err[0] == 0));
     char *t = cJSON_PrintUnformatted(j);
@@ -48,6 +50,7 @@ int main(void)
     convert("{}", 2, bad_steps, ESP_FAIL, 1, "{}");
     /* newer: unchanged */
     convert("{\"format\":5,\"x\":0}", 4, steps, ESP_ERR_NOT_SUPPORTED, 5, "{\"format\":5,\"x\":0}");
+    CHECK(strcmp(g_err, "format 5 is newer than this firmware (up to 4): update the firmware, then load it again") == 0);
     /* not a number of a format */
     static const char *const bad[] = { "{\"format\":0}", "{\"format\":-1}", "{\"format\":1.5}", "{\"format\":\"1\"}", "{\"format\":null}",
                                        "{\"format\":10000000}" };
