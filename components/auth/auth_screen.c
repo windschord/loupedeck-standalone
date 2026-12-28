@@ -21,7 +21,7 @@ bool auth_screen(const auth_reset_view_t *v, auth_screen_t *out)
         snprintf(n, sizeof(n), "%u s LEFT", (unsigned)((v->confirm_left_ms + 999) / 1000));
         put(out, AUTH_SCREEN_ALERT, "RESET PW?", "PRESS BTN 8", "TO CONFIRM", n);
     } else if (v->reset_failed) {
-        put(out, AUTH_SCREEN_ALERT, "RESET FAILED", "NOTHING CHANGED", "RESTART AND", "TRY AGAIN");
+        put(out, AUTH_SCREEN_ALERT, "RESET FAILED", "RESTART", "STILL FAILS?", "REFLASH");
     } else if (v->setup_locked) {   /* too many wrong codes since boot: only the physical button reopens setup */
         put(out, AUTH_SCREEN_ALERT, "SETUP LOCKED", "PRESS ROUND", "BUTTON AT", "RIGHT END");
     } else if (v->done_recent) {

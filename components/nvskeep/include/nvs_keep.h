@@ -16,3 +16,7 @@ typedef enum {
 esp_err_t nvs_keep_init(nvs_keep_result_t *result);
 /* True if nvs_keep_init() ended with NVS_KEEP_READ_ONLY: until the next restart every change is refused (ESP_ERR_NVS_READ_ONLY). */
 bool nvs_keep_read_only(void);
+
+/* REQ-0055: the end of every message that a change was refused because it could not be saved. The device cannot tell the causes
+ * apart, so there is one advice. */
+#define NVS_KEEP_ADVICE "再起動で直らなければ、ファームウェアを書き直してください。"
