@@ -69,7 +69,7 @@ assert.strictEqual(draw({ label: 'Vol\nDesk' }, false)[0].t, 'Vol\nDesk', 'a key
 assert.deepStrictEqual([draw({ label: 'A  B', label_size: 'small' }, true)[0].t, draw({ label: 'A  B' }, false)[0].t], ['A B', 'A  B']);
 /* with a built-in icon (draw_icon_key, draw_state_key, draw_icon_side) */
 const texts = (label, size, toggle) => builtinView({ icon: 'builtin:play', label }, size, toggle).kids.map(num);
-assert(render.includes('sf->w - 2 * KEY_EDGE, LV_TEXT_ALIGN_CENTER') && /const int x = 10, w = sf->w - x - KEY_EDGE;/.test(render), 'the widths below are those of the device');
+assert(/static void draw_icon_key\([^)]*\)\n\{(?:(?!\n\}).|\n(?!\}))*sf->w - 2 \* KEY_EDGE/.test(render) && /const int x = 10, w = sf->w - x - KEY_EDGE;/.test(render), 'the widths below are those of the device');
 const icon1 = (label, w) => { const f = fits(label, 2, w, 16); return { t: f.t, size: f.size, lh: 16 }; };
 for (const label of ['Play', 'Desk light', 'Living Room', 'Conversation', 'Conversations about it']) {
   assert.deepStrictEqual(texts(label, 40, false), [icon1(label, 90 - 2 * KEY_EDGE)]);
