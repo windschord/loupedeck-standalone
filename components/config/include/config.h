@@ -52,7 +52,8 @@ extern "C" {
 #define CONFIG_FONT_PATH     CONFIG_FONT_DIR "/label.ttf"
 #define CONFIG_FONT_UPLOAD_PATH CONFIG_FONT_DIR "/upload.ttf"  /* not checked yet */
 #define CONFIG_FONT_MAX_BYTES (3 * 1024 * 1024)
-#define CONFIG_MAX_BYTES     (32 * 1024)
+#define CONFIG_MAX_BYTES     (32 * 1024)          /* without the members that the firmware sets itself: "format", "saved_at", "history" */
+#define CONFIG_MAX_FILE_BYTES (CONFIG_MAX_BYTES + 128) /* with them: a config.json, a version or the body of a request */
 #define CONFIG_MAX_PAGES     16
 #define CONFIG_BUTTON_COUNT  8    /* round buttons under the screen = page selectors */
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
@@ -143,16 +144,20 @@ typedef struct {
     int converted_from;       /* this boot converted config.json from this older format (0: no). It is kept as
                                * config.json.format-N */
     bool convert_failed;      /* ... but the result is only in RAM: config.json is unchanged and is converted again next time */
-    int newer_format;         /* config.json has this format, which is too new (0: no): running on the defaults, the file stays
-                               * as it is until a save, which first copies it to config.json.format-N */
     char note[96];            /* last problem, human readable ("" if none) */
 } config_storage_info_t;
 
 /**
+ * REQ-0051: the format of config.json if it is newer than what this firmware knows, else 0. Changes nothing. For after
+ * storage_mount() and before anything else: with another answer than 0 this firmware must not run on the card.
+ */
+int config_newer_format(void);
+
+/**
  * Load (or create the default) config from the card, which storage_mount() has mounted. Posts CONFIG_EVT_RELOADED. If the
  * card has never been used by this firmware, the data of an older firmware is first copied from the internal flash. The
- * defaults are written only if there is no config.json. An older format is converted and stored (converted_from), a newer one is
- * not touched (newer_format). If config.json is invalid (it is then copied to config.json.bad) or
+ * defaults are written only if there is no config.json. An older format is converted and stored (converted_from); a newer one is
+ * ESP_ERR_NOT_SUPPORTED (config_newer_format()), and not touched. If config.json is invalid (it is then copied to config.json.bad) or
  * cannot be read, or the flash cannot be copied, the defaults are used in RAM only (config_storage_info().degraded); a save
  * then keeps the old file as config.json.bad if it can, or is refused until the flash was copied.
  */
@@ -168,6 +173,11 @@ esp_err_t config_storage_format(bool *erased);
 
 /** Convert a parsed config document of an older format, then validate it. ESP_ERR_NOT_SUPPORTED: made by a newer firmware. */
 esp_err_t config_check(cJSON *root, char *err, size_t err_len);
+/** What config_set_from_text() checks, without saving anything. ESP_ERR_NO_MEM: not known; other errors: the text is refused. */
+esp_err_t config_check_text(const char *text, char *err, size_t err_len);
+/** The part of a save that can refuse it because the config.json that it replaces cannot be kept (ESP_ERR_INVALID_STATE): to be
+ *  called before other things are changed together with the config. Makes the copy, but does not replace config.json. */
+esp_err_t config_prepare_save(char *err, size_t err_len);
 /** Validate a parsed config document of the current format. err receives a human readable reason. */
 esp_err_t config_validate(const cJSON *root, char *err, size_t err_len);
 /**

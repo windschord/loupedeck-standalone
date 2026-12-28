@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Render the "insert SD card" key texts to 1-bit bitmaps (components/storage/sd_message_data.h).
+"""Render the "insert SD card" and "flash a newer firmware" key texts to 1-bit bitmaps (components/storage/sd_message_data.h).
 
 The built-in LVGL fonts have no Japanese glyphs and the user's own font lives on the SD card, so the texts that are
-shown while there is no card must be part of the firmware. Needs Pillow and a Japanese TrueType font:
+shown while the firmware does not start must be part of the firmware. Needs Pillow and a Japanese TrueType font:
 
     python3 scripts/gen_sd_message.py /usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf
 """
@@ -16,6 +16,7 @@ W, H = 88, 48  # cell inside a 90x90 key; W is a multiple of 8
 MESSAGES = {
     "no_card": [["SD", "カード", "を挿して", "ください"]],
     "unreadable": [["SD", "カードを", "読めま", "せん"], ["FAT32で", "フォー\nマット", "して", "ください"]],
+    "old_firmware": [["新しい", "ファーム\nウェアを", "書き\n込んで", "ください"]],
 }
 
 
