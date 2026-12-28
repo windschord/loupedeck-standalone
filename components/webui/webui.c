@@ -259,8 +259,8 @@ static esp_err_t h_icons_js(httpd_req_t *req)
     return httpd_resp_send(req, icons_js_start, icons_js_end - icons_js_start - 1); /* -1: appended NUL */
 }
 
-/* The font of the labels for the page (Montserrat Medium like in the firmware, www/licenses). It never changes under this address, so the
- * browser may keep it: the page asks for it once, not at every visit. */
+/* The font of the labels for the page (Montserrat Medium like in the firmware, www/licenses). The browser may keep it and not ask again:
+ * the page asks for it with a checksum of its content (label.woff2?v=..., checked by test_label_fit.js), so another font has another address. */
 static esp_err_t h_label_font(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "font/woff2");

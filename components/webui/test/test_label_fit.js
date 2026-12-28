@@ -41,25 +41,56 @@ for (const [s, w, h, t] of jobs) {
 assert(small.size === 7 && cut > 100, 'the jobs reach every size and the cut');
 
 /* the preview: where the text is, in a document that only remembers what was set */
-const labelView = new Function('document', pure[0] + html.match(/function labelView\(k,side\)\{[\s\S]*?return s;\}\n/)[0] + ';return labelView;')
-  ({ createElement: () => ({ style: {} }) });
-const box = (k, side) => { const s = labelView(k, side), px = v => parseInt(v, 10); return { t: s.textContent, size: px(s.style.fontSize), left: px(s.style.left) + 2, w: px(s.style.width),
-  top: px(s.style.top) + 2, bottom: px(s.style.top) + 2 + s.textContent.split('\n').length * px(s.style.lineHeight), color: s.style.color }; };
-for (const side of [false, true]) for (const label_pos of ['top', 'center', 'bottom', undefined]) for (const label of ['A', 'SmartHome', 'Living Room Ceiling Light', 'リビングの照明']) {
-  const b = box({ label, label_pos, label_size: 'large' }, side), W = side ? 60 : 90, x = side ? 6 : 5, y0 = side ? 7 : 5;
-  assert(b.left >= x && b.left + b.w <= W - x && b.top >= y0 && b.bottom <= 85, 'inside the visible part: ' + JSON.stringify([side, label_pos, label, b]));
+const render = fs.readFileSync(path.join(__dirname, '../../render/render.c'), 'utf8');
+const edge = n => Number(render.match(new RegExp('#define ' + n + ' (\\d+)'))[1]);
+const [KEY_EDGE, SIDE_EDGE, SIDE_EDGE_Y] = ['KEY_EDGE', 'SIDE_EDGE', 'SIDE_EDGE_Y'].map(edge);
+assert(/#define LABEL RT_10\n/.test(render), 'the smallest size of a label of the user');
+const el = () => ({ style: {}, kids: [], appendChild(c) { this.kids.push(c); } });
+const src = n => html.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n(?=function |/\\*|const )'))[0];
+const { drawLabel, builtinView, knownIcon } = new Function('document', 'BUILTIN_ICONS', pure[0] + html.match(/==ICON-PURE-BEGIN==[^\n]*\n([\s\S]*?)\/\* ==ICON-PURE-END== \*\//)[1] +
+  src('drawLabel') + src('builtinView') + ';return {drawLabel,builtinView,knownIcon};')({ createElement: el }, { play: '<path d="M0 0" />' });
+const px = v => parseInt(v, 10), num = o => ({ t: o.textContent, size: px(o.style.fontSize), lh: px(o.style.lineHeight) });
+const draw = (k, side) => { const d = el(); drawLabel(d, k, side); return d.kids.map(s => ({ ...num(s), left: px(s.style.left) + 2, w: px(s.style.width), top: px(s.style.top) + 2, color: s.style.color })); };
+const fits = (t, size, w, h) => { const f = labelFit(t, size, w, h); return { t: f.lines.join('\n'), size: f.px, lh: f.lh, n: f.lines.length }; };
+for (const side of [false, true]) for (const label_pos of ['top', 'center', 'bottom', undefined]) for (const label_size of ['small', 'medium', 'large', undefined])
+  for (const label of ['A', 'SmartHome', 'Living Room Ceiling Light', 'リビングの照明']) {
+    const [W, x, y] = side ? [60, SIDE_EDGE, SIDE_EDGE_Y] : [90, KEY_EDGE, KEY_EDGE], h = 90 - 2 * y;
+    const f = fits(label, { small: 2, medium: 5, large: 6 }[label_size || (side ? 'small' : 'medium')], W - 2 * x, h), th = f.n * f.lh;
+    assert.deepStrictEqual(draw({ label, label_pos, label_size }, side), [{ t: f.t, size: f.size, lh: f.lh, left: x, w: W - 2 * x,
+      top: y + ({ top: 0, bottom: h - th }[label_pos] ?? Math.trunc((h - th) / 2)), color: '#fff' }], JSON.stringify([side, label_pos, label_size, label]));
+  }
+assert.strictEqual(draw({ label: 'x', label_color: '#123456' }, true)[0].color, '#123456');
+for (const k of [undefined, {}, { label: '' }]) assert.deepStrictEqual(draw(k, false), [], 'nothing to show');
+/* a side screen: the first line on its own, the rest below it as large as it fits (draw_side_text) */
+const two = draw({ label: 'Vol\nDesk' }, true);
+assert.deepStrictEqual(two.map(s => [s.t, s.size, s.top]), [['Vol', 14, SIDE_EDGE_Y], ['Desk', 18, SIDE_EDGE_Y + 16 + 2 + Math.trunc((90 - 2 * SIDE_EDGE_Y - 18 - 21) / 2)]]);
+assert.strictEqual(draw({ label: 'Vol\nDesk' }, false)[0].t, 'Vol\nDesk', 'a key: one text');
+/* runs of spaces: the device keeps them only on a key */
+assert.deepStrictEqual([draw({ label: 'A  B', label_size: 'small' }, true)[0].t, draw({ label: 'A  B' }, false)[0].t], ['A B', 'A  B']);
+/* with a built-in icon (draw_icon_key, draw_state_key, draw_icon_side) */
+const texts = (label, size, toggle) => builtinView({ icon: 'builtin:play', label }, size, toggle).kids.map(num);
+assert(render.includes('sf->w - 2 * KEY_EDGE, LV_TEXT_ALIGN_CENTER') && /const int x = 10, w = sf->w - x - KEY_EDGE;/.test(render), 'the widths below are those of the device');
+const icon1 = (label, w) => { const f = fits(label, 2, w, 16); return { t: f.t, size: f.size, lh: 16 }; };
+for (const label of ['Play', 'Desk light', 'Living Room', 'Conversation', 'Conversations about it']) {
+  assert.deepStrictEqual(texts(label, 40, false), [icon1(label, 90 - 2 * KEY_EDGE)]);
+  assert.deepStrictEqual(texts(label, 26, true), [icon1('--', 73), icon1(label, 90 - 10 - KEY_EDGE)]);
 }
-assert.deepStrictEqual(box({ label: 'SmartHome', label_size: 'small' }, false).t, 'SmartHome');
-assert.strictEqual(box({ label: 'Music' }, false).size, 20, 'a key: medium unless set');
-assert.strictEqual(box({ label: 'Page' }, true).size, 14, 'a side screen: small unless set');
-assert.strictEqual(box({ label: 'x', label_color: '#123456' }, true).color, '#123456');
-assert(box({ label: 'a', label_pos: 'top' }, false).top < box({ label: 'a' }, false).top && box({ label: 'a' }, false).top < box({ label: 'a', label_pos: 'bottom' }, false).top);
-for (const k of [undefined, {}, { label: '' }]) assert.strictEqual(labelView(k, false).textContent, undefined, 'nothing to show');
+assert.deepStrictEqual(texts('', 40, false), []);
+const sideText = label => texts(label, 26, false).map(o => [o.t, o.size, o.lh]);
+assert.deepStrictEqual(sideText('Volume'), [['Volume', fits('Volume', 2, 60 - 2 * SIDE_EDGE, 48).size, fits('Volume', 2, 60 - 2 * SIDE_EDGE, 48).lh]]);
+for (const [label, t] of [['Play/Pause', 'Play/\nPause'], ['Up/Down', 'Up/\nDown'], ['On/Off', 'On/\nOff']]) assert.deepStrictEqual(sideText(label), [[t, 14, 16]], label + ': broken after the "/"');
+assert.deepStrictEqual(sideText('Left room/Right side').map(o => o[0].split('\n').length), [3]);
+assert.deepStrictEqual(sideText('A/B'), [['A/B', 14, 16]], 'short enough for one line');
+/* an icon name that this firmware does not have: a plain label, like on the device */
+assert(knownIcon('builtin:play') && !knownIcon('builtin:from-a-newer-firmware') && !knownIcon('') && !knownIcon(undefined) && !knownIcon('a.rgb565'));
+
+/* the address of the font has the checksum of its content: the browser keeps the file for a year */
+const sum = require('crypto').createHash('sha256').update(fs.readFileSync(path.join(__dirname, '../www/label.woff2'))).digest('hex').slice(0, 8);
+assert(html.includes('font-display:swap;src:url(label.woff2?v=' + sum + ')'), 'label.woff2 changed: write ?v=' + sum + ' in index.html (and the text does not wait for the font)');
 
 /* speed: the whole preview (12 keys, 6 side screens) is far below a frame (16 ms) */
 const t0 = process.hrtime.bigint();
 for (let i = 0; i < 200; i++) for (let j = 0; j < 18; j++) labelFit(jobs[(i * 18 + j) % jobs.length][3], 5, 76, 76);
 const ms = Number(process.hrtime.bigint() - t0) / 1e6 / 200;
 assert(ms < 16, 'layout of 18 labels: ' + ms + ' ms');
-assert(/font-display:swap;src:url\(label\.woff2\)/.test(html), 'the text does not wait for the font');
 console.log('test_label_fit: ' + jobs.length + ' labels as in the firmware, 18 labels in ' + ms.toFixed(2) + ' ms');

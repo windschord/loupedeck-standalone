@@ -15,10 +15,10 @@
  .key.sel{border-color:#ff0}
  .bi{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;line-height:16px}
  .bi svg{flex:none}
- @font-face{font-family:LDLabel;font-weight:500;font-display:swap;src:url(label.woff2) format("woff2")} /* the font of the firmware */
+ @font-face{font-family:LDLabel;font-weight:500;font-display:swap;src:url(label.woff2?v=7c53de6a) format("woff2")} /* the font of the firmware: Montserrat, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat), SIL Open Font License 1.1 (https://openfontlicense.org) */
  .bi div,.lf{white-space:pre;text-align:center;font-family:LDLabel,system-ui,sans-serif;font-weight:500;font-kerning:none;font-variant-ligatures:none}
- .bi.tg{align-items:flex-start;justify-content:flex-end;gap:0;padding:0 2px 5px 9px}
- .bi.tg svg{position:absolute;left:10px;top:9px}
+ .bi.tg{align-items:flex-start;justify-content:flex-end;gap:1px;padding:0 2px 5px 8px} .bi.nm{gap:10px;padding-top:8px} .bi.sd{gap:5px}
+ .bi.tg svg{position:absolute;left:9px;top:9px}
  .key canvas{position:absolute;inset:0;width:100%;height:100%}
  .lf{position:absolute;text-shadow:0 0 3px #000,0 0 3px #000}
  .panel{min-width:300px;max-width:520px;flex:1}
@@ -291,12 +291,14 @@ const builtinName=v=>typeof v==='string'&&v.startsWith('builtin:')?v.slice(8):''
 /* '' for anything that is not a built-in icon or not a colour: the result is used as HTML */
 function builtinSvg(v,size,color){const n=builtinName(v);if(!n||!Object.prototype.hasOwnProperty.call(BUILTIN_ICONS,n)||!/^#[0-9a-fA-F]{6}$/.test(color))return '';
  return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="'+color+'" color="'+color+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+BUILTIN_ICONS[n]+'</svg>';}
+/* a name that this firmware does not have is drawn like no icon */
+const knownIcon=v=>builtinSvg(v,1,'#000000')!=='';
 /* fields of a key / knob entry from the icon inputs: icon_color only where it is used (a built-in icon, an on/off key), and only if it differs from the text colour */
 function iconFields(icon,color,labelColor,toggle){const o={};if(icon)o.icon=icon;if((builtinName(icon)||toggle)&&color!==labelColor)o.icon_color=color;if(toggle)o.toggle=true;return o;}
 /* ==ICON-PURE-END== */
 /* preview of a key / side screen with a built-in icon; toggle: laid out like an on/off key whose state is not known */
-function builtinView(k,size,toggle){const d=document.createElement('div');d.className='bi'+(toggle?' tg':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
- const side=size===26&&!toggle,line=t=>{const l=document.createElement('div'),f=labelFit(t,2,side?46:toggle?73:76,side?48:16);l.textContent=f.lines.join('\n');l.style.fontSize=f.px+'px';l.style.lineHeight=(side?f.lh:16)+'px';l.style.color=k.label_color||'#fff';d.appendChild(l);};
+function builtinView(k,size,toggle){const side=size===26&&!toggle,d=document.createElement('div');d.className='bi'+(toggle?' tg':side?' sd':k.label?' nm':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
+ const line=t=>{const l=document.createElement('div'),f=side?iconSideFit(t):labelFit(fitClean(t),2,toggle?73:76,16);l.textContent=f.lines.join('\n');l.style.fontSize=f.px+'px';l.style.lineHeight=(side?f.lh:16)+'px';l.style.color=k.label_color||'#fff';d.appendChild(l);};
  if(toggle)line('--');if(k.label)line(k.label);return d;}
 /* the icon list: none, the files on the card, the built-in icons */
 function iconOptions(s,files){const cur=s.value;s.innerHTML='<option value="">(なし)</option>';const add=(p,v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;p.appendChild(o);};
@@ -315,7 +317,7 @@ const FIT_PX=[10,12,14,16,18,20,28], FIT_LH=[11,15,16,18,21,22,30], FIT_W=[
 '558eche4778c5857d7cbdcccdc55cccblffehddfg6aecjghehfccgenddd777caccebec7ee66c6ledee8a8ebibba767c86',
 '88bkhoj699bg6b6ajaggjghhih66ggggtllknjimn9ekhrnokokhgmkwjii9a9gehhjgjhajj88h8ujijjcecjgpfgfa8agc9'];
 const FIT_SIZE={small:2,medium:5,large:6};
-/* a character these fonts do not have: Japanese is as wide as it is high */
+/* a character these fonts do not have, for a font of the user: a guess, Japanese is as wide as it is high */
 function fitWidth(size,s){let n=0;for(const ch of s){const c=ch.codePointAt(0),i=c>=32&&c<127?c-32:c===0xb0?95:c===0x2022?96:-1;
  n+=i>=0?parseInt(FIT_W[size][i],36):c>=0x2e80?FIT_PX[size]:Math.round(FIT_PX[size]*.6);}return n;}
 const fitAnywhere=c=>c>=0x3000&&c<=0x9fff||c>=0xf900&&c<=0xfaff||c>=0xff01&&c<=0xff60;
@@ -329,21 +331,28 @@ function fitWrap(t,size,w,jp,max){const s=[...t],out=[],n=s.length,W=(a,b,tail)=
    if(W(p,e,'')>w){if(end>p)break;if(!max)return null;end=cut(p,e);dots=true;next=sp(e);break;}
    end=e;next=sp(e);}
   if(s[next]==='\n')next++;
-  if(out.length+1===max&&!dots&&s.slice(next).some(c=>c!==' '&&c!=='\n')){end=cut(p,end);dots=true;}
+  if(out.length+1===max&&!dots&&s.slice(next).some(c=>c!==' '&&c!=='\n')){const eol=s.indexOf('\n',p);end=cut(p,eol<0?n:eol);dots=true;}
   out.push(s.slice(p,end).join('')+(dots?'...':''));
   if(out.length===max)return out;
   p=next;}}
-/* start: the size it would like; w, h: the box in px. A label of the user gets as small as it takes to show all of it. */
+/* start: the size it would like; w, h: the box in px. A label of the user gets as small as it takes to show all of it (LABEL in render.c). */
 function labelFit(t,start,w,h){const r=(size,lines)=>({px:FIT_PX[size],lh:FIT_LH[size],lines});
- for(let size=start;size>=0;size--)for(const jp of size<=2?[false,true]:[false]){const l=fitWrap(t,size,w,jp,0);if(!l)continue;
-  if(l.length*FIT_LH[size]<=h)return r(size,l);}
+ for(let size=start;size>=0;size--)for(const jp of size<=2?[false,true]:[false]){const l=fitWrap(t,size,w,jp,0);if(l&&l.length*FIT_LH[size]<=h)return r(size,l);}
  return r(0,fitWrap(t,0,w,true,Math.max(1,Math.floor(h/FIT_LH[0]))));}
+/* spaces as rt_sanitize() leaves them: the device calls it for everything but the plain label of a key */
+const fitClean=t=>t.split('\n').map(l=>l.trim().replace(/[ \u3000]+/g,' ')).join('\n');
+/* the text below the built-in icon of a side screen (draw_icon_side): "Prev/Next" that is too long for one line is broken after the "/" */
+function iconSideFit(t){t=fitClean(t);const i=t.indexOf('/'),two=i>=0&&Math.max(...t.split('\n').map(l=>fitWidth(2,l)))>46;
+ return labelFit(two?t.slice(0,i+1)+'\n'+t.slice(i+1):t,2,46,48);}
 /* ==LABELFIT-PURE-END== */
-/* the label where the device draws it: inside the part that its frame does not cover (KEY_EDGE, SIDE_EDGE in render.c); the box has a border of 2 px */
-function labelView(k,side){const x=7,y=side?8:7,w=(side?60:90)-2*x,h=90-2*y,s=document.createElement('span');s.className='lf';if(!k||!k.label)return s;
- const f=labelFit(k.label,FIT_SIZE[k.label_size||(side?'small':'medium')],w,h),th=f.lines.length*f.lh;s.textContent=f.lines.join('\n');
- s.style.color=k.label_color||'#fff';s.style.fontSize=f.px+'px';s.style.lineHeight=f.lh+'px';s.style.left=x-2+'px';s.style.width=w+'px';
- s.style.top=y-2+({top:0,bottom:h-th}[k.label_pos]??Math.floor((h-th)/2))+'px';return s;}
+/* The label where the device draws it: inside the part that its frame does not cover (KEY_EDGE, SIDE_EDGE in render.c). The box d has a
+   border of 2 px. A side screen shows the first line of several on its own, the rest below it (draw_side_text). */
+function drawLabel(d,k,side){if(!k||!k.label)return;const x=7,y=side?8:7,w=(side?60:90)-2*x,h=90-2*y,size=FIT_SIZE[k.label_size||(side?'small':'medium')];
+ const put=(t,start,y,h,pos)=>{const f=labelFit(t,start,w,h),th=f.lines.length*f.lh,s=document.createElement('span');s.className='lf';s.textContent=f.lines.join('\n');
+  s.style.color=k.label_color||'#fff';s.style.fontSize=f.px+'px';s.style.lineHeight=f.lh+'px';s.style.left=x-2+'px';s.style.width=w+'px';
+  s.style.top=y-2+(pos==='top'?0:pos==='bottom'?h-th:Math.trunc((h-th)/2))+'px';d.appendChild(s);};
+ const t=side?fitClean(k.label):k.label,i=side?t.indexOf('\n'):-1;if(i<0){put(t,size,y,h,k.label_pos);return;}
+ const top=y+FIT_LH[size]+2;put(t.slice(0,i),size,y,FIT_LH[size]);put(t.slice(i+1).replace(/\n/g,' '),5,top,90-y-top);}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
@@ -358,9 +367,9 @@ async function drawGrid(){
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
   d.onclick=()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();};
-  if(k&&(builtinName(k.icon)||(k.toggle&&!k.icon))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(d);continue;}
-  if(k&&k.icon){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
-  d.appendChild(labelView(k,false));g.appendChild(d);}
+  if(k&&(knownIcon(k.icon)||(k.toggle&&(!k.icon||builtinName(k.icon))))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(d);continue;}
+  if(k&&k.icon&&!builtinName(k.icon)){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+  drawLabel(d,k,false);g.appendChild(d);}
 }
 function knob(i){return (cfg.pages[pg].knobs||[]).find(k=>k.index===i);}
 async function loadSideIcon(name){ if(sideCache[name])return sideCache[name];
@@ -376,10 +385,10 @@ async function drawKnobs(){
  for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const g=$(col);g.innerHTML='';
   for(const i of ids){const k=knob(i);const d=document.createElement('div');d.className='knob'+(i===ksel?' sel':'');
    d.style.background=(k&&k.bg)||'#111';
-   if(k&&builtinName(k.icon)&&hasSide){d.appendChild(builtinView(k,26,false));}
-   else if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+   if(k&&knownIcon(k.icon)&&hasSide){d.appendChild(builtinView(k,26,false));}
+   else if(k&&k.icon&&!builtinName(k.icon)&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
    const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
-   if(!(k&&hasSide&&builtinName(k.icon)))d.appendChild(labelView(k,true));
+   if(!(k&&hasSide&&knownIcon(k.icon)))drawLabel(d,k,true);
    d.onclick=()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();};g.appendChild(d);}}
 }
 /* ---- action form: pure functions (form model <-> action JSON). Extracted and unit-tested by components/webui/test/test_action_form.js ---- */
