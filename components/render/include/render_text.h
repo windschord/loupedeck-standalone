@@ -38,13 +38,12 @@ typedef struct {
 
 /**
  * REQ-0056: lay `text` out inside w x h px: the largest size <= start at which it is whole, broken only between words ('\n' and spaces;
- * between Japanese characters from RT_14 down). Below `floor` it only gets smaller to keep a word whole, not to show more lines.
- * What still does not fit is cut with "...": a word that is too wide even at RT_10 at its end (then in the size `floor`), too many lines
- * at the end of the last one.
- * Writes the lines to out (cap bytes, separated by '\n', never longer than w) and their number to *lines (0 for an empty text).
- * Returns the size. The Web UI does the same (labelFit in www/label_fit.js; test/test_label_fit.sh compares the two).
+ * between Japanese characters from RT_14 down). At `min` (or a smaller start) what still does not fit is replaced by "...": the end of a
+ * word that is too wide, or of the last line.
+ * Writes the lines to out (cap bytes, separated by '\n', never wider than w) and their number to *lines (0 for an empty text).
+ * Returns the size. The Web UI does the same: labelFit() in components/webui/www/index.html.
  */
-int rt_fit(const char *text, int start, int floor, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
+int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
 
 /** true when the line is non-empty and made only of symbol glyphs (private-use U+E000..F8FF, e.g. LV_SYMBOL_*) and spaces. */
 bool rt_is_symbol_line(const char *s);

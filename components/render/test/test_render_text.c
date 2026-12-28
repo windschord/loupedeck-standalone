@@ -39,12 +39,12 @@ static int fh(void *ctx, int size)
     return rt_px[size] + 2;
 }
 
-static void fit(const char *text, int start, int floor, int w, int h, int size, const char *want)
+static void fit(const char *text, int start, int min, int w, int h, int size, const char *want)
 {
     static const rt_fonts_t f = { fw, fh, NULL };
     char out[128];
     int lines = -1, n = 0;
-    const int got = rt_fit(text, start, floor, w, h, &f, out, sizeof(out), &lines);
+    const int got = rt_fit(text, start, min, w, h, &f, out, sizeof(out), &lines);
     for (const char *c = want; *want && c; c = strchr(c, '\n'), c = c ? c + 1 : NULL) {
         n++;
     }
@@ -72,25 +72,23 @@ static void test_fit(void)
     fit("a \n b\n", RT_20, RT_10, 76, 76, RT_20, "a\nb");
     fit("", RT_20, RT_10, 76, 76, RT_20, "");
     fit("   ", RT_20, RT_10, 76, 76, RT_20, "");
-    /* too many lines: smaller, down to `floor`; there the last line is cut */
+    /* not whole: smaller, down to `min`; there it is cut, and the last line is as full as it can be */
     fit("Kitchen ceiling light", RT_14, RT_10, 49, 36, RT_10, "Kitchen\nceiling\nlight");
+    fit("Kitchen ceiling light", RT_20, RT_12, 49, 36, RT_12, "Kitchen\nceili...");
     fit("Kitchen ceiling light", RT_14, RT_14, 49, 36, RT_14, "Kitchen\nceil...");
-    fit("Kitchen ceiling light", RT_20, RT_14, 49, 36, RT_14, "Kitchen\nceil...");
     fit("Night Walk Home", RT_14, RT_14, 40, 16, RT_14, "Ni...");
-    fit("Kitchen ceiling light on", RT_14, RT_10, 35, 24, RT_10, "Kitchen\nceil...");
+    fit("Night Walk Home", RT_14, RT_14, 77, 16, RT_14, "Night Wa...");
+    fit("aa bb cc dd ee", RT_14, RT_14, 45, 16, RT_14, "aa...");     /* no space before the dots */
     fit("a\nb\nc", RT_14, RT_10, 76, 24, RT_10, "a\nb...");
     fit("a\nb \n ", RT_14, RT_10, 76, 32, RT_14, "a\nb");         /* nothing follows: no dots */
     fit("a\nb\n\n", RT_14, RT_10, 76, 24, RT_10, "a\nb");
-    fit("aa bb cc", RT_14, RT_14, 45, 16, RT_14, "aa...");       /* no space before the dots */
     fit("曲 曲曲曲 曲曲", RT_14, RT_14, 49, 32, RT_14, "曲 曲曲\n曲 曲曲"); /* whole rather than cut */
-    /* below `floor`, but only as far as it takes to keep a word whole */
-    fit("Unforgotten days of rain", RT_14, RT_14, 55, 24, RT_10, "Unforgotten\ndays of...");
     /* a word that is too wide at every size */
-    fit("Unbelievable", RT_14, RT_14, 46, 36, RT_14, "Unb...");
+    fit("Unbelievable", RT_14, RT_12, 46, 36, RT_12, "Unbe...");
     fit("Unbelievable", RT_20, RT_10, 46, 74, RT_10, "Unbeli...");
     fit("Unbelievable day", RT_14, RT_14, 46, 36, RT_14, "Unb...\nday");
     fit("W", RT_14, RT_10, 3, 36, RT_10, "...");
-    /* a start below the floor is kept */
+    /* a start below `min` is kept */
     fit("Unbelievable", RT_12, RT_14, 40, 36, RT_12, "Unb...");
     /* Japanese has no spaces: smaller to stay on one line down to 14 px, then broken between characters, but not before 、 or ー */
     fit("照明", RT_20, RT_10, 76, 76, RT_20, "照明");

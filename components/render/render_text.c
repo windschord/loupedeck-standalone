@@ -289,7 +289,8 @@ static int wrap(const char *p, int size, int w, bool jp, int max, const rt_fonts
         }
         lines++;
         if (lines == max && !dots && next[strspn(next, " \n")]) {
-            end = p + cut(f, size, p, (size_t)(end - p), w);
+            const char *all = p + strcspn(p, "\n");   /* as much of the rest as this line holds, also the start of a word that did not fit */
+            end = p + cut(f, size, p, (size_t)(all - p), w);
             dots = true;
         }
         add(o, p, (size_t)(end - p));
@@ -303,31 +304,25 @@ static int wrap(const char *p, int size, int w, bool jp, int max, const rt_fonts
     }
 }
 
-int rt_fit(const char *text, int start, int floor, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines)
+int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines)
 {
     rt_out_t o = { .out = out, .cap = cap };
     int size = start < 0 ? 0 : start >= RT_SIZES ? RT_SIZES - 1 : start;
-    const int last = size < floor ? size : floor;   /* the size of a text that has to be cut */
-    for (; size >= 0; size--) {
+    for (;; size--) {
         for (int jp = 0; jp <= (size <= RT_14); jp++) {
-            const int lh = f->line_h(f->ctx, size);
             const int n = wrap(text, size, w, jp, 0, f, &o);
-            if (n < 0) {
-                continue;
-            }
-            if (n * lh <= h) {
+            if (n >= 0 && n * f->line_h(f->ctx, size) <= h) {
                 *lines = n;
                 return size;
             }
-            if (size <= floor) {
-                *lines = wrap(text, size, w, true, h / lh > 1 ? h / lh : 1, f, &o);
-                return size;
-            }
+        }
+        if (size <= min || size == 0) {
+            break;
         }
     }
-    const int lh = f->line_h(f->ctx, last);
-    *lines = wrap(text, last, w, true, h / lh > 1 ? h / lh : 1, f, &o);
-    return last;
+    const int max = h / f->line_h(f->ctx, size);
+    *lines = wrap(text, size, w, true, max > 1 ? max : 1, f, &o);
+    return size;
 }
 
 bool rt_is_symbol_line(const char *s)
