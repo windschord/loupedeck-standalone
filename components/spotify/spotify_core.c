@@ -499,6 +499,7 @@ int spotify_parse_playlists(const char *json, spotify_playlist_t *out, int max)
         }
         svc_utf8_copy(out[n].name, sizeof(out[n].name), nm);
         strcpy(out[n].uri, norm);
+        spotify_pick_image(cJSON_GetObjectItem(it, "images"), SPOTIFY_ART_MIN_PX, out[n].art, sizeof(out[n].art));   /* null: no picture */
         n++;
     }
     cJSON_Delete(root);

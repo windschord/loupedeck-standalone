@@ -50,7 +50,7 @@ static spotify_playlist_t *s_pl;             /* PSRAM, SPOTIFY_PLAYLISTS_MAX ent
 static int s_npl = -1;                       /* -1 = not loaded */
 static spotify_device_t s_dev[SPOTIFY_DEVICES_MAX];
 static int s_ndev = -1;
-static struct { char uri[SPOTIFY_URI_MAX]; char name[48]; } s_names[NAME_CACHE_MAX];   /* names of fixed playlists */
+static struct { char uri[SPOTIFY_URI_MAX]; char name[48]; char art[SVC_IMG_URL_MAX]; } s_names[NAME_CACHE_MAX];   /* fixed playlists */
 static int s_nnames;
 static char s_applied[48];                   /* name of the playlist the dial applied last */
 /* Identity (playlist URI / device id) of the candidate each dial binding (page + knob, SVC_DIAL_KEY) last SHOWED from a shared
@@ -316,14 +316,15 @@ static void resolve_fixed_name(const char *uri)
         }
     }
     CACHE_UNLOCK();
-    char name[48] = "";
+    char name[48] = "", art[SVC_IMG_URL_MAX] = "";
     char id[32];
     if (spotify_playlist_id(uri, id, sizeof(id))) {
         char url[160];
-        snprintf(url, sizeof(url), API "/playlists/%s?fields=name", id);
+        snprintf(url, sizeof(url), API "/playlists/%s?fields=name,images(url,width)", id);
         svc_resp_t r;
         if (call(SVC_HTTP_GET, url, NULL, &r) == ESP_OK) {
             spotify_parse_name(r.body, name, sizeof(name));
+            spotify_parse_album_art(r.body, art, sizeof(art));   /* the same "images" */
             svc_resp_free(&r);
         }
     }
@@ -335,6 +336,7 @@ static void resolve_fixed_name(const char *uri)
     if (s_nnames < NAME_CACHE_MAX) {
         strlcpy(s_names[s_nnames].uri, uri, sizeof(s_names[0].uri));
         strlcpy(s_names[s_nnames].name, name, sizeof(s_names[0].name));
+        strlcpy(s_names[s_nnames].art, art, sizeof(s_names[0].art));
         s_nnames++;
     }
     CACHE_UNLOCK();
@@ -1260,6 +1262,8 @@ static int songs_apply(int knob, int idx)
         CACHE_LOCK();
         if (s_songs.name[0]) {
             strlcpy(s_applied, s_songs.name, sizeof(s_applied));
+        } else if (strcmp(s_applied_ctx, ctx)) {
+            s_applied[0] = 0;   /* the name of another list */
         }
         strlcpy(s_applied_ctx, ctx, sizeof(s_applied_ctx));
         s_applied_ms = mono_ms();
@@ -1688,6 +1692,28 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
     return e == ESP_OK ? 0 : (int)e;
 }
 
+/* Picture of a playlist this device knows (s_cache_lock held), "" otherwise. */
+static const char *list_art(const char *uri)
+{
+    for (int i = 0; i < s_nnames; i++) {
+        if (!strcmp(s_names[i].uri, uri) && s_names[i].art[0]) {
+            return s_names[i].art;
+        }
+    }
+    for (int i = 0; i < s_npl; i++) {
+        if (!strcmp(s_pl[i].uri, uri)) {
+            return s_pl[i].art;
+        }
+    }
+    return "";
+}
+
+static void view_art(svc_view_t *out, const char *url)
+{
+    out->art = true;
+    strlcpy(out->art_url, url, sizeof(out->art_url));
+}
+
 static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
                          svc_view_t *out)
 {
@@ -1700,6 +1726,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         if (s_songs.gen == services_link_gen(&SPOTIFY) && cand < spotify_songs_count(&s_songs)) {
             const bool whole = s_songs.unavailable;
             svc_utf8_copy(out->text, sizeof(out->text), whole ? "No song list" : s_songs.t[cand].title);
+            view_art(out, whole ? list_art(s_songs.ctx) : s_songs.t[cand].art);
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, whole ? SONG_WHOLE : s_songs.t[cand].uri);
             if (knob >= 0 && knob < SVC_DIAL_KEYS) {
                 s_cand_gen[knob] = s_songs.gen;
@@ -1713,6 +1740,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             char both[200];
             snprintf(both, sizeof(both), s_np.artist[0] ? "%s - %s" : "%s", s_np.title, s_np.artist);
             svc_utf8_copy(out->text, sizeof(out->text), both);
+            view_art(out, s_np.art);
         } else {
             strlcpy(out->text, "--", sizeof(out->text));
         }
@@ -1751,18 +1779,21 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
                 }
             }
             svc_utf8_copy(out->text, sizeof(out->text), nm ? nm : "?");
+            view_art(out, known ? list_art(norm) : "");
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, known ? norm : NULL);   /* the song dial of this page chooses from it */
             if (knob >= 0 && knob < SVC_DIAL_KEYS) {
                 s_cand_gen[knob] = services_link_gen(&SPOTIFY);
             }
         } else if (cand >= 0 && cand < s_npl) {
             svc_utf8_copy(out->text, sizeof(out->text), s_pl[cand].name);
+            view_art(out, s_pl[cand].art);
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_pl[cand].uri);
             if (knob >= 0 && knob < SVC_DIAL_KEYS) {
                 s_cand_gen[knob] = services_link_gen(&SPOTIFY);
             }
         } else if (s_applied[0]) {
             svc_utf8_copy(out->text, sizeof(out->text), s_applied);
+            view_art(out, list_art(s_applied_ctx));
         } else {
             strlcpy(out->text, "Turn knob", sizeof(out->text));
         }

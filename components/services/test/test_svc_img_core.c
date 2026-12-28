@@ -130,12 +130,71 @@ static void test_cache(void)
     CHECK(svc_imgc_victim(s, 3) == 1, "wrap-safe ordering");
 }
 
+/* REQ-0050 */
+static void test_round(void)
+{
+    uint16_t p[48 * 48];
+    for (int i = 0; i < 48 * 48; i++) {
+        p[i] = 0xFFFF;
+    }
+    svc_img_round_rgb565(p, 48, 48, 4, 0x0000);
+    CHECK(p[0] == 0 && p[47] == 0 && p[47 * 48] == 0 && p[47 * 48 + 47] == 0, "corners take the background");
+    CHECK(p[4] == 0xFFFF && p[4 * 48] == 0xFFFF && p[48 * 24 + 24] == 0xFFFF && p[3 * 48 + 3] == 0xFFFF, "the rest stays");
+    CHECK(p[1] != 0xFFFF && p[2] != 0 && p[1] == p[46] && p[1] == p[48] && p[2] == p[47 * 48 + 45], "mixed edge, the same in every corner");
+    uint16_t q[9] = { 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    svc_img_round_rgb565(q, 3, 3, 0, 0xFFFF);
+    svc_img_round_rgb565(q, 3, 3, -5, 0xFFFF);
+    svc_img_round_rgb565(q, 0, 3, 4, 0xFFFF);
+    svc_img_round_rgb565(NULL, 3, 3, 4, 0xFFFF);
+    CHECK(q[0] == 1 && q[4] == 5 && q[8] == 9, "nothing to round");
+    svc_img_round_rgb565(q, 3, 3, 100, 0xFFFF);
+    CHECK(q[1] == 2 && q[4] == 5 && q[7] == 8 && q[0] != 1, "radius limited to half the side");
+}
+
+/* REQ-0050 */
+static void test_queue(void)
+{
+    static svc_imgq_t q;
+    static svc_imgq_job_t j;
+    const char *u = "https://i.scdn.co/image/a";
+    CHECK(!svc_imgq_take(&q, &j), "empty");
+    CHECK(svc_imgq_put(&q, 1, &q, u, 0) && svc_imgq_put(&q, 2, &q, u, 0) && !svc_imgq_put(&q, 1, &q, u, 0) && q.n == 2, "once each");
+    CHECK(svc_imgq_put(&q, 3, &q, u, 2) && q.j[0].key == 3 && q.n == 3, "a candidate goes first");
+    CHECK(!svc_imgq_put(&q, 3, &q, u, 2) && !svc_imgq_put(&q, 3, &q, u, 0) && q.n == 3, "already first");
+    CHECK(svc_imgq_put(&q, 4, &q, u, 2) && q.j[0].key == 4 && q.j[1].key == 1 && q.n == 3, "the next candidate replaces it");
+    CHECK(svc_imgq_put(&q, 2, &q, u, 2) && q.j[0].key == 2 && q.j[1].key == 1 && q.n == 2, "one that waits moves to the front");
+    CHECK(svc_imgq_take(&q, &j) && j.key == 2 && j.chooser == 2 && j.owner == &q && !strcmp(j.url, u) && svc_imgq_take(&q, &j) && j.key == 1 &&
+          !j.chooser && !svc_imgq_take(&q, &j), "order");
+    svc_imgq_put(&q, 1, &q, u, 0);
+    svc_imgq_put(&q, 10, &q, u, 1);
+    CHECK(svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3 && !svc_imgq_put(&q, 10, &q, u, 1) && !svc_imgq_put(&q, 20, &q, u, 2) && q.n == 3,
+          "two knobs choose at a time: both pictures wait");
+    CHECK(svc_imgq_put(&q, 11, &q, u, 1) && q.n == 3 && q.j[0].key == 11 && q.j[1].key == 20 && q.j[2].key == 1, "each drops only its own");
+    CHECK(!svc_imgq_put(&q, 20, &q, u, 1) && q.n == 2 && q.j[0].key == 20 && q.j[0].chooser == 2, "another knob waits for it already: the old one goes");
+    svc_imgq_drop(&q, 1, 0);
+    svc_imgq_drop(&q, 2, 20);
+    CHECK(q.n == 2, "nothing of its own to drop, or it is kept");
+    svc_imgq_drop(&q, 2, 0);
+    CHECK(q.n == 1 && q.j[0].key == 1, "it was chosen");
+    while (svc_imgq_take(&q, &j)) {
+    }
+    for (int i = 0; i < SVC_IMGQ_MAX; i++) {
+        svc_imgq_put(&q, 100 + (uint64_t)i, NULL, u, 0);
+    }
+    CHECK(!svc_imgq_put(&q, 7, NULL, u, 0) && q.n == SVC_IMGQ_MAX, "full");
+    CHECK(svc_imgq_put(&q, 7, NULL, u, 2) && q.n == SVC_IMGQ_MAX && q.j[0].key == 7 && q.j[1].key == 100 &&
+          q.j[SVC_IMGQ_MAX - 1].key == 100 + SVC_IMGQ_MAX - 2, "full: a candidate takes the place of the last one");
+    CHECK(svc_imgq_put(&q, 100 + SVC_IMGQ_MAX - 2, NULL, u, 2) && q.n == SVC_IMGQ_MAX - 1 && q.j[0].key == 100 + SVC_IMGQ_MAX - 2, "the last one moves");
+}
+
 int main(void)
 {
     test_url();
     test_scale();
     test_fit();
     test_cache();
+    test_round();
+    test_queue();
     printf("svc_img_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

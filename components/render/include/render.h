@@ -33,6 +33,7 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out);
  * (d->bar) filled according to [vmin, vmax]. !d->present renders black.
  */
 esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
+#define RENDER_SIDE_ART 48   /* side of d->art565; d->art draws it at the top, with the text (without its symbol line) below */
 
 /** Signature of everything that influences render_side() (same rules as render_key_sig()). */
 uint32_t render_side_sig(const config_knob_disp_t *d);
