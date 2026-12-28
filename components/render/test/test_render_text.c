@@ -80,6 +80,9 @@ static void test_fit(void)
     fit("Kitchen ceiling light on", RT_14, RT_10, 35, 24, RT_10, "Kitchen\nceil...");
     fit("a\nb\nc", RT_14, RT_10, 76, 24, RT_10, "a\nb...");
     fit("a\nb \n ", RT_14, RT_10, 76, 32, RT_14, "a\nb");         /* nothing follows: no dots */
+    fit("a\nb\n\n", RT_14, RT_10, 76, 24, RT_10, "a\nb");
+    fit("aa bb cc", RT_14, RT_14, 45, 16, RT_14, "aa...");       /* no space before the dots */
+    fit("曲 曲曲曲 曲曲", RT_14, RT_14, 49, 32, RT_14, "曲 曲曲\n曲 曲曲"); /* whole rather than cut */
     /* below `floor`, but only as far as it takes to keep a word whole */
     fit("Unforgotten days of rain", RT_14, RT_14, 55, 24, RT_10, "Unforgotten\ndays of...");
     /* a word that is too wide at every size */

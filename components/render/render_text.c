@@ -319,7 +319,7 @@ int rt_fit(const char *text, int start, int floor, int w, int h, const rt_fonts_
                 *lines = n;
                 return size;
             }
-            if (size <= floor && jp == (size <= RT_14)) {
+            if (size <= floor) {
                 *lines = wrap(text, size, w, true, h / lh > 1 ? h / lh : 1, f, &o);
                 return size;
             }
