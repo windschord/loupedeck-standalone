@@ -517,7 +517,7 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
         return;
     }
     static char two[sizeof(rest) + 1];
-    if (service && put_long(sf, rest, &(place_t){ RT_14, color, bg, SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER })) {
+    if (service && put_long(sf, rest, &(place_t){ RT_14, color, bg, SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER, .own = false })) {
         return;
     }
     put_text(root, sf, service ? rt_break_slash(rest, w, &s_fonts, two, sizeof(two)) : rest,
@@ -867,7 +867,7 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
     if (sf->choosing) {
         const int press = room - lh > lh ? lh : room > lh ? room - lh : 0;   /* a tall font of the user's: the bar gives way, not the name */
         const int free = room - press, y = free > lh ? top + (free - lh) / 2 : top;
-        if (!put_long(sf, text, &(place_t){ RT_14, color, bg, SIDE_EDGE, y, w, lh, CONFIG_LABEL_CENTER })) {
+        if (!put_long(sf, text, &(place_t){ RT_14, color, bg, SIDE_EDGE, y, w, lh, CONFIG_LABEL_CENTER, .own = false })) {
             put_text(root, sf, text, RT_14, sf->name ? NAME : WORDS, SIDE_EDGE, top + (room - press - lh) / 2, w, lh, CONFIG_LABEL_CENTER, false);
         }
         if (press) {
@@ -875,7 +875,7 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
         }
         return;
     }
-    if (put_long(sf, text, &(place_t){ RT_14, color, bg, SIDE_EDGE, top, w, room, CONFIG_LABEL_CENTER })) {
+    if (put_long(sf, text, &(place_t){ RT_14, color, bg, SIDE_EDGE, top, w, room, CONFIG_LABEL_CENTER, .own = false })) {
         const char *name = rt_skip_symbol_line(label, NULL);
         if (text == tagged && room >= 2 * lh) {   /* the symbol stays in sight, above the name */
             char tag[16];
