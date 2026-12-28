@@ -17,7 +17,7 @@ extern "C" {
  * The caller sets touched and frees the result with render_run_free().
  */
 typedef struct {
-    uint16_t *px;               /* len x h, RGB565 LE; NULL = the text fits, nothing moves */
+    uint16_t *px;               /* len x h, RGB565 LE; NULL = nothing moves. len == w: the lines of the user's fit when they are one, which stays */
     int len;
     int x, y, w, h;             /* its place on the key / side screen */
     uint32_t id;                /* changes with the text or its place */

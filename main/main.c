@@ -168,7 +168,7 @@ static void released(void)
 {
     const uint32_t held = __atomic_load_n(&s_op_held, __ATOMIC_ACQUIRE);
     for (int i = 0; i < MAX_KEYS; i++) {
-        if (held >> i & 1) {
+        if (held >> i & 1 && now_ms() - s_op_ms[i] < OP_HELD_MAX_MS) {
             __atomic_store_n(&s_op_ms[i], now_ms(), __ATOMIC_RELEASE);
         }
     }
