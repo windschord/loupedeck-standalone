@@ -334,11 +334,10 @@ function fitWrap(t,size,w,jp,max){const s=[...t],out=[],n=s.length,W=(a,b,tail)=
   if(out.length===max)return out;
   p=next;}}
 /* start: the size it would like; w, h: the box in px. A label of the user gets as small as it takes to show all of it. */
-function labelFit(t,start,w,h){const r=(size,lines)=>({px:FIT_PX[size],lh:FIT_LH[size],lines}),max=size=>Math.max(1,Math.floor(h/FIT_LH[size]));
+function labelFit(t,start,w,h){const r=(size,lines)=>({px:FIT_PX[size],lh:FIT_LH[size],lines});
  for(let size=start;size>=0;size--)for(const jp of size<=2?[false,true]:[false]){const l=fitWrap(t,size,w,jp,0);if(!l)continue;
-  if(l.length*FIT_LH[size]<=h)return r(size,l);
-  if(size===0)return r(0,fitWrap(t,0,w,true,max(0)));}
- return r(0,fitWrap(t,0,w,true,max(0)));}
+  if(l.length*FIT_LH[size]<=h)return r(size,l);}
+ return r(0,fitWrap(t,0,w,true,Math.max(1,Math.floor(h/FIT_LH[0]))));}
 /* ==LABELFIT-PURE-END== */
 /* the label where the device draws it: inside the part that its frame does not cover (KEY_EDGE, SIDE_EDGE in render.c); the box has a border of 2 px */
 function labelView(k,side){const x=7,y=side?8:7,w=(side?60:90)-2*x,h=90-2*y,s=document.createElement('span');s.className='lf';if(!k||!k.label)return s;

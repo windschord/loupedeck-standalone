@@ -46,6 +46,7 @@ components/render/test/run_host_test.sh          # ラベルの純粋ヘルパ (
 components/backup/test/run_host_test.sh        # 設定バックアップ (base64、連携情報の封筒、AES-256-GCM の既知解、改ざん検出)。docs/BACKUP.md
 components/pclink/test/run_host_test.sh         # PC エージェントとの接続 (暗号、WebSocket、プロトコル、ペアリング記録)
 components/ipscreen/test/run_host_test.sh       # 本体の IP アドレスの画面 (開閉の判定、キーごとの表示)
+python3 scripts/check_label_font.py managed_components/lvgl__lvgl/src/font   # Web UI が使うラベルの文字の幅が、ファームウェアのフォントと同じか (ビルドの後)
 scripts/host_tests_hardening.sh                 # storage / crashlog / config / web UI / auth / services / spotify / render / backup / ipscreen の各テスト
 scripts/host_coverage.sh [出力先]               # カバレッジ付きの一式 + gcovr (pip install gcovr)。storage と crashlog は含まない
 ```
@@ -63,6 +64,7 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 | `components/webui/test/test_auth_ui.js` | `www/index.html` のログイン画面のボタン | 押してから結果が返るまで押せず、何度押しても送信が 1 回であること、失敗と接続エラーの後にまた押せること、入力の誤りでは送信しないこと (ログインと初回設定)。押せないボタンの見た目の指定があり、ポインタを載せた時の指定に負けないこと (CSS の文字列の検査。実際の表示はブラウザで見る) |
 | `components/ipscreen/test/test_ip_screen.c` (約 170 チェック) | `ip_screen.c` | 本体の IP アドレスの画面 (REQ-0036)。左端の丸ボタンの押下と離上が、長押しでもそのまま通ること、10 秒で離す前に開くこと、閉じる操作とその離上が何も実行しないこと、30 秒で閉じること、押したまま切断した時とパスワードの初期化が横取りした時に開かないこと、ほかのボタンの離上が届かなくても次の押下が動くこと、4 列と 5 列のキーの表示、IP アドレスがない時の 3 種類の案内、ホスト名の分割。タイマーと描画 (`ip_screen_ui.c`, `main.c`) とリンクの状態 (`netif_eth.c`) は実機で確認する |
 | `components/webui/test/test_builtin_icons.js` | `www/icons.js`、`www/index.html` の内蔵アイコンの関数 | 内蔵アイコン (REQ-0040)。Web UI とファームウェアのアイコンの名前が同じであること、知らない名前・色でない値から HTML を作らないこと、設定に書く項目 |
+| `components/webui/test/test_label_fit.js` (`label_fit_cli.c`) | `www/index.html` の `labelFit` / `labelView` と `render_text.c` の `rt_fit` | ラベルの大きさと折り返し (REQ-0057)。約 6000 個のラベルで、Web UI とファームウェアの結果が同じこと、縁に隠れない範囲に入ること、計算にかかる時間 |
 | `components/render/test/test_ttf_check.c` | `render_ttf.c` (`render_ttf_check`) | 最小の有効な TrueType (cmap format 4、loca 短形式) と、拒否ケースごとの細工ブロブ: sfnt ディレクトリ/テーブル範囲、CFF/OTTO、maxp numGlyphs、head indexToLocFormat、loca の長さ/単調性/glyf 超過、hhea/hmtx、cmap の encoding record・サブテーブル範囲・format 0/4/6/12 の内部カウントと glyphIdArray 到達範囲・グリフ ID 範囲。ASan+UBSan 付きでも実行して確認 (CI は `-Wall -Wextra -Werror`)。アップロード経路は `render_font_probe` がこれを呼ぶ (旧 `webui_ttf_check` は重複のため削除) |
 
 `script_task.c` (FreeRTOS キュー/タスク/NVS/esp_timer) を FreeRTOS POSIX port でテストすることはしていない: port には IDF の FreeRTOS ソース一式と config/actions/loupedeck/NVS/esp_timer のスタブが必要で、証明できることに対してコストが大きい。代わりに停止ロジックの本体 (予算超過 → `timeout_error` → 握り潰されたら強制停止して VM 破棄) を `script_vm.c` に置き、ホストで直接テストしている。`script_task.c` は `SCRIPT_VM_ABORTED` を受けて再読込/セーフモードにするだけの制御フローで、ファームウェアビルド (`-Werror`) と実機確認で担保する。

@@ -10,7 +10,7 @@ assert(FIT_W.length === 7 && FIT_W.every(w => /^[0-9a-z]{97}$/.test(w)) && FIT_L
 
 /* labels as people write them, then made-up ones: words, long words, runs of spaces, line breaks, Japanese */
 let seed = 1;
-const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+const rnd = n => (seed = Math.imul(seed, 1103515245) + 12345 & 0x7fffffff, (seed >> 12) % n);
 const pick = a => a[rnd(a.length)];
 const words = ['Meeting', 'SmartHome', 'Dimmer', 'PC', 'Mute', 'Living', 'Room', 'a', 'I', 'WWWWW', 'Unbelievable', 'Play/Pause', 'Vol', '-', '+', '21°C', '•', 'gjpqy',
   'リビング', '照明', 'サーバールーム', 'エアコン、', 'つけて。', '（弱）', 'PC照明', 'é', 'Ünal', '(on)', '100%', '~', '...'];
