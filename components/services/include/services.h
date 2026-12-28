@@ -102,12 +102,14 @@ typedef struct {
     bool tag;                        /* the knob has several modes: tell with the mode's symbol which one this is */
     bool has_image;                  /* img was filled: SVC_SIDE_ART square, RGB565 LE, rounded corners on bg565 */
     uint32_t sig;                    /* changes whenever the picture does; 0 = the text has none */
-    char run[SVC_TEXT_MAX];          /* the whole text when it moves as long as it does not fit (the song of now, a candidate); else "" */
 } svc_side_face_t;
+/** The text of the service dial on knob (1..6) of the active page: is it a name (svc_view_t.name)? run: the whole of it when it is to move if
+ *  it does not fit (the song of now, a candidate), else "". */
+bool services_side_name(int knob, char *run, size_t cap);
 /** work: SVC_FACE_PIXELS buffer, img: SVC_SIDE_ART_PIXELS buffer. false = no service dial, or nothing but its text. Never blocks on the
  *  network. */
 bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out);
-/** The name of the candidate on this side screen (svc_side_face_t.run) moves and has been shown to its end in ms milliseconds: it is not dropped
+/** The name of the candidate on this side screen (services_side_name()) moves and has been shown to its end in ms milliseconds: it is not dropped
  *  before (the time without input that drops a candidate is not enough to read a long name; at most 30 s). Never blocks for long. */
 void services_dial_reading(int knob, const char *run, uint32_t ms);
 /** State of a configured key action for an on/off key: 1 on, 0 off, -1 not known or not something a service switches. text (cap bytes)

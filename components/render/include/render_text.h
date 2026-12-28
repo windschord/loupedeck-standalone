@@ -37,19 +37,20 @@ typedef struct {
 } rt_fonts_t;
 
 /**
- * REQ-0056: lay `text` out inside w x h px: the largest size <= start at which it is whole, broken only between words ('\n' and spaces;
- * between Japanese characters from RT_14 down). At `min` (or a smaller start) what still does not fit is replaced by "...": the end of a
- * word that is too wide, or of the last line.
+ * REQ-0056: lay `text` out inside w x h px, broken only between words ('\n' and spaces) and, where that is not enough, between Japanese
+ * characters. Words of the device itself: at the largest size <= start at which they are whole (from RT_14 down also with breaks between
+ * Japanese characters). At `min` what still does not fit is replaced by "...": the end of a word that is too wide, or of the last line.
+ * A name keeps its size: min = RT_SIZES.
  * Writes the lines to out (cap bytes, separated by '\n', never wider than w) and their number to *lines (0 for an empty text).
  * Returns the size. The Web UI does the same: labelFit() in components/webui/www/index.html.
  */
 int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
 
-/** Is all of `text` visible inside w x h px at this size, with the breaks of rt_fit()? */
+/** Is all of `text` visible inside w x h px at this size, with the breaks that rt_fit() makes in a name? */
 bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f);
 
 /*
- * A name from a service that does not fit moves to the left until its end was visible, then starts over: RT_RUN_HOLD_MS at its start,
+ * REQ-0058: a name that does not fit moves to the left until its end was visible, then starts over: RT_RUN_HOLD_MS at its start,
  * RT_RUN_PX_S, RT_RUN_END_MS at its end. over: by how many px it is wider than its place.
  */
 #define RT_RUN_HOLD_MS 1500
@@ -59,9 +60,9 @@ bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f);
 uint32_t rt_run_ms(int over);
 /** How far it has moved (0..over) `ms` after it appeared. */
 int rt_run_offset(uint32_t ms, int over);
-
-/** `min` of rt_fit() for the text of a service (a title of any length): RT_12 with Japanese, which is hard to read when smaller, else RT_10. */
-int rt_service_min(const char *text);
+/** A name that moves only while the user operates its key or knob: was it shown to its end since then? Both times count from its appearance:
+ *  now, and the last time of the user (0 if that was before). */
+bool rt_run_ended(uint32_t ms, uint32_t op_ms, int over);
 
 /**
  * "1:23/3:45" or "Prev/Next" that is wider than w px at RT_14, with a line break after the first "/" (in buf); otherwise text itself. For the

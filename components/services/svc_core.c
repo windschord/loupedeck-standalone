@@ -833,11 +833,12 @@ void svc_read_show(svc_read_t *r, const char *text, bool choosing)
 
 bool svc_read_start(svc_read_t *r, const char *text, uint32_t ms, uint64_t now)
 {
-    const uint64_t until = now + (ms < SVC_DIAL_HOLD_MAX_MS ? ms : SVC_DIAL_HOLD_MAX_MS);
-    if (strcmp(r->text, text) || until < r->until + 500) {   /* of a name that is gone, or known (told again on every redraw) */
+    const uint64_t end = now + ms;
+    if (strcmp(r->text, text) || (r->until && end < r->end + 500)) {   /* of a name that is gone, or known (told again on every redraw) */
         return false;
     }
-    r->until = until;
+    r->end = end;
+    r->until = now + (ms < SVC_DIAL_HOLD_MAX_MS ? ms : SVC_DIAL_HOLD_MAX_MS);
     return true;
 }
 

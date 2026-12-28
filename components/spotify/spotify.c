@@ -906,6 +906,7 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
         return false;   /* blank */
     }
     svc_utf8_copy(out->caption, sizeof(out->caption), t.title);
+    out->name = true;
     out->has_bg = true;
     out->bg565 = 0x0000;
     bool playing = cur[0] && !strcmp(cur, t.uri);
@@ -1037,6 +1038,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         const char *which = svc_param_str(action, "caption");
         spotify_np_caption(&np, valid, which, out->caption, sizeof(out->caption));
         out->playing = true;
+        out->name = true;
         bool active = valid && np.active;
         if (active && np.art[0]) {
             out->cover = true;
@@ -1854,6 +1856,12 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
     return e == ESP_OK ? 0 : (int)e;
 }
 
+static void view_name(svc_view_t *out, const char *name)
+{
+    svc_utf8_copy(out->text, sizeof(out->text), name);
+    out->name = true;
+}
+
 static void view_art(svc_view_t *out, const char *url)
 {
     out->art = true;
@@ -1867,7 +1875,7 @@ static void view_list(svc_view_t *out, const char *uri, int number, const char *
     list_info(uri, &name, &art);
     name = name[0] ? name : else_name;
     if (name[0]) {
-        svc_utf8_copy(out->text, sizeof(out->text), name);
+        view_name(out, name);
     } else if (number > 0) {
         snprintf(out->text, sizeof(out->text), "List %d", number);
     } else {
@@ -1929,8 +1937,9 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             if (whole) {
                 view_list(out, s_songs.ctx, 0, "");
                 strlcpy(out->text, "No song list", sizeof(out->text));
+                out->name = false;
             } else {
-                svc_utf8_copy(out->text, sizeof(out->text), s_songs.t[cand].title);
+                view_name(out, s_songs.t[cand].title);
                 view_art(out, s_songs.t[cand].art);
             }
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, whole ? SONG_WHOLE : s_songs.t[cand].uri);
@@ -1945,7 +1954,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         if (s_np_valid && s_np.active && s_np.title[0]) {
             char both[SVC_TEXT_MAX];
             snprintf(both, sizeof(both), s_np.artist[0] ? "%s - %s" : "%s", s_np.title, s_np.artist);
-            svc_utf8_copy(out->text, sizeof(out->text), both);
+            view_name(out, both);
             view_art(out, s_np.art);
             out->playing = true;
         } else {
@@ -1987,7 +1996,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
                 s_cand_gen[knob] = services_link_gen(&SPOTIFY);
             }
         } else if (cand >= 0 && cand < s_npl) {
-            svc_utf8_copy(out->text, sizeof(out->text), s_pl[cand].name);
+            view_name(out, s_pl[cand].name);
             view_art(out, s_pl[cand].art);
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_pl[cand].uri);
             if (knob >= 0 && knob < SVC_DIAL_KEYS) {
@@ -1998,16 +2007,20 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         }
     } else if (is_mode(m, "device")) {
         if (cand >= 0 && cand < s_ndev) {
-            svc_utf8_copy(out->text, sizeof(out->text), s_dev[cand].name);
+            view_name(out, s_dev[cand].name);
             spotify_cand_set(s_cand, SVC_DIAL_KEYS, knob, s_dev[cand].id);
             if (knob >= 0 && knob < SVC_DIAL_KEYS) {
                 s_cand_gen[knob] = services_link_gen(&SPOTIFY);
             }
         } else if (s_np_valid && s_np.active && s_np.device[0]) {
-            svc_utf8_copy(out->text, sizeof(out->text), s_np.device);
+            view_name(out, s_np.device);
         } else {
             int a = spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
-            svc_utf8_copy(out->text, sizeof(out->text), a >= 0 ? s_dev[a].name : "Turn knob");
+            if (a >= 0) {
+                view_name(out, s_dev[a].name);
+            } else {
+                strlcpy(out->text, "Turn knob", sizeof(out->text));
+            }
         }
     }
     CACHE_UNLOCK();

@@ -120,6 +120,7 @@ typedef struct {
     bool playing;                /* the text names the song of now: in motion as long as it is shown, when it does not fit */
     bool has_value;              /* also draw number + bar */
     double value, vmin, vmax;
+    bool name;                   /* the text is a name (of a song, a playlist, a player): never drawn smaller, its end is cut (REQ-0056) */
     bool art;                    /* the text names something with a picture (a playlist, a song): the side screen shows both */
     char art_url[SVC_IMG_URL_MAX];   /* "" = it has none, or it is not known (yet) */
 } svc_view_t;
@@ -140,6 +141,7 @@ typedef struct {
     bool cover;                  /* the image is artwork: shown whole and smaller than the key, nothing over it, the caption below it */
     char caption[SVC_NAME_MAX];  /* one line at the bottom (ellipsis when too long); "" = none */
     bool playing;                /* the caption names the song of now: it moves when it is too long, so that all of it can be read */
+    bool name;                   /* the caption is a name, see svc_view_t */
     uint32_t sig;                /* changes whenever anything above changes (redraw signature) */
 } svc_face_t;
 
@@ -309,7 +311,7 @@ void svc_dial_hold(svc_dial_t *d, uint64_t until);
  * after it took the name, so it says which one it means. */
 typedef struct {
     char text[SVC_TEXT_MAX];
-    uint64_t until;
+    uint64_t until, end;         /* end: without the limit of svc_read_start() */
 } svc_read_t;
 /** The side screen shows this text from now on ("" = nothing that moves). The time of the same candidate stays. */
 void svc_read_show(svc_read_t *r, const char *text, bool choosing);

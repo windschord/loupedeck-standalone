@@ -546,7 +546,7 @@ static void test_dial(void)
     CHECK(svc_dial_wait_ms(&w, 0x100000020ull + 0x80000000ull * 3) == -1, "nothing left waiting");
 }
 
-/* Which candidate the time to read a long name belongs to */
+/* REQ-0058: which candidate the time to read a long name belongs to */
 static void test_read(void)
 {
     svc_read_t r = { 0 };
@@ -565,7 +565,7 @@ static void test_read(void)
     svc_read_show(&r, "", false);
     CHECK(!r.text[0], "at rest");
 
-    /* the task: waits, holds, ticks. However often it wakes up, a very long name is not kept for more than SVC_DIAL_HOLD_MAX_MS */
+    /* the task: waits, holds, ticks. However often it wakes up and the screen is drawn again, a very long name is not kept for more than SVC_DIAL_HOLD_MAX_MS */
     svc_dial_t d;
     rec_t c = { .count = 5 };
     const svc_dial_cb_t cb = { &c, c_enter, c_step, c_count, c_current, c_apply, c_changed, NULL };
@@ -577,6 +577,7 @@ static void test_read(void)
     CHECK(svc_read_start(&r, "a very long name", 48500, 1000), "told");
     uint64_t t = 1000;
     while (d.cand_pending && t < 100000) {
+        svc_read_start(&r, "a very long name", (uint32_t)(49500 - t), t);   /* what is left */
         svc_dial_hold(&d, r.until);
         svc_dial_tick(&d, &cb, t);
         t += d.cand_pending ? 1000 : 0;

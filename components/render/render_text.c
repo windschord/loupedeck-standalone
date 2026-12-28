@@ -329,7 +329,7 @@ bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f)
 {
     char out[LINE_MAX_BYTES];
     rt_out_t o = { .out = out, .cap = sizeof(out) };
-    for (int jp = 0; jp <= (size <= RT_14); jp++) {
+    for (int jp = 0; jp <= 1; jp++) {
         const int n = wrap(text, size, w, jp, 0, f, &o);
         if (n >= 0 && n * f->line_h(f->ctx, size) <= h) {
             return true;
@@ -356,16 +356,10 @@ int rt_run_offset(uint32_t ms, int over)
     return px < (uint32_t)over ? (int)px : over;
 }
 
-int rt_service_min(const char *text)
+bool rt_run_ended(uint32_t ms, uint32_t op_ms, int over)
 {
-    uint32_t c;
-    for (; *text; text += char_len(text, &c)) {
-        char_len(text, &c);
-        if (breaks_anywhere(c)) {
-            return RT_12;
-        }
-    }
-    return RT_10;
+    const uint32_t once = rt_run_ms(over);
+    return ms / once > op_ms / once;
 }
 
 const char *rt_break_slash(const char *text, int w, const rt_fonts_t *f, char *buf, size_t cap)

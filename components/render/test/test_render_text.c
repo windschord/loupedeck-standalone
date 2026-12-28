@@ -57,8 +57,6 @@ static void test_service(void)
 {
     static const rt_fonts_t f = { fw, fh, NULL };
     char buf[16];
-    CHECK(rt_service_min("No song list") == RT_10 && rt_service_min("") == RT_10 && rt_service_min("Café") == RT_10, "latin");
-    CHECK(rt_service_min("曲") == RT_12 && rt_service_min("Song 曲") == RT_12 && rt_service_min("\xEF\x80\xA8 a\xFF") == RT_10, "Japanese; a symbol is not");
     CHECK(!strcmp(rt_break_slash("1:23/3:45", 46, &f, buf, sizeof(buf)), "1:23/\n3:45"), "seek position");
     CHECK(!strcmp(rt_break_slash("a/b/cdefg", 46, &f, buf, sizeof(buf)), "a/\nb/cdefg"), "the first one");
     const char *same[] = { "0:05/3", "12345678", "", "a/" };
@@ -117,6 +115,15 @@ static void test_fit(void)
     fit("サーバールーム", RT_14, RT_10, 28, 76, RT_14, "サー\nバー\nルー\nム");
     fit("PC照明", RT_14, RT_10, 28, 76, RT_14, "PC照\n明");
     fit("曲曲曲曲曲曲曲曲", RT_14, RT_14, 46, 34, RT_14, "曲曲曲\n曲...");
+    /* a name keeps its size, whatever it is */
+    fit("Speaker", RT_20, RT_SIZES, 70, 76, RT_20, "Speaker");
+    fit("Speaker", RT_20, RT_SIZES, 69, 76, RT_20, "Spe...");
+    fit("Smart Home", RT_20, RT_SIZES, 76, 76, RT_20, "Smart\nHome");
+    fit("SmartHome Light", RT_20, RT_SIZES, 76, 76, RT_20, "Smar...\nLight");
+    fit("a b c d", RT_28, RT_SIZES, 40, 60, RT_28, "a\n...");
+    fit("リビングの照明", RT_20, RT_SIZES, 76, 76, RT_20, "リビン\nグの照\n明");   /* whole, with breaks between characters */
+    fit("リビングの照明とテレビ", RT_20, RT_SIZES, 76, 76, RT_20, "リビン\nグの照\n明と...");
+    fit("Unbelievable", RT_10, RT_SIZES, 46, 74, RT_10, "Unbeli...");
     /* bytes that are not UTF-8 end the text neither early nor late */
     fit("a\xE3\x81", RT_14, RT_10, 76, 76, RT_14, "a\xE3\x81");
     fit("\xFF\xFE", RT_14, RT_10, 76, 76, RT_14, "\xFF\xFE");
@@ -146,7 +153,7 @@ static void san(const char *in, const char *want, int want_dropped, rt_glyph_fn 
     CHECK(d == want_dropped, "sanitize(\"%s\") dropped %d, want %d", in, d, want_dropped);
 }
 
-/* A long name of a service in motion */
+/* REQ-0058: a long name in motion */
 static void test_run(void)
 {
     static const rt_fonts_t f = { fw, fh, NULL };
@@ -155,6 +162,7 @@ static void test_run(void)
     CHECK(!rt_whole("Living Room", RT_14, 46, 16, &f), "not in one");
     CHECK(!rt_whole("Discover Weekly", RT_14, 46, 32, &f), "a word that is too wide is not whole");
     CHECK(rt_whole("日本語の", RT_14, 46, 32, &f) && !rt_whole("日本語の長い曲名", RT_14, 46, 32, &f), "Japanese breaks anywhere");
+    CHECK(rt_whole("リビングの照明", RT_20, 76, 76, &f) && !rt_whole("リビングの照明とテレビ", RT_20, 76, 76, &f), "also when it is large, like rt_fit() for a name");
     char big[400];
     memset(big, 'i', sizeof(big) - 1);
     big[sizeof(big) - 1] = 0;
@@ -166,6 +174,11 @@ static void test_run(void)
     CHECK(rt_run_offset(1520, over) == 1 && rt_run_offset(2500, over) == 50, "moves 50 px a second");
     CHECK(rt_run_offset(3500, over) == over && rt_run_offset(4499, over) == over, "the end is shown and rests");
     CHECK(rt_run_offset(4500, over) == 0 && rt_run_offset(4500 + 2500, over) == 50, "starts over");
+    /* operated before it appeared: once; again on the way: the round goes on; in the second round: that one too */
+    CHECK(!rt_run_ended(0, 0, over) && !rt_run_ended(4499, 0, over) && rt_run_ended(4500, 0, over), "one round");
+    CHECK(!rt_run_ended(4499, 4400, over) && rt_run_ended(4500, 4400, over), "still the first");
+    CHECK(!rt_run_ended(4500, 4500, over) && !rt_run_ended(8999, 6000, over) && rt_run_ended(9000, 6000, over), "the second");
+    CHECK(rt_run_ended(2500, 0, 0), "nothing to move");
     CHECK(rt_run_offset(2500, 0) == 0 && rt_run_offset(2500, -5) == 0, "nothing to move");
     int last = 0, step = 0;
     for (uint32_t t = 0; t < rt_run_ms(over); t += 40) {   /* a frame of the UI task */
