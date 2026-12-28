@@ -277,9 +277,14 @@ function afterSave(t){saves++;showSaved(t);loadHist();}
 /* every request: the CSRF header (a custom header forces a CORS preflight) and the browser's clock, which dates saves */
 const ldHeaders=()=>({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))});
 function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
+/* ==API-ERR-BEGIN== (tested by components/webui/test/test_backup_ui.js) */
+/* REQ-0052: settings of a newer format are refused; what helps is a newer firmware */
+const NEWER_HINT='ファームウェアを新しくしてから読み込み直してください';
+const newerMsg=t=>{const m=/^format (\d+) is newer than this firmware/.exec(t);return m?'今のファームウェアより新しい形式 (番号 '+m[1]+') の設定です。'+NEWER_HINT:'';};
+/* ==API-ERR-END== */
 const NAME_CLASH={'a file exists whose name differs only in upper/lower case':'大文字・小文字だけが違う名前のファイルが既にあります'};
 async function api(path,opt){opt=Object.assign({},opt);opt.headers=Object.assign(ldHeaders(),opt.headers);const r=await fetch(path,opt);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
- if(!r.ok){const e=new Error((j&&NAME_CLASH[j.error])||(j&&j.error)||r.status);e.status=r.status;if(r.status===401&&!opt.noRedirect)checkAuth();throw e;}return j;}
+ if(!r.ok){const nw=j&&newerMsg(j.error),e=new Error(nw||(j&&NAME_CLASH[j.error])||(j&&j.error)||r.status);e.status=r.status;e.newer=!!nw;if(r.status===401&&!opt.noRedirect)checkAuth();throw e;}return j;}
 /* ==ICON-PURE-BEGIN== (tested by components/webui/test/test_builtin_icons.js) */
 const builtinName=v=>typeof v==='string'&&v.startsWith('builtin:')?v.slice(8):'';
 /* '' for anything that is not a built-in icon or not a colour: the result is used as HTML */
@@ -902,9 +907,8 @@ async function pollLog(){if(locked)return;try{const r=await api('/api/scripts/lo
   p.textContent+=r.lines.map(l=>'['+(l.t/1000).toFixed(1)+'] '+l.msg).join('\n')+'\n';if(nb)p.scrollTop=p.scrollHeight;}}catch(e){}}
 /* ==STORAGE-MSG-BEGIN== */
 /* What to tell about the settings on the SD card (GET /api/state "storage"); null: nothing. repeat: at every poll, else once. */
-function storageMsg(st){const note=st.note?' ('+st.note+')':'',f=st.config_newer_format,o=st.config_converted_from;
+function storageMsg(st){const note=st.note?' ('+st.note+')':'',o=st.config_converted_from;
  const kept='ここで保存すると新しい設定に置き換わり、元の設定は「設定の履歴」と ';
- if(st.degraded&&f)return{id:'newer',bad:1,repeat:1,text:'SDカードの設定は、このファームウェアより新しい形式 (形式 '+f+') なので、初期設定で動いています。元の設定は壊れておらず、config.json にそのまま残っています。新しいファームウェアを書き込むと元に戻ります。ここで保存すると新しい設定に置き換わり、元の設定は config.json.format-'+f+' に残ります'};
  if(st.degraded)return{id:'degraded',bad:1,repeat:1,text:'SDカードの設定を使えないため、初期設定で動いています'+note+(st.config_invalid_kept?'。元の設定は SD カードに残っています。保存すると config.json.bad への退避を試し、だめなら上書きします (上書きできない時は理由を表示します)':st.config_bad_saved?'。元の設定は SD カードの config.json に残っていて、控えが config.json.bad にあります。再起動しても同じ表示が出る時は、設定が壊れているか、このファームウェアが知らない内容を含んでいます。'+kept+'config.json.bad に残ります (JSON として読めない時と、履歴を残す数が 0 の時は config.json.bad だけ)':'')};
  if(o&&st.config_convert_failed)return{id:'converted',bad:1,text:'古い形式 (形式 '+o+') の設定を新しい形式に変換して使っていますが、SDカードに書き込めませんでした。元の設定は SDカードに残っていて、次の起動でもう一度書き込みます'+note};
  if(o)return{id:'converted',bad:0,text:'古い形式 (形式 '+o+') の設定を、新しい形式に変換しました。元の設定は config.json.format-'+o+' に残っています'};
@@ -949,11 +953,11 @@ function bkBuild(parts){const b={format:BK_FORMAT,version:BK_VERSION,created:par
  scripts:parts.scripts.map(x=>({name:x.name,text:x.text})),icons:parts.icons.map(x=>({name:x.name,size:x.bytes.length,data:bkB64enc(x.bytes)}))};
  if(parts.secrets)b.secrets=parts.secrets;return b;}
 /* Validate a whole backup file text BEFORE anything is written. -> {ok,errs[],bundle,iconBytes:[{name,bytes}],summary} (the firmware still validates the config itself) */
-function bkParse(text){const errs=[],fail=()=>({ok:false,errs});const add=m=>{if(errs.length<12)errs.push(m);};
- let b;try{b=JSON.parse(text);}catch(e){add('JSON として読めません: '+e.message);return fail();}
+function bkParse(text){let b;const errs=[],fail=()=>({ok:false,errs,config:b&&b.config});const add=m=>{if(errs.length<12)errs.push(m);};
+ try{b=JSON.parse(text);}catch(e){add('JSON として読めません: '+e.message);return fail();}
  if(!b||typeof b!=='object'||Array.isArray(b)||b.format!==BK_FORMAT){add('このバックアップ形式ではありません (format が '+BK_FORMAT+' ではありません)');return fail();}
  if(!Number.isInteger(b.version)||b.version<1){add('version が不正です');return fail();}
- if(b.version>BK_VERSION){add('新しい形式 (version '+b.version+') のバックアップです。この本体の Web UI は version '+BK_VERSION+' までに対応しています。ファームウェアを更新してください');return fail();}
+ if(b.version>BK_VERSION){add('新しい形式 (version '+b.version+') のバックアップです。この本体の Web UI は version '+BK_VERSION+' までに対応しています。'+NEWER_HINT);return fail();}
  if(!b.config||typeof b.config!=='object'||Array.isArray(b.config)||!Array.isArray(b.config.pages))add('config が不正です (pages 配列がありません)');
  const scripts=b.scripts===undefined?[]:b.scripts,icons=b.icons===undefined?[]:b.icons;const seen=new Set();
  if(!Array.isArray(scripts))add('scripts が配列ではありません');
@@ -1075,6 +1079,10 @@ async function bkGet(path,bin){const r=await fetch(path,{headers:ldHeaders()});
  if(!r.ok){let m=r.status;try{m=(await r.json()).error||m;}catch(e){}if(r.status===401)checkAuth();const e=new Error(m);e.status=r.status;throw e;}
  return bin?new Uint8Array(await r.arrayBuffer()):r.text();}
 const bkJson=(path,method,o)=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});
+/* REQ-0052: a newer firmware may have changed more than this page can check, so for a file that it finds wrong the device is asked about the
+ * format of the settings: '', or what to do. */
+async function bkNewer(c){if(!c||!Number.isInteger(c.format)||c.format<2)return '';
+ try{await bkJson('/api/config/validate','POST',{format:c.format});}catch(e){return e.newer?e.message:'';}return '';}
 async function bkBackup(){bkLogClear();const inc=$('bkSecInc').checked,enc=$('bkSecEnc').checked;
  if(inc&&enc){const e=bkCheckPassphrase($('bkPw').value,$('bkPw2').value);if(e){bkNote(e,1);return;}}
  if(inc&&!enc&&!confirm('連携情報 (refresh token) を暗号化せずにファイルへ保存します。ファイルを持っている人は、連携を解除するまであなたのアカウントでサービスを操作できます。続けますか?'))return;
@@ -1106,7 +1114,8 @@ $('bkFile').onchange=async()=>{const f=$('bkFile').files[0];bkState=null;bkLogCl
  if(f.size>16*1024*1024){bkNote('ファイルが大きすぎます (16MB まで)',1);return;}
  let text;try{text=await f.text();}catch(e){bkNote('ファイルを読めません: '+e.message,1);return;}
  const r=bkParse(text);$('bkImpBox').style.display='';$('bkImpSum').innerHTML='';$('bkImpErr').textContent='';
- if(!r.ok){$('bkImpErr').textContent='このファイルは復元できません (本体は何も変更していません):\n'+r.errs.join('\n');$('bkImpErr').style.whiteSpace='pre-wrap';$('bkImpOpt').style.display='none';return;}
+ if(!r.ok){const nw=await bkNewer(r.config);if($('bkFile').files[0]!==f)return;   /* another file was chosen meanwhile */
+  if(nw)r.errs=[nw];$('bkImpErr').textContent='このファイルは復元できません (本体は何も変更していません):\n'+r.errs.join('\n');$('bkImpErr').style.whiteSpace='pre-wrap';$('bkImpOpt').style.display='none';return;}
  bkState=r;const sm=r.summary;$('bkImpOpt').style.display='';
  const ul=document.createElement('ul');[ 'ページ '+sm.pages+' 件のキー設定 (config.json)','スクリプト '+sm.scripts+' 件','アイコン '+sm.icons+' 件',
   '連携情報: '+(sm.secrets==='none'?'含まれていません (本体の連携情報はそのまま残します)':sm.secrets==='plain'?'含まれています (平文: '+(sm.services.join(', ')||'なし')+')':'含まれています (暗号化)')]
@@ -1125,7 +1134,7 @@ async function bkApply(){if(!bkState)return;const r=bkState,sm=r.summary,b=r.bun
  $('bkApply').disabled=true;
  try{bkNote('内容を検査中…');
   /* 1) validate everything and read the device lists; nothing is written or deleted yet */
-  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote((e.status===400?'検査で不正が見つかりました。':'検査できませんでした。')+'本体は何も変更していません: キー設定: '+e.message,1);return;}
+  try{await bkJson('/api/config/validate','POST',b.config);}catch(e){bkNote(e.newer?e.message+' (本体は何も変更していません)':(e.status===400?'検査で不正が見つかりました。':'検査できませんでした。')+'本体は何も変更していません: キー設定: '+e.message,1);return;}
   if(wantSec){try{await bkJson('/api/backup/secrets/import','POST',{secrets:b.secrets,passphrase:sm.secrets==='encrypted'?pw:undefined,dry_run:true});}
    catch(e){bkNote('検査で不正が見つかりました。本体は何も変更していません: 連携情報: '+e.message,1);return;}}
   let devIcons,devScripts=null,scriptsOff=false;
