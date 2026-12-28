@@ -560,6 +560,10 @@ static void test_read(void)
     svc_read_show(&r, "long name A", true);
     CHECK(r.until == 0 && svc_read_start(&r, "long name A", 8000, 4000) && r.until == 12000, "A again: told again");
     CHECK(svc_read_start(&r, "long name A", 8000, 9000) && r.until == 17000, "drawn from its start again (reconnected): the whole time again");
+    svc_read_show(&r, "a name", true);
+    CHECK(svc_read_start(&r, "a name", 3000, 9500) && r.until == 12500, "a shorter one after a long one");
+    svc_read_show(&r, "long name A", true);
+    svc_read_start(&r, "long name A", 8000, 9600);
     svc_read_show(&r, "long name A", false);
     CHECK(r.until == 0 && !strcmp(r.text, "long name A"), "chosen: nothing to wait for");
     svc_read_show(&r, "", false);
