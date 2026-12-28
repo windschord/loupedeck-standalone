@@ -512,6 +512,7 @@ static void test_dial(void)
     CHECK(svc_dial_wait_ms(&one, 300000) == SVC_DIAL_CANCEL_MS, "a short name: the usual time");
     svc_dial_hold(&one, 312000);
     svc_dial_touch(&one, 301000);
+    svc_dial_hold(&one, 312000);   /* the task: every time before it ticks */
     svc_dial_tick(&one, &cb1, 311999);
     CHECK(one.cand_pending && svc_dial_wait_ms(&one, 311999) == 1, "still being read");
     svc_dial_tick(&one, &cb1, 312000);
@@ -522,6 +523,12 @@ static void test_dial(void)
     CHECK(svc_dial_wait_ms(&one, 410000) == SVC_DIAL_CANCEL_MS, "a touch near its end counts in full");
     svc_dial_rotate(&one, &cb1, 1, 411000);
     CHECK(svc_dial_wait_ms(&one, 411000) == SVC_DIAL_CANCEL_MS, "another candidate: the usual time again");
+    /* a playlist that waited for the long name of its song: the knob of the songs went on to a short one, which touches the playlist */
+    svc_dial_hold(&one, 430000);
+    svc_dial_touch(&one, 412000);
+    CHECK(svc_dial_wait_ms(&one, 412000) == SVC_DIAL_CANCEL_MS, "nothing to wait for any more: the usual time");
+    svc_dial_tick(&one, &cb1, 412000 + SVC_DIAL_CANCEL_MS);
+    CHECK(!one.cand_pending, "dropped with its song");
     /* bounds of init */
     svc_dial_init(&one, NULL, 0);
     CHECK(one.n == 1, "n clamped up");

@@ -302,10 +302,10 @@ void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
  *  a commit ends the whole selection. */
 typedef enum { SVC_REL_NONE = 0, SVC_REL_TOUCH, SVC_REL_CANCEL } svc_dial_rel_t;
 svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *other, bool committed);
-/** Restart the idle time of a highlighted candidate (a longer time to read it stays, svc_dial_hold()). */
+/** Restart the idle time of a highlighted candidate. This also ends svc_dial_hold(): what it was held for may be gone. */
 void svc_dial_touch(svc_dial_t *d, uint64_t now);
 /** The name of the candidate is long and moves across the side screen: do not drop it before `until` (svc_read_t), when all of it has been
- *  shown. May be repeated. The next rotation starts over with the usual idle time. */
+ *  shown. Call it again before every svc_dial_tick() for as long as that name is on the screen. */
 void svc_dial_hold(svc_dial_t *d, uint64_t until);
 /* Which name is on its way across a side screen, and until when it has to be shown (0 = not known). The renderer tells the time a moment
  * after it took the name, so it says which one it means. */

@@ -816,7 +816,7 @@ svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *oth
 
 void svc_dial_touch(svc_dial_t *d, uint64_t now)
 {
-    if (d->cand_pending && d->cancel_at < now + d->flush_ms[d->cur]) {
+    if (d->cand_pending) {
         d->cancel_at = now + d->flush_ms[d->cur];
     }
 }
