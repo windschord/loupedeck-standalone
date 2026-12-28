@@ -79,7 +79,7 @@ assert.deepStrictEqual(texts('', 40, false), []);
 const sideText = label => texts(label, 26, false).map(o => [o.t, o.size, o.lh]);
 assert.deepStrictEqual(sideText('Volume'), [['Volume', fits('Volume', 2, 60 - 2 * SIDE_EDGE, 48).size, fits('Volume', 2, 60 - 2 * SIDE_EDGE, 48).lh]]);
 for (const [label, t] of [['Play/Pause', 'Play/\nPause'], ['Up/Down', 'Up/\nDown'], ['On/Off', 'On/\nOff']]) assert.deepStrictEqual(sideText(label), [[t, 14, 16]], label + ': broken after the "/"');
-assert.deepStrictEqual(sideText('Left room/Right side').map(o => o[0].split('\n').length), [3]);
+assert.deepStrictEqual(sideText('Left room/Right side').map(o => o[0].split('\n').length), [4], 'as many lines as it takes');
 assert.deepStrictEqual(sideText('A/B'), [['A/B', 14, 16]], 'short enough for one line');
 /* an icon name that this firmware does not have: a plain label, like on the device */
 assert(knownIcon('builtin:play') && !knownIcon('builtin:from-a-newer-firmware') && !knownIcon('') && !knownIcon(undefined) && !knownIcon('a.rgb565'));
