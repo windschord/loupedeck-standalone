@@ -298,25 +298,43 @@ static int run_offset(const run_t *o)
     return rt_run_offset((uint32_t)((esp_timer_get_time() - o->t0_us) / 1000), o->r.len - o->r.w);
 }
 
-/* Surface i was drawn anew into buf (width px wide), with the start of the text of r (NULL px: at rest). Returns how long its first pass takes
- * when it is another text than before, else 0: the same one (its picture came in, say) goes on where it was. */
-static uint32_t run_start(int i, const render_run_t *r, uint16_t *buf, int width)
+static void run_stop(int i)
+{
+    render_run_free(&s_runs[i].r);
+}
+
+/* Surface i was drawn anew into buf (width px wide), with the start of the text of r (NULL px: at rest). The same text as before (its picture
+ * came in, say) goes on where it was. Takes over r. When buf does not reach the device: run_stop(), or it would move over the old picture. */
+static void run_start(int i, const render_run_t *r, uint16_t *buf, int width)
 {
     run_t *o = &s_runs[i];
     const bool same = o->r.px && r->px && o->r.id == r->id;
-    render_run_free(&o->r);
+    run_stop(i);
     o->r = *r;
     o->off = 0;
-    if (!r->px) {
-        return 0;
-    }
     if (same) {
         o->off = run_offset(o);
         render_run_copy(&o->r, o->off, buf + (size_t)o->r.y * width + o->r.x, width);
-        return 0;
+    } else {
+        o->t0_us = esp_timer_get_time();
     }
-    o->t0_us = esp_timer_get_time();
-    return rt_run_ms(r->len - r->w);
+}
+
+/* What is left of the first time that all of the text of surface i is shown; 0 = it was, or it does not move. */
+static uint32_t run_first_ms(int i)
+{
+    const run_t *o = &s_runs[i];
+    const int64_t gone = (esp_timer_get_time() - o->t0_us) / 1000, all = o->r.px ? rt_run_ms(o->r.len - o->r.w) : 0;
+    return gone < all ? (uint32_t)(all - gone) : 0;
+}
+
+/* A candidate stays until its name was shown to its end. */
+static void tell_reading(uint8_t id, const config_knob_disp_t *d)
+{
+    const uint32_t ms = d->choosing && d->run ? run_first_ms(RUN_SIDE(id)) : 0;
+    if (ms) {
+        services_dial_reading(id, d->run, ms);
+    }
 }
 
 /* Move every long name to where it is now. Only the line with the text is sent (about a seventh of a key). Returns the ms until the next step, or -1
@@ -334,7 +352,7 @@ static int run_step(uint16_t *buf)
         return 500;
     }
     const int64_t t = esp_timer_get_time();
-    bool sent = false;
+    bool sent = false, failed = false;
     for (int i = 0; i < (int)(sizeof(s_runs) / sizeof(s_runs[0])); i++) {
         run_t *o = &s_runs[i];
         const int off = o->r.px ? run_offset(o) : o->off;
@@ -345,13 +363,17 @@ static int run_step(uint16_t *buf)
         const uint16_t x = (uint16_t)o->r.x, y = (uint16_t)o->r.y, w = (uint16_t)o->r.w, h = (uint16_t)o->r.h;
         if ((i < MAX_KEYS ? ld_draw_key_part((uint8_t)i, x, y, w, h, buf) : ld_draw_side_part((uint8_t)(i - MAX_KEYS), x, y, w, h, buf)) != ESP_OK) {
             ESP_LOGW(TAG, "text of surface %d not sent", i);
-            return 500;
+            failed = true;   /* the others may do better, and what was sent has to appear */
+            continue;
         }
         o->off = off;
         sent = true;
     }
     if (sent) {
         s_draw_pending = ld_refresh() != ESP_OK;
+    }
+    if (failed) {
+        return 500;
     }
     const int busy = (int)((esp_timer_get_time() - t) / 1000);
     return busy * 2 > RUN_FRAME_MS ? busy : RUN_FRAME_MS - busy;
@@ -367,6 +389,9 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     if (force) {
         s_sent_brightness = -1;
         memset(s_sent_btn_valid, 0, sizeof(s_sent_btn_valid));
+        for (int i = 0; i < (int)(sizeof(s_runs) / sizeof(s_runs[0])); i++) {
+            run_stop(i);   /* also of a side screen that this device does not have */
+        }
     }
     ip_view_t ip;
     ip_screen_ui_view(setup_pending(), &ip);
@@ -467,6 +492,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         run_start(i, &run, buf, LD_KEY_SIZE);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
+            run_stop(i);
             memset(s_sig_valid, 0, sizeof(s_sig_valid)); /* unknown device state: redraw everything next time */
             return;
         }
@@ -496,6 +522,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             }
             uint32_t sig = render_side_sig(&d);
             if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
+                tell_reading(id, &d);   /* turned away and back before this task saw it */
                 continue;
             }
             render_run_t run;
@@ -504,18 +531,17 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                 continue;
             }
             s_side_valid[id] = false;
-            const uint32_t reading = run_start(RUN_SIDE(id), &run, buf, LD_SIDE_W);
-            if (reading && d.choosing) {
-                services_dial_reading(id, reading);
-            }
+            run_start(RUN_SIDE(id), &run, buf, LD_SIDE_W);
             if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
                 ESP_LOGW(TAG, "draw side %d failed", id);
+                run_stop(RUN_SIDE(id));
                 memset(s_sig_valid, 0, sizeof(s_sig_valid));
                 memset(s_side_valid, 0, sizeof(s_side_valid));
                 return;
             }
             s_side_sig[id] = sig;
             s_side_valid[id] = true;
+            tell_reading(id, &d);
             drawn++;
         }
     }

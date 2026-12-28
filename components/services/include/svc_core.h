@@ -111,7 +111,7 @@ typedef struct {
     const char *scopes;          /* space separated */
 } svc_oauth_t;
 
-#define SVC_NAME_MAX 304         /* a name from a service, UTF-8 with the NUL: 100 Japanese characters */
+#define SVC_NAME_MAX 304         /* a name from a service, UTF-8 with the NUL: 101 Japanese characters */
 #define SVC_TEXT_MAX 400         /* a line made of names ("title - artist") */
 
 /** What the side screen shows for a dial mode (filled by the service, formatted by the services task). */
@@ -306,6 +306,16 @@ void svc_dial_touch(svc_dial_t *d, uint64_t now);
  *  SVC_DIAL_HOLD_MAX_MS from now). The next rotation starts over with the usual idle time. */
 #define SVC_DIAL_HOLD_MAX_MS 30000
 void svc_dial_hold(svc_dial_t *d, uint64_t until, uint64_t now);
+/* Which name is on its way across a side screen, and until when it has to be shown (0 = not known). The renderer tells the time a moment
+ * after it took the name, so it says which one it means. */
+typedef struct {
+    char text[SVC_TEXT_MAX];
+    uint64_t until;
+} svc_read_t;
+/** The side screen shows this text from now on ("" = nothing that moves). The time of the same candidate stays. */
+void svc_read_show(svc_read_t *r, const char *text, bool choosing);
+/** The renderer has started to move `text`: true = new, svc_dial_hold() is wanted. */
+bool svc_read_start(svc_read_t *r, const char *text, uint64_t until);
 /** Call after svc_dial_rotate() with the time it returned (hooks may have blocked): what it chose is on the screen since then. The idle time
  *  of the candidate and the wait after a failed load start here. */
 void svc_dial_shown(svc_dial_t *d, uint64_t now);

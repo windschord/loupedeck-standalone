@@ -821,6 +821,25 @@ void svc_dial_touch(svc_dial_t *d, uint64_t now)
     }
 }
 
+void svc_read_show(svc_read_t *r, const char *text, bool choosing)
+{
+    if (!choosing || strcmp(r->text, text)) {
+        r->until = 0;
+    }
+    if (strcmp(r->text, text)) {
+        svc_utf8_copy(r->text, sizeof(r->text), text);
+    }
+}
+
+bool svc_read_start(svc_read_t *r, const char *text, uint64_t until)
+{
+    if (r->until || strcmp(r->text, text)) {   /* known, or of a name that is gone */
+        return false;
+    }
+    r->until = until;
+    return true;
+}
+
 void svc_dial_hold(svc_dial_t *d, uint64_t until, uint64_t now)
 {
     const uint64_t max = now + SVC_DIAL_HOLD_MAX_MS;

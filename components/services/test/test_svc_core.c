@@ -548,6 +548,25 @@ static void test_dial(void)
     CHECK(svc_dial_wait_ms(&w, 0x100000020ull + 0x80000000ull * 3) == -1, "nothing left waiting");
 }
 
+/* Which candidate the time to read a long name belongs to */
+static void test_read(void)
+{
+    svc_read_t r = { 0 };
+    svc_read_show(&r, "long name A", true);
+    CHECK(r.until == 0 && svc_read_start(&r, "long name A", 9000) && r.until == 9000, "told");
+    CHECK(!svc_read_start(&r, "long name A", 9500) && r.until == 9000, "once");
+    svc_read_show(&r, "long name A", true);
+    CHECK(r.until == 9000, "turned back to the same one: the time stays");
+    svc_read_show(&r, "B", true);
+    CHECK(r.until == 0 && !svc_read_start(&r, "long name A", 9000) && r.until == 0, "the renderer was late: not for B");
+    svc_read_show(&r, "long name A", true);
+    CHECK(r.until == 0 && svc_read_start(&r, "long name A", 12000), "A again: told again");
+    svc_read_show(&r, "long name A", false);
+    CHECK(r.until == 0 && !strcmp(r.text, "long name A"), "chosen: nothing to wait for");
+    svc_read_show(&r, "", false);
+    CHECK(!r.text[0], "at rest");
+}
+
 /* REQ-0047: a list that has to be loaded for each choice */
 static struct { bool need, ok, skip; int asked, run; bool loading_seen; } g_prep;
 static bool c_prepare(void *c, int m, bool run)
@@ -1047,6 +1066,7 @@ int main(void)
     test_dial_validation();
     test_describe();
     test_dial();
+    test_read();
     test_dial_prepare();
     test_inq();
     test_text();

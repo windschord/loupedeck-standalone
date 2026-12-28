@@ -430,7 +430,7 @@ static bool put_run(const surface_t *sf, const char *text, lv_color_t color, int
     s_run.dim = dim;
     snprintf(s_run.text, sizeof(s_run.text), "%s", text);
     s_run.x = x;
-    s_run.y = y + (h > small_h() ? (h - small_h()) / 2 : 0);
+    s_run.y = y + (h > small_h() ? (h - small_h()) / 2 : 0);   /* a tall font of the user's reaches down, not into what is above */
     s_run.w = w;
     s_run.color = color;
     return true;
@@ -463,7 +463,7 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
     const int hsz = rt_is_symbol_line(head) ? RT_28 : label_size(sf);
     const int hh = lv_font_get_line_height(font_for(hsz));
     put_text(root, sf, head, hsz, LABEL, SIDE_EDGE, SIDE_EDGE_Y, w, hh, CONFIG_LABEL_CENTER, readable);
-    char rest[RUN_TEXT_MAX];
+    static char rest[RUN_TEXT_MAX];   /* s_lock held, like all of the big ones here: the stack of the UI task is small */
     snprintf(rest, sizeof(rest), "%s", nl + 1);
     for (char *c = rest; *c; c++) {
         if (*c == '\n') {
@@ -473,7 +473,7 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
     if (rest[0]) {
         const int top = SIDE_EDGE_Y + hh + 2;
         const bool service = rt_is_symbol_line(head);
-        char two[sizeof(rest) + 1];
+        static char two[sizeof(rest) + 1];
         if (!readable && put_run(sf, rest, lv_color_make(sf->r, sf->g, sf->b), SIDE_EDGE, top, w, bottom - top, false)) {
             return;
         }
@@ -623,7 +623,8 @@ static const lv_font_t *symbol_font(void)
 static void draw_face(lv_obj_t *root, const surface_t *sf)
 {
     bool cap = sf->caption && sf->caption[0];
-    char clean[RUN_TEXT_MAX] = "";
+    static char clean[RUN_TEXT_MAX];
+    clean[0] = 0;
     if (cap) {
         rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)font_for(RT_14), NULL);
         cap = clean[0] != 0;
@@ -781,14 +782,16 @@ static void put_art(lv_obj_t *root, const surface_t *sf, int size, int ay, lv_im
 #define KEY_ART_NAMED 56
 static void draw_art_key(lv_obj_t *root, const surface_t *sf, lv_image_dsc_t *dsc)
 {
-    char clean[RUN_TEXT_MAX] = "";
+    static char clean[RUN_TEXT_MAX];
+    clean[0] = 0;
     if (sf->caption) {
         rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)font_for(RT_14), NULL);
     }
     put_art(root, sf, sf->art_size, KEY_EDGE, dsc);
     if (sf->art_size < RENDER_KEY_ART_MAX && clean[0]) {
         const int top = KEY_EDGE + sf->art_size, room = sf->h - KEY_EDGE - top;
-        if (put_run(sf, clean, lv_color_make(sf->r, sf->g, sf->b), KEY_EDGE, top + (room - small_h()) / 2, sf->w - 2 * KEY_EDGE, small_h(), false)) {
+        if (put_run(sf, clean, lv_color_make(sf->r, sf->g, sf->b), KEY_EDGE, room > small_h() ? top + (room - small_h()) / 2 : top,
+                    sf->w - 2 * KEY_EDGE, small_h(), false)) {
             return;
         }
         put_text(root, sf, clean, RT_14, sf->own_caption ? LABEL : rt_service_min(clean), KEY_EDGE, top + (room - small_h()) / 2, sf->w - 2 * KEY_EDGE, small_h(),
@@ -804,7 +807,7 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
     put_art(root, sf, RENDER_SIDE_ART, ay, dsc);
     const char *text = rt_skip_symbol_line(label, NULL);
     const lv_color_t color = lv_color_make(sf->r, sf->g, sf->b);
-    char tagged[RUN_TEXT_MAX];
+    static char tagged[RUN_TEXT_MAX];
     if (sf->art_tag && text > label) {
         snprintf(tagged, sizeof(tagged), "%.*s %s", (int)(text - label - 1), label, text);   /* without the line break */
         text = tagged;
@@ -812,7 +815,7 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
     const int lh = small_h(), w = sf->w - 2 * SIDE_EDGE, top = ay + RENDER_SIDE_ART, room = height - RENDER_SIDE_ART;
     if (sf->choosing) {
         const int press = room - lh > lh ? lh : room > lh ? room - lh : 0;   /* a tall font of the user's: the bar gives way, not the name */
-        if (!put_run(sf, text, color, SIDE_EDGE, top + (room - press - lh) / 2, w, lh, false)) {
+        if (!put_run(sf, text, color, SIDE_EDGE, room - press > lh ? top + (room - press - lh) / 2 : top, w, lh, false)) {
             put_text(root, sf, text, RT_14, rt_service_min(text), SIDE_EDGE, top + (room - press - lh) / 2, w, lh, CONFIG_LABEL_CENTER, false);
         }
         if (press) {
@@ -855,7 +858,7 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         const int max = press ? 2 : 3;
         char two[104], out[128];
         int lines, th = 0, size = RT_14;
-        const bool moves = text[0] && fit > 0 && put_run(sf, text, text_color, SIDE_EDGE, 0, w, (max < fit ? max : fit) * lh, false);
+        const bool moves = text[0] && text != sf->base_label && fit > 0 && put_run(sf, text, text_color, SIDE_EDGE, 0, w, (max < fit ? max : fit) * lh, false);
         if (moves) {
             th = lh;
         } else if (text[0] && fit > 0) {
@@ -1045,7 +1048,7 @@ again:
         draw_face(root, sf);
     }
     /* Side screens: replace what the font cannot draw (no tofu boxes; e.g. a Japanese track title without a user TTF). */
-    char clean[RUN_TEXT_MAX], whole[RUN_TEXT_MAX];
+    static char clean[RUN_TEXT_MAX], whole[RUN_TEXT_MAX];
     const char *text = sf->label;
     if (sf->side && sf->present) {
         if (sf->run) {   /* the first line of the label is the symbol of the mode; its text is cut */
