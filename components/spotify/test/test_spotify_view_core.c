@@ -225,6 +225,44 @@ static void test_tracks(void)
     CHECK(!spotify_parse_album_art("bad", art, sizeof(art)) && !spotify_parse_album_art(NULL, art, sizeof(art)) && !spotify_parse_album_art("{}", NULL, 0), "bad album art json");
 }
 
+/* REQ-0047 */
+static void test_songs(void)
+{
+    static spotify_track_t buf[SPOTIFY_SONGS_MAX], page[SPOTIFY_SONGS_PAGE];
+    for (int i = 0; i < SPOTIFY_SONGS_PAGE; i++) {
+        snprintf(page[i].uri, sizeof(page[i].uri), "spotify:track:%d", i);
+    }
+    spotify_songs_t l = { .t = buf };
+    CHECK(spotify_songs_count(&l) == 0 && !spotify_songs_match(&l, "", 0), "nothing loaded matches nothing");
+    spotify_songs_reset(&l, "spotify:playlist:" PLS, "朝", 7);
+    CHECK(l.t == buf && l.more && spotify_songs_match(&l, "spotify:playlist:" PLS, 7) && !strcmp(l.name, "朝"), "reset");
+    CHECK(!spotify_songs_match(&l, "spotify:playlist:" PLS, 8) && !spotify_songs_match(&l, "spotify:album:" PLS, 7), "another link / another list");
+    spotify_songs_add(&l, page, 17, SPOTIFY_SONGS_PAGE, 45);   /* 3 local files left out */
+    CHECK(l.n == 17 && l.next_offset == 20 && l.more, "the next page starts after the places read, not after the songs kept");
+    CHECK(!spotify_songs_near_end(&l, 6, false) && !l.want && spotify_songs_near_end(&l, 7, false) && l.want, "read on 10 before the end");
+    CHECK(!spotify_songs_near_end(&l, 16, true) && !l.want, "not right after a failure");
+    CHECK(spotify_retry_ms(0) == 3000 && spotify_retry_ms(-1) == 30000 && spotify_retry_ms(1) == 3000 && spotify_retry_ms(45) == 45000 && spotify_retry_ms(86400) == 300000, "pause after a failure");
+    CHECK(spotify_songs_find(&l, "spotify:track:16") == 16 && spotify_songs_find(&l, "spotify:track:17") == -1 && spotify_songs_find(&l, "") == -1 &&
+          spotify_songs_find(&l, NULL) == -1, "find");
+    spotify_songs_add(&l, page, 20, SPOTIFY_SONGS_PAGE, 45);
+    CHECK(l.n == 37 && l.more && !l.want && !strcmp(l.t[17].uri, "spotify:track:0") && !strcmp(l.t[3].uri, "spotify:track:3"), "appended, old places unchanged");
+    spotify_songs_add(&l, page, 5, SPOTIFY_SONGS_PAGE, 45);
+    CHECK(l.n == 42 && !l.more && !spotify_songs_near_end(&l, 41, false), "complete");
+    /* unknown length: until a page without songs; at most SPOTIFY_SONGS_MAX */
+    spotify_songs_reset(&l, "x", NULL, 1);
+    for (int i = 0; i < 15; i++) {
+        spotify_songs_add(&l, page, 20, SPOTIFY_SONGS_PAGE, -1);
+    }
+    CHECK(l.n == SPOTIFY_SONGS_MAX && !l.more, "limit");
+    spotify_songs_reset(&l, "x", NULL, 1);
+    spotify_songs_add(&l, page, 0, SPOTIFY_SONGS_PAGE, -1);
+    CHECK(spotify_songs_count(&l) == 0 && !l.more, "empty");
+    spotify_songs_reset(&l, "x", NULL, 1);
+    l.unavailable = true;
+    CHECK(spotify_songs_count(&l) == 1 && !spotify_songs_near_end(&l, 0, false), "only as a whole");
+    CHECK(spotify_songs_missing("{\"total\":3}") && !spotify_songs_missing("{\"items\":[]}") && !spotify_songs_missing("x") && !spotify_songs_missing(NULL), "no items field");
+}
+
 static void test_poll(void)
 {
     spotify_poll_t p;
@@ -319,6 +357,7 @@ int main(void)
     test_layout();
     test_urls();
     test_tracks();
+    test_songs();
     test_poll();
     printf("spotify_view_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -308,6 +308,69 @@ char *spotify_body_play_offset(const char *context_uri, const char *track_uri)
     return t;
 }
 
+/* ---------------------------------------------------------------- songs of a playlist (REQ-0047) */
+
+void spotify_songs_reset(spotify_songs_t *l, const char *ctx, const char *name, uint32_t gen)
+{
+    spotify_track_t *t = l->t;
+    memset(l, 0, sizeof(*l));
+    l->t = t;
+    l->gen = gen;
+    l->more = true;
+    svc_utf8_copy(l->ctx, sizeof(l->ctx), ctx ? ctx : "");
+    svc_utf8_copy(l->name, sizeof(l->name), name ? name : "");
+}
+
+void spotify_songs_add(spotify_songs_t *l, const spotify_track_t *page, int n, int limit, int total)
+{
+    for (int i = 0; l->t && i < n && l->n < SPOTIFY_SONGS_MAX; i++) {
+        l->t[l->n++] = page[i];
+    }
+    l->next_offset += limit;
+    l->more = l->n < SPOTIFY_SONGS_MAX && (total >= 0 ? l->next_offset < total : n > 0);
+    l->want = false;
+}
+
+int spotify_songs_count(const spotify_songs_t *l)
+{
+    return l->unavailable ? 1 : l->n;
+}
+
+bool spotify_songs_match(const spotify_songs_t *l, const char *ctx, uint32_t gen)
+{
+    return ctx && ctx[0] && l->gen == gen && !strcmp(l->ctx, ctx);
+}
+
+int spotify_songs_find(const spotify_songs_t *l, const char *track_uri)
+{
+    for (int i = 0; track_uri && track_uri[0] && i < l->n; i++) {
+        if (!strcmp(l->t[i].uri, track_uri)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool spotify_songs_near_end(spotify_songs_t *l, int idx, bool blocked)
+{
+    l->want = !blocked && l->more && !l->unavailable && idx >= l->n - SPOTIFY_SONGS_AHEAD;
+    return l->want;
+}
+
+int spotify_retry_ms(int retry_after_s)
+{
+    int s = retry_after_s < 0 ? 30 : retry_after_s < 3 ? 3 : retry_after_s;
+    return (s > SPOTIFY_RETRY_AFTER_MAX_S ? SPOTIFY_RETRY_AFTER_MAX_S : s) * 1000;
+}
+
+bool spotify_songs_missing(const char *json)
+{
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    bool missing = cJSON_IsObject(root) && !cJSON_IsArray(cJSON_GetObjectItem(root, "items"));
+    cJSON_Delete(root);
+    return missing;
+}
+
 /* ---------------------------------------------------------------- poll schedule */
 
 static int64_t interval_ms(int fails)

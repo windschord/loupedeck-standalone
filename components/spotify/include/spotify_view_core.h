@@ -70,6 +70,41 @@ bool spotify_parse_album_art(const char *json, char *url, size_t cap);
 /** {"context_uri":"...","offset":{"uri":"..."}} (malloc'd, NULL on failure). */
 char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
 
+/* ---------------------------------------------------------------- songs of a playlist (REQ-0047, "song" dial mode) */
+
+#define SPOTIFY_SONGS_MAX 200           /* at most this many songs of one list can be chosen */
+#define SPOTIFY_SONGS_PAGE 20
+#define SPOTIFY_SONGS_AHEAD 10          /* read on when the candidate comes this close to the end of what is loaded */
+/* The list only grows while it is browsed: an index keeps meaning the same song. */
+typedef struct {
+    char ctx[SPOTIFY_URI_MAX];          /* the playlist / album, "" = nothing loaded */
+    char name[48];                      /* "" = unknown */
+    uint32_t gen;                       /* services_link_gen() it belongs to */
+    bool unavailable;                   /* Spotify does not give out the songs (a playlist made by Spotify, a private one of somebody else): it can only be played as a whole */
+    bool more;                          /* the list goes on after next_offset */
+    bool want;                          /* the next page is wanted now */
+    int next_offset;
+    int n;
+    spotify_track_t *t;                 /* SPOTIFY_SONGS_MAX entries (owned by the caller) */
+} spotify_songs_t;
+/** Start over for another list (keeps the buffer). */
+void spotify_songs_reset(spotify_songs_t *l, const char *ctx, const char *name, uint32_t gen);
+/** Append a page: n usable songs of `limit` list places read at next_offset; total: length of the list (-1 unknown: read on until a page has
+ *  no songs). */
+void spotify_songs_add(spotify_songs_t *l, const spotify_track_t *page, int n, int limit, int total);
+/** Candidates to choose from: the loaded songs, or one (the list itself) when the songs cannot be read. */
+int spotify_songs_count(const spotify_songs_t *l);
+/** Is this list the one of ctx (and the same link)? */
+bool spotify_songs_match(const spotify_songs_t *l, const char *ctx, uint32_t gen);
+int spotify_songs_find(const spotify_songs_t *l, const char *track_uri);   /* -1: not loaded */
+/** Candidate idx is shown: sets and returns want. blocked: a request failed a moment ago (see spotify_retry_ms()). */
+bool spotify_songs_near_end(spotify_songs_t *l, int idx, bool blocked);
+/** Pause after a failed request: 3 s, after a 429 what Retry-After says (retry_after_s > 0; -1 = 429 without a usable value: 30 s), at most
+ *  SPOTIFY_RETRY_AFTER_MAX_S. 0 = no 429. */
+int spotify_retry_ms(int retry_after_s);
+/** GET .../items answer of a list whose songs are not given out: no "items" at all. */
+bool spotify_songs_missing(const char *json);
+
 /* ---------------------------------------------------------------- now-playing poll schedule (times: monotonic ms) */
 
 #define SPOTIFY_POLL_MS 5000            /* normal interval while something displayed needs the state */

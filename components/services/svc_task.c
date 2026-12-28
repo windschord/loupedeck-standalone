@@ -89,7 +89,7 @@ static void show(dial_t *d)
     svc_view_t v;
     memset(&v, 0, sizeof(v));
     const svc_mode_t *m = d->modes[d->st.cur];
-    bool err = d->failed && now_ms() < d->err_until;
+    bool err = !d->st.loading && d->failed && now_ms() < d->err_until;
     if (!err) {
         d->failed = false;
     }
@@ -99,9 +99,9 @@ static void show(dial_t *d)
         d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
                           d->st.acc + d->st.inflight, &v);
     }
-    if (err) {
+    if (err || d->st.loading) {
         memset(&v, 0, sizeof(v));
-        strlcpy(v.text, "ERR", sizeof(v.text));
+        strlcpy(v.text, err ? "ERR" : "Loading", sizeof(v.text));
     }
     /* Head line = the mode's symbol (never tofu); the Japanese label is only for the Web UI. Error: warning symbol. A candidate that
      * was not chosen yet: the play symbol (press = go). */
@@ -216,6 +216,29 @@ static bool cb_apply(void *ctx, int mode, int idx)
     return rc == 0 || rc == SVC_DIAL_GONE;
 }
 
+static bool cb_prepare(void *ctx, int mode, bool run)
+{
+    dial_t *d = ctx;
+    if (!d->svc->dial_prepare) {
+        return false;
+    }
+    int key = SVC_DIAL_KEY(d->page, d->knob);
+    if (!run) {
+        return d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], false) > 0;
+    }
+    d->failed = false;
+    if (svc_io_lock(d->svc, ENTER_WAIT_MS) != ESP_OK) {   /* every knob waits meanwhile: rather an error, and another tick tries again */
+        mark_failed(d, -1);
+        return false;
+    }
+    if (dial_current_ok(d)) {   /* stale binding: no request */
+        int rc = d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], true);
+        mark_failed(d, rc ? rc : d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], false));   /* still wanted: failed */
+    }
+    svc_io_unlock(d->svc);
+    return true;
+}
+
 static void cb_changed(void *ctx)
 {
     show(ctx);
@@ -223,7 +246,7 @@ static void cb_changed(void *ctx)
 
 static svc_dial_cb_t cb_for(dial_t *d)
 {
-    svc_dial_cb_t cb = { d, cb_enter, cb_step, cb_count, cb_current, cb_apply, cb_changed };
+    svc_dial_cb_t cb = { d, cb_enter, cb_step, cb_count, cb_current, cb_apply, cb_changed, cb_prepare };
     return cb;
 }
 
@@ -249,6 +272,8 @@ static uint32_t cfg_sig(const cJSON *cfg)
 static void unbind(dial_t *d)
 {
     if (d->bound) {
+        svc_view_t v;   /* the service forgets the candidate this dial showed: another dial may be choosing from it */
+        d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[d->st.cur], d->mcfg[d->st.cur], -1, 0, &v);
         config_overlay_knob_reset(d->page, d->knob);
         config_request_redraw();
     }
@@ -362,6 +387,24 @@ static bool press_action(const dial_t *d)
     return true;
 }
 
+/* Keep the other candidates of this service on the page in step with d (playlist and song knob, svc_dial_relation()). */
+static void relate(dial_t *d, bool committed)
+{
+    for (int k = 1; k < KNOBS; k++) {
+        dial_t *o = &s_dials[d->page][k];
+        if (o == d || !o->bound || o->svc != d->svc || !o->st.cand_pending) {
+            continue;
+        }
+        svc_dial_rel_t r = svc_dial_relation(d->modes[d->st.cur], o->modes[o->st.cur], committed);
+        if (r == SVC_REL_TOUCH) {
+            svc_dial_touch(&o->st, now_ms());
+        } else if (r == SVC_REL_CANCEL) {
+            svc_dial_cb_t cb = cb_for(o);
+            svc_dial_cancel(&o->st, &cb, now_ms());
+        }
+    }
+}
+
 static void task(void *arg)
 {
     (void)arg;
@@ -416,6 +459,7 @@ static void task(void *arg)
             if (ev.press) {
                 for (int n = 0; n < ev.n_press; n++) {
                     if (svc_dial_press_blind(&d->st, ev.at)) {
+                        ESP_LOGW(TAG, "knob %d: %d press(es) made before the screen changed ignored", d->knob, ev.n_press - n);
                         break;
                     }
                     bool idle = svc_dial_press_idle(&d->st);
@@ -433,6 +477,11 @@ static void task(void *arg)
                         /* Impatient presses made while the request ran must not act on what comes after it (pause the music that
                          * just started, change the mode, send it again). */
                         svc_dial_touch(&d->st, now_ms());
+                        if (pr == SVC_DIAL_COMMIT) {
+                            relate(d, true);
+                        } else if (d->modes[d->st.cur]->browse == SVC_BROWSE_CHILD) {
+                            relate(d, false);   /* the list stays as long as its song can be tried again */
+                        }
                         inq_drop_presses(d->page, d->knob);
                         break;
                     }
@@ -441,7 +490,10 @@ static void task(void *arg)
                 d->err_until = 0;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046). "failed" stays
                                        set, so the screen is redrawn below even when the rotation changes nothing */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
-                svc_dial_shown(&d->st, now_ms());
+                svc_dial_shown(&d->st, now_ms());   /* loading the list may have taken a while */
+                if (d->st.cand_pending) {
+                    relate(d, false);
+                }
             }
         }
         now = now_ms();
