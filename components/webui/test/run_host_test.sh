@@ -23,3 +23,9 @@ if command -v node >/dev/null 2>&1; then node "$here/test_backup_flow.js"; else 
 if command -v node >/dev/null 2>&1; then node "$here/test_auth_ui.js"; else echo "node not found: skipping test_auth_ui.js"; fi
 # Built-in icons (www/icons.js and the functions of www/index.html that use it); skipped when node is not installed.
 if command -v node >/dev/null 2>&1; then node "$here/test_builtin_icons.js"; else echo "node not found: skipping test_builtin_icons.js"; fi
+# Size and line breaks of the labels: the page (www/index.html) and the firmware (render_text.c) come to the same result.
+if command -v node >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../../render/include" "$here/label_fit_cli.c" "$here/../../render/render_text.c" -o "$out/label_fit_cli"
+    node "$here/test_label_fit.js" "$out/label_fit_cli"
+else echo "node not found: skipping test_label_fit.js"; fi

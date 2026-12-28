@@ -35,6 +35,8 @@ extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
 extern const char icons_js_start[] asm("_binary_icons_js_start");
 extern const char icons_js_end[] asm("_binary_icons_js_end");
+extern const char label_woff2_start[] asm("_binary_label_woff2_start");
+extern const char label_woff2_end[] asm("_binary_label_woff2_end");
 
 #define JSON_MAX_BODY CONFIG_MAX_FILE_BYTES
 
@@ -255,6 +257,15 @@ static esp_err_t h_icons_js(httpd_req_t *req)
     httpd_resp_set_type(req, "text/javascript; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, icons_js_start, icons_js_end - icons_js_start - 1); /* -1: appended NUL */
+}
+
+/* The font of the labels for the page (Montserrat Medium like in the firmware, www/licenses). It never changes under this address, so the
+ * browser may keep it: the page asks for it once, not at every visit. */
+static esp_err_t h_label_font(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "font/woff2");
+    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=31536000, immutable");
+    return httpd_resp_send(req, label_woff2_start, label_woff2_end - label_woff2_start);
 }
 
 static esp_err_t h_get_config(httpd_req_t *req)
@@ -1875,6 +1886,7 @@ esp_err_t webui_start(void)
     const httpd_uri_t uris[] = {
         { .uri = "/",                   .method = HTTP_GET,    .handler = h_index },
         { .uri = "/icons.js",           .method = HTTP_GET,    .handler = h_icons_js },
+        { .uri = "/label.woff2",        .method = HTTP_GET,    .handler = h_label_font },
         { .uri = "/api/health",         .method = HTTP_GET,    .handler = h_health },
         { .uri = "/api/auth/status",    .method = HTTP_GET,    .handler = h_auth_status },
         { .uri = "/api/auth/setup",     .method = HTTP_POST,   .handler = h_auth_setup },
