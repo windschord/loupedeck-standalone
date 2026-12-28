@@ -49,9 +49,10 @@ if [ -n "$cj" ]; then
     cc -std=gnu99 $sflags -w -I"$cj" -c "$cj/cJSON.c" -o "$out/cJSON_plain.o"
     plainobj="$out/cJSON_plain.o"
 fi
+# test_fsync(): the test decides when the card stops storing data.
 for def in LDP_NORMAL_BUILD CONFIG_LDP_TEST_DEFAULTS; do
     # shellcheck disable=SC2086
-    cc -std=gnu99 $sflags "-D$def" -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/.." -I"$here/../../script/include" -I"$here/../../storage/include" "$cjflags" \
+    cc -std=gnu99 $sflags "-D$def" -Dfsync=test_fsync -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$here/.." -I"$here/../../script/include" -I"$here/../../storage/include" "$cjflags" \
        "$here/test_keep_settings.c" "$here/../config_validate.c" "$here/../config_format.c" "$here/../config_history.c" "$here/../../storage/storage_fs.c" \
        "$here/../../storage/test/storage_stubs.c" $plainobj $cjlib -o "$out/test_keep_settings"
     "$out/test_keep_settings"

@@ -30,7 +30,9 @@
 #include "sd_wait.h"
 #include "auth_screen.h"
 #include "auth_service.h"
+#include "esp_app_desc.h"
 #include "ip_screen_ui.h"
+#include "upgrade.h"
 
 static const char *TAG = "main";
 
@@ -512,20 +514,32 @@ static void ui_task(void *arg)
     }
 }
 
+/* REQ-0051. Never returns. */
+static void stop_old_firmware(const char *why)
+{
+    esp_err_t err = ld_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "loupedeck: %s", esp_err_to_name(err));
+    }
+    old_firmware_wait(why);
+}
+
 void app_main(void)
 {
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
     nvs_keep_result_t kept;     /* logged there */
-    esp_err_t err = nvs_keep_init(&kept);   /* NVS without a free page is repaired, or only read: nothing is erased (REQ-0037) */
-    bool nvs_was_erased = false;   /* the credential record lives in NVS: an erase is not silent (auth_service_init) */
-    if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGE(TAG, "nvs_flash_init: %s: erasing NVS (stored password and API tokens, if any, are lost)", esp_err_to_name(err));
-        nvs_was_erased = true;
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
+    esp_err_t err = nvs_keep_init(&kept);   /* NVS without a free page is repaired, or only read: nothing is ever erased (REQ-0037) */
+    char why[96];
+    if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {     /* the password, API tokens and links are in there: leave them alone */
+        stop_old_firmware("the internal flash (NVS) was written in a newer format");
     }
     ESP_ERROR_CHECK(err);
+    char newest[32];
+    if (upgrade_is_downgrade(esp_app_get_description()->version, newest, sizeof(newest))) {
+        snprintf(why, sizeof(why), "%s, but %s already ran here", esp_app_get_description()->version, newest);
+        stop_old_firmware(why);
+    }
     crashlog_boot();    /* first: how did the previous run end? */
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
     /* Start the lwIP tcpip thread before anything can open a socket: once Spotify is linked, services_init()/the dial task
      * may refresh a token or fetch a list right away, and an lwIP call before esp_netif_init() asserts ("Invalid mbox").
      * netif_eth_start() calls it again later, which is a no-op once it is initialized. */
@@ -546,6 +560,11 @@ void app_main(void)
             ESP_LOGE(TAG, "loupedeck: %s", esp_err_to_name(err));
         }
         sd_wait_for_card(sd);
+    }
+    const int newer = config_newer_format();    /* e.g. the card comes from a device with a newer firmware */
+    if (newer) {
+        snprintf(why, sizeof(why), "config.json on the SD card has the format %d", newer);
+        stop_old_firmware(why);
     }
 
     ESP_ERROR_CHECK(render_init());
@@ -590,6 +609,10 @@ void app_main(void)
 
     config_skip_old_pairing(pclink_old_pairing_gone());
     err = config_init();
+    if (err == ESP_ERR_NOT_SUPPORTED) {     /* config_newer_format() above could not read the card */
+        ESP_LOGE(TAG, "config.json has a newer format: restarting to say so");
+        esp_restart();
+    }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init: %s", esp_err_to_name(err));
     } else {
@@ -602,7 +625,7 @@ void app_main(void)
             ESP_LOGE(TAG, "spotify_start: %s", esp_err_to_name(err));
         }
     }
-    ESP_ERROR_CHECK(auth_service_init(nvs_was_erased));   /* loads the credential record from NVS (nvs_flash_init() ran above) */
+    ESP_ERROR_CHECK(auth_service_init());   /* loads the credential record from NVS (nvs_keep_init() ran above) */
     auth_service_set_ui_notify(auth_ui_notify);
     err = pclink_init();   /* after config_init(): the pairing record lives on the card, next to the config */
     if (err != ESP_OK) {
