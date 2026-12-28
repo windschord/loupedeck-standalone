@@ -23,7 +23,7 @@ assert(r.bad && !r.repeat && /書き込めませんでした/.test(r.text) && /�
 r = of({ migrated: true });
 assert(!r.bad && !r.repeat && /内蔵フラッシュ/.test(r.text));
 assert(of({ config_recovered: true, config_bad_saved: true }).bad);     // after the save that replaced a broken file
-// What the internal flash did not take (REQ-0055): said as long as it is so, and what happens at a restart
+// What the internal flash did not take (REQ-0055): said as long as it is so, with what to do, and what a restart would undo
 assert.strictEqual(nvsMsg(undefined), '');      // an answer without a login
 assert.strictEqual(nvsMsg({ read_only: false, links_not_saved: false }), '');
 assert(/変更は保存できず.*今の登録はそのまま使えます。再起動すると/.test(nvsMsg({ read_only: true })) && !/\n/.test(nvsMsg({ read_only: true })));
@@ -48,6 +48,9 @@ assert.deepStrictEqual(refused('webui/webui.c'), ['パスワードを保存で�
 assert.deepStrictEqual(refused('services/services.c'), ['連携を保存できませんでした。', 'Client ID を保存できませんでした。',
   '連携情報を保存できませんでした。', '連携情報を保存できませんでした (Client ID だけ復元しました)。']);
 assert.deepStrictEqual(refused('script/script_task.c'), ['セーフモードの終了を保存できませんでした。']);
+// ... and what works now, but not after a restart, says so (REQ-0055)
+for (const [f, re] of [['webui/webui.c', /認証は必須に戻りましたが、保存できませんでした。再起動するとオフに戻るので/], ['webui/webui.c', /解除を本体に保存できませんでした。再起動すると連携が戻るので/],
+  ['services/services.c', /連携の解除を保存できていません。再起動すると連携が戻るので/]]) assert(re.test(src(f)), String(re));
 assert(nvsMsg({ read_only: true }).endsWith('直らなければ、' + advice.split('、')[1]));
 // ... and fits into the buffers that carry it: it would be cut in the middle of a character
 const bytes = t => Buffer.byteLength(t) + 1;

@@ -602,7 +602,7 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
         return ESP_ERR_INVALID_STATE;   /* no IP yet: quiet (no error text); callers are gated on services_network_ready() */
     }
     if (unlinking) {
-        svc_set_error(s, "連携の解除を保存できませんでした。「連携」タブで解除をやり直してください");
+        svc_set_error(s, "連携の解除を保存できていません。再起動すると連携が戻るので、「連携」タブで解除をやり直してください");
         return ESP_ERR_INVALID_STATE;
     }
     if (!cid[0]) {
