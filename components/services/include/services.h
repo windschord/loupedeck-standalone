@@ -103,6 +103,8 @@ typedef struct {
     bool has_image;                  /* img was filled: SVC_SIDE_ART square, RGB565 LE, rounded corners on bg565 */
     uint32_t sig;                    /* changes whenever the picture does; 0 = the text has none */
 } svc_side_face_t;
+/** Is the text of the service dial on knob (1..6) of the active page a name (svc_view_t.name)? */
+bool services_side_name(int knob);
 /** work: SVC_FACE_PIXELS buffer, img: SVC_SIDE_ART_PIXELS buffer. false = no service dial, or nothing but its text. Never blocks on the
  *  network. */
 bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out);

@@ -57,8 +57,6 @@ static void test_service(void)
 {
     static const rt_fonts_t f = { fw, fh, NULL };
     char buf[16];
-    CHECK(rt_service_min("No song list") == RT_10 && rt_service_min("") == RT_10 && rt_service_min("Café") == RT_10, "latin");
-    CHECK(rt_service_min("曲") == RT_12 && rt_service_min("Song 曲") == RT_12 && rt_service_min("\xEF\x80\xA8 a\xFF") == RT_10, "Japanese; a symbol is not");
     CHECK(!strcmp(rt_break_slash("1:23/3:45", 46, &f, buf, sizeof(buf)), "1:23/\n3:45"), "seek position");
     CHECK(!strcmp(rt_break_slash("a/b/cdefg", 46, &f, buf, sizeof(buf)), "a/\nb/cdefg"), "the first one");
     const char *same[] = { "0:05/3", "12345678", "", "a/" };
@@ -117,6 +115,15 @@ static void test_fit(void)
     fit("サーバールーム", RT_14, RT_10, 28, 76, RT_14, "サー\nバー\nルー\nム");
     fit("PC照明", RT_14, RT_10, 28, 76, RT_14, "PC照\n明");
     fit("曲曲曲曲曲曲曲曲", RT_14, RT_14, 46, 34, RT_14, "曲曲曲\n曲...");
+    /* a name keeps its size, whatever it is */
+    fit("Speaker", RT_20, RT_SIZES, 70, 76, RT_20, "Speaker");
+    fit("Speaker", RT_20, RT_SIZES, 69, 76, RT_20, "Spe...");
+    fit("Smart Home", RT_20, RT_SIZES, 76, 76, RT_20, "Smart\nHome");
+    fit("SmartHome Light", RT_20, RT_SIZES, 76, 76, RT_20, "Smar...\nLight");
+    fit("a b c d", RT_28, RT_SIZES, 40, 60, RT_28, "a\n...");
+    fit("リビングの照明", RT_20, RT_SIZES, 76, 76, RT_20, "リビン\nグの照\n明");   /* whole, with breaks between characters */
+    fit("リビングの照明とテレビ", RT_20, RT_SIZES, 76, 76, RT_20, "リビン\nグの照\n明と...");
+    fit("Unbelievable", RT_10, RT_SIZES, 46, 74, RT_10, "Unbeli...");
     /* bytes that are not UTF-8 end the text neither early nor late */
     fit("a\xE3\x81", RT_14, RT_10, 76, 76, RT_14, "a\xE3\x81");
     fit("\xFF\xFE", RT_14, RT_10, 76, 76, RT_14, "\xFF\xFE");

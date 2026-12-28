@@ -57,4 +57,5 @@
 | 未確認 | REQ-0052 | manual(実機で、バックアップファイルの config の format を 99 に書き換えて読み込み、ファームウェアを新しくしてから読み込み直す案内が出て、今の設定が変わらないことを確認する, device) 未確認 |
 | 未確認 | REQ-0053 | acceptance(実機で、四辺に模様か文字のあるジャケットのプレイリストを、ラベルのあるキーと、上・中・下のノブに割り当てる。正面と、普段座る位置から見る, device) 未確認 |
 | 未確認 | REQ-0055 | manual(docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にすることが読める形で出ることを確認する, device) 未確認 |
-| 未確認 | REQ-0056 | acceptance(実機で、キーに「SmartHome」「Meeting」「Speaker」、上・中・下のノブの横に「Volume」「Dimmer」「Repeat」と設定し、普段座る位置から見る, device) 未確認 |
+| 未確認 | REQ-0056 | acceptance(実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、普段座る位置から見る, device) 未確認 |
+| 要求の確定待ち | REQ-0058 | draft のまま。active にするか判断が必要 |
