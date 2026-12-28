@@ -30,9 +30,9 @@ typedef struct {
 } nvs_keep_item_t;
 
 /* Saves all of them or none, now and after a restart, whatever fails and whenever the power goes (REQ-0037, REQ-0055): after an
- * error the old values count, also at the next start (nvs_save.c names the one case where that cannot be promised). All together
- * less than 4000 bytes with 64 for each. After an error NVS is closed and opened again, so other tasks can get an error for their
- * own NVS calls at that moment. */
+ * error the old values count, also at the next start (nvs_save.c names the two cases where that cannot be promised). The new ones
+ * together, and the old ones together, must be less than 4000 bytes with 64 for each. After an error NVS is closed and opened
+ * again, so other tasks can get an error for their own NVS calls at that moment. */
 esp_err_t nvs_keep_save(const nvs_keep_item_t *item, int n);
 /* For a value that is wanted even if it is only half saved: writes it at once, and nothing is put back. ESP_ERR_TIMEOUT if another
  * save takes longer than wait_ms. */

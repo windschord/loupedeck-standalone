@@ -281,15 +281,15 @@ static bool blocked(const esp_partition_t *p) { return s_open && s_failed && p->
 /* Tidying up is also needed to read what an interrupted write left. In a view it is only done in the library's RAM. */
 static bool is_view(const esp_partition_t *p) { return p == &s_view || p == &s_keep_view; }
 
-/* While the library moves the entries of a page (state "freeing") to a new one, they are in both. It then empties the new page and
- * starts again, but not if the partition is read-only: values in several pieces would seem to be damaged. So in the view of nvs the
- * new page is empty. */
 /* The header of a page: state, then 24 bytes and their CRC. The library uses no other page, like one that is partly erased */
 static bool page_used(const uint32_t h[8])
 {
     return h[0] != UINT32_MAX && h[7] == esp_rom_crc32_le(UINT32_MAX, (const uint8_t *)&h[1], 24);
 }
 
+/* While the library moves the entries of a page (state "freeing") to a new one, they are in both. It then empties the new page and
+ * starts again, but not if the partition is read-only: values in several pieces would seem to be damaged. So in the view of nvs the
+ * new page is empty. */
 #define PAGE_ACTIVE  0xfffffffeu
 #define PAGE_FREEING 0xfffffff8u
 static size_t s_hidden = SIZE_MAX;      /* offset of that page in s_view */

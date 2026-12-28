@@ -7,8 +7,11 @@
  * values are written, and removing "undo" is what makes them count. While it is there, the old values are the ones that count:
  * they are put back at once, else at the next save, else at the next start, and until then nvs_keep_get() returns them.
  *
- * One case is left: removing "undo" fails half-way, then nothing in NVS can be read to see whether it still counts, and it stays so
- * until the restart. The save is refused, but the new values may be there after it. Never only some of them. */
+ * Two cases are left:
+ * - Removing "undo" fails half-way, then nothing in NVS can be read to see whether it still counts, and it stays so until the
+ *   restart. The save is refused, but the new values may be there after it. Never only some of them.
+ * - Erasing a page, whose entries were moved to another one before, stops half-way and leaves its header as it was, but not its
+ *   entries. The library then takes the damaged page and drops the other one: what was moved is lost, also without a save. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +28,7 @@ static const char *TAG = "nvs_save";
 #define UNDO_NS   "nvs_keep"
 #define UNDO_KEY  "undo"
 #define UNDO_MAX  4000      /* the longest string of the library, with the 0 at its end */
+#define HEAD_MAX  64        /* more than the line before a value */
 #define NONE      (-1)      /* length of a value that is not there */
 
 static StaticSemaphore_t s_lock_buf;
@@ -335,12 +339,16 @@ static esp_err_t undo_make(const nvs_keep_item_t *item, int n, char **text, bool
         int vlen;
         const char *v = item_value(&item[i], digits, &vlen);
         *same = *same && len == vlen && (len == NONE || memcmp(old, v, (size_t)len) == 0);
+        if (len != NONE && (strlen(old) != (size_t)len || (size_t)len + HEAD_MAX >= UNDO_MAX)) {
+            drop(&old);     /* not from nvs_keep_save(), so a damaged one: replacing it must be possible, and it is not worth keeping */
+            continue;
+        }
         const int w = snprintf(t + at, UNDO_MAX - at, "%s %s %c %lx %d\n%s\n", item[i].ns, item[i].key, (char)item[i].kind,
                                (unsigned long)value_crc(v, vlen), len, len == NONE ? "" : old);
-        if (w > 0 && (size_t)w < UNDO_MAX - at && (len == NONE || strlen(old) == (size_t)len)) {
+        if (w < 0 || (size_t)w >= UNDO_MAX - at) {      /* all are good, but saved one by one they were not too much */
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
             at += (size_t)w;
-        } else {        /* not from nvs_keep_save(), so a damaged one: replacing it must be possible, and it is not worth keeping */
-            memset(t + at, 0, UNDO_MAX - at);
         }
         drop(&old);
     }
@@ -371,7 +379,7 @@ static esp_err_t save(const nvs_keep_item_t *item, int n)
         if (v && memchr(v, 0, (size_t)len)) {
             return ESP_ERR_INVALID_ARG;
         }
-        sum += (v ? (size_t)len : 0) + 64;
+        sum += (v ? (size_t)len : 0) + HEAD_MAX;
     }
     if (sum >= UNDO_MAX) {
         return ESP_ERR_INVALID_SIZE;

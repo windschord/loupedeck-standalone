@@ -1540,7 +1540,7 @@ static void save_refused(void)
     for (int i = 0; i < 2; i++) {
         it[0].key = i ? "big" : "zero";
         bool failed = true;
-        for (int from = 0; failed; from++) {        /* it fails: the other one of the two is as before */
+        for (int from = 0; failed && from < 200; from++) {      /* it fails: the other one of the two is as before */
             const nvs_keep_item_t old[] = { { "t", it[0].key, NVS_KEEP_BLOB, NULL, 0 }, { "t", "u", NVS_KEEP_U8, &(const uint8_t){ 1 }, 0 } };
             CHECK(nvs_keep_save(old, 2) == ESP_OK && nvs_open("t", NVS_READWRITE, &h) == ESP_OK);
             CHECK(nvs_set_blob(h, it[0].key, i ? big : "a\0b", i ? 4000 : 3) == ESP_OK);
@@ -1553,7 +1553,21 @@ static void save_refused(void)
             CHECK(failed ? err == ESP_OK && v == 1 : err == ESP_ERR_NVS_NOT_FOUND);
         }
         len = sizeof(b);
-        CHECK(nvs_keep_get("t", it[0].key, NVS_KEEP_BLOB, b, &len) == ESP_OK && len == 3 && memcmp(b, "new", 3) == 0);
+        CHECK(!failed && nvs_keep_get("t", it[0].key, NVS_KEEP_BLOB, b, &len) == ESP_OK && len == 3 && memcmp(b, "new", 3) == 0);
+    }
+    /* good ones that were saved one by one are too much together: refused, and both stay */
+    nvs_keep_item_t two[] = { { "t", "p", NVS_KEEP_STR, big, 0 }, { "t", "q", NVS_KEEP_STR, big, 0 } };
+    big[2500] = 0;
+    CHECK(nvs_keep_save(&two[0], 1) == ESP_OK && nvs_keep_save(&two[1], 1) == ESP_OK);
+    two[0].value = two[1].value = "y";
+    ops = g->ops;
+    CHECK(nvs_keep_save(two, 2) == ESP_ERR_INVALID_SIZE && g->ops == ops);
+    static char got[3000];
+    for (int i = 0; i < 2; i++) {
+        len = sizeof(got);
+        CHECK(nvs_keep_get("t", two[i].key, NVS_KEEP_STR, got, &len) == ESP_OK && len == 2501);
+        two[i].value = NULL;
+        CHECK(nvs_keep_save(&two[i], 1) == ESP_OK);
     }
     /* a normal save does not disturb who has NVS open */
     CHECK(nvs_open("other", NVS_READWRITE, &other) == ESP_OK && gen_save(1) == ESP_OK && nvs_set_u8(other, "x", 1) == ESP_OK);
