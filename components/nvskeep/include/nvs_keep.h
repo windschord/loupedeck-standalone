@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 /* NVS holds what the user registered: the password, API tokens and service links. ESP-IDF's usual answer to "no free pages"
@@ -29,12 +30,15 @@ typedef struct {
 } nvs_keep_item_t;
 
 /* Saves all of them or none, now and after a restart, whatever fails and whenever the power goes (REQ-0037, REQ-0055): after an
- * error the old values count, also at the next start. All together less than 4000 bytes, old ones and new ones. Not for a value
- * whose new one is worth more than its old one even if only half saved. After an error NVS is closed and opened again, so other
- * tasks can get an error for their own NVS calls at that moment. */
+ * error the old values count, also at the next start (nvs_save.c names the one case where that cannot be promised). All together
+ * less than 4000 bytes with 64 for each. After an error NVS is closed and opened again, so other tasks can get an error for their
+ * own NVS calls at that moment. */
 esp_err_t nvs_keep_save(const nvs_keep_item_t *item, int n);
+/* For a value that is wanted even if it is only half saved: writes it at once, and nothing is put back. ESP_ERR_TIMEOUT if another
+ * save takes longer than wait_ms. */
+esp_err_t nvs_keep_put(const nvs_keep_item_t *item, uint32_t wait_ms);
 /* The value that counts: what nvs_keep_save() saved must be read with this, not with nvs_get_*(). *len: the size of out, then of
- * the value (STR: with its 0); NULL for U8. ESP_ERR_NVS_NOT_FOUND, ESP_ERR_NVS_INVALID_LENGTH as from nvs_get_*(). */
+ * the value (STR: with its 0), also if it is too long; NULL for U8. ESP_ERR_NVS_NOT_FOUND, ESP_ERR_NVS_INVALID_LENGTH as from nvs_get_*(). */
 esp_err_t nvs_keep_get(const char *ns, const char *key, nvs_keep_kind_t kind, void *out, size_t *len);
 
 /* REQ-0055: the end of every message that a change was refused because it could not be saved. The device cannot tell the causes

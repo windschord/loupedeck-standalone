@@ -22,7 +22,7 @@ int test_pbkdf2(const uint8_t *pw, size_t pl, const uint8_t *salt, size_t sl, ui
 
 /* ---- nvs_keep.h: the two keys of the namespace. That a save is all or nothing is tested in components/nvskeep */
 static struct { char rec[4096]; size_t n; bool ops; } g_nvs;
-static bool g_read_only, g_fails;
+static bool g_read_only, g_fails, g_unreadable;
 esp_err_t nvs_keep_save(const nvs_keep_item_t *item, int n)
 {
     if (g_read_only || g_fails) {
@@ -44,6 +44,9 @@ esp_err_t nvs_keep_save(const nvs_keep_item_t *item, int n)
 esp_err_t nvs_keep_get(const char *ns, const char *key, nvs_keep_kind_t kind, void *out, size_t *len)
 {
     CHECK(strcmp(ns, "auth") == 0);
+    if (g_unreadable) {
+        return ESP_FAIL;
+    }
     if (kind == NVS_KEEP_U8) {
         *(uint8_t *)out = 1;
         return strcmp(key, NVS_KEY_OPS) == 0 && g_nvs.ops ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
@@ -217,6 +220,12 @@ static void test_ops_not_saved(void)
     char tok[AUTH_TOKEN_STR_LEN + 1];
     uint32_t id;
     CHECK(auth_service_token_create("a", 1, tok, &id) == AUTH_OK && !auth_service_ops_unsaved() && !g_nvs.ops);
+    /* not even readable: it is not known whether it is still open there, so it is said */
+    CHECK(auth_service_set_ops_open(true) == AUTH_OK);
+    g_fails = g_unreadable = true;
+    CHECK(auth_service_set_ops_open(false) == AUTH_E_IO && auth_service_ops_unsaved() && !auth_service_ops_open());
+    g_fails = g_unreadable = false;
+    CHECK(auth_service_set_ops_open(false) == AUTH_OK && !auth_service_ops_unsaved() && !g_nvs.ops);
     /* left over from a password that is gone (an older firmware saved the two one after the other) */
     press_reset();
     g_nvs.ops = true;

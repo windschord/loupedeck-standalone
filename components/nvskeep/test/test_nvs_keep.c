@@ -941,11 +941,28 @@ static bool item_is(const nvs_keep_item_t *it)
     return err == ESP_OK && (it->kind == NVS_KEEP_U8 ? b[0] == *(const char *)it->value
                              : len == (it->kind == NVS_KEEP_STR ? strlen(it->value) + 1 : it->len) && memcmp(b, it->value, len) == 0);
 }
+/* What was registered before and has nothing to do with the saves: it must always be there, too */
+static void others_put(void)
+{
+    nvs_handle_t h;
+    CHECK(nvs_open("other", NVS_READWRITE, &h) == ESP_OK);
+    CHECK(nvs_set_blob(h, "blob", g_blob, 1100) == ESP_OK && nvs_set_str(h, "str", "abc") == ESP_OK && nvs_set_u8(h, "u8", 7) == ESP_OK);
+    nvs_close(h);
+}
+static bool others_are(void)
+{
+    char b[1200];
+    uint8_t v = 0;
+    size_t len = sizeof(b), slen = 8;
+    return nvs_keep_get("other", "blob", NVS_KEEP_BLOB, b, &len) == ESP_OK && len == 1100 && memcmp(b, g_blob, len) == 0 &&
+           nvs_keep_get("other", "str", NVS_KEEP_STR, b, &slen) == ESP_OK && slen == 4 && strcmp(b, "abc") == 0 &&
+           nvs_keep_get("other", "u8", NVS_KEEP_U8, &v, NULL) == ESP_OK && v == 7;
+}
 static bool gen_is(int n)
 {
     nvs_keep_item_t it[4];
     gen_items(n, it);
-    return item_is(&it[0]) && item_is(&it[1]) && item_is(&it[2]) && item_is(&it[3]);
+    return others_are() && item_is(&it[0]) && item_is(&it[1]) && item_is(&it[2]) && item_is(&it[3]);
 }
 static esp_err_t gen_save(int n)
 {
@@ -970,6 +987,7 @@ static void save_start(void)
 {
     nvs_keep_result_t r;
     CHECK(nvs_keep_init(&r) == ESP_OK);
+    others_put();
     for (int i = 0; i <= s_start; i++) {        /* the pages are filled differently, one time also with a page to be moved */
         CHECK(gen_save(i) == ESP_OK && gen_is(i));
     }
@@ -1006,6 +1024,7 @@ static void save_after(void)
     }
     CHECK(nvs_keep_init(&r) == ESP_OK && gen_is(s_said->gen));
     g->fail_from = g->fail_to = 0;
+    CHECK((r == NVS_KEEP_READ_ONLY) == nvs_keep_read_only());
     if (!s_still) {
         CHECK(!undo_there() && r == NVS_KEEP_AS_IS);
         const int ops = g->ops;
@@ -1027,9 +1046,10 @@ static void save_prepare(void)
 static void test_save_errors(void)
 {
     static const int len[] = { 1, 2, 5, 20, 100000 };
-    for (s_start = 0; s_start < 14; s_start++) {
+    for (s_start = 0; s_start < 40; s_start++) {
         save_prepare();
-        for (size_t l = 0; l < sizeof(len) / sizeof(len[0]); l++) {
+        /* the later ones: as soon as the pages are used again, entries are moved, also those of others */
+        for (size_t l = s_start < 14 ? 0 : 4; l < sizeof(len) / sizeof(len[0]); l++) {
             s_said->ops = 1 << 20;
             for (s_from = 0; s_from < s_said->ops || s_from < 40; s_from++) {
                 s_len = len[l];
@@ -1223,26 +1243,133 @@ static void save_after_others(void)
     s_said->ops = nvs_set_blob(h, "r0", g_blob, 400) != ESP_OK;
     nvs_close(h);
     g->fail_from = g->fail_to = 0;
+    if (s_said->ops) {      /* until NVS is opened again the library cannot write: neither entries nor their state */
+        const int ops = g->ops;
+        CHECK(nvs_open("other", NVS_READWRITE, &h) != ESP_OK || nvs_set_u8(h, "u8", 8) != ESP_OK);
+        CHECK(g->ops == ops);
+    }
+    const uint8_t one = 1;
+    const nvs_keep_item_t safe = { "script", "safe", NVS_KEEP_U8, &one, 0 };
+    if (s_from % 2) {       /* but what is wanted in any case is saved, too */
+        CHECK(nvs_keep_put(&safe, 0) == ESP_OK && item_is(&safe));
+    }
     CHECK(gen_save(s_start + 1) == ESP_OK && gen_is(s_start + 1));
+    CHECK(s_from % 2 == 0 || item_is(&safe));
+    s_said->gen = s_start + 1;
+}
+/* Clearing it failed and could not be put back yet: then it is set again, and that counts */
+static void put_after_refused(void)
+{
+    nvs_keep_result_t r;
+    const uint8_t one = 1, zero = 0;
+    nvs_keep_item_t safe = { "script", "safe", NVS_KEEP_U8, &zero, 0 };
+    CHECK(nvs_keep_init(&r) == ESP_OK);
+    g->fail_from = g->ops + s_from;
+    g->fail_to = 1 << 30;
+    g->fail_on = 'n';
+    s_said->ops = nvs_keep_save(&safe, 1) != ESP_OK;
+    CHECK(others_are() && gen_is(s_start) && nvs_keep_read_only() == (s_said->ops && s_from > 0));
+    g->fail_from = g->fail_to = 0;
+    safe.value = &one;
+    CHECK(nvs_keep_put(&safe, 0) == ESP_OK && item_is(&safe));
+    CHECK(gen_save(s_start + 1) == ESP_OK && gen_is(s_start + 1) && item_is(&safe) && !nvs_keep_read_only());
     s_said->gen = s_start + 1;
 }
 static void test_save_blind(void)
 {
     s_start = 5;
     save_prepare();
-    for (int kind = 0; kind < 2; kind++) {
+    for (int kind = 0; kind < 3; kind++) {
         s_said->ops = 1;
         for (s_from = 0; s_said->ops; s_from++) {
-            snprintf(g->now, sizeof(g->now), "save: %s %d", kind ? "after others" : "blind", s_from);
+            snprintf(g->now, sizeof(g->now), "save: blind, after others, put: %d %d", kind, s_from);
             flash_ok();
             memcpy(g->nvs, s_before, sizeof(s_before));
             s_said->gen = s_start;
-            in_child(kind ? save_after_others : save_blind);
+            in_child(kind == 0 ? save_blind : kind == 1 ? save_after_others : put_after_refused);
             flash_ok();
             in_child(save_after);
         }
         CHECK(s_from > (kind ? 5 : 30));
     }
+}
+
+/* Only the token of a link is saved, again and again, until other entries are moved to make room. The flash fails for good within
+ * that, also at the next start: what is in two pages then is not taken for damaged */
+static esp_err_t token_save(int n)
+{
+    nvs_keep_item_t it[4];
+    gen_items(n * 3 + 1, it);
+    return nvs_keep_save(&it[3], 1);
+}
+static bool token_is(int n)
+{
+    nvs_keep_item_t it[4];
+    gen_items(n * 3 + 1, it);
+    const bool is = item_is(&it[3]);
+    gen_items(1, it);
+    return is && others_are() && item_is(&it[0]) && item_is(&it[1]) && item_is(&it[2]);
+}
+static void token_next(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && token_is(s_start));
+    const int ops = g->ops;
+    if (s_from >= 0) {
+        g->fail_from = ops + s_from;
+        g->fail_to = 1 << 30;
+        g->fail_on = 'n';
+    }
+    s_said->gen = s_start + (token_save(s_start + 1) == ESP_OK);
+    s_said->ops = g->ops - ops;
+    CHECK(token_is(s_said->gen));
+}
+static void token_after(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && token_is(s_said->gen));
+}
+/* Entries that stay get into every page: otherwise there is always an empty one, and nothing is moved */
+static void spread(void)
+{
+    nvs_handle_t h;
+    const char key[] = { 'f', (char)('0' + s_start % 9), 0 };
+    CHECK(nvs_flash_init() == ESP_OK && nvs_open("spread", NVS_READWRITE, &h) == ESP_OK);
+    CHECK(nvs_set_blob(h, key, g_blob, 900 + (size_t)s_start) == ESP_OK);
+    nvs_close(h);
+}
+static void test_save_moves(void)
+{
+    s_start = 1;
+    save_prepare();
+    int moves = 0;
+    for (s_start = 0; s_start < 60; s_start++) {
+        snprintf(g->now, sizeof(g->now), "token %d", s_start);
+        s_from = -1;
+        flash_ok();
+        in_child(spread);
+        memcpy(s_before, g->nvs, sizeof(s_before));
+        in_child(token_next);
+        static uint8_t next[sizeof(s_before)];
+        memcpy(next, g->nvs, sizeof(next));
+        const int n = s_said->ops;
+        moves += n > 50;
+        for (s_from = 0; n > 50 && s_from < n; s_from++) {
+            snprintf(g->now, sizeof(g->now), "token %d fails from %d", s_start, s_from);
+            flash_ok();
+            memcpy(g->nvs, s_before, sizeof(s_before));
+            in_child(token_next);
+            flash_ok();
+            g->fail_to = 1 << 30;
+            g->fail_on = 'n';
+            in_child(token_after);
+            flash_ok();
+            in_child(token_after);
+        }
+        memcpy(s_before, next, sizeof(s_before));
+        memcpy(g->nvs, next, sizeof(next));
+    }
+    CHECK(moves > 5);
 }
 
 /* A read fails at the start, after a save or after one that was interrupted: nothing is taken for left over and removed, and the
@@ -1331,7 +1458,7 @@ static void test_save_other_firmware(void)
     CHECK(s_said->gen > 20);
 }
 
-/* What cannot be saved is refused before anything is written */
+/* What cannot be saved is refused before anything is written; a damaged value can be replaced */
 static void save_refused(void)
 {
     nvs_keep_result_t r;
@@ -1339,23 +1466,45 @@ static void save_refused(void)
     memset(big, 'x', sizeof(big) - 1);
     CHECK(nvs_keep_init(&r) == ESP_OK);
     nvs_handle_t h, other;
-    CHECK(nvs_open("t", NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, "zero", "a\0b", 3) == ESP_OK);
-    CHECK(nvs_set_blob(h, "big", big, 4000) == ESP_OK && nvs_open("other", NVS_READWRITE, &other) == ESP_OK);
-    const int ops = g->ops;
-    nvs_keep_item_t it = { "t", "zero", NVS_KEEP_BLOB, "new", 3 };
-    CHECK(nvs_keep_save(&it, 1) == ESP_ERR_INVALID_SIZE);
-    it.key = "big";
-    CHECK(nvs_keep_save(&it, 1) == ESP_ERR_INVALID_SIZE && g->ops == ops);
+    CHECK(nvs_open("t", NVS_READWRITE, &h) == ESP_OK && nvs_open("other", NVS_READWRITE, &other) == ESP_OK);
+    CHECK(nvs_set_blob(h, "zero", "a\0b", 3) == ESP_OK && nvs_set_blob(h, "big", big, 4000) == ESP_OK && nvs_set_u8(h, "u", 1) == ESP_OK);
+    int ops = g->ops;
+    nvs_keep_item_t it[] = { { "t", "zero", NVS_KEEP_BLOB, "a\0c", 3 }, { "t", "u", NVS_KEEP_U8, NULL, 0 } };
+    CHECK(nvs_keep_save(it, 2) == ESP_ERR_INVALID_ARG);
+    it[0].value = big;
+    it[0].len = 3872;
+    CHECK(nvs_keep_save(it, 2) == ESP_ERR_INVALID_SIZE && g->ops == ops);
     char b[8];
     size_t len = sizeof(b);
+    uint8_t v = 0;
     CHECK(nvs_keep_get("t", "zero", NVS_KEEP_BLOB, b, &len) == ESP_OK && len == 3 && memcmp(b, "a\0b", 3) == 0);
     len = 2;
-    CHECK(nvs_keep_get("t", "zero", NVS_KEEP_BLOB, b, &len) == ESP_ERR_NVS_INVALID_LENGTH);
+    CHECK(nvs_keep_get("t", "zero", NVS_KEEP_BLOB, b, &len) == ESP_ERR_NVS_INVALID_LENGTH && len == 3);
     len = sizeof(b);
     CHECK(nvs_keep_get("t", "none", NVS_KEEP_STR, b, &len) == ESP_ERR_NVS_NOT_FOUND);
     CHECK(nvs_keep_get("none", "none", NVS_KEEP_STR, b, &len) == ESP_ERR_NVS_NOT_FOUND);
+    it[0].value = "new";
+    it[0].len = 3;
+    for (int i = 0; i < 2; i++) {
+        it[0].key = i ? "big" : "zero";
+        bool failed = true;
+        for (int from = 0; failed; from++) {        /* it fails: the other one of the two is as before */
+            const nvs_keep_item_t old[] = { { "t", it[0].key, NVS_KEEP_BLOB, NULL, 0 }, { "t", "u", NVS_KEEP_U8, &(const uint8_t){ 1 }, 0 } };
+            CHECK(nvs_keep_save(old, 2) == ESP_OK && nvs_open("t", NVS_READWRITE, &h) == ESP_OK);
+            CHECK(nvs_set_blob(h, it[0].key, i ? big : "a\0b", i ? 4000 : 3) == ESP_OK);
+            g->fail_from = g->ops + from;
+            g->fail_to = g->fail_from + 1;
+            g->fail_on = 'n';
+            failed = nvs_keep_save(it, 2) != ESP_OK;
+            g->fail_from = g->fail_to = 0;
+            const esp_err_t err = nvs_keep_get("t", "u", NVS_KEEP_U8, &v, NULL);
+            CHECK(failed ? err == ESP_OK && v == 1 : err == ESP_ERR_NVS_NOT_FOUND);
+        }
+        len = sizeof(b);
+        CHECK(nvs_keep_get("t", it[0].key, NVS_KEEP_BLOB, b, &len) == ESP_OK && len == 3 && memcmp(b, "new", 3) == 0);
+    }
     /* a normal save does not disturb who has NVS open */
-    CHECK(gen_save(1) == ESP_OK && nvs_set_u8(other, "x", 1) == ESP_OK);
+    CHECK(nvs_open("other", NVS_READWRITE, &other) == ESP_OK && gen_save(1) == ESP_OK && nvs_set_u8(other, "x", 1) == ESP_OK);
 }
 static void save_read_only(void)
 {
@@ -1388,7 +1537,7 @@ int main(int argc, char **argv)
         test_other_firmware, test_other_firmware_errors, test_damaged_copy, test_read_only, test_newer_version,
         test_partly_erased, test_copy_stays, test_copy_stays_unmarked, test_save_errors, test_save_power_cut,
         test_save_many, test_save_other_errors, test_save_other_firmware, test_save_refused, test_save_blind,
-        test_save_boot_read_errors,
+        test_save_boot_read_errors, test_save_moves,
     };
     const int n = sizeof(tests) / sizeof(tests[0]), only = argc > 1 ? atoi(argv[1]) : -1;
     if (only >= n) {

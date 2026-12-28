@@ -13,7 +13,6 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
-#include "nvs.h"
 #include "nvs_keep.h"
 #include "actions.h"
 #include "config.h"
@@ -182,22 +181,11 @@ static bool nvs_safe_get(void)
 
 static esp_err_t nvs_safe_set(bool on)
 {
-    if (!on) {      /* a refused clear must not count after a restart: the script would run again */
-        const uint8_t off = 0;
-        const nvs_keep_item_t item = { .ns = NVS_NS, .key = NVS_KEY_SAFE, .kind = NVS_KEEP_U8, .value = &off };
-        return nvs_keep_save(&item, 1);
-    }
-    nvs_handle_t h;     /* entering is wanted even if it is only half saved, with little memory, stack (esp_timer task) and time */
-    esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
-    if (e != ESP_OK) {
-        return e;
-    }
-    e = nvs_set_u8(h, NVS_KEY_SAFE, 1);
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
-    return e;
+    const uint8_t v = on ? 1 : 0;
+    const nvs_keep_item_t item = { .ns = NVS_NS, .key = NVS_KEY_SAFE, .kind = NVS_KEEP_U8, .value = &v };
+    /* Entering is wanted even if it is only half saved, and must not wait long. A refused clear must not count after a restart: the
+     * script would run again. */
+    return on ? nvs_keep_put(&item, 500) : nvs_keep_save(&item, 1);
 }
 
 static script_boot_kind_t boot_kind(void)

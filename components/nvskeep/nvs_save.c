@@ -30,7 +30,7 @@ static const char *TAG = "nvs_save";
 static StaticSemaphore_t s_lock_buf;
 static SemaphoreHandle_t s_lock;
 static char *s_undo;        /* the entry, as long as it is or may be in NVS */
-static bool s_unsettled;    /* settle() did not succeed yet, or NVS cannot be written: the next save tries again first */
+static volatile bool s_unsettled;   /* settle() did not succeed yet, or NVS cannot be written: the next save tries again first */
 static bool s_refused;      /* the caller was told that a save failed, and it is not known what is in NVS: s_undo counts */
 
 /* Secrets do not stay in the heap */
@@ -141,7 +141,8 @@ static bool undo_next(const char **at, undo_t *u)
     return true;
 }
 
-/* Does the old value count, not what is in NVS now? Not if something else wrote it since then, like another firmware. */
+/* Does the old value count, not what is in NVS now? Not if something else wrote it since then, like another firmware. If that one
+ * removed it, it does come back: a replacement that failed can leave nothing, too. */
 static bool undo_counts(const undo_t *u, const char *now, int len)
 {
     return len == NONE || value_crc(now, len) == u->new_crc;
@@ -215,7 +216,7 @@ static settled_t settle(void)
             continue;
         }
         const bool pending = s_undo;
-        const bool can_write = !nvs_keep_read_only();
+        const bool can_write = !nvs_keep_is_view();
         /* "undo" may be gone from NVS although the save was refused: then it must be there again before anything is put back */
         if (!pending || (can_write && value_write(UNDO_NS, UNDO_KEY, NVS_KEEP_STR, s_undo, 0) == ESP_OK && roll_back())) {
             s_unsettled = !can_write;
@@ -224,6 +225,9 @@ static settled_t settle(void)
         }
     }
     ESP_LOGE(TAG, "NVS cannot be written: the values from before the last save count, and are put back as soon as it can be");
+    s_refused = s_undo;     /* it stays, whatever is found now */
+    look_again();       /* after the failed attempt nothing could be read, also not what has nothing to do with the save */
+    s_unsettled = true;
     return UNSETTLED;
 }
 
@@ -242,10 +246,18 @@ esp_err_t nvs_keep_init(nvs_keep_result_t *result)
     if (read != ESP_OK && !look_again()) {
         return read;        /* it is not known which values count: the device restarts and looks again */
     }
-    if (s_undo && !nvs_keep_read_only() && !roll_back() && settle() == UNSETTLED) {
+    if (s_undo && !nvs_keep_is_view() && !roll_back()) {
+        settle();
+    }
+    if (nvs_keep_read_only()) {
         *result = NVS_KEEP_READ_ONLY;
     }
     return ESP_OK;
+}
+
+bool nvs_keep_read_only(void)
+{
+    return s_unsettled || nvs_keep_is_view();
 }
 
 esp_err_t nvs_keep_get(const char *ns, const char *key, nvs_keep_kind_t kind, void *out, size_t *len)
@@ -280,8 +292,8 @@ esp_err_t nvs_keep_get(const char *ns, const char *key, nvs_keep_kind_t kind, vo
             if (kind == NVS_KEEP_STR) {
                 ((char *)out)[n] = 0;
             }
-            *len = need;
         }
+        *len = need;
     }
     drop(&now);
     xSemaphoreGive(s_lock);
@@ -325,11 +337,11 @@ static esp_err_t undo_make(const nvs_keep_item_t *item, int n, char **text, bool
         *same = *same && len == vlen && (len == NONE || memcmp(old, v, (size_t)len) == 0);
         const int w = snprintf(t + at, UNDO_MAX - at, "%s %s %c %lx %d\n%s\n", item[i].ns, item[i].key, (char)item[i].kind,
                                (unsigned long)value_crc(v, vlen), len, len == NONE ? "" : old);
-        /* a value with a 0 in it does not fit into a string */
-        if (w < 0 || (size_t)w >= UNDO_MAX - at || (len != NONE && strlen(old) != (size_t)len)) {
-            err = ESP_ERR_INVALID_SIZE;
+        if (w > 0 && (size_t)w < UNDO_MAX - at && (len == NONE || strlen(old) == (size_t)len)) {
+            at += (size_t)w;
+        } else {        /* not from nvs_keep_save(), so a damaged one: replacing it must be possible, and it is not worth keeping */
+            memset(t + at, 0, UNDO_MAX - at);
         }
-        at += err == ESP_OK ? (size_t)w : 0;
         drop(&old);
     }
     if (err != ESP_OK) {
@@ -348,8 +360,21 @@ static esp_err_t save(const nvs_keep_item_t *item, int n)
     if ((s_unsettled || nvs_keep_failed()) && settle() == UNSETTLED) {
         return ESP_FAIL;
     }
-    if (nvs_keep_read_only()) {
+    if (nvs_keep_is_view()) {
         return ESP_ERR_NVS_READ_ONLY;
+    }
+    size_t sum = 0;     /* it must be possible to keep them when they are the old ones */
+    for (int i = 0; i < n; i++) {
+        char digits[4];
+        int len;
+        const char *v = item_value(&item[i], digits, &len);
+        if (v && memchr(v, 0, (size_t)len)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        sum += (v ? (size_t)len : 0) + 64;
+    }
+    if (sum >= UNDO_MAX) {
+        return ESP_ERR_INVALID_SIZE;
     }
     esp_err_t err = undo_make(item, n, &text, &same);
     if (err != ESP_OK) {
@@ -379,7 +404,6 @@ static esp_err_t save(const nvs_keep_item_t *item, int n)
     if (written && now == NO_UNDO) {    /* it is gone, whatever the library said */
         return ESP_OK;
     }
-    s_refused = now == UNSETTLED;
     ESP_LOGE(TAG, "not saved: %s", esp_err_to_name(err));
     return err;
 }
@@ -388,6 +412,22 @@ esp_err_t nvs_keep_save(const nvs_keep_item_t *item, int n)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const esp_err_t err = save(item, n);
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t nvs_keep_put(const nvs_keep_item_t *item, uint32_t wait_ms)
+{
+    char digits[4];
+    int len;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(wait_ms)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (s_unsettled || nvs_keep_failed()) {
+        settle();
+    }
+    const char *v = item_value(item, digits, &len);
+    const esp_err_t err = value_write(item->ns, item->key, (char)item->kind, v, len);
     xSemaphoreGive(s_lock);
     return err;
 }

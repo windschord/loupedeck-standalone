@@ -67,11 +67,19 @@ static bool ops_open_read(void)
     return nvs_keep_get(NVS_NS, NVS_KEY_OPS, NVS_KEEP_U8, &v, NULL) == ESP_OK && v == 1;    /* missing or unreadable: credentials are needed */
 }
 
+/* At the next start; if it cannot be read, that is not known */
+static bool ops_may_be_open(void)
+{
+    uint8_t v = 0;
+    const esp_err_t e = nvs_keep_get(NVS_NS, NVS_KEY_OPS, NVS_KEEP_U8, &v, NULL);
+    return e == ESP_OK ? v == 1 : e != ESP_ERR_NVS_NOT_FOUND;
+}
+
 static bool ops_open_write(bool open)
 {
     const nvs_keep_item_t item = ops_item(open);
     const bool ok = nvs_keep_save(&item, 1) == ESP_OK;
-    s_ops_unsaved = !ok && ops_open_read();     /* after a failure s_auth.ops_open is always false */
+    s_ops_unsaved = !ok && ops_may_be_open();   /* after a failure s_auth.ops_open is always false */
     return ok;
 }
 

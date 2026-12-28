@@ -281,12 +281,45 @@ static bool blocked(const esp_partition_t *p) { return s_open && s_failed && p->
 /* Tidying up is also needed to read what an interrupted write left. In a view it is only done in the library's RAM. */
 static bool is_view(const esp_partition_t *p) { return p == &s_view || p == &s_keep_view; }
 
+/* While the library moves the entries of a page (state "freeing") to a new one, they are in both. It then empties the new page and
+ * starts again, but not if the partition is read-only: values in several pieces would seem to be damaged. So in the view of nvs the
+ * new page is empty. */
+#define PAGE_ACTIVE  0xfffffffeu
+#define PAGE_FREEING 0xfffffff8u
+static size_t s_hidden = SIZE_MAX;      /* offset of that page in s_view */
+
+static esp_err_t find_hidden(const esp_partition_t *p, size_t size)
+{
+    size_t active = SIZE_MAX;
+    bool freeing = false;
+    s_hidden = SIZE_MAX;
+    for (size_t at = 0; at < size; at += SECTOR) {
+        uint32_t state;
+        const esp_err_t err = esp_partition_read_raw(p, at, &state, sizeof(state));
+        if (err != ESP_OK) {
+            return err;
+        }
+        active = state == PAGE_ACTIVE ? at : active;
+        freeing = freeing || state == PAGE_FREEING;
+    }
+    s_hidden = freeing ? active : SIZE_MAX;
+    return ESP_OK;
+}
+
+static esp_err_t seen(const esp_partition_t *p, size_t at, void *to, size_t size, esp_err_t err)
+{
+    if (p == &s_view && s_hidden != SIZE_MAX && at / SECTOR == s_hidden / SECTOR) {
+        memset(to, 0xff, size);
+    }
+    return watch(p, err);
+}
+
 #define WRAP(name, ...) \
     esp_err_t __real_##name(const esp_partition_t *p, size_t at, __VA_ARGS__); \
     esp_err_t __wrap_##name(const esp_partition_t *p, size_t at, __VA_ARGS__); \
     esp_err_t __wrap_##name(const esp_partition_t *p, size_t at, __VA_ARGS__)
-WRAP(esp_partition_read, void *to, size_t size) { return watch(p, __real_esp_partition_read(p, at, to, size)); }
-WRAP(esp_partition_read_raw, void *to, size_t size) { return watch(p, __real_esp_partition_read_raw(p, at, to, size)); }
+WRAP(esp_partition_read, void *to, size_t size) { return seen(p, at, to, size, __real_esp_partition_read(p, at, to, size)); }
+WRAP(esp_partition_read_raw, void *to, size_t size) { return seen(p, at, to, size, __real_esp_partition_read_raw(p, at, to, size)); }
 WRAP(esp_partition_write, const void *from, size_t size)
 {
     return is_view(p) ? ESP_OK : blocked(p) ? ESP_FAIL : watch(p, __real_esp_partition_write(p, at, from, size));
@@ -371,6 +404,12 @@ static esp_err_t open_view(const esp_partition_t *p, const char *label)
     v->size = s_nvs->size;
     v->readonly = true;
     strcpy(v->label, label);
+    if (v == &s_view) {
+        const esp_err_t err = find_hidden(p, v->size);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
     return nvs_flash_init_partition_ptr(v);
 }
 
@@ -445,6 +484,7 @@ static nvs_now_t nvs_now(void)
         if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
             return NVS_NEWER;
         }
+        nvs_close_all();
     }
     return NVS_UNUSABLE;
 }
@@ -529,7 +569,7 @@ static bool can_fit(uint32_t *entries)
 
 static bool s_read_only;
 
-bool nvs_keep_read_only(void)
+bool nvs_keep_is_view(void)
 {
     return s_read_only;
 }
