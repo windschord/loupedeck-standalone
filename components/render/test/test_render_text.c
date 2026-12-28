@@ -52,6 +52,25 @@ static void fit(const char *text, int start, int min, int w, int h, int size, co
           want);
 }
 
+/* REQ-0056: what a service sends to a side screen */
+static void test_service(void)
+{
+    static const rt_fonts_t f = { fw, fh, NULL };
+    char buf[16];
+    CHECK(rt_service_min("No song list") == RT_10 && rt_service_min("") == RT_10 && rt_service_min("Café") == RT_10, "latin");
+    CHECK(rt_service_min("曲") == RT_12 && rt_service_min("Song 曲") == RT_12 && rt_service_min("\xEF\x80\xA8 a\xFF") == RT_10, "Japanese; a symbol is not");
+    CHECK(!strcmp(rt_break_slash("1:23/3:45", 46, &f, buf, sizeof(buf)), "1:23/\n3:45"), "seek position");
+    CHECK(!strcmp(rt_break_slash("a/b/cdefg", 46, &f, buf, sizeof(buf)), "a/\nb/cdefg"), "the first one");
+    const char *same[] = { "0:05/3", "12345678", "", "a/" };
+    for (size_t i = 0; i < sizeof(same) / sizeof(same[0]); i++) {
+        CHECK(rt_break_slash(same[i], 46, &f, buf, sizeof(buf)) == same[i], "'%s' stays", same[i]);
+    }
+    const char *big = "1234567/8901234";   /* 15 characters, a line break and the end: 17 bytes */
+    CHECK(rt_break_slash(big, 46, &f, buf, sizeof(buf)) == big, "no room: unchanged, nothing written past the end");
+    fit("1:23/\n3:45", RT_20, RT_10, 46, 42, RT_18, "1:23/\n3:45");
+    fit("1:12:34/\n1:23:45", RT_20, RT_10, 50, 42, RT_12, "1:12:34/\n1:23:45");
+}
+
 /* REQ-0056 */
 static void test_fit(void)
 {
@@ -130,6 +149,7 @@ static void san(const char *in, const char *want, int want_dropped, rt_glyph_fn 
 int main(void)
 {
     test_fit();
+    test_service();
     san("Changes", "Changes", 0, ascii_sym);
     san("\xEF\x80\xA8\n58", "\xEF\x80\xA8\n58", 0, ascii_sym);                       /* symbol + text kept */
     san("\xEF\x80\xA8\n\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E", "\xEF\x80\xA8\n~", 3, ascii_sym);   /* Japanese only -> ~ */

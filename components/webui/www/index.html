@@ -341,7 +341,7 @@ function labelFit(t,start,w,h){const r=(size,lines)=>({px:FIT_PX[size],lh:FIT_LH
  return r(0,fitWrap(t,0,w,true,Math.max(1,Math.floor(h/FIT_LH[0]))));}
 /* spaces as rt_sanitize() leaves them: the device calls it for everything but the plain label of a key */
 const fitClean=t=>t.split('\n').map(l=>l.trim().replace(/[ \u3000]+/g,' ')).join('\n');
-/* the text below the built-in icon of a side screen (draw_icon_side): "Prev/Next" that is too long for one line is broken after the "/" */
+/* the text below the built-in icon of a side screen (draw_icon_side): "Prev/Next" that is too long for one line is broken after the "/" (rt_break_slash) */
 function iconSideFit(t){t=fitClean(t);const i=t.indexOf('/'),two=i>=0&&Math.max(...t.split('\n').map(l=>fitWidth(2,l)))>46;
  return labelFit(two?t.slice(0,i+1)+'\n'+t.slice(i+1):t,2,46,48);}
 /* ==LABELFIT-PURE-END== */

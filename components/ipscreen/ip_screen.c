@@ -7,7 +7,7 @@
 #define TEXT_ROWS  3
 #define HOST_CELLS (TEXT_COLS - 1)
 #define HOST_CHARS 11       /* what fits on one line of a key: "-standalone" */
-#define HOST_BREAK_MAX 20   /* longer parts are cut anywhere, so that every host name fits */
+#define HOST_BREAK_MAX 20   /* longer parts are cut anywhere, so that the longest host name fits into the keys */
 
 #define WHITE  0xffff
 #define BLACK  0x0000

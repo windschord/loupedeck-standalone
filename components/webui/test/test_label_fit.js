@@ -44,7 +44,7 @@ assert(small.size === 7 && cut > 100, 'the jobs reach every size and the cut');
 const render = fs.readFileSync(path.join(__dirname, '../../render/render.c'), 'utf8');
 const edge = n => Number(render.match(new RegExp('#define ' + n + ' (\\d+)'))[1]);
 const [KEY_EDGE, SIDE_EDGE, SIDE_EDGE_Y] = ['KEY_EDGE', 'SIDE_EDGE', 'SIDE_EDGE_Y'].map(edge);
-assert(/#define LABEL RT_10\n/.test(render), 'the smallest size of a label of the user');
+assert(/#define LABEL RT_10 /.test(render), 'the smallest size of a label of the user');
 const el = () => ({ style: {}, kids: [], appendChild(c) { this.kids.push(c); } });
 const src = n => html.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n(?=function |/\\*|const )'))[0];
 const { drawLabel, builtinView, knownIcon } = new Function('document', 'BUILTIN_ICONS', pure[0] + html.match(/==ICON-PURE-BEGIN==[^\n]*\n([\s\S]*?)\/\* ==ICON-PURE-END== \*\//)[1] +
