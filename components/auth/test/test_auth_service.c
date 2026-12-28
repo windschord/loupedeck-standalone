@@ -1,4 +1,4 @@
-/* What the owner is told when the password, a token or the physical reset cannot be saved in NVS (REQ-0037), and what is then
+/* What the owner is told when the password, a token or the physical reset cannot be saved in NVS (REQ-0055), and what is then
  * in use now and after a restart: auth_service.c with NVS in RAM, and the texts on the device (auth_screen.c). */
 #include <stdarg.h>
 #include <stdio.h>
