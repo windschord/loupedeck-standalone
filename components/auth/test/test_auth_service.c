@@ -1,4 +1,4 @@
-/* What the owner is told when the password, a token or the physical reset cannot be saved in NVS (REQ-0037), and what is then
+/* What the owner is told when the password, a token or the physical reset cannot be saved in NVS (REQ-0055), and what is then
  * in use now and after a restart: auth_service.c with NVS in RAM, and the texts on the device (auth_screen.c). */
 #include <stdarg.h>
 #include <stdio.h>
@@ -183,7 +183,7 @@ static void test_reset_saved(void)
     CHECK(auth_service_kind() == AUTH_UNSET && setup(PW2) == AUTH_OK && login(PW2) && !auth_service_ops_open());
 }
 
-#define FAILED "RESET FAILED|NOTHING CHANGED|RESTART AND|TRY AGAIN"
+#define FAILED "RESET FAILED|RESTART|STILL FAILS?|REFLASH"
 /* Refused, and that is said: the old password works, now and after a restart. Nobody is locked out, as they would be without the
  * old password and without a way to save a new one. */
 static void test_reset_not_saved(void)
@@ -206,7 +206,7 @@ static void test_reset_not_saved(void)
         CHECK(g_nvs.n == before);
         boot();
         CHECK(shows(0, "") && login(PW1) && auth_service_ops_open());
-        g_read_only = g_rec_fails = false;      /* "try again": it works now */
+        g_read_only = g_rec_fails = false;      /* repaired: it works now */
         press_reset();
         CHECK(shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI"));
         boot();

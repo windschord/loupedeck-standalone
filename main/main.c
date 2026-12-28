@@ -331,6 +331,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             k.label_size = cell.large ? CONFIG_LABEL_LARGE : CONFIG_LABEL_SMALL;
             k.label_pos = CONFIG_LABEL_CENTER;
             strlcpy(k.label, cell.text, sizeof(k.label));
+            k.notice = true;
             if (cell.bits) {
                 ip_cell_draw(&cell, img);
                 has_face = f.has_image = true;
@@ -371,6 +372,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             rf.has_bg = f.has_bg;
             rf.bg565 = f.bg565;
             rf.caption = f.caption[0] ? f.caption : NULL;
+            rf.name = f.name;
             rf.sig = f.sig;
         }
         uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
@@ -403,6 +405,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             strlcpy(own, d.label, sizeof(own));
             d.row = (uint8_t)((id - LD_KNOB_ID_FIRST) % 3);
             pclink_apply_side(id, &d, pc_scratch);
+            d.name = services_side_name(id);
             svc_side_face_t sf;
             const bool builtin = config_icon_builtin(d.icon) != NULL;
             /* not under what the PC shows or a picture of the user's */
@@ -459,6 +462,7 @@ static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg56
     k.present = true;
     k.bg565 = bg565;
     strlcpy(k.label, label, sizeof(k.label));
+    k.notice = true;
     k.label_r = k.label_g = k.label_b = 255;
     k.label_size = size;
     k.label_pos = CONFIG_LABEL_CENTER;

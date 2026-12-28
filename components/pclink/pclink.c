@@ -1453,6 +1453,7 @@ void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
         k->label_size = CONFIG_LABEL_SMALL;
         k->label_pos = CONFIG_LABEL_CENTER;
         k->icon[0] = 0;
+        k->notice = true;
         snprintf(k->label, sizeof(k->label), "%s", paired ? "OFFLINE" : "NOT PAIRED");
     }
 }

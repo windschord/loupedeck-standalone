@@ -52,6 +52,8 @@ bool script_safe_mode(void);
 void script_check_previous_run(void);
 /** Leave safe mode. Fails (and stays in safe mode) if the flag cannot be stored in NVS. */
 esp_err_t script_safe_mode_clear(void);
+/** What to tell the user when that failed with e (REQ-0055). */
+const char *script_safe_mode_clear_error(esp_err_t e);
 
 /** POST /api/actions/test for the "script" type: queue the call like a key press would, but wait (<= wait_ms) for the
  *  function to finish. ESP_OK = it returned; ESP_ERR_NOT_FOUND = function not defined; ESP_FAIL = it raised an

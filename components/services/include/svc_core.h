@@ -116,6 +116,7 @@ typedef struct {
     char text[64];               /* UTF-8; shown under the mode label (cut to fit) */
     bool has_value;              /* also draw number + bar */
     double value, vmin, vmax;
+    bool name;                   /* the text is a name (of a song, a playlist, a player): never drawn smaller, its end is cut (REQ-0056) */
     bool art;                    /* the text names something with a picture (a playlist, a song): the side screen shows both */
     char art_url[SVC_IMG_URL_MAX];   /* "" = it has none, or it is not known (yet) */
 } svc_view_t;
@@ -135,6 +136,7 @@ typedef struct {
     bool has_image;              /* the 90x90 RGB565 LE image buffer passed to the hook was filled */
     bool cover;                  /* the image is artwork: shown whole and smaller than the key, nothing over it, the caption below it */
     char caption[48];            /* one line at the bottom (ellipsis when too long); "" = none */
+    bool name;                   /* the caption is a name, see svc_view_t */
     uint32_t sig;                /* changes whenever anything above changes (redraw signature) */
 } svc_face_t;
 

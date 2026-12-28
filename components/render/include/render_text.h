@@ -37,16 +37,14 @@ typedef struct {
 } rt_fonts_t;
 
 /**
- * REQ-0056: lay `text` out inside w x h px: the largest size <= start at which it is whole, broken only between words ('\n' and spaces;
- * between Japanese characters from RT_14 down). At `min` (or a smaller start) what still does not fit is replaced by "...": the end of a
- * word that is too wide, or of the last line.
+ * REQ-0056: lay `text` out inside w x h px, broken only between words ('\n' and spaces) and, where that is not enough, between Japanese
+ * characters. Words of the device itself: at the largest size <= start at which they are whole (from RT_14 down also with breaks between
+ * Japanese characters). At `min` what still does not fit is replaced by "...": the end of a word that is too wide, or of the last line.
+ * A name keeps its size: min = RT_SIZES.
  * Writes the lines to out (cap bytes, separated by '\n', never wider than w) and their number to *lines (0 for an empty text).
  * Returns the size. The Web UI does the same: labelFit() in components/webui/www/index.html.
  */
 int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
-
-/** `min` of rt_fit() for the text of a service (a title of any length): RT_12 with Japanese, which is hard to read when smaller, else RT_10. */
-int rt_service_min(const char *text);
 
 /**
  * "1:23/3:45" or "Prev/Next" that is wider than w px at RT_14, with a line break after the first "/" (in buf); otherwise text itself. For the

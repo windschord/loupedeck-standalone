@@ -98,7 +98,7 @@ static uint32_t fnv(const char *s)
 typedef struct {
     int page;                      /* -1 = nothing */
     const svc_service_t *svc;
-    bool choosing, art, tag;
+    bool choosing, art, name, tag;
     char url[SVC_IMG_URL_MAX];
 } side_t;
 static side_t s_side[KNOBS];
@@ -121,6 +121,7 @@ static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
     o->svc = d->svc;
     o->choosing = choosing;
     o->art = v->art;
+    o->name = v->name;
     o->tag = v->art && !choosing && d->st.n > 1;
     strlcpy(o->url, o->art ? v->art_url : "", sizeof(o->url));
     xSemaphoreGive(s_side_mx);
@@ -140,6 +141,17 @@ void services_fit_art(const uint16_t *face, uint16_t *out, int size, uint16_t bg
     if (svc_img_fit_rgb565(face, SVC_FACE_W, SVC_FACE_H, out, size, size)) {
         svc_img_round_rgb565(out, size, size, SVC_ART_RADIUS, bg565);
     }
+}
+
+bool services_side_name(int knob)
+{
+    if (knob < 1 || knob >= KNOBS || !s_side_mx) {
+        return false;
+    }
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    const bool name = s_side[knob].name && s_side[knob].page == config_active_page();
+    xSemaphoreGive(s_side_mx);
+    return name;
 }
 
 bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out)

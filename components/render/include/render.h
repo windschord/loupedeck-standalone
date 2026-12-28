@@ -29,7 +29,7 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out);
  * Compose a 60x90 side-screen image (the slot next to a knob) into `out` (LD_SIDE_PIXELS uint16_t, RGB565 LE, row-major
  * 60 wide). Same off-screen LVGL path, fonts and locking as render_key(): background colour, optional icon
  * CONFIG_ICON_DIR/<icon> (raw RGB565 LE 60x90 = CONFIG_SIDE_ICON_BYTES; a file of another size is ignored), label
- * (default small font, centered; as small as it takes to stay inside the visible part without breaking a word: rt_fit()), and, when d->has_value, the number plus a horizontal or vertical bar
+ * (default small font, centered; what does not fit into the visible part is cut: rt_fit()), and, when d->has_value, the number plus a horizontal or vertical bar
  * (d->bar) filled according to [vmin, vmax]. !d->present renders black.
  */
 esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
@@ -59,6 +59,7 @@ typedef struct {
     bool has_bg;
     uint16_t bg565;
     const char *caption;        /* or NULL */
+    bool name;                  /* the caption is a name (REQ-0056): never drawn smaller, its end is cut */
     uint32_t sig;               /* the service's signature of everything above (changes with the content) */
 } render_face_t;
 

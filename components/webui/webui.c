@@ -997,14 +997,9 @@ static esp_err_t h_clear_safe_mode(httpd_req_t *req)
     AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     esp_err_t cr = script_safe_mode_clear();
-    if (cr == ESP_ERR_INVALID_STATE) {   /* restart into safe mode committed: clearing now is pointless */
-        return send_error(req, "409 Conflict", "the device is restarting into safe mode; clear it after the restart");
-    }
-    if (cr == ESP_ERR_NOT_FINISHED) {    /* raced with a safe-mode entry that does not restart: retry right away */
-        return send_error(req, "409 Conflict", "safe mode was being entered at the same moment; try clearing again");
-    }
-    if (cr != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", "safe mode could not be cleared (NVS write failed)");
+    if (cr != ESP_OK) {     /* 409: the device is restarting into safe mode, or safe mode is just being entered */
+        return send_error(req, cr == ESP_ERR_INVALID_STATE || cr == ESP_ERR_NOT_FINISHED ? "409 Conflict" : "500 Internal Server Error",
+                          script_safe_mode_clear_error(cr));
     }
     cJSON *j = cJSON_CreateObject();
     cJSON_AddBoolToObject(j, "ok", true);
@@ -1237,7 +1232,7 @@ static esp_err_t send_pw_error(httpd_req_t *req, auth_err_t e)
     case AUTH_E_PW_CHARS: return send_error(req, "400 Bad Request", MSG_PW_CHARS);
     case AUTH_E_PW_SHORT: return send_error(req, "400 Bad Request", MSG_PW_SHORT);
     case AUTH_E_PW_LONG:  return send_error(req, "400 Bad Request", MSG_PW_LONG);
-    case AUTH_E_IO:       return send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした（フラッシュ未マウントか空き不足）");
+    case AUTH_E_IO:       return send_error(req, "503 Service Unavailable", "パスワードを保存できませんでした。" NVS_KEEP_ADVICE);
     case AUTH_E_STATE:    return send_error(req, "409 Conflict", "password is already set or the credential file is corrupt");
     default:              return send_error(req, "500 Internal Server Error", "internal error");
     }
@@ -1313,7 +1308,7 @@ static esp_err_t h_auth_settings(httpd_req_t *req)
     if (e != AUTH_OK) {
         return e == AUTH_E_STATE ? send_error(req, "409 Conflict", "no password is set")
                : required ? send_error(req, "503 Service Unavailable", "認証は必須に戻りましたが、保存できませんでした。再起動するとオフに戻るので、もう一度お試しください")
-                          : send_error(req, "503 Service Unavailable", "設定を保存できませんでした");
+                          : send_error(req, "503 Service Unavailable", "API の認証の変更を保存できませんでした。" NVS_KEEP_ADVICE);
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -1492,7 +1487,7 @@ static esp_err_t h_auth_tokens_create(httpd_req_t *req)
         } else if (e == AUTH_E_FULL) {
             r = send_error(req, "409 Conflict", "トークンは最大 8 個までです。不要なものを無効化してください");
         } else {
-            r = send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした");
+            r = send_error(req, "503 Service Unavailable", "API トークンを保存できませんでした。" NVS_KEEP_ADVICE);
         }
         auth_wipe(tok, sizeof(tok));
     }
@@ -1515,7 +1510,7 @@ static esp_err_t h_auth_tokens_delete(httpd_req_t *req)
         return send_error(req, "404 Not Found", "no such token");
     }
     if (e != AUTH_OK) {
-        return send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした");
+        return send_error(req, "503 Service Unavailable", "API トークンの無効化を保存できませんでした。" NVS_KEEP_ADVICE);
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -1834,7 +1829,7 @@ static esp_err_t h_backup_secrets_import(httpd_req_t *req)
     for (size_t i = 0; arr && i < n; i++) {
         const svc_service_t *s = svc_find(v[i].service);
         const char *status = "ok";
-        char msg[160] = "";
+        char msg[256] = "";
         if (!s || s->auth != SVC_AUTH_OAUTH_PKCE) {
             status = "skipped";
             strlcpy(msg, "この本体にこのサービスはありません", sizeof(msg));
