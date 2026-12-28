@@ -26,7 +26,6 @@ static void (*s_notify)(void);
 static esp_timer_handle_t s_timer;
 static uint32_t s_last_view_key;
 static bool s_crypto_ok;      /* RNG seeded and PBKDF2 self-test passed; otherwise every credential operation is refused */
-static bool s_creds_lost;     /* nvs_flash_erase() ran at boot: the credential record (if any) was wiped */
 static bool s_ops_unsaved;    /* s_lock: credentials are needed again for every API, but NVS still says that they are not */
 
 /* ---- credential storage: NVS namespace "auth", key "rec" (not LittleFS: POST /api/storage/format must not erase it).
@@ -177,7 +176,6 @@ static bool do_reset(void)
     if (saved && !ops_open_write(false)) {
         ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again before the next password is set)");
     }
-    s_creds_lost = s_creds_lost && !saved;
     unlock();
     free(cand);
     if (saved) {
@@ -212,17 +210,12 @@ static void timer_cb(void *arg)
     }
 }
 
-esp_err_t auth_service_init(bool nvs_was_erased)
+esp_err_t auth_service_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
     s_rlock = xSemaphoreCreateMutex();
     if (!s_lock || !s_rlock) {
         return ESP_ERR_NO_MEM;
-    }
-    s_creds_lost = nvs_was_erased;
-    if (nvs_was_erased) {
-        ESP_LOGE(TAG, "CREDENTIALS LOST: the NVS partition had to be erased at boot (new NVS version); "
-                      "the password and all API tokens are gone and the device is back in first-time setup");
     }
     /* Seed the RNG first (before anything that could use the ADC), then prove the PBKDF2 backend. Either failing
      * disables all credential handling (fail closed): the state becomes AUTH_CORRUPT and the physical reset is refused. */
@@ -320,9 +313,6 @@ static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bo
         }
     }
     e = commit_locked(neu);            /* sessions are not copied: every session is dropped */
-    if (e == AUTH_OK) {
-        s_creds_lost = false;
-    }
     if (e == AUTH_OK && sid_out) {
         e = auth_session_create(&s_auth, now_ms(), sid_out);
     }
@@ -606,7 +596,6 @@ void auth_service_reset_view(auth_reset_view_t *v)
     xSemaphoreGive(s_rlock);
     lock();
     v->setup_locked = auth_setup_is_locked(&s_auth);
-    v->creds_lost = s_creds_lost;
     v->setup_active = s_auth.kind == AUTH_UNSET && s_auth.setup_code_valid;
     memcpy(v->setup_code, s_auth.setup_code, sizeof(v->setup_code));
     unlock();
