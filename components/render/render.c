@@ -703,7 +703,7 @@ static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_ic
     rt_sanitize(st, sizeof(st), sf->state_text[0] ? sf->state_text : on ? "On" : sf->state == CONFIG_STATE_OFF ? "Off" : "--", glyph_cb,
                 (void *)font_for(RT_14), NULL);
     put_line(root, sf, st, WORDS, on ? contrast : sf->dimmed ? DIM_GREY : grey, x, sf->h - 2 * lh - 8, w, LV_TEXT_ALIGN_LEFT);
-    put_line(root, sf, label, NAME, on ? contrast : sf->dimmed ? DIM_GREY : lv_color_make(sf->r, sf->g, sf->b), x, sf->h - lh - 7, w,
+    put_line(root, sf, label, sf->notice ? WORDS : NAME, on ? contrast : sf->dimmed ? DIM_GREY : lv_color_make(sf->r, sf->g, sf->b), x, sf->h - lh - 7, w,
              LV_TEXT_ALIGN_LEFT);
 }
 
