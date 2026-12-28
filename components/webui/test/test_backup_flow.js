@@ -4,9 +4,9 @@
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'utf8');
 const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
-const src = between('/* ==BACKUP-PURE-BEGIN== */', '/* ==BACKUP-PURE-END== */') + between('/* ---- バックアップ / 復元', "$('bkReset').onclick=");
+const src = between('/* ==API-ERR-BEGIN==', '/* ==API-ERR-END== */') + between('/* ==BACKUP-PURE-BEGIN== */', '/* ==BACKUP-PURE-END== */') + between('/* ---- バックアップ / 復元', "$('bkReset').onclick=");
 
-// answers: url -> value, Error, or missing (then {}). confirms: what the user answers, one after the other.
+// answers: url -> value, Error, a promise of one, or missing (then {}). confirms: what the user answers, one after the other.
 function page({ answers = {}, confirms = [] }) {
   const els = {}, calls = [], asked = [], files = [];
   const el = () => ({ value: '', textContent: '', innerHTML: '', className: '', disabled: false, checked: false, style: {}, kids: [],
@@ -14,7 +14,7 @@ function page({ answers = {}, confirms = [] }) {
   const $ = id => els[id] || (els[id] = el());
   const api = async (url, opt = {}) => {
     calls.push((opt.method || 'GET') + ' ' + url);
-    const a = answers[(opt.method || 'GET') + ' ' + url];
+    const a = await answers[(opt.method || 'GET') + ' ' + url];
     if (a instanceof Error) throw a;
     return a === undefined ? {} : a;
   };
@@ -31,7 +31,7 @@ function page({ answers = {}, confirms = [] }) {
 const tests = [], t = (name, fn) => tests.push([name, fn]);
 
 const LISTS = { 'GET /api/icons': [], 'GET /api/scripts': [] };
-const SAVED = { mounted: true, degraded: false, config_newer_format: 0, note: '' };
+const SAVED = { mounted: true, degraded: false, note: '' };
 const state = o => ({ ...LISTS, 'GET /api/config': { pages: [{ name: 'X' }] }, 'GET /api/state': { storage: { ...SAVED, ...o } } });
 t('backup: nothing is asked while the settings of the card are in use', async () => {
   const p = page({ answers: state({ config_converted_from: 1, config_convert_failed: true }) });      // converted settings, only not stored
@@ -41,7 +41,7 @@ t('backup: nothing is asked while the settings of the card are in use', async ()
   assert(/保存しました/.test(p.$('bkMsg').textContent) && !/初期設定/.test(p.$('bkMsg').textContent));
   assert.strictEqual(p.$('bkMsg').className, 'hint');
 });
-for (const [name, o] of [['too new', { config_newer_format: 3 }], ['broken', { config_recovered: true }], ['still in the flash', { migrate_failed: true }]]) {
+for (const [name, o] of [['broken', { config_recovered: true }], ['still in the flash', { migrate_failed: true }]]) {
   t('backup with settings that are ' + name + ': asked first, no file without a yes', async () => {
     const p = page({ answers: state({ degraded: true, ...o }), confirms: [false] });
     await p.bkBackup();
@@ -106,6 +106,40 @@ t('restore: only a refused config is called wrong', async () => {
 t('restore: nothing is prepared without a yes', async () => {
   const p = await restore({}, [false]);
   assert.deepStrictEqual(p.writes(), CHECKS);
+});
+// A newer firmware can have changed more than the page knows: the number of the settings goes first (REQ-0052)
+t('restore: a file with settings of a newer format says what to do, whatever else looks wrong in it', async () => {
+  const newer = Object.assign(new Error('NEWER'), { status: 400, newer: true }), other = Object.assign(new Error('x'), { status: 400, newer: false });
+  const wrong = config => JSON.stringify({ format: 'loupedeck-standalone-backup', version: 1, config });
+  const choose = async (text, answer) => {
+    const p = page({ answers: { 'POST /api/config/validate': answer } });
+    p.$('bkFile').files = [{ name: 'b.json', size: text.length, text: async () => text }];
+    await p.$('bkFile').onchange();
+    return p;
+  };
+  const says = p => p.$('bkImpErr').textContent;
+  let p = await choose(wrong({ format: 3, screens: [] }), newer);
+  assert(/本体は何も変更していません\):\nNEWER$/.test(says(p)), says(p));
+  assert.deepStrictEqual(p.writes(), ['POST /api/config/validate']);
+  for (const [c, answer] of [[{ format: 3, screens: [] }, other], [{ format: 1 }, newer], [{ format: 'x' }, newer], [{}, newer], [null, newer]]) {
+    p = await choose(wrong(c), answer);
+    assert(/pages 配列がありません/.test(says(p)) && !/NEWER/.test(says(p)), JSON.stringify(c));
+  }
+  let answer;                           // another file is chosen before the answer comes
+  p = page({ answers: { 'POST /api/config/validate': new Promise(r => { answer = r; }) } });
+  const [a, b] = [wrong({ format: 3 }), FILE].map(text => ({ name: 'b.json', size: text.length, text: async () => text }));
+  p.$('bkFile').files = [a];
+  const first = p.$('bkFile').onchange();
+  p.$('bkFile').files = [b];
+  await p.$('bkFile').onchange();
+  assert.strictEqual(p.calls.length, 1);
+  answer(newer);
+  await first;
+  assert(!says(p) && p.$('bkImpOpt').style.display === '', says(p));
+  p = await choose('not json', newer);
+  assert(/JSON として読めません/.test(says(p)) && !p.calls.length);
+  p = await choose(FILE, newer);        // a file that looks right is asked about when it is applied
+  assert(!says(p) && !p.calls.length);
 });
 t('restore: the order', async () => {
   const p = await restore({}, [true]);

@@ -44,6 +44,7 @@ policy:
     - components/render
     - components/script
     - components/storage
+    - components/upgrade
     - components/webui
   trace_tests:
     - components/loupedeck/test
@@ -53,6 +54,7 @@ policy:
     - components/crashlog/test
     - components/ipscreen/test
     - components/storage/test
+    - components/upgrade/test
     - components/webui/test
     - components/spotify/test
     - components/nvskeep/test
