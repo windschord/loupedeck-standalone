@@ -6,8 +6,8 @@
 #define TEXT_COLS  4
 #define TEXT_ROWS  3
 #define HOST_CELLS (TEXT_COLS - 1)
-#define HOST_CHARS 11       /* what fits on one line of a key in the small font: "-standalone" */
-#define HOST_BREAK_MAX 20   /* longer parts are cut anywhere, so that every host name fits */
+#define HOST_CHARS 11       /* what fits on one line of a key: "-standalone" */
+#define HOST_BREAK_MAX 20   /* longer parts are cut anywhere, so that the longest host name fits into the keys */
 
 #define WHITE  0xffff
 #define BLACK  0x0000
@@ -108,6 +108,34 @@ void ip_screen_tick(ip_screen_t *m, uint64_t now_ms)
 
 /* ------------------------------------------------------------------ content */
 
+/* One part of the host name in lines of at most HOST_CHARS: a key breaks a text only at spaces (REQ-0056), and a host name has none. */
+static void host_lines(const char *s, size_t len, char *out, size_t cap)
+{
+    size_t o = 0;
+    while (len > 0) {
+        size_t n = len;
+        if (len > HOST_CHARS) {
+            for (n = HOST_CHARS; n > 0 && s[n] != '-' && s[n] != '.'; n--) {
+            }
+            if (n == 0) {
+                const size_t lines = (len + HOST_CHARS - 1) / HOST_CHARS;
+                n = (len + lines - 1) / lines;
+            }
+        }
+        if (o + n + 2 > cap) {
+            break;
+        }
+        memcpy(out + o, s, n);
+        o += n;
+        s += n;
+        len -= n;
+        if (len > 0) {
+            out[o++] = '\n';
+        }
+    }
+    out[o] = 0;
+}
+
 /* Part `part` of the host name split over HOST_CELLS keys: before "-" and "." where it fits, otherwise anywhere. */
 static void host_part(const char *host, int part, char *out, size_t cap)
 {
@@ -131,11 +159,11 @@ static void host_part(const char *host, int part, char *out, size_t cap)
             pos = end;
         }
         if (pos < len) {
-            continue;       /* longer parts are needed (each key then wraps its text) */
+            continue;       /* longer parts are needed (then of several lines) */
         }
         const size_t from = part < n ? start[part] : len;
         const size_t to = part + 1 < n ? start[part + 1] : len;
-        snprintf(out, cap, "%.*s", (int)(to - from), host + from);
+        host_lines(host + from, to - from, out, cap);
         return;
     }
 }

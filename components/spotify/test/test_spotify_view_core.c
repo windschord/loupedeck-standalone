@@ -209,14 +209,19 @@ static void test_tracks(void)
     size_t al = strlen(t[0].artist);
     CHECK(n == 1 && al < sizeof(t[0].artist) && (al < 2 || strcmp(t[0].artist + al - 2, ", ") != 0), "long artist list (%zu)", al);
     CHECK(al % 3 == 0 || strstr(t[0].artist, ", "), "multi-byte cut stays valid");
-    /* the separator is dropped when not even one character of the next name fits (cap 48: 15 chars of 3 bytes + ... ) */
-    char b2[600] = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"0123456789012345678901234567890123456789012345\"},{\"name\":\"ZZZ\"},{\"name\":\"QQQ\"}]}}]}";
+    /* the separator is dropped when not even one character of the next name fits */
+    const size_t max = sizeof(t[0].artist) - 1;
+    char first[sizeof(t[0].artist)], b2[600];
+    memset(first, 'a', max - 1);
+    first[max - 1] = 0;
+    const char *fmt = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"ZZZ\"},{\"name\":\"QQQ\"}]}}]}";
+    snprintf(b2, sizeof(b2), fmt, first);
     n = spotify_parse_tracklist(b2, false, t, 11, NULL);
-    CHECK(n == 1 && !strcmp(t[0].artist, "0123456789012345678901234567890123456789012345"), "separator dropped when the name does not fit: '%s'", t[0].artist);
-    char b3[600] = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"01234567890123456789012345678901234567890123\"},{\"name\":\"ZZZ\"}]}}]}";
-    n = spotify_parse_tracklist(b3, false, t, 11, NULL);
-    CHECK(n == 1 && (strlen(t[0].artist) == 44 || !strcmp(t[0].artist + 44, ", ") == 0), "no dangling separator: '%s'", t[0].artist);
-    CHECK(strlen(t[0].artist) < 2 || strcmp(t[0].artist + strlen(t[0].artist) - 2, ", ") != 0, "never ends with a separator: '%s'", t[0].artist);
+    CHECK(n == 1 && !strcmp(t[0].artist, first), "separator dropped when the name does not fit: '%s'", t[0].artist);
+    first[max - 3] = 0;
+    snprintf(b2, sizeof(b2), fmt, first);
+    n = spotify_parse_tracklist(b2, false, t, 11, NULL);
+    CHECK(n == 1 && strlen(t[0].artist) >= 2 && strcmp(t[0].artist + strlen(t[0].artist) - 2, ", ") != 0, "never ends with a separator: '%s'", t[0].artist);
 
     char art[SVC_IMG_URL_MAX];
     CHECK(spotify_parse_album_art("{\"images\":[{\"url\":\"https://i.scdn.co/image/m\",\"width\":300},{\"url\":\"https://i.scdn.co/image/l\",\"width\":640}]}", art, sizeof(art)) &&

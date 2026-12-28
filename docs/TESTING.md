@@ -42,7 +42,7 @@ managed component は全て `idf_component.yml` で CI が解決した版に `~x
 components/loupedeck/test/run_host_test.sh      # プロトコルテスト
 components/script/test/run_host_test.sh         # Berry スモークテスト
 gcc -Icomponents/render/include components/render/test/test_ttf_check.c components/render/render_ttf.c -o /tmp/t && /tmp/t   # TTF 検証
-components/render/test/run_host_test.sh          # ラベルの純粋ヘルパ (render_text.c: 描画できない文字の除去、単語幅判定)
+components/render/test/run_host_test.sh          # ラベルの純粋ヘルパ (render_text.c: 描画できない文字の除去、文字の大きさと折り返し、長い名前の流し方)
 components/backup/test/run_host_test.sh        # 設定バックアップ (base64、連携情報の封筒、AES-256-GCM の既知解、改ざん検出)。docs/BACKUP.md
 components/pclink/test/run_host_test.sh         # PC エージェントとの接続 (暗号、WebSocket、プロトコル、ペアリング記録)
 components/ipscreen/test/run_host_test.sh       # 本体の IP アドレスの画面 (開閉の判定、キーごとの表示)

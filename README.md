@@ -171,10 +171,10 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
 * `saved_at`: この設定を保存した日時 (UNIX 秒)。保存した時に機器が書くので、PUT で送っても、手で書き換えても、次の保存で置き換わる。Web UI の保存ボタンの隣に「最後に保存: 2026/12/22 14:05:30」のように表示し、分からない時は「記録なし」と表示する。保存を押したブラウザの時計の時刻 (`X-LD-Time` ヘッダ) を使う。内容が変わらない保存では書き込まず、日時も変わらない。
 * `haptic`: 押したときの振動 (省略可。**既定はオン**: `haptic` キー自体が無い場合や `enabled` を省略した場合もオン、`enabled: false` を明示したときだけオフ)。オンのとき、キーのタップ (タッチ開始)・ノブの押し込み・下のボタンを**押した瞬間**に振動する (離したとき・ノブの回転では鳴らない。キー外のタッチも対象外)。`strength` は `short`/`medium`/`long` (= `ld.vibrate` のパターン 1/10/15、既定 `short`)。保存後、次の操作からすぐ反映される。Web UI の「押したときの振動」チェックボックスと「強さ」で設定できる。
 * キー `index`: 0..14 (機種によらず同じ範囲で検証する。Live が使うのは 0..11 で行優先 4x3、Live S は 0..14)。キーは**タップ(タッチ開始)**で `action` を実行。
-* キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。長いラベルは 86px 幅で折り返す。アイコンがある場合は文字の背後に半透明の黒を敷く。
+* キーのラベル (`label`, UTF-8 で 47 バイトまで): `label_color` (`#RRGGBB`, 既定 `#FFFFFF`)、`label_size` (`small`/`medium`/`large` = Montserrat 14/20/28 px, 既定 `medium`)、`label_pos` (`top`/`center`/`bottom`, 既定 `center`)。本体の縁に隠れない範囲 (キーは 76x76) に収め、長いラベルは単語の間 (空白と改行) だけで折り返す。名前の大きさは変えず、収まらない時は、幅に入らない単語の終わりか最後の行の終わりを `...` にする (REQ-0056)。例えば「SmartHome」は `medium` では「Smart...」、「Smart Home」なら 2 行に全部出る。アイコンがある場合は文字の背後に半透明の黒を敷く。
 * **内蔵アイコン**: `icon` に `"builtin:<名前>"` (例 `"builtin:skip-back"`) を書くと、ファームウェアに入っている 84 個のアイコン ([Lucide](https://lucide.dev)、ISC / MIT、`components/render/icons/`) を表示する。SD カードにファイルは要らない。名前は Web UI のアイコンの一覧 (「内蔵アイコン」) で選べる。キーとダイヤル横の画面の両方で使える。
   * `icon_color` (`#RRGGBB`、省略時は `label_color`): アイコンの色。
-  * キーではアイコンの下にラベルを小さい字の 1 行で出す (長ければ `...`)。`label_size` / `label_pos` は使わない。
+  * キーではアイコンの下にラベルを 14px の 1 行で出す (長ければ `...`)。`label_size` / `label_pos` は使わない。
   * このファームウェアにない名前は、設定を拒否せずにアイコンなしで表示する。
   * `pc` アクションのキーとダイヤルは、PC エージェントとつながるまで灰色になる (内蔵アイコンでないキーは、これまでどおり `NOT PAIRED` / `OFFLINE` と出る)。
 * **オン・オフを切り替えるキー**: `"toggle": true` を書くと、今の状態をキーに出す。オンは `icon_color` で塗りつぶし、オフは背景色のまま。状態が届いていない間は、どちらでもない `--` を出す。状態は次から届く。
@@ -195,7 +195,7 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
   * 入力はファームウェアの検証と同じ規則で画面上でも検査する (必須項目・範囲・MAC 形式・URL スキーム)。最終的な判定は本体側で、保存時のエラーは従来どおり表示される。各「テスト実行」ボタンは組み立てた action をそのまま `POST /api/actions/test` に送る。
   * フォームの変換関数は `www/index.html` 内の純粋関数で、`components/webui/test/test_action_form.js` (Node) でテストできる (`scripts/host_tests_hardening.sh` から実行。node が無ければスキップ)。
 * **ダイヤル横の画面** (Loupedeck Live / Razer Stream Controller。Live S には無い): メイン画面 (480x270) の左端 `x=0..59` と右端 `x=420..479` の列を、ノブ 1 つにつき **60x90** の枠 3 つに分けて使う。左列は上から ノブ 1 (TL)・2 (CL)・3 (BL)、右列は 4 (TR)・5 (CR)・6 (BR)。ノブのエントリに次の項目を足すだけで表示される (すべて省略可。**全部省略した枠は黒のまま**で、既存の設定はそのまま使える)。
-  * `label` (UTF-8, 47 バイトまで), `icon` (`name.rgb565`), `bg` (`#RRGGBB`), `label_color` (文字色 `#RRGGBB`, 既定 `#FFFFFF`), `label_size` (`small`/`medium`/`large`, 既定は幅 60px に合わせて `small`), `label_pos` (`top`/`center`/`bottom`, 既定 `center`)。キーと同じ検証・上限。
+  * `label` (UTF-8, 47 バイトまで), `icon` (`name.rgb565`), `bg` (`#RRGGBB`), `label_color` (文字色 `#RRGGBB`, 既定 `#FFFFFF`), `label_size` (`small`/`medium`/`large`, 既定は幅 60px に合わせて `small`), `label_pos` (`top`/`center`/`bottom`, 既定 `center`)。文字は縁に隠れない範囲 (46x74) に収め、折り返しと `...` の決まりはキーと同じ。キーと同じ検証・上限。
   * `icon` は **60x90 の RGB565 LE 生データ (10800 バイト)**。キー用 (16200 バイト) と同じアイコン置き場・同じ名前規則で、`POST /api/icons/{name}` はどちらのサイズも受け付ける。**ファイルサイズで用途を判別**し、サイズの合わないファイルは無視する (キー用アイコンを横画面に指定しても出ない)。
   * `icon` には内蔵アイコン (`"builtin:<名前>"`) も書ける。値がある時は、アイコンの右に数字、下にラベルとバーを並べ、バーも `icon_color` で塗る。値がない時は、アイコンとラベルだけを出す。サービスのダイヤルでは、モードのシンボルの代わりにこのアイコンを出す。
   * `bar`: 値を表示するときの形 (`none` = 数字だけ / `horizontal` = 下に横バー (既定) / `vertical` = 右端に縦バー)。値そのものは Berry の `ld.knob_value()` で渡す (設定ファイルには書かない)。
@@ -420,7 +420,9 @@ Web UI の「バックアップ」タブで、キー設定・全スクリプト�
 LVGL は UI タスクからのみ、内部ミューテックス越しに同期的に呼ぶ (USB コールバックからは呼ばない)。LVGL のタイマ/タスクは使わず `lv_refr_now()` を直接呼ぶ。
 再描画は**変更のあったキーだけ**: キーごとに (背景/アイコン名/ラベル/色/サイズ/位置) の署名を持ち、一致すれば描画も USB 転送もしない。再接続、アイコン・フォントの更新時は全キーを再描画する。
 
-内蔵フォント (Montserrat 14/20/28) は **ASCII のみ**。日本語を表示するには TTF をアップロードする:
+文字の大きさと折り返しは `rt_fit()` (`components/render/render_text.c`) が決める。単語は途中で折り返さない。日本語は空白で区切らないので、1 行に収まらない時は文字の間で折り返す (`、` `。` `ー` や小さい仮名は行の先頭に置かない)。名前 (自分で付けたラベル、Spotify などのサービスから届く曲・プレイリスト・再生先の名前) の大きさは変えず、収まらない終わりを `...` にする。操作している間 (キーに触れるか、ノブを回すか押してから、名前が末尾まで 1 回出るまで) は、収まらない名前を横に流して全部を見せる。今の曲の名前は、出ている間ずっと流す (`docs/SERVICES.md` の「長い名前を流す」)。本体が出す案内 (IP アドレス、「NOT PAIRED」など) と、時間などの短い文字と、オン・オフの状態の文字は、10px まで小さくして全部を出す。ダイヤル横の画面では、サービスの「1:23/3:45」のような文字と、内蔵アイコンの下の文字を、1 行に入らなければ `/` の後でも折り返す。
+
+内蔵フォント (Montserrat 10/12/14/16/18/20/28) は **ASCII のみ**。日本語を表示するには TTF をアップロードする:
 
 ```sh
 # 例: M PLUS 1p / Noto Sans JP を使う文字だけにサブセット化 (pyftsubset)
@@ -429,10 +431,10 @@ curl -X POST -H 'X-LD-Request: 1' --data-binary @label.ttf http://loupedeck-stan
 curl -X DELETE -H 'X-LD-Request: 1' http://loupedeck-standalone.local/api/fonts/label.ttf   # 内蔵フォントに戻す
 ```
 
-Web UI のキー編集パネルからもアップロード/削除できる。`loupedeck/fonts/label.ttf` が存在すればそれを (LVGL tiny_ttf で、14/20/28px の 3 サイズとして) 使い、無ければ内蔵フォントを使う。TTF に無い文字は内蔵 Montserrat にフォールバックする。
+Web UI のキー編集パネルからもアップロード/削除できる。`loupedeck/fonts/label.ttf` が存在すればそれを (LVGL tiny_ttf で、14/20/28px と、本体の案内などを収めるのに要る時だけ 10/12/16/18px も) 使い、無ければ内蔵フォントを使う。TTF に無い文字は内蔵 Montserrat にフォールバックする。
 
-* **メモリ**: TTF ファイル全体を PSRAM に読み込んで保持する (tiny_ttf はデータポインタを直接参照する)。さらにグリフキャッシュが 3 サイズ分 PSRAM に確保される。フル版の Noto Sans JP (数MB) は上限 (3MB) を超えるので、使う文字のサブセットを作ること (数十〜数百KB が目安)。アップロードには SD カードにファイルの 3 倍＋64KB の空きが必要 (途中で失敗しても今のフォントを失わないように、写しを作ってから置き換えるため)。
-* **対応フォーマット**: TrueType アウトライン (`glyf`+`loca`) の `.ttf` のみ。OpenType-CFF (`OTTO` / `CFF ` / `CFF2`) は拒否される。cmap は Unicode サブテーブル (format 0/4/6/12) が必要。カーニングは無効化している。
+* **メモリ**: TTF ファイル全体を PSRAM に読み込んで保持する (tiny_ttf はデータポインタを直接参照する)。さらにグリフキャッシュが、使ったサイズの分 (3〜7) PSRAM に確保される。フル版の Noto Sans JP (数MB) は上限 (3MB) を超えるので、使う文字のサブセットを作ること (数十〜数百KB が目安)。アップロードには SD カードにファイルの 3 倍＋64KB の空きが必要 (途中で失敗しても今のフォントを失わないように、写しを作ってから置き換えるため)。
+* **対応フォーマット**: TrueType アウトライン (`glyf`+`loca`) の `.ttf` のみ。OpenType-CFF (`OTTO` / `CFF ` / `CFF2`) は拒否される。cmap は Unicode サブテーブル (format 0/4/6/12) が必要。カーニングは、内蔵フォントと同じく無効化している。
 * **アップロード時の検証** (サイズ 1KB〜3MB → `render_ttf_check` → 描画と同じローダ (LVGL tiny_ttf) での試行パース。通らなければ 400): stb_truetype が参照するオフセット (sfnt テーブルディレクトリ、cmap の全エンコードレコードと選択サブテーブルの内部カウント・glyphIdArray の到達範囲・参照グリフ ID < numGlyphs、maxp、head の indexToLocFormat、loca の長さ・単調性・glyf 長以内、hhea/hmtx の長さ) がすべて範囲内かを確認し、不正なら拒否する。
 * **残存リスク**: 検証は `glyf` 内の個々のグリフデータ (輪郭点数・フラグ・座標) までは解析しない。stb_truetype は悪意あるフォントを想定した設計ではないため、描画時の範囲外読み出しを完全には防げない。**信頼できるフォントだけをアップロードすること** (Web UI/API は LAN 内利用前提)。
 * フォントのアップロード/削除後は自動で全キーを再描画する。

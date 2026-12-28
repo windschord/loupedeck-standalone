@@ -11,6 +11,25 @@ extern "C" {
 #define RENDER_KEY_PIXELS (90 * 90)
 
 /**
+ * REQ-0058: a name that does not fit into its place and moves: one of a service (the caption of a render_face_t with `run`,
+ * config_knob_disp_t.run), or the one that the user gave, while they operate the key or knob (`touched`). The picture shows its start, px the
+ * whole of it in one line, so that a step only takes copying w x h pixels (rt_run_offset()) and sending those.
+ * The caller sets touched and frees the result with render_run_free().
+ */
+typedef struct {
+    uint16_t *px;               /* len x h, RGB565 LE; NULL = nothing moves. len == w: the lines of the user's fit when they are one, which stays */
+    int len;
+    int x, y, w, h;             /* its place on the key / side screen */
+    uint32_t id;                /* changes with the text or its place */
+    bool touched;               /* in: the user operates this key or knob */
+    bool own;                   /* what moves is a name that the user gave */
+    bool cut;                   /* such a name does not fit and is at rest: with touched it moves */
+} render_run_t;
+void render_run_free(render_run_t *r);
+/** What the place shows once the text has moved by `off` px (0..len - w): w x h pixels; stride: px from one row of `out` to the next. */
+void render_run_copy(const render_run_t *r, int off, uint16_t *out, int stride);
+
+/**
  * Compose a 90x90 RGB565 little-endian key image into `out` (RENDER_KEY_PIXELS uint16_t):
  * background colour, optional icon file CONFIG_ICON_DIR/<icon> (raw RGB565 LE 90x90, covers the
  * whole key), then the label text drawn with LVGL v9 (color/size/position from config_key_t).
@@ -20,23 +39,26 @@ extern "C" {
  * All LVGL use is serialised by one internal mutex, and it is initialised lazily on first call.
  * Call from a normal task with a >= 8KB stack (the UI task); never from the USB callback context.
  *
+ * run (may be NULL): see render_run_t.
+ *
  * If CONFIG_FONT_PATH exists it is used through LVGL tiny_ttf (the whole file
- * is held in PSRAM), otherwise the built-in Montserrat 14/20/28 (ASCII only) is used.
+ * is held in PSRAM), otherwise the built-in Montserrat (ASCII only) is used.
  */
-esp_err_t render_key(const config_key_t *k, uint16_t *out);
+esp_err_t render_key(const config_key_t *k, uint16_t *out, render_run_t *run);
 
 /**
  * Compose a 60x90 side-screen image (the slot next to a knob) into `out` (LD_SIDE_PIXELS uint16_t, RGB565 LE, row-major
  * 60 wide). Same off-screen LVGL path, fonts and locking as render_key(): background colour, optional icon
  * CONFIG_ICON_DIR/<icon> (raw RGB565 LE 60x90 = CONFIG_SIDE_ICON_BYTES; a file of another size is ignored), label
- * (default small font, centered, wraps at 56px), and, when d->has_value, the number plus a horizontal or vertical bar
+ * (default small font, centered; what does not fit into the visible part is cut: rt_fit()), and, when d->has_value, the number plus a horizontal or vertical bar
  * (d->bar) filled according to [vmin, vmax]. !d->present renders black.
+ * run (may be NULL): see render_run_t.
  */
-esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
+esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out, render_run_t *run);
 /*
  * The frame of the Loupedeck Live covers the edge of the screen (REQ-0053, measured on photos of the device): of a key 5 px on every
  * side are hidden, of a side screen 6 px left and right, and the first 7 rows of the upper and the last 5 of the lower one. Pictures and
- * their names keep a little more distance, so that they are whole also when looked at from the side.
+ * text (REQ-0056) keep a little more distance, so that they are whole also when looked at from the side.
  */
 #define RENDER_SIDE_ART 44   /* side of d->art565; d->art draws it above the text (without its symbol line), inside the visible part */
 
@@ -59,6 +81,8 @@ typedef struct {
     bool has_bg;
     uint16_t bg565;
     const char *caption;        /* or NULL */
+    bool run;                   /* the caption moves when it does not fit */
+    bool name;                  /* the caption is a name (REQ-0056): never drawn smaller, its end is cut */
     uint32_t sig;               /* the service's signature of everything above (changes with the content) */
 } render_face_t;
 
@@ -66,7 +90,8 @@ typedef struct {
 #define RENDER_KEY_ART_MAX 76
 int render_face_art_size(const config_key_t *k, const render_face_t *f);
 
-esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out);
+/** run (may be NULL): like render_side(). */
+esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out, render_run_t *run);
 /** Signature of render_key_face() (the key's own signature plus the face). */
 uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f);
 
