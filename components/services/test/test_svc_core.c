@@ -503,7 +503,7 @@ static void test_dial(void)
     CHECK(svc_dial_press(&one, &cb1, true, 1000 + SVC_DIAL_REFRESH_MS - 1) == SVC_DIAL_IDLE && r1.n_enter == 2, "recent list kept");
     CHECK(svc_dial_press(&one, &cb1, true, 1000 + SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 3, "old list reloaded");
     CHECK(svc_dial_press(&one, &cb1, false, 1001 + SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 4 && r1.n_apply == 1, "no action: reloaded every time");
-    /* a long name on its way across the screen: the candidate stays until it was shown to its end, whatever touches it meanwhile */
+    /* a long name on its way across the screen: the candidate stays until it was shown to its end, if it is held again after every touch */
     svc_dial_init(&one, &modes[1], 1);
     svc_dial_hold(&one, 500000);
     CHECK(svc_dial_wait_ms(&one, 300000) == -1, "no candidate: nothing to hold");
