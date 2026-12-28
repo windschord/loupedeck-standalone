@@ -1120,7 +1120,13 @@ again:
     const char *text = sf->label;
     if (sf->side && sf->present) {
         if (sf->run) {   /* the first line of the label is the symbol of the mode; its text is cut */
-            snprintf(whole, sizeof(whole), "%.*s\n%s", (int)rt_first_line_len(sf->label), sf->label, sf->run);
+            const size_t head = rt_first_line_len(sf->label);
+            snprintf(whole, sizeof(whole), "%.*s\n%s", (int)head, sf->label, sf->run);
+            for (char *c = whole; *c; c++) {   /* a name with a line break of its own is one line, too */
+                if (*c == '\n' && c != whole + head) {
+                    *c = ' ';
+                }
+            }
         }
         rt_sanitize(clean, sizeof(clean), sf->run ? whole : sf->label, glyph_cb, (void *)font_for(RT_20), NULL);
         text = clean;

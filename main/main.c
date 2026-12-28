@@ -497,6 +497,8 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         for (int i = 0; i < RUNS; i++) {
             run_stop(i);   /* also of a side screen that this device does not have */
         }
+        memset(s_sig_valid, 0, sizeof(s_sig_valid));   /* what does not get to the device now is drawn next time */
+        memset(s_side_valid, 0, sizeof(s_side_valid));
     }
     ip_view_t ip;
     ip_screen_ui_view(setup_pending(), &ip);

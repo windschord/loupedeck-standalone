@@ -1952,7 +1952,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         }
     } else if (is_mode(m, "track") || is_mode(m, "song")) {
         if (s_np_valid && s_np.active && s_np.title[0]) {
-            char both[SVC_TEXT_MAX];
+            char both[sizeof(s_np.title) + 3 + sizeof(s_np.artist)];   /* never cut here, but by view_name(): not inside a character */
             snprintf(both, sizeof(both), s_np.artist[0] ? "%s - %s" : "%s", s_np.title, s_np.artist);
             view_name(out, both);
             view_art(out, s_np.art);
