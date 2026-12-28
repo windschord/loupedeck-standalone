@@ -1113,7 +1113,7 @@ esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *i
         if (e == ESP_OK) {
             strlcpy(r->refresh, in->refresh_token, sizeof(r->refresh));
         } else if (err && err_len) {
-            strlcpy(err, "連携情報を保存できませんでした (Client ID だけ復元しました)。" NVS_KEEP_ADVICE, err_len);
+            strlcpy(err, "連携情報を保存できませんでした (Client ID だけ復元しました。連携は「連携」タブでやり直してください)。" NVS_KEEP_ADVICE, err_len);
         }
     }
     ST_UNLOCK(r);

@@ -46,7 +46,7 @@ const refused = f => [...src(f).matchAll(/"([^"\n]*保存できませんでし�
 assert.deepStrictEqual(refused('webui/webui.c'), ['パスワードを保存できませんでした。', 'API の認証の変更を保存できませんでした。',
   'API トークンを保存できませんでした。', 'API トークンの無効化を保存できませんでした。']);
 assert.deepStrictEqual(refused('services/services.c'), ['連携を保存できませんでした。', 'Client ID を保存できませんでした。',
-  '連携情報を保存できませんでした。', '連携情報を保存できませんでした (Client ID だけ復元しました)。']);
+  '連携情報を保存できませんでした。', '連携情報を保存できませんでした (Client ID だけ復元しました。連携は「連携」タブでやり直してください)。']);
 assert.deepStrictEqual(refused('script/script_task.c'), ['セーフモードの終了を保存できませんでした。']);
 // ... and what works now, but not after a restart, says so (REQ-0055)
 for (const [f, re] of [['webui/webui.c', /認証は必須に戻りましたが、保存できませんでした。再起動するとオフに戻るので/], ['webui/webui.c', /解除を本体に保存できませんでした。再起動すると連携が戻るので/],
@@ -63,6 +63,8 @@ assert.deepStrictEqual(codes, ['ESP_ERR_INVALID_STATE', 'ESP_ERR_NOT_FINISHED,ES
 assert(/再起動した後/.test(texts[0]) && /もう一度再読込/.test(texts[1]) && texts[2].endsWith(advice));
 assert(/case SCRIPT_CLEAR_REBOOT:[^:]*?return ESP_ERR_INVALID_STATE;/.test(task.replace(/"[^"]*"/g, '')) && /case SCRIPT_CLEAR_BUSY:[^:]*?return ESP_ERR_TIMEOUT;/.test(task.replace(/"[^"]*"/g, '')));
 assert(/case SCRIPT_CLEAR_NVS:[^:]*?return ESP_FAIL;/.test(task.replace(/"[^"]*"/g, '')));
+const clr = task.slice(task.indexOf('esp_err_t script_safe_mode_clear(void)\n{')).split('\n}')[0];
+assert.strictEqual((clr.match(/return ESP_ERR_NOT_FINISHED;/g) || []).length, 2);      // being entered now, or again meanwhile
 assert(task.includes('strlcpy(s_reload_err, script_safe_mode_clear_error(cleared), sizeof(s_reload_err));'));
 assert(/cr == ESP_ERR_INVALID_STATE \|\| cr == ESP_ERR_NOT_FINISHED \? "409 Conflict" : "500 Internal Server Error",\s+script_safe_mode_clear_error\(cr\)/.test(src('webui/webui.c')));
 const sizes = [...task.matchAll(/static char s_(?:reload|rl_done)_err\[(\d+)\]/g), ...src('webui/webui.c').matchAll(/char err\[(\d+)\] = "";\s+esp_err_t r = script_reload/g)].map(x => +x[1]);
