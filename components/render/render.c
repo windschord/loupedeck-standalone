@@ -392,9 +392,7 @@ static int small_h(void)
 #define KEY_EDGE 7
 #define SIDE_EDGE 7        /* left and right */
 #define SIDE_EDGE_Y 8
-/* Smallest size (rt_fit()): all of what the user wrote is shown, the title of a song stays readable and is cut instead. */
-#define LABEL RT_10
-#define SERVICE RT_12
+#define LABEL RT_10   /* smallest size (rt_fit()) of what the user wrote; of what a service sends: rt_service_min() */
 
 /* `text` as large as it fits into the box, at most `start`; placed at the top, in the middle or at the bottom of it (config_label_pos_t). */
 static lv_obj_t *put_text(lv_obj_t *root, const surface_t *sf, const char *text, int start, int min, int x, int y, int w, int h, int pos,
@@ -445,7 +443,10 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
     }
     if (rest[0]) {
         const int top = SIDE_EDGE_Y + hh + 2;
-        put_text(root, sf, rest, RT_20, rt_is_symbol_line(head) ? SERVICE : LABEL, SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER, readable);
+        const bool service = rt_is_symbol_line(head);
+        char two[sizeof(rest) + 1];
+        put_text(root, sf, service ? rt_break_slash(rest, w, &s_fonts, two, sizeof(two)) : rest, RT_20, service ? rt_service_min(rest) : LABEL,
+                 SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER, readable);
     }
 }
 
@@ -598,7 +599,7 @@ static void draw_face(lv_obj_t *root, const surface_t *sf)
     char out[128] = "";
     int lines = 0, size = RT_14;
     if (cap) {
-        size = rt_fit(clean, RT_14, sf->own_caption ? LABEL : SERVICE, sf->w - 2 * KEY_EDGE, 2 * small_h(), &s_fonts, out, sizeof(out), &lines);
+        size = rt_fit(clean, RT_14, sf->own_caption ? LABEL : rt_service_min(clean), sf->w - 2 * KEY_EDGE, 2 * small_h(), &s_fonts, out, sizeof(out), &lines);
     }
     if (sf->symbol) {
         lv_obj_t *sy = lv_label_create(root);
@@ -745,7 +746,7 @@ static void draw_art_key(lv_obj_t *root, const surface_t *sf, lv_image_dsc_t *ds
     put_art(root, sf, sf->art_size, KEY_EDGE, dsc);
     if (sf->art_size < RENDER_KEY_ART_MAX && clean[0]) {
         const int top = KEY_EDGE + sf->art_size, room = sf->h - KEY_EDGE - top;
-        put_text(root, sf, clean, RT_14, sf->own_caption ? LABEL : SERVICE, KEY_EDGE, top + (room - small_h()) / 2, sf->w - 2 * KEY_EDGE, small_h(),
+        put_text(root, sf, clean, RT_14, sf->own_caption ? LABEL : rt_service_min(clean), KEY_EDGE, top + (room - small_h()) / 2, sf->w - 2 * KEY_EDGE, small_h(),
                  CONFIG_LABEL_CENTER, false);
     }
 }
@@ -765,13 +766,13 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
     const int lh = small_h(), w = sf->w - 2 * SIDE_EDGE, top = ay + RENDER_SIDE_ART, room = height - RENDER_SIDE_ART;
     if (sf->choosing) {
         const int press = room - lh > lh ? lh : room > lh ? room - lh : 0;   /* a tall font of the user's: the bar gives way, not the name */
-        put_text(root, sf, text, RT_14, SERVICE, SIDE_EDGE, top + (room - press - lh) / 2, w, lh, CONFIG_LABEL_CENTER, false);
+        put_text(root, sf, text, RT_14, rt_service_min(text), SIDE_EDGE, top + (room - press - lh) / 2, w, lh, CONFIG_LABEL_CENTER, false);
         if (press) {
             put_press(root, sf, top + room, press);
         }
         return;
     }
-    put_text(root, sf, text, RT_14, SERVICE, SIDE_EDGE, top, w, room, CONFIG_LABEL_CENTER, false);
+    put_text(root, sf, text, RT_14, rt_service_min(text), SIDE_EDGE, top, w, room, CONFIG_LABEL_CENTER, false);
 }
 
 /* REQ-0040 / REQ-0041: side screen with a built-in icon. The symbol a service dial sends as its first line is left out (the icon
@@ -787,21 +788,16 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         text = sf->base_label;
     }
     if (!sf->has_value) {
-        char two[64];
-        const char *slash = strchr(text, '/');
-        if (slash && text_width(text, font_for(RT_14)) > w) {   /* "1:23/3:45": break after the slash, not anywhere */
-            snprintf(two, sizeof(two), "%.*s\n%s", (int)(slash + 1 - text), text, slash + 1);
-            text = two;
-        }
         const int sh = sf->h - (sf->choosing && sf->row == 2 ? 6 : 0);   /* the frame covers the last rows of the lower one */
         const int left = sh - BUILTIN_ICON_SMALL - 5 - lh;
         const int press = !sf->choosing || left < 0 ? 0 : left < lh ? left : lh;   /* takes the place of the third line; gives way to a tall font of the user's */
         const int fit = (sh - press - BUILTIN_ICON_SMALL - 5) / lh;
         const int max = press ? 2 : 3;
-        char out[128];
+        char two[104], out[128];
         int lines, th = 0, size = RT_14;
         if (text[0] && fit > 0) {
-            size = rt_fit(text, RT_14, symbol && text != sf->base_label ? SERVICE : LABEL, w, (max < fit ? max : fit) * lh, &s_fonts, out, sizeof(out), &lines);
+            size = rt_fit(rt_break_slash(text, w, &s_fonts, two, sizeof(two)), RT_14, symbol && text != sf->base_label ? rt_service_min(text) : LABEL, w,
+                          (max < fit ? max : fit) * lh, &s_fonts, out, sizeof(out), &lines);
             th = lines * lv_font_get_line_height(font_for(size));
         }
         const int top = (sh - press - BUILTIN_ICON_SMALL - (th ? 5 + th : 0)) / 2;

@@ -45,6 +45,15 @@ typedef struct {
  */
 int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
 
+/** `min` of rt_fit() for the text of a service (a title of any length): RT_12 with Japanese, which is hard to read when smaller, else RT_10. */
+int rt_service_min(const char *text);
+
+/**
+ * "1:23/3:45" or "Prev/Next" that is wider than w px at RT_14, with a line break after the first "/" (in buf); otherwise text itself. For the
+ * narrow side screens, where such a text would get very small to stay on one line.
+ */
+const char *rt_break_slash(const char *text, int w, const rt_fonts_t *f, char *buf, size_t cap);
+
 /** true when the line is non-empty and made only of symbol glyphs (private-use U+E000..F8FF, e.g. LV_SYMBOL_*) and spaces. */
 bool rt_is_symbol_line(const char *s);
 

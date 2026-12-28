@@ -325,6 +325,31 @@ int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t 
     return size;
 }
 
+int rt_service_min(const char *text)
+{
+    uint32_t c;
+    for (; *text; text += char_len(text, &c)) {
+        char_len(text, &c);
+        if (breaks_anywhere(c)) {
+            return RT_12;
+        }
+    }
+    return RT_10;
+}
+
+const char *rt_break_slash(const char *text, int w, const rt_fonts_t *f, char *buf, size_t cap)
+{
+    const char *slash = strchr(text, '/');
+    if (!slash || strlen(text) + 2 > cap || f->width(f->ctx, RT_14, text) <= w) {
+        return text;
+    }
+    const size_t head = (size_t)(slash + 1 - text);
+    memcpy(buf, text, head);
+    buf[head] = '\n';
+    strcpy(buf + head + 1, slash + 1);
+    return buf;
+}
+
 bool rt_is_symbol_line(const char *s)
 {
     if (!s) {
