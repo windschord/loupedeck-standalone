@@ -797,7 +797,7 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         const int left = sh - BUILTIN_ICON_SMALL - 5 - lh;
         const int press = !sf->choosing || left < 0 ? 0 : left < lh ? left : lh;   /* takes the place of the third line; gives way to a tall font of the user's */
         const int fit = (sh - press - BUILTIN_ICON_SMALL - 5) / lh;
-        const int max = press || text == two ? 2 : 3;
+        const int max = press ? 2 : 3;
         char out[128];
         int lines, th = 0, size = RT_14;
         if (text[0] && fit > 0) {
