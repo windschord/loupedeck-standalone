@@ -2,8 +2,9 @@
  * Dial runtime: one task owns every "dial" (knob config {"type":"service_dial",...}). The USB / event-loop task only appends
  * input events (page, knob, rotation ticks or a press; consecutive rotations of the same page+knob are summed) to a small
  * queue and wakes this task (never blocks); the order of presses and rotations is kept. This task runs the state machine of
- * svc_core.c (press cycles modes, rotation coalesced / debounced), calls the service hooks (blocking HTTPS)
- * and draws the result on the knob's side screen through the config overlay.
+ * svc_core.c (rotation is coalesced or moves a candidate; a press commits the candidate, changes the mode or, on a dial with
+ * one mode, runs the knob's own "press" action), calls the service hooks (blocking HTTPS) and draws the result on the knob's
+ * side screen through the config overlay.
  * State is per (page, knob) and runtime only: nothing is written to flash.
  */
 #include <stdio.h>
@@ -13,6 +14,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "actions.h"
 #include "config.h"
 #include "services_internal.h"
 
@@ -45,66 +47,39 @@ static uint32_t s_show_dirty;      /* services_dial_redraw(): show every bound d
 static uint32_t s_seen_gen;
 static TaskHandle_t s_task;
 
-/* Input queue (event-loop task -> dial task). A press is an ordering boundary: rotations are only summed with the directly
- * preceding rotation of the same page and knob. */
-typedef struct {
-    int8_t page, knob;
-    bool press;
-    uint8_t n_press;   /* press: how many presses this entry stands for (consecutive presses of one knob are merged) */
-    int delta;
-} in_evt_t;
-#define INQ_LEN 64
-#define ROT_MAX 1000
-static in_evt_t s_inq[INQ_LEN];
-static int s_inq_head, s_inq_n;
-static portMUX_TYPE s_inq_mux = portMUX_INITIALIZER_UNLOCKED;
-
-/* Returns false only when the event could not be kept (queue full and the tail is not mergeable). Consecutive presses of the
- * same page+knob merge into one counted entry and consecutive rotations are summed, so a burst of one kind never fills the queue. */
-static bool inq_push(int page, int knob, bool press, int delta)
-{
-    portENTER_CRITICAL(&s_inq_mux);
-    bool done = false;
-    if (s_inq_n > 0) {   /* only the queue TAIL: merging with an older entry would reorder the input around the events in between */
-        in_evt_t *e = &s_inq[(s_inq_head + s_inq_n - 1) % INQ_LEN];
-        if (e->knob == knob && e->page == page) {
-            if (!press && !e->press) {
-                long v = (long)e->delta + delta;
-                e->delta = v > ROT_MAX ? ROT_MAX : (v < -ROT_MAX ? -ROT_MAX : (int)v);
-                done = true;
-            } else if (press && e->press && e->n_press < UINT8_MAX) {
-                e->n_press++;
-                done = true;
-            }
-        }
-    }
-    if (!done && s_inq_n < INQ_LEN) {
-        s_inq[(s_inq_head + s_inq_n) % INQ_LEN] = (in_evt_t){ (int8_t)page, (int8_t)knob, press, press ? 1 : 0, delta };
-        s_inq_n++;
-        done = true;
-    }
-    portEXIT_CRITICAL(&s_inq_mux);
-    return done;
-}
-
-static bool inq_pop(in_evt_t *out)
-{
-    bool ok = false;
-    portENTER_CRITICAL(&s_inq_mux);
-    if (s_inq_n > 0) {
-        *out = s_inq[s_inq_head];
-        s_inq_head = (s_inq_head + 1) % INQ_LEN;
-        s_inq_n--;
-        ok = true;
-    }
-    portEXIT_CRITICAL(&s_inq_mux);
-    return ok;
-}
-
 /* 64-bit monotonic milliseconds (a 32-bit counter would wrap after 49 days and break the due() comparisons). */
 static uint64_t now_ms(void)
 {
     return (uint64_t)(esp_timer_get_time() / 1000);
+}
+
+/* Input queue (event-loop task -> dial task), svc_core.c. */
+static svc_inq_t s_inq;
+static portMUX_TYPE s_inq_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool inq_push(int page, int knob, bool press, int delta)
+{
+    uint64_t now = now_ms();
+    uint32_t gen = config_generation();
+    portENTER_CRITICAL(&s_inq_mux);
+    bool ok = svc_inq_push(&s_inq, page, knob, press, delta, now, gen);
+    portEXIT_CRITICAL(&s_inq_mux);
+    return ok;
+}
+
+static bool inq_pop(svc_inq_evt_t *out)
+{
+    portENTER_CRITICAL(&s_inq_mux);
+    bool ok = svc_inq_pop(&s_inq, out);
+    portEXIT_CRITICAL(&s_inq_mux);
+    return ok;
+}
+
+static void inq_drop_presses(int page, int knob)
+{
+    portENTER_CRITICAL(&s_inq_mux);
+    svc_inq_drop_presses(&s_inq, page, knob);
+    portEXIT_CRITICAL(&s_inq_mux);
 }
 
 /* ---------------------------------------------------------------- side screen */
@@ -118,16 +93,19 @@ static void show(dial_t *d)
     if (!err) {
         d->failed = false;
     }
-    /* Also while ERR is shown: the service records the identity of the candidate it displays inside dial_view(), and the next
-     * apply uses it (a retry during the error display must find the candidate that was turned to). */
-    d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
-                      d->st.acc + d->st.inflight, &v);
+    /* The service records the identity of the candidate it displays inside dial_view(), and apply uses it. While ERR hides a candidate that
+     * could not be chosen, nothing new is recorded: the next press tries the same one again, whatever became of the list meanwhile. */
+    if (!(err && d->st.cand_pending)) {
+        d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
+                          d->st.acc + d->st.inflight, &v);
+    }
     if (err) {
         memset(&v, 0, sizeof(v));
         strlcpy(v.text, "ERR", sizeof(v.text));
     }
-    /* Head line = the mode's symbol (never tofu); the Japanese label is only for the Web UI. Error: warning symbol. */
-    const char *head = err ? SVC_SYM_WARNING : (m->icon && m->icon[0] ? m->icon : m->label);
+    /* Head line = the mode's symbol (never tofu); the Japanese label is only for the Web UI. Error: warning symbol. A candidate that
+     * was not chosen yet: the play symbol (press = go). */
+    const char *head = err ? SVC_SYM_WARNING : d->st.cand_pending ? SVC_SYM_PLAY : (m->icon && m->icon[0] ? m->icon : m->label);
     char label[64];
     svc_dial_label(label, sizeof(label), head, v.text);
     esp_err_t e = config_overlay_knob_show(d->page, d->knob, label, v.has_value, v.value, v.vmin, v.vmax);
@@ -220,19 +198,22 @@ static int cb_current(void *ctx, int mode)
     return d->svc->dial_current(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[mode], d->mcfg[mode]);
 }
 
-static void cb_apply(void *ctx, int mode, int idx)
+static bool cb_apply(void *ctx, int mode, int idx)
 {
     dial_t *d = ctx;
     if (svc_io_lock(d->svc, IO_WAIT_MS) != ESP_OK) {
         mark_failed(d, -1);
-        return;
+        return false;
     }
     if (!dial_current_ok(d)) {
         svc_io_unlock(d->svc);
-        return;   /* stale binding: no request */
+        return true;   /* stale binding: no request, and nothing to try again */
     }
-    mark_failed(d, d->svc->dial_apply(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[mode], d->mcfg[mode], idx));
+    d->failed = false;
+    int rc = d->svc->dial_apply(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[mode], d->mcfg[mode], idx);
+    mark_failed(d, rc);
     svc_io_unlock(d->svc);
+    return rc == 0 || rc == SVC_DIAL_GONE;
 }
 
 static void cb_changed(void *ctx)
@@ -367,6 +348,20 @@ static void rebind_active_page(void)
 
 /* ---------------------------------------------------------------- task */
 
+/* REQ-0049: run the knob's configured "press" action on the actions worker. false = the knob has none. */
+static bool press_action(const dial_t *d)
+{
+    cJSON *a = config_dup_knob_action(d->page, d->knob, CONFIG_KNOB_PRESS);
+    if (!a) {
+        return false;
+    }
+    esp_err_t e = actions_submit(a);   /* takes ownership */
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "press action of knob %d dropped: %s", d->knob, esp_err_to_name(e));
+    }
+    return true;
+}
+
 static void task(void *arg)
 {
     (void)arg;
@@ -408,7 +403,7 @@ static void task(void *arg)
                 }
             }
         }
-        in_evt_t ev;
+        svc_inq_evt_t ev;
         while (inq_pop(&ev)) {   /* input in arrival order, each on the page it happened on */
             if (ev.page < 0 || ev.page >= CONFIG_MAX_PAGES || ev.knob < 1 || ev.knob >= KNOBS) {
                 continue;
@@ -420,10 +415,33 @@ static void task(void *arg)
             svc_dial_cb_t cb = cb_for(d);
             if (ev.press) {
                 for (int n = 0; n < ev.n_press; n++) {
-                    svc_dial_press(&d->st, &cb, now_ms());
+                    if (svc_dial_press_blind(&d->st, ev.at)) {
+                        break;
+                    }
+                    bool idle = svc_dial_press_idle(&d->st);
+                    if (idle && svc_inq_action_late(&ev, now_ms())) {
+                        ESP_LOGW(TAG, "knob %d: %d late press(es) ignored", d->knob, ev.n_press - n);
+                        break;
+                    }
+                    if (svc_inq_press_stale(&ev, &d->st, config_generation())) {
+                        ESP_LOGW(TAG, "knob %d: %d press(es) made before the config changed ignored", d->knob, ev.n_press - n);
+                        break;
+                    }
+                    bool acted = idle && press_action(d);
+                    svc_dial_press_t pr = svc_dial_press(&d->st, &cb, acted, now_ms());
+                    if (pr == SVC_DIAL_COMMIT || pr == SVC_DIAL_COMMIT_FAILED) {
+                        /* Impatient presses made while the request ran must not act on what comes after it (pause the music that
+                         * just started, change the mode, send it again). */
+                        svc_dial_touch(&d->st, now_ms());
+                        inq_drop_presses(d->page, d->knob);
+                        break;
+                    }
                 }
             } else if (ev.delta) {
+                d->err_until = 0;   /* show the new candidate, not the old error: a press chooses what is shown (REQ-0046). "failed" stays
+                                       set, so the screen is redrawn below even when the rotation changes nothing */
                 svc_dial_rotate(&d->st, &cb, ev.delta, now_ms());
+                svc_dial_shown(&d->st, now_ms());
             }
         }
         now = now_ms();
@@ -432,7 +450,7 @@ static void task(void *arg)
                 dial_t *d = &s_dials[p][k];
                 if (d->bound) {
                     svc_dial_cb_t cb = cb_for(d);
-                    svc_dial_tick(&d->st, &cb, now);
+                    svc_dial_tick(&d->st, &cb, now_ms());   /* not `now`: another dial of this loop may have waited for a request */
                     if (d->failed && now >= d->err_until) {
                         show(d);   /* error display over */
                     }

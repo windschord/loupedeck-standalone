@@ -22,8 +22,8 @@
  *                 "label_color": "#RRGGBB", "label_size": "small|medium|large", "label_pos": "top|center|bottom",
  *                 "bar": "none|horizontal|vertical",
  *                 "repeat": "step|once" (cw/ccw once per detent step [default, max 10 per event] or once per event),
- *                 "dial": {"type":"service_dial","service":"spotify","modes":[{"mode":"volume"},..]} (index 1..6; service dial: press
- *                 cycles modes, rotation acts in the current mode, replaces cw/ccw/press; see docs/SERVICES.md) } ],
+ *                 "dial": {"type":"service_dial","service":"spotify","modes":[{"mode":"volume"},..]} (index 1..6; service dial: replaces
+ *                 cw/ccw, and with more than one mode also press; see docs/SERVICES.md) } ],
  *     "button_color": "#RRGGBB",   (optional: LED colour of this page's round button, default: palette by page index)
  *     "buttons": [ { "index": 0..7, "color": "#RRGGBB", "action": {..} } ]   (legacy: accepted, but IGNORED)
  *   } ]

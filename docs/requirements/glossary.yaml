@@ -48,6 +48,8 @@ policy:
     - components/nvskeep
     - components/render
     - components/script
+    - components/services
+    - components/spotify
     - components/storage
     - components/upgrade
     - components/webui
@@ -62,6 +64,7 @@ policy:
     - components/upgrade/test
     - components/webui/test
     - components/spotify/test
+    - components/services/test
     - components/nvskeep/test
     - components/auth/test/test_auth_ops.c
     - components/auth/test/test_auth_service.c

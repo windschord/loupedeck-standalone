@@ -2,8 +2,9 @@
  * Service registry runtime (ESP-IDF side). A "service" (Spotify, ...) is a const svc_service_t table + hooks (svc_core.h)
  * registered with services_register(). This component provides everything around it:
  *   - the generic action type {"type":"service","service":"<id>","op":"<op>", ...params} (validated against the schema),
- *   - the knob config {"type":"service_dial",...} ("dial" key of a knob): press cycles modes, rotation acts in the current
- *     mode, state is runtime only; a dedicated service task does the (blocking) work so USB callbacks never wait,
+ *   - the knob config {"type":"service_dial",...} ("dial" key of a knob): rotation acts in the current mode or
+ *     moves a candidate, press commits the candidate / cycles the modes / (one mode) runs the knob's "press" action; state is
+ *     runtime only; a dedicated service task does the (blocking) work so USB callbacks never wait,
  *   - OAuth2 PKCE linking (client id + refresh token in NVS namespace "svc_<id>", never returned by any API),
  *   - HTTPS helpers with token handling (svc_api_call) and per-service locking / last-error text.
  * Threading: ops run on the actions worker (action type) or the script task (services_call); dial hooks run on the service
