@@ -15,11 +15,12 @@
  .key.sel{border-color:#ff0}
  .bi{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;line-height:16px}
  .bi svg{flex:none}
- .bi div{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- .bi.tg{align-items:flex-start;justify-content:flex-end;gap:0;padding:0 2px 5px 9px}
- .bi.tg svg{position:absolute;left:10px;top:9px}
+ @font-face{font-family:LDLabel;font-weight:500;font-display:swap;src:url(label.woff2?v=7c53de6a) format("woff2")} /* the font of the firmware: Montserrat, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat), SIL Open Font License 1.1 (https://openfontlicense.org) */
+ .bi div,.lf{white-space:pre;text-align:center;font-family:LDLabel,system-ui,sans-serif;font-weight:500;font-kerning:none;font-variant-ligatures:none}
+ .bi.tg{align-items:flex-start;justify-content:flex-end;gap:1px;padding:0 2px 5px 8px} .bi.nm{gap:10px;padding-top:8px} .bi.sd{gap:5px}
+ .bi.tg svg{position:absolute;left:9px;top:9px}
  .key canvas{position:absolute;inset:0;width:100%;height:100%}
- .key span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
+ .lf{position:absolute;text-shadow:0 0 3px #000,0 0 3px #000}
  .panel{min-width:300px;max-width:520px;flex:1}
  label{display:block;margin:6px 0 2px}
  input,textarea,select,button{background:#2a2d33;color:#ddd;border:1px solid #444;border-radius:4px;padding:4px 6px;font:inherit}
@@ -51,7 +52,6 @@
       display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
  .knob.sel{border-color:#ff0}
  .knob canvas{position:absolute;inset:0;width:100%;height:100%}
- .knob span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
  .bk{border:1px solid #333;border-radius:4px;padding:8px 10px;margin:8px 0;background:#202328}
  .bk label.inl{display:inline-block;margin:4px 12px 4px 0}
  .bk .warn{color:#fb4;font-size:12px;margin:4px 0}
@@ -296,17 +296,67 @@ const builtinName=v=>typeof v==='string'&&v.startsWith('builtin:')?v.slice(8):''
 /* '' for anything that is not a built-in icon or not a colour: the result is used as HTML */
 function builtinSvg(v,size,color){const n=builtinName(v);if(!n||!Object.prototype.hasOwnProperty.call(BUILTIN_ICONS,n)||!/^#[0-9a-fA-F]{6}$/.test(color))return '';
  return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="'+color+'" color="'+color+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+BUILTIN_ICONS[n]+'</svg>';}
+/* a name that this firmware does not have is drawn like no icon */
+const knownIcon=v=>builtinSvg(v,1,'#000000')!=='';
 /* fields of a key / knob entry from the icon inputs: icon_color only where it is used (a built-in icon, an on/off key), and only if it differs from the text colour */
 function iconFields(icon,color,labelColor,toggle){const o={};if(icon)o.icon=icon;if((builtinName(icon)||toggle)&&color!==labelColor)o.icon_color=color;if(toggle)o.toggle=true;return o;}
 /* ==ICON-PURE-END== */
 /* preview of a key / side screen with a built-in icon; toggle: laid out like an on/off key whose state is not known */
-function builtinView(k,size,toggle){const d=document.createElement('div');d.className='bi'+(toggle?' tg':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
- const line=t=>{const l=document.createElement('div');l.textContent=t;l.style.color=k.label_color||'#fff';d.appendChild(l);};if(toggle)line('--');if(k.label)line(k.label);return d;}
+function builtinView(k,size,toggle){const side=size===26&&!toggle,d=document.createElement('div');d.className='bi'+(toggle?' tg':side?' sd':k.label?' nm':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
+ const line=t=>{const l=document.createElement('div'),f=side?iconSideFit(t):labelFit(fitClean(t),2,toggle?73:76,16);l.textContent=f.lines.join('\n');l.style.fontSize=f.px+'px';l.style.lineHeight=(side?f.lh:16)+'px';l.style.color=k.label_color||'#fff';d.appendChild(l);};
+ if(toggle)line('--');if(k.label)line(k.label);return d;}
 /* the icon list: none, the files on the card, the built-in icons */
 function iconOptions(s,files){const cur=s.value;s.innerHTML='<option value="">(なし)</option>';const add=(p,v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;p.appendChild(o);};
  files.forEach(n=>add(s,n,n));const g=document.createElement('optgroup');g.label='内蔵アイコン';Object.keys(BUILTIN_ICONS).forEach(n=>add(g,'builtin:'+n,n));s.appendChild(g);setIcon(s,cur);}
 /* an icon that is not in the list (a file that is gone, a built-in icon of a newer firmware) stays selectable: "反映" must not drop it */
 function setIcon(s,v){s.value=v;if(v&&s.value!==v){const o=document.createElement('option');o.value=v;o.textContent=v+' (この機器にない)';s.appendChild(o);s.value=v;}}
+/* ==LABELFIT-PURE-BEGIN== the size and the line breaks of a label as the device draws it (REQ-0057): the same steps as rt_fit() in
+   components/render/render_text.c, compared by test/test_label_fit.js. Widths and line heights are those of the fonts in the firmware, for
+   ' '..'~', '°' and '•', a base-36 digit of px each (checked by scripts/check_label_font.py in the firmware build). */
+const FIT_PX=[10,12,14,16,18,20,28], FIT_LH=[11,15,16,18,21,22,30], FIT_W=[
+'33476872334624247466766666226666a787876883576a887876687b777343656676764773363b7677454769665434643',
+'33587a83445735348477877787337777c999a889a4697baa9a977a9e888444767787874883373d888856587b776444754',
+'446a9ca3556835359588989899338888fabac99bb47a8dbcaca98bag9995558788a8a95aa4494fa9aa676a8d887545864',
+'446baeb355694646b699b9aaaa449999hcccdbacd58cafddcdca9dbibab56598aab9ba6bb45a4hbabb787b9e998656975',
+'557dbfc4667b4746c7aacabbcb44bbbajdedfcbef69dbhffdfdbbedkccc666b9bbcacb6cc55b5jcbcc797cagaa9656b86',
+'558eche4778c5857d7cbdcccdc55cccblffehddfg6aecjghehfccgenddd777caccebec7ee66c6ledee8a8ebibba767c86',
+'88bkhoj699bg6b6ajaggjghhih66ggggtllknjimn9ekhrnokokhgmkwjii9a9gehhjgjhajj88h8ujijjcecjgpfgfa8agc9'];
+const FIT_SIZE={small:2,medium:5,large:6};
+/* a character these fonts do not have, for a font of the user: a guess, Japanese is as wide as it is high */
+function fitWidth(size,s){let n=0;for(const ch of s){const c=ch.codePointAt(0),i=c>=32&&c<127?c-32:c===0xb0?95:c===0x2022?96:-1;
+ n+=i>=0?parseInt(FIT_W[size][i],36):c>=0x2e80?FIT_PX[size]:Math.round(FIT_PX[size]*.6);}return n;}
+const fitAnywhere=c=>c>=0x3000&&c<=0x9fff||c>=0xf900&&c<=0xfaff||c>=0xff01&&c<=0xff60;
+const fitNotFirst='、。」』】ァィゥェォッャュョぁぃぅぇぉっゃゅょー・！），．：；？';
+function fitWrap(t,size,w,jp,max){const s=[...t],out=[],n=s.length,W=(a,b,tail)=>fitWidth(size,s.slice(a,b).join('')+tail),sp=i=>{while(i<n&&s[i]===' ')i++;return i;},stop=i=>i>=n||s[i]===' '||s[i]==='\n';
+ const piece=i=>{while(!stop(i)){const c=s[i++].codePointAt(0);if(jp&&!stop(i)&&(fitAnywhere(c)||fitAnywhere(s[i].codePointAt(0)))&&!fitNotFirst.includes(s[i]))break;}return i;};
+ const cut=(a,b)=>{let best=a;for(let i=a;i<b;i++)if(s[i]!==' '&&W(a,i+1,'...')<=w)best=i+1;return best;};
+ for(let p=0;;){p=sp(p);if(p>=n)return out;
+  let end=p,next=p,dots=false;
+  while(next<n&&s[next]!=='\n'){const e=piece(next);
+   if(W(p,e,'')>w){if(end>p)break;if(!max)return null;end=cut(p,e);dots=true;next=sp(e);break;}
+   end=e;next=sp(e);}
+  if(s[next]==='\n')next++;
+  if(out.length+1===max&&!dots&&s.slice(next).some(c=>c!==' '&&c!=='\n')){const eol=s.indexOf('\n',p);end=cut(p,eol<0?n:eol);dots=true;}
+  out.push(s.slice(p,end).join('')+(dots?'...':''));
+  if(out.length===max)return out;
+  p=next;}}
+/* size: index in FIT_PX; w, h: the box in px. A label of the user keeps its size, what does not fit is cut (NAME in render.c). */
+function labelFit(t,size,w,h){const lh=FIT_LH[size];let l=fitWrap(t,size,w,false,0);
+ if(!l||l.length*lh>h)l=fitWrap(t,size,w,true,Math.max(1,Math.floor(h/lh)));return {px:FIT_PX[size],lh,lines:l};}
+/* spaces as rt_sanitize() leaves them: the device calls it for everything but the plain label of a key */
+const fitClean=t=>t.split('\n').map(l=>l.trim().replace(/[ \u3000]+/g,' ')).join('\n');
+/* the text below the built-in icon of a side screen (draw_icon_side): "Prev/Next" that is too long for one line is broken after the "/" (rt_break_slash) */
+function iconSideFit(t){t=fitClean(t);const i=t.indexOf('/'),two=i>=0&&Math.max(...t.split('\n').map(l=>fitWidth(2,l)))>46;
+ return labelFit(two?t.slice(0,i+1)+'\n'+t.slice(i+1):t,2,46,48);}
+/* ==LABELFIT-PURE-END== */
+/* The label where the device draws it: inside the part that its frame does not cover (KEY_EDGE, SIDE_EDGE in render.c). The box d has a
+   border of 2 px. A side screen shows the first line of several on its own, the rest below it (draw_side_text). */
+function drawLabel(d,k,side){if(!k||!k.label)return;const x=7,y=side?8:7,w=(side?60:90)-2*x,h=90-2*y,size=FIT_SIZE[k.label_size||(side?'small':'medium')];
+ const put=(t,size,y,h,pos)=>{const f=labelFit(t,size,w,h),th=f.lines.length*f.lh,s=document.createElement('span');s.className='lf';s.textContent=f.lines.join('\n');
+  s.style.color=k.label_color||'#fff';s.style.fontSize=f.px+'px';s.style.lineHeight=f.lh+'px';s.style.left=x-2+'px';s.style.width=w+'px';
+  s.style.top=y-2+(pos==='top'?0:pos==='bottom'?h-th:Math.trunc((h-th)/2))+'px';d.appendChild(s);};
+ const t=side?fitClean(k.label):k.label,i=side?t.indexOf('\n'):-1;if(i<0){put(t,size,y,h,k.label_pos);return;}
+ const top=y+FIT_LH[size]+2;put(t.slice(0,i),size,y,FIT_LH[size]);put(t.slice(i+1).replace(/\n/g,' '),size,top,90-y-top);}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
@@ -327,13 +377,10 @@ async function drawGrid(){
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
   const c0=cell(d,fnKey(k,pageNames()),1+(i>>2),2+i%4,()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();});
-  if(k&&(builtinName(k.icon)||(k.toggle&&!k.icon))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(c0);continue;}
+  if(k&&(knownIcon(k.icon)||(k.toggle&&(!k.icon||builtinName(k.icon))))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(c0);continue;}
   if(k&&!k.icon&&!k.label&&k.action&&k.action.type==='service'){d.appendChild(autoNote());g.appendChild(c0);continue;}
-  if(k&&k.icon){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
-  const s=document.createElement('span');s.textContent=(k&&k.label)||'';
-  if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'14px',medium:'20px',large:'28px'}[k.label_size||'medium']+'';
-   d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
-  d.appendChild(s);g.appendChild(c0);}
+  if(k&&k.icon&&!builtinName(k.icon)){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+  drawLabel(d,k,false);g.appendChild(c0);}
 }
 function knob(i){return (cfg.pages[pg].knobs||[]).find(k=>k.index===i);}
 async function loadSideIcon(name){ if(sideCache[name])return sideCache[name];
@@ -349,15 +396,13 @@ async function drawKnobs(){
  for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const g=$(col);g.innerHTML='';
   for(const i of ids){const k=knob(i);const d=document.createElement('div');d.className='knob'+(i===ksel?' sel':'');
    d.style.background=(k&&k.bg)||'#111';
-   if(k&&builtinName(k.icon)&&hasSide){d.appendChild(builtinView(k,26,false));}
-   else if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+   if(k&&knownIcon(k.icon)&&hasSide){d.appendChild(builtinView(k,26,false));}
+   else if(k&&k.icon&&!builtinName(k.icon)&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
    const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
    const c0=cell(d,fnKnob(k,pageNames()),1+(i-1)%3,i<4?1:6,()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();});
    if(k&&k.dial&&hasSide&&!k.icon){d.appendChild(autoNote());g.appendChild(c0);continue;}   /* the dial takes the place of the label */
-   const s=document.createElement('span');s.textContent=(k&&!(hasSide&&(builtinName(k.icon)||k.dial))&&k.label)||'';
-   if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'11px',medium:'14px',large:'18px'}[k.label_size||'small'];
-    d.style.alignItems={top:'flex-start',center:'center',bottom:'flex-end'}[k.label_pos||'center'];}
-   d.appendChild(s);g.appendChild(c0);}}
+   if(!(k&&hasSide&&(knownIcon(k.icon)||k.dial)))drawLabel(d,k,true);
+   g.appendChild(c0);}}
 }
 /* ---- action form: pure functions (form model <-> action JSON). Extracted and unit-tested by components/webui/test/test_action_form.js ---- */
 /* ==ACTFORM-PURE-BEGIN== */
@@ -821,7 +866,7 @@ async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e)
 async function reloadCfg(){cfg=blankCfg();try{cfg=await api('/api/config');}catch(e){showCfg();throw Object.assign(new Error('設定を戻しましたが、読み込めませんでした。画面を開き直してください'),{done:true});}}
 async function restoreHist(id,name){if(!confirm(name+'に戻しますか？\n今の設定は履歴に残ります。画面で編集中の内容は消えます。'))return;
  try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});await reloadCfg();showCfg();afterSave(r.saved_at);done('done','');done('kdone','');msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg((e.done?'':'戻せませんでした: ')+e.message,1);}}
-async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
+async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中。この画面の文字の大きさと折り返しは目安',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
  try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};
 $('fontDel').onclick=async()=>{try{await api('/api/fonts/label.ttf',{method:'DELETE'});msg('フォント削除');fontInfo();}catch(e){msg(e.message,1);}};

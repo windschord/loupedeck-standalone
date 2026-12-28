@@ -13,7 +13,7 @@ El.prototype = {
 };
 const els = {}, $ = id => els[id] || (els[id] = new El('#' + id));
 const code = cut("const $=id=>", 'const iconCache').replace(/const \$=.*\n/, '') + 'const iconCache={},sideCache={};' +
-  cut('/* ==ICON-PURE-BEGIN==', '/* the icon list') + cut('function key(i)', '/* ---- action form: pure') +
+  cut('/* ==ICON-PURE-BEGIN==', '/* the icon list') + cut('/* ==LABELFIT-PURE-BEGIN==', 'function key(i)') + cut('function key(i)', '/* ---- action form: pure') +
   cut('/* ==ACTFORM-PURE-BEGIN==', '/* ==ACTFORM-PURE-END==') + cut('const pageNames=', 'const AFO=') +
   cut("$('apply').onclick=", "$('clear').onclick=") + cut("$('kapply').onclick=", "$('kclear').onclick=");
 const env = {
