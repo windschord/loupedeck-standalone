@@ -40,7 +40,7 @@ esp_err_t config_convert(cJSON *root, int current, const config_step_t *steps, i
         return ESP_ERR_INVALID_ARG;
     }
     if (had > current) {
-        SET_ERR("format %d is newer than this firmware (up to %d)", had, current);
+        SET_ERR("format %d is newer than this firmware (up to %d): update the firmware, then load it again", had, current);   /* REQ-0052; the Web UI looks for the first half */
         return ESP_ERR_NOT_SUPPORTED;
     }
     for (int n = had; n < current; n++) {
