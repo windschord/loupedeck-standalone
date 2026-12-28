@@ -1114,6 +1114,30 @@ requirements:
       - kind: manual
         ref: 実機で、バックアップファイルの config の format を 99 に書き換えて読み込み、ファームウェアを新しくしてから読み込み直す案内が出て、今の設定が変わらないことを確認する
         method: device
+  - id: REQ-0055
+    title: 本体に保存できない時の知らせ
+    statement: 利用者の操作や登録した情報を本体に保存できない時、システムは、保存できていないことと、次にすることを、本体の画面か Web UI で知らせなければならない。今は効いている変更が再起動で元に戻る時は、そのことも知らせなければならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-006
+    rationale:
+      why: 利用者は、変えたものが残ると思って次の行動を決めるので、残らないことと次にすることは、その場で分かるべきだから。再起動の後のことは、今の状態から変わってしまう時にだけ要る
+      source: 2026-12-26 の所有者の決定（保存できない時は知らせることを要求にする）、2026-12-28 の所有者の決定（再起動するとどうなるかの代わりに、次にすることを知らせる。今は効いている変更が再起動で元に戻る時だけは、そのことも知らせる）
+      decided_at: "2026-12-28"
+    verification:
+      - kind: test
+        ref: components/auth/test/test_auth_service.c::test_reset_not_saved
+      - kind: test
+        ref: components/auth/test/test_auth_service.c::test_ops_not_saved
+      - kind: test
+        ref: components/auth/test/test_auth_service.c::test_refused
+      - kind: test
+        ref: components/webui/test/test_storage_msg.js
+      - kind: manual
+        ref: docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にすることが読める形で出ることを確認する
+        method: device
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者
