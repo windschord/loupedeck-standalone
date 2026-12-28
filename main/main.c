@@ -319,7 +319,7 @@ static uint32_t run_start(int i, const render_run_t *r, uint16_t *buf, int width
     return rt_run_ms(r->len - r->w);
 }
 
-/* Move every long name to where it is now. Only the line with the text is sent (a tenth of a key). Returns the ms until the next step, or -1
+/* Move every long name to where it is now. Only the line with the text is sent (about a seventh of a key). Returns the ms until the next step, or -1
  * when nothing moves. At least half of the time the link to the device is left to everything else. */
 static int run_step(uint16_t *buf)
 {
