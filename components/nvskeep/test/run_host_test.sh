@@ -30,7 +30,7 @@ for f in read read_raw write write_raw erase_range; do wrap="$wrap -Wl,--wrap=es
 c++ $flags $wrap "$out/test.o" "$out/nvs_keep.o" "$out/nvs_save.o" $objs -o "$out/test_nvs_keep"
 n=0
 pids=""
-while [ $n -lt 25 ]; do     # the tests of main()
+while [ $n -lt 26 ]; do     # the tests of main()
     "$out/test_nvs_keep" $n > "$out/$n.log" 2>&1 &
     pids="$pids $!"
     n=$((n + 1))

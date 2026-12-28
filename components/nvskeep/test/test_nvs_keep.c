@@ -24,6 +24,8 @@ typedef struct {
     int ops;            /* writes and erases so far */
     int cut_at;         /* the power goes in the middle of this one (-1: never) */
     int fail_from, fail_to; /* these fail */
+    int fail_too;       /* and this one, if not 0 */
+    int fail_rate;      /* and one of so many, if not 0 */
     char fail_on;       /* 'n': nvs, 'k': nvs_keep, 'b': both */
     bool erase_failed;  /* the first of these was an erase */
     bool then_blind;    /* from the first of these on, nvs cannot be read either */
@@ -91,6 +93,9 @@ esp_err_t esp_partition_read(const esp_partition_t *p, size_t at, void *dst, siz
 }
 esp_err_t esp_partition_read_raw(const esp_partition_t *p, size_t at, void *dst, size_t size) { return esp_partition_read(p, at, dst, size); }
 
+static unsigned s_seed;
+static unsigned rnd(unsigned n) { return (s_seed = s_seed * 1103515245u + 12345u) / 65536 % n; }
+
 /* < 0: an error; else how much of the operation is done before the power goes */
 static long op(const esp_partition_t *p, size_t at, size_t size)
 {
@@ -98,7 +103,8 @@ static long op(const esp_partition_t *p, size_t at, size_t size)
         return -1;
     }
     const int n = g->ops++;
-    if (n >= g->fail_from && n < g->fail_to && (g->fail_on == 'b' || (g->fail_on == 'k') == (p->address != 0))) {
+    if (((n >= g->fail_from && n < g->fail_to) || (g->fail_too && n == g->fail_too) || (g->fail_rate && rnd((unsigned)g->fail_rate) == 0)) &&
+        (g->fail_on == 'b' || (g->fail_on == 'k') == (p->address != 0))) {
         if (g->then_blind) {
             g->read_from = 0;
             g->read_to = 1 << 30;
@@ -279,7 +285,7 @@ static void flash_ok(void)
     g->ops = 0;
     g->cut_at = -1;
     g->cut_part = 0;
-    g->fail_from = g->fail_to = 0;
+    g->fail_from = g->fail_to = g->fail_too = g->fail_rate = 0;
     g->fail_on = 0;
     g->then_blind = g->erase_failed = false;
     g->wrong_at = -1;
@@ -981,6 +987,7 @@ static bool undo_there(void)
 }
 
 static int s_from, s_len, s_start;      /* what fails: how many operations, from which one of the save on */
+static int s_again;     /* a second failure, that many operations after the first */
 static bool s_still;                    /* the flash still fails at the next start */
 static uint8_t s_before[8 * SECTOR];
 static struct { int gen, ops; } *s_said;    /* shared: the generation that counts according to nvs_keep_save(); operations of the save */
@@ -1002,6 +1009,7 @@ static void save_fails(void)
     const int ops = g->ops;
     g->fail_from = ops + s_from;
     g->fail_to = ops + s_from + s_len;
+    g->fail_too = s_again ? g->fail_from + s_again : 0;
     g->fail_on = 'n';
     g->cut_at = s_len ? -1 : g->fail_from;
     const int next = s_said->gen + 1;
@@ -1011,7 +1019,7 @@ static void save_fails(void)
     CHECK(gen_is(s_said->gen));         /* what was said is so at once */
     g->cut_at = -1;
     if (s_from % 2) {                   /* works again: so does the next save, without a restart */
-        g->fail_from = g->fail_to = 0;
+        g->fail_from = g->fail_to = g->fail_too = 0;
         CHECK(gen_save(next + 1) == ESP_OK && gen_is(next + 1) && !undo_there());
         s_said->gen = next + 1;
     }
@@ -1073,6 +1081,36 @@ static void test_save_errors(void)
     }
 }
 
+/* It fails twice in a save, at any two operations: also while the old values are put back, or when that is finished */
+static void test_save_errors_twice(void)
+{
+    static const int start[] = { 0, 5, 14, 20 };
+    s_len = 1;
+    for (size_t i = 0; i < sizeof(start) / sizeof(start[0]); i++) {
+        s_start = start[i];
+        save_prepare();
+        bool more = true;
+        for (s_from = 0; more; s_from++) {
+            for (s_again = 2; ; s_again++) {
+                snprintf(g->now, sizeof(g->now), "save %d fails at %d and %d", s_start, s_from, s_from + s_again);
+                flash_ok();
+                memcpy(g->nvs, s_before, sizeof(s_before));
+                s_said->gen = s_start;
+                in_child(save_fails);
+                more = s_from < s_said->ops;
+                const bool last = s_from + s_again >= s_said->ops;
+                flash_ok();
+                in_child(save_after);
+                if (last) {
+                    break;
+                }
+            }
+        }
+        CHECK(s_from > 30);
+    }
+    s_again = 0;
+}
+
 /* The power goes at every operation of a save, and again while the next start puts things right: all of the old values or all of
  * the new ones */
 static void save_cut(void)
@@ -1122,21 +1160,24 @@ static void test_save_power_cut(void)
 
 /* Many saves with the flash failing now and then, for a write, an erase or a read, also of another task that uses NVS directly.
  * Not reads and writes at the same time until the restart: then what is saved can stay unknown (see nvs_save.c). */
-static unsigned s_seed;
-static unsigned rnd(unsigned n) { return (s_seed = s_seed * 1103515245u + 12345u) / 65536 % n; }
 static void save_many(void)
 {
     nvs_keep_result_t r;
     CHECK(nvs_keep_init(&r) == ESP_OK && gen_is(s_said->gen) && !undo_there());
     for (int i = 0; i < 12; i++) {
         static const int len[] = { 1, 1, 2, 3, 8, 40, 200 };
-        if (rnd(3) > 0) {
+        g->fail_rate = 0;
+        if (rnd(4) == 0) {                          /* many times in one save */
+            g->fail_from = g->fail_to = 0;
+            g->fail_rate = 10 << rnd(4);
+            g->fail_on = 'n';
+        } else if (rnd(3) > 0) {
             g->fail_from = g->ops + (int)rnd(60);
             g->fail_to = g->fail_from + len[rnd(7)];
             g->fail_on = 'n';
         }
         if (rnd(4) == 0) {
-            g->fail_from = g->fail_to = 0;
+            g->fail_from = g->fail_to = g->fail_rate = 0;
             g->read_from = g->reads + (int)rnd(500);
             g->read_to = g->read_from + len[rnd(7)];
             g->read_on = 'n';
@@ -1603,7 +1644,7 @@ int main(int argc, char **argv)
         test_other_firmware, test_other_firmware_errors, test_damaged_copy, test_read_only, test_newer_version,
         test_partly_erased, test_copy_stays, test_copy_stays_unmarked, test_save_errors, test_save_power_cut,
         test_save_many, test_save_other_errors, test_save_other_firmware, test_save_refused, test_save_blind,
-        test_save_boot_read_errors, test_save_moves,
+        test_save_boot_read_errors, test_save_moves, test_save_errors_twice,
     };
     const int n = sizeof(tests) / sizeof(tests[0]), only = argc > 1 ? atoi(argv[1]) : -1;
     if (only >= n) {

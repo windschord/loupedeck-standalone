@@ -209,20 +209,21 @@ static bool look_again(void)
     return false;
 }
 
-typedef enum { UNSETTLED, OLD_VALUES, NO_UNDO /* whatever is in NVS counts */ } settled_t;
+typedef enum { UNSETTLED, OLD_VALUES, NO_UNDO /* nothing had to be put back: whatever is in NVS counts */ } settled_t;
 
 /* Until nothing of a failed save is left, neither in NVS nor in s_undo. UNSETTLED: tried again before the next save. */
 static settled_t settle(void)
 {
     s_unsettled = true;
+    bool pending = false;
     for (int i = 0; i < 3; i++) {
         if (!look_again()) {
             continue;
         }
-        const bool pending = s_undo;
+        pending = pending || s_undo;    /* removing "undo" at the end of roll_back() can fail, and it is gone all the same */
         const bool can_write = !nvs_keep_is_view();
         /* "undo" may be gone from NVS although the save was refused: then it must be there again before anything is put back */
-        if (!pending || (can_write && value_write(UNDO_NS, UNDO_KEY, NVS_KEEP_STR, s_undo, 0) == ESP_OK && roll_back())) {
+        if (!s_undo || (can_write && value_write(UNDO_NS, UNDO_KEY, NVS_KEEP_STR, s_undo, 0) == ESP_OK && roll_back())) {
             s_unsettled = !can_write;
             s_refused = false;
             return pending ? OLD_VALUES : NO_UNDO;
