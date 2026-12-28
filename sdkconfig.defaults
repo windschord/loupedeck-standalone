@@ -25,6 +25,8 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_FREERTOS_HZ=1000
 # the physical password reset saves from here (nvs_keep_save(), which may have to open NVS again)
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=6144
+# the watchdog timer of the scripts stores the mark of safe mode (nvs_keep_put(), which may have to open NVS again)
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=5120
 
 # HTTP server: larger request headers (config upload etc.)
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024

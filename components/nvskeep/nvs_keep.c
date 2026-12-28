@@ -284,6 +284,12 @@ static bool is_view(const esp_partition_t *p) { return p == &s_view || p == &s_k
 /* While the library moves the entries of a page (state "freeing") to a new one, they are in both. It then empties the new page and
  * starts again, but not if the partition is read-only: values in several pieces would seem to be damaged. So in the view of nvs the
  * new page is empty. */
+/* The header of a page: state, then 24 bytes and their CRC. The library uses no other page, like one that is partly erased */
+static bool page_used(const uint32_t h[8])
+{
+    return h[0] != UINT32_MAX && h[7] == esp_rom_crc32_le(UINT32_MAX, (const uint8_t *)&h[1], 24);
+}
+
 #define PAGE_ACTIVE  0xfffffffeu
 #define PAGE_FREEING 0xfffffff8u
 static size_t s_hidden = SIZE_MAX;      /* offset of that page in s_view */
@@ -294,13 +300,13 @@ static esp_err_t find_hidden(const esp_partition_t *p, size_t size)
     bool freeing = false;
     s_hidden = SIZE_MAX;
     for (size_t at = 0; at < size; at += SECTOR) {
-        uint32_t state;
-        const esp_err_t err = esp_partition_read_raw(p, at, &state, sizeof(state));
+        uint32_t h[8];
+        const esp_err_t err = esp_partition_read_raw(p, at, h, sizeof(h));
         if (err != ESP_OK) {
             return err;
         }
-        active = state == PAGE_ACTIVE ? at : active;
-        freeing = freeing || state == PAGE_FREEING;
+        active = page_used(h) && h[0] == PAGE_ACTIVE ? at : active;
+        freeing = freeing || (page_used(h) && h[0] == PAGE_FREEING);
     }
     s_hidden = freeing ? active : SIZE_MAX;
     return ESP_OK;
@@ -456,8 +462,8 @@ static bool nvs_nothing_new(bool *nothing)
         if (esp_partition_read(s_nvs, at, b, sizeof(b)) != ESP_OK || esp_partition_read(s_keep, at, c, sizeof(c)) != ESP_OK) {
             return false;
         }
-        if (at % SECTOR == 0) {     /* the header of a page: state, then 24 bytes and their CRC. The library uses no other page */
-            used = b[0] != UINT32_MAX && b[7] == esp_rom_crc32_le(UINT32_MAX, (const uint8_t *)&b[1], 24);
+        if (at % SECTOR == 0) {
+            used = page_used(b);
         }
         for (size_t i = 0; used && i < sizeof(b) / sizeof(b[0]); i++) {
             *nothing = *nothing && (b[i] & c[i]) == c[i];

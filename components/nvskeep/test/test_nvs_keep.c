@@ -25,6 +25,7 @@ typedef struct {
     int cut_at;         /* the power goes in the middle of this one (-1: never) */
     int fail_from, fail_to; /* these fail */
     char fail_on;       /* 'n': nvs, 'k': nvs_keep, 'b': both */
+    bool erase_failed;  /* the first of these was an erase */
     bool then_blind;    /* from the first of these on, nvs cannot be read either */
     int cut_part;       /* of 48: how much of the operation is done then; 0: half */
     int nvs_erased;     /* the operation that erased all of nvs */
@@ -138,6 +139,7 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t at, size_t 
         g->nvs_erased = g->ops;
     }
     const long n = op(p, at, size);
+    g->erase_failed = g->erase_failed || (n < 0 && g->ops - 1 == g->fail_from);
     if (n > 0) {
         memset(mem(p) + at, 0xff, n);
     }
@@ -279,7 +281,7 @@ static void flash_ok(void)
     g->cut_part = 0;
     g->fail_from = g->fail_to = 0;
     g->fail_on = 0;
-    g->then_blind = false;
+    g->then_blind = g->erase_failed = false;
     g->wrong_at = -1;
     g->reads = g->read_from = g->read_to = 0;
     g->read_on = 0;
@@ -1275,18 +1277,34 @@ static void put_after_refused(void)
     CHECK(gen_save(s_start + 1) == ESP_OK && gen_is(s_start + 1) && item_is(&safe) && !nvs_keep_read_only());
     s_said->gen = s_start + 1;
 }
+/* The same, but what was refused is something else: setting the mark does not make it count */
+static void put_while_refused(void)
+{
+    nvs_keep_result_t r;
+    const uint8_t one = 1;
+    const nvs_keep_item_t safe = { "script", "safe", NVS_KEEP_U8, &one, 0 }, x = { "script", "x", NVS_KEEP_U8, &one, 0 };
+    CHECK(nvs_keep_init(&r) == ESP_OK);
+    g->fail_from = g->ops + s_from;
+    g->fail_to = 1 << 30;
+    g->fail_on = 'n';
+    s_said->ops = gen_save(s_start + 1) != ESP_OK;
+    s_said->gen = s_start + !s_said->ops;
+    g->fail_from = g->fail_to = 0;
+    CHECK(nvs_keep_put(&safe, 0) == ESP_OK && item_is(&safe) && gen_is(s_said->gen));
+    CHECK(nvs_keep_save(&x, 1) == ESP_OK && item_is(&x) && item_is(&safe) && gen_is(s_said->gen) && !undo_there());
+}
 static void test_save_blind(void)
 {
     s_start = 5;
     save_prepare();
-    for (int kind = 0; kind < 3; kind++) {
+    for (int kind = 0; kind < 4; kind++) {
         s_said->ops = 1;
         for (s_from = 0; s_said->ops; s_from++) {
             snprintf(g->now, sizeof(g->now), "save: blind, after others, put: %d %d", kind, s_from);
             flash_ok();
             memcpy(g->nvs, s_before, sizeof(s_before));
             s_said->gen = s_start;
-            in_child(kind == 0 ? save_blind : kind == 1 ? save_after_others : put_after_refused);
+            in_child(kind == 0 ? save_blind : kind == 1 ? save_after_others : kind == 2 ? put_after_refused : put_while_refused);
             flash_ok();
             in_child(save_after);
         }
@@ -1329,6 +1347,17 @@ static void token_after(void)
     nvs_keep_result_t r;
     CHECK(nvs_keep_init(&r) == ESP_OK && token_is(s_said->gen));
 }
+/* It works again and then fails for good in the next save, so that NVS is only read */
+static void token_part_erased(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && token_is(s_said->gen));
+    g->fail_from = g->ops + s_len;
+    g->fail_to = 1 << 30;
+    g->fail_on = 'n';
+    s_said->gen += token_save(s_said->gen + 1) == ESP_OK;
+    CHECK(token_is(s_said->gen));
+}
 /* Entries that stay get into every page: otherwise there is always an empty one, and nothing is moved */
 static void spread(void)
 {
@@ -1343,6 +1372,7 @@ static void test_save_moves(void)
     s_start = 1;
     save_prepare();
     int moves = 0;
+    bool part_erased = false;
     for (s_start = 0; s_start < 60; s_start++) {
         snprintf(g->now, sizeof(g->now), "token %d", s_start);
         s_from = -1;
@@ -1359,6 +1389,28 @@ static void test_save_moves(void)
             flash_ok();
             memcpy(g->nvs, s_before, sizeof(s_before));
             in_child(token_next);
+            if (g->erase_failed) {      /* everything is moved; a part of the bits of the old page is erased, but not its state */
+                static uint8_t image[sizeof(s_before)];
+                for (int pg = 0; pg < NVS_SECTORS; pg++) {
+                    uint8_t *h = g->nvs + pg * SECTOR;
+                    for (int i = 4; memcmp(h, "\xf8\xff\xff\xff", 4) == 0 && i < 32; i++) {
+                        h[i] |= 0x5a;
+                        part_erased = true;
+                    }
+                }
+                memcpy(image, g->nvs, sizeof(image));
+                const int gen = s_said->gen;
+                for (s_len = 0; s_len < 24; s_len++) {
+                    flash_ok();
+                    memcpy(g->nvs, image, sizeof(image));
+                    s_said->gen = gen;
+                    in_child(token_part_erased);
+                    flash_ok();
+                    g->fail_to = 1 << 30;
+                    g->fail_on = 'n';
+                    in_child(token_after);
+                }
+            }
             flash_ok();
             g->fail_to = 1 << 30;
             g->fail_on = 'n';
@@ -1369,7 +1421,7 @@ static void test_save_moves(void)
         memcpy(s_before, next, sizeof(s_before));
         memcpy(g->nvs, next, sizeof(next));
     }
-    CHECK(moves > 5);
+    CHECK(moves > 5 && part_erased);
 }
 
 /* A read fails at the start, after a save or after one that was interrupted: nothing is taken for left over and removed, and the

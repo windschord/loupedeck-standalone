@@ -423,8 +423,8 @@ esp_err_t nvs_keep_put(const nvs_keep_item_t *item, uint32_t wait_ms)
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(wait_ms)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    if (s_unsettled || nvs_keep_failed()) {
-        settle();
+    if (s_unsettled || nvs_keep_failed()) {     /* putting old values back is left to the next save: it takes time and stack */
+        s_unsettled = !look_again() || s_undo || nvs_keep_is_view();
     }
     const char *v = item_value(item, digits, &len);
     const esp_err_t err = value_write(item->ns, item->key, (char)item->kind, v, len);
