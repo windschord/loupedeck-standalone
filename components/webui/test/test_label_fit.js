@@ -38,13 +38,13 @@ for (const [s, w, h, t] of jobs) {
   assert.strictEqual(f.lh, FIT_LH[size], what);
   small.add(size); if (text.includes('...')) cut++;
 }
-assert(small.size === 7 && cut > 100, 'the jobs reach every size and the cut');
+assert(small.size === 7 && cut > 100, 'the jobs have every size and reach the cut');
 
 /* the preview: where the text is, in a document that only remembers what was set */
 const render = fs.readFileSync(path.join(__dirname, '../../render/render.c'), 'utf8');
 const edge = n => Number(render.match(new RegExp('#define ' + n + ' (\\d+)'))[1]);
 const [KEY_EDGE, SIDE_EDGE, SIDE_EDGE_Y] = ['KEY_EDGE', 'SIDE_EDGE', 'SIDE_EDGE_Y'].map(edge);
-assert(/#define LABEL RT_10 /.test(render), 'the smallest size of a label of the user');
+assert(/#define NAME RT_SIZES\n/.test(render), 'a label of the user keeps its size');
 const el = () => ({ style: {}, kids: [], appendChild(c) { this.kids.push(c); } });
 const src = n => html.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n(?=function |/\\*|const )'))[0];
 const { drawLabel, builtinView, knownIcon } = new Function('document', 'BUILTIN_ICONS', pure[0] + html.match(/==ICON-PURE-BEGIN==[^\n]*\n([\s\S]*?)\/\* ==ICON-PURE-END== \*\//)[1] +
@@ -61,9 +61,9 @@ for (const side of [false, true]) for (const label_pos of ['top', 'center', 'bot
   }
 assert.strictEqual(draw({ label: 'x', label_color: '#123456' }, true)[0].color, '#123456');
 for (const k of [undefined, {}, { label: '' }]) assert.deepStrictEqual(draw(k, false), [], 'nothing to show');
-/* a side screen: the first line on its own, the rest below it as large as it fits (draw_side_text) */
+/* a side screen: the first line on its own, the rest below it (draw_side_text) */
 const two = draw({ label: 'Vol\nDesk' }, true);
-assert.deepStrictEqual(two.map(s => [s.t, s.size, s.top]), [['Vol', 14, SIDE_EDGE_Y], ['Desk', 18, SIDE_EDGE_Y + 16 + 2 + Math.trunc((90 - 2 * SIDE_EDGE_Y - 18 - 21) / 2)]]);
+assert.deepStrictEqual(two.map(s => [s.t, s.size, s.top]), [['Vol', 14, SIDE_EDGE_Y], ['Desk', 14, SIDE_EDGE_Y + 16 + 2 + Math.trunc((90 - 2 * SIDE_EDGE_Y - 18 - 16) / 2)]]);
 assert.strictEqual(draw({ label: 'Vol\nDesk' }, false)[0].t, 'Vol\nDesk', 'a key: one text');
 /* runs of spaces: the device keeps them only on a key */
 assert.deepStrictEqual([draw({ label: 'A  B', label_size: 'small' }, true)[0].t, draw({ label: 'A  B' }, false)[0].t], ['A B', 'A  B']);
@@ -77,9 +77,9 @@ for (const label of ['Play', 'Desk light', 'Living Room', 'Conversation', 'Conve
 }
 assert.deepStrictEqual(texts('', 40, false), []);
 const sideText = label => texts(label, 26, false).map(o => [o.t, o.size, o.lh]);
-assert.deepStrictEqual(sideText('Volume'), [['Volume', fits('Volume', 2, 60 - 2 * SIDE_EDGE, 48).size, fits('Volume', 2, 60 - 2 * SIDE_EDGE, 48).lh]]);
+assert.deepStrictEqual(sideText('Volume'), [['Volu...', 14, 16]]);
 for (const [label, t] of [['Play/Pause', 'Play/\nPause'], ['Up/Down', 'Up/\nDown'], ['On/Off', 'On/\nOff']]) assert.deepStrictEqual(sideText(label), [[t, 14, 16]], label + ': broken after the "/"');
-assert.deepStrictEqual(sideText('Left room/Right side').map(o => o[0].split('\n').length), [4], 'as many lines as it takes');
+assert.deepStrictEqual(sideText('Left room/Right side'), [['Left\nroom/\nRigh...', 14, 16]], 'three lines, the rest is cut');
 assert.deepStrictEqual(sideText('A/B'), [['A/B', 14, 16]], 'short enough for one line');
 /* an icon name that this firmware does not have: a plain label, like on the device */
 assert(knownIcon('builtin:play') && !knownIcon('builtin:from-a-newer-firmware') && !knownIcon('') && !knownIcon(undefined) && !knownIcon('a.rgb565'));

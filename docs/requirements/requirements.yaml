@@ -1136,6 +1136,30 @@ requirements:
         ref: 実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、普段座る位置から見る
         observable: どの文字も端が欠けない。「Meeting」と「Speaker」は1行に、「Smart Home」は2行に全部出る。「SmartHome」は大きさが変わらず、終わりが「...」になり、最後の文字だけが次の行に落ちることはない
         method: device
+  - id: REQ-0057
+    title: Web 画面のラベルを本体と同じに見せる
+    statement: システムは、Web 画面に出す本体の絵で、キーとノブに設定されたラベルを、本体と同じ文字の大きさと改行で表示しなければならない。ただし、本体の内蔵フォントにない文字、利用者が登録したフォントを使っている時、サービスや PC などが本体の表示を差し替えている間は除く。ラベルを描くために、本体の応答を待ってはならない
+    type: functional
+    status: active
+    priority: should
+    stories:
+      - US-003
+    depends_on:
+      - REQ-0056
+    rationale:
+      why: 設定している時に、本体でどう見えるか（2行になる、終わりが省かれる）が分かり、収まる大きさや付け方を選べるべきため。設定画面は、待たずに使えることを優先する
+      source: 2026-12-28 の所有者の決定（Web 画面で Spotify のジャケットが見られる必要はなく、表示の速さを優先する。文字だけ合わせる案を選び、この文面を承認した）
+      decided_at: "2026-12-28"
+      tradeoff: '採らなかった案: 本体が描いた絵をそのまま出す。アイコンやジャケットや「NOT PAIRED」まで同じになるが、本体が描いて送るのを待つ。自分のフォントを登録している時は、文字の幅が分からないので、大きさと改行は目安になる'
+    verification:
+      - kind: test
+        ref: components/webui/test/test_label_fit.js
+      - kind: review
+        ref: ファームウェアのビルドの CI（build.yml）で、scripts/check_label_font.py が、Web 画面の文字の幅と行の高さを、ファームウェアに入るフォントと比べる
+      - kind: acceptance
+        ref: ブラウザで Web 画面を開き、キーのラベルを「SmartHome」「Living Room Light」、ノブのラベルを「Dimmer」にして保存し、本体と見比べる
+        observable: どのラベルも、触っていない時の本体と同じ所で改行され、同じ所が「...」になり、同じ大きさの割合で見える
+        method: device
   - id: REQ-0058
     title: 収まらない名前を流して見せる
     statement: システムは、収まらない名前（REQ-0056）を次の時だけ横に流し、先頭から末尾まで読めるようにしなければならない。今の曲の名前は、表示している間いつも流す。ノブで選んでいる候補の名前は、選んでいる間だけ流す。利用者が付けた名前は、そのキーかノブを操作している間だけ流す。操作している間とは、キーに触れるか、ノブを回すか押した時から、指を離し、末尾まで1回見せ終えるまでとする。それ以外の時は流してはならない。流している名前をジャケットに重ねてはならず、流している間も、キーとノブの操作への反応を遅らせてはならない
@@ -1182,30 +1206,6 @@ requirements:
         ref: components/webui/test/test_storage_msg.js
       - kind: manual
         ref: docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にすることが読める形で出ることを確認する
-        method: device
-  - id: REQ-0057
-    title: Web 画面のラベルを本体と同じに見せる
-    statement: システムは、Web 画面に出す本体の絵で、キーとノブに設定されたラベルを、本体と同じ文字の大きさと改行で表示しなければならない。ただし、本体の内蔵フォントにない文字、利用者が登録したフォントを使っている時、サービスや PC などが本体の表示を差し替えている間は除く。ラベルを描くために、本体の応答を待ってはならない
-    type: functional
-    status: active
-    priority: should
-    stories:
-      - US-003
-    depends_on:
-      - REQ-0056
-    rationale:
-      why: 設定している時に、本体でどう見えるか（小さくなる、2行になる、末尾が省かれる）が分かるべきため。設定画面は、待たずに使えることを優先する
-      source: 2026-12-28 の所有者の決定（Web 画面で Spotify のジャケットが見られる必要はなく、表示の速さを優先する。文字だけ合わせる案を選んだ）。文面は所有者の確認を待っている
-      decided_at: "2026-12-28"
-      tradeoff: '採らなかった案: 本体が描いた絵をそのまま出す。アイコンやジャケットや「NOT PAIRED」まで同じになるが、本体が描いて送るのを待つ。自分のフォントを登録している時は、文字の幅が分からないので、大きさと改行は目安になる'
-    verification:
-      - kind: test
-        ref: components/webui/test/test_label_fit.js
-      - kind: review
-        ref: ファームウェアのビルドの CI（build.yml）で、scripts/check_label_font.py が、Web 画面の文字の幅と行の高さを、ファームウェアに入るフォントと比べる
-      - kind: acceptance
-        ref: ブラウザで Web 画面を開き、キーのラベルを「SmartHome」「Living Room Light」、ノブのラベルを「Dimmer」にして保存し、本体と見比べる
-        observable: どのラベルも、本体と同じ所で改行され、同じ大きさの割合で見える
         method: device
 stories:
   - id: US-001

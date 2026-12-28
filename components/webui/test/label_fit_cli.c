@@ -1,5 +1,5 @@
 /* Helper of test_label_fit.js: rt_fit() of the firmware on the fonts of the page.
- * stdin: 7 line heights; then for each of the 7 sizes 97 widths (' '..'~', U+00B0, U+2022); then jobs "start w h bytes\n<text>".
+ * stdin: 7 line heights; then for each of the 7 sizes 97 widths (' '..'~', U+00B0, U+2022); then jobs "size w h bytes\n<text>".
  * stdout: "size lines bytes\n<text>\n" for each job. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,7 +54,7 @@ int main(void)
         }
         text[n] = 0;
         int lines;
-        const int size = rt_fit(text, start, RT_10, w, h, &f, out, sizeof(out), &lines);
+        const int size = rt_fit(text, start, RT_SIZES, w, h, &f, out, sizeof(out), &lines);
         int len = 0;
         while (out[len]) {
             len++;
