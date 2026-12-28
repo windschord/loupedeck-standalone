@@ -505,25 +505,23 @@ static void test_dial(void)
     CHECK(svc_dial_press(&one, &cb1, false, 1001 + SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 4 && r1.n_apply == 1, "no action: reloaded every time");
     /* a long name on its way across the screen: the candidate stays until it was shown to its end, whatever touches it meanwhile */
     svc_dial_init(&one, &modes[1], 1);
-    svc_dial_hold(&one, 500000, 300000);
+    svc_dial_hold(&one, 500000);
     CHECK(svc_dial_wait_ms(&one, 300000) == -1, "no candidate: nothing to hold");
     svc_dial_rotate(&one, &cb1, 1, 300000);
-    svc_dial_hold(&one, 300100, 300000);
+    svc_dial_hold(&one, 300100);
     CHECK(svc_dial_wait_ms(&one, 300000) == SVC_DIAL_CANCEL_MS, "a short name: the usual time");
-    svc_dial_hold(&one, 312000, 300000);
+    svc_dial_hold(&one, 312000);
     svc_dial_touch(&one, 301000);
     svc_dial_tick(&one, &cb1, 311999);
     CHECK(one.cand_pending && svc_dial_wait_ms(&one, 311999) == 1, "still being read");
     svc_dial_tick(&one, &cb1, 312000);
     CHECK(!one.cand_pending, "dropped after that");
     svc_dial_rotate(&one, &cb1, 1, 400000);
-    svc_dial_hold(&one, 412000, 400000);
+    svc_dial_hold(&one, 412000);
     svc_dial_touch(&one, 410000);
     CHECK(svc_dial_wait_ms(&one, 410000) == SVC_DIAL_CANCEL_MS, "a touch near its end counts in full");
     svc_dial_rotate(&one, &cb1, 1, 411000);
     CHECK(svc_dial_wait_ms(&one, 411000) == SVC_DIAL_CANCEL_MS, "another candidate: the usual time again");
-    svc_dial_hold(&one, 999000, 411000);
-    CHECK(svc_dial_wait_ms(&one, 411000) == SVC_DIAL_HOLD_MAX_MS, "never longer than that");
     /* bounds of init */
     svc_dial_init(&one, NULL, 0);
     CHECK(one.n == 1, "n clamped up");
@@ -553,18 +551,37 @@ static void test_read(void)
 {
     svc_read_t r = { 0 };
     svc_read_show(&r, "long name A", true);
-    CHECK(r.until == 0 && svc_read_start(&r, "long name A", 9000) && r.until == 9000, "told");
-    CHECK(!svc_read_start(&r, "long name A", 9500) && r.until == 9000, "once");
+    CHECK(r.until == 0 && svc_read_start(&r, "long name A", 8000, 1000) && r.until == 9000, "told");
+    CHECK(!svc_read_start(&r, "long name A", 7020, 2000) && r.until == 9000, "told again on a redraw: the same time");
     svc_read_show(&r, "long name A", true);
     CHECK(r.until == 9000, "turned back to the same one: the time stays");
     svc_read_show(&r, "B", true);
-    CHECK(r.until == 0 && !svc_read_start(&r, "long name A", 9000) && r.until == 0, "the renderer was late: not for B");
+    CHECK(r.until == 0 && !svc_read_start(&r, "long name A", 8000, 1000) && r.until == 0, "the renderer was late: not for B");
     svc_read_show(&r, "long name A", true);
-    CHECK(r.until == 0 && svc_read_start(&r, "long name A", 12000), "A again: told again");
+    CHECK(r.until == 0 && svc_read_start(&r, "long name A", 8000, 4000) && r.until == 12000, "A again: told again");
+    CHECK(svc_read_start(&r, "long name A", 8000, 9000) && r.until == 17000, "drawn from its start again (reconnected): the whole time again");
     svc_read_show(&r, "long name A", false);
     CHECK(r.until == 0 && !strcmp(r.text, "long name A"), "chosen: nothing to wait for");
     svc_read_show(&r, "", false);
     CHECK(!r.text[0], "at rest");
+
+    /* the task: waits, holds, ticks. However often it wakes up, a very long name is not kept for more than SVC_DIAL_HOLD_MAX_MS */
+    svc_dial_t d;
+    rec_t c = { .count = 5 };
+    const svc_dial_cb_t cb = { &c, c_enter, c_step, c_count, c_current, c_apply, c_changed, NULL };
+    static const svc_mode_t pick = { .id = "pick", .label = "P", .kind = SVC_MODE_SELECT, .flush_ms = SVC_DIAL_CANCEL_MS };
+    const svc_mode_t *modes[] = { &pick };
+    svc_dial_init(&d, modes, 1);
+    svc_dial_rotate(&d, &cb, 1, 1000);
+    svc_read_show(&r, "a very long name", true);
+    CHECK(svc_read_start(&r, "a very long name", 48500, 1000), "told");
+    uint64_t t = 1000;
+    while (d.cand_pending && t < 100000) {
+        svc_dial_hold(&d, r.until);
+        svc_dial_tick(&d, &cb, t);
+        t += d.cand_pending ? 1000 : 0;
+    }
+    CHECK(t == 1000 + SVC_DIAL_HOLD_MAX_MS, "dropped at %u", (unsigned)t);
 }
 
 /* REQ-0047: a list that has to be loaded for each choice */

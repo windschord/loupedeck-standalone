@@ -180,7 +180,7 @@ void services_dial_reading(int knob, const char *run, uint32_t ms)
         return;
     }
     xSemaphoreTake(s_side_mx, portMAX_DELAY);
-    const bool fresh = s_side[knob].choosing && svc_read_start(&s_side[knob].run, run, now_ms() + ms);
+    const bool fresh = s_side[knob].choosing && svc_read_start(&s_side[knob].run, run, ms, now_ms());
     xSemaphoreGive(s_side_mx);
     if (fresh) {
         xTaskNotifyGive(s_task);
@@ -510,16 +510,15 @@ static void hold_read(void)
         const uint64_t until = s_side[k].page == page && s_side[k].choosing ? s_side[k].run.until : 0;   /* kept: turning back to the same one counts */
         xSemaphoreGive(s_side_mx);
         dial_t *d = &s_dials[page][k];
-        const uint64_t now = now_ms();
-        if (until <= now || !d->bound || !d->st.cand_pending) {
+        if (until <= now_ms() || !d->bound || !d->st.cand_pending) {
             continue;
         }
-        svc_dial_hold(&d->st, until, now);
+        svc_dial_hold(&d->st, until);
         for (int j = 1; j < KNOBS; j++) {
             dial_t *o = &s_dials[page][j];
             if (o != d && o->bound && o->svc == d->svc &&
                 svc_dial_relation(d->modes[d->st.cur], o->modes[o->st.cur], false) == SVC_REL_TOUCH) {
-                svc_dial_hold(&o->st, until, now);
+                svc_dial_hold(&o->st, until);
             }
         }
     }

@@ -302,10 +302,9 @@ typedef enum { SVC_REL_NONE = 0, SVC_REL_TOUCH, SVC_REL_CANCEL } svc_dial_rel_t;
 svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *other, bool committed);
 /** Restart the idle time of a highlighted candidate (a longer time to read it stays, svc_dial_hold()). */
 void svc_dial_touch(svc_dial_t *d, uint64_t now);
-/** The name of the candidate is long and moves across the side screen: do not drop it before `until`, when all of it has been shown (at most
- *  SVC_DIAL_HOLD_MAX_MS from now). The next rotation starts over with the usual idle time. */
-#define SVC_DIAL_HOLD_MAX_MS 30000
-void svc_dial_hold(svc_dial_t *d, uint64_t until, uint64_t now);
+/** The name of the candidate is long and moves across the side screen: do not drop it before `until` (svc_read_t), when all of it has been
+ *  shown. May be repeated. The next rotation starts over with the usual idle time. */
+void svc_dial_hold(svc_dial_t *d, uint64_t until);
 /* Which name is on its way across a side screen, and until when it has to be shown (0 = not known). The renderer tells the time a moment
  * after it took the name, so it says which one it means. */
 typedef struct {
@@ -314,8 +313,10 @@ typedef struct {
 } svc_read_t;
 /** The side screen shows this text from now on ("" = nothing that moves). The time of the same candidate stays. */
 void svc_read_show(svc_read_t *r, const char *text, bool choosing);
-/** The renderer has started to move `text`: true = new, svc_dial_hold() is wanted. */
-bool svc_read_start(svc_read_t *r, const char *text, uint64_t until);
+/** The renderer moves `text` and will have shown all of it in ms (at most SVC_DIAL_HOLD_MAX_MS count). true = `until` is new (or later: the
+ *  text started over), svc_dial_hold() is wanted. */
+#define SVC_DIAL_HOLD_MAX_MS 30000
+bool svc_read_start(svc_read_t *r, const char *text, uint32_t ms, uint64_t now);
 /** Call after svc_dial_rotate() with the time it returned (hooks may have blocked): what it chose is on the screen since then. The idle time
  *  of the candidate and the wait after a failed load start here. */
 void svc_dial_shown(svc_dial_t *d, uint64_t now);
