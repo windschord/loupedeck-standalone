@@ -13,6 +13,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 #include "nvs_keep.h"
 #include "loupedeck.h"
@@ -20,6 +21,7 @@
 #include "config.h"
 #include "actions.h"
 #include "render.h"
+#include "render_text.h"
 #include "script.h"
 #include "pclink.h"
 #include "services.h"
@@ -48,6 +50,15 @@ static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key;
 static bool s_sig_valid[MAX_KEYS];
 static uint32_t s_side_sig[LD_KNOB_ID_LAST + 1];   /* side screens, indexed by knob id 1..6; ui task only */
 static bool s_side_valid[LD_KNOB_ID_LAST + 1];
+/* Long names that move: keys, then the side screens by knob id; ui task only */
+typedef struct {
+    render_run_t r;               /* r.px NULL = at rest */
+    int64_t t0_us;                /* when its start appeared */
+    int off;                      /* what the device shows */
+} run_t;
+#define RUN_SIDE(id) (MAX_KEYS + (id))
+static run_t s_runs[RUN_SIDE(LD_KNOB_ID_LAST) + 1];
+#define RUN_FRAME_MS 40           /* 2 px a step */
 static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 /* What the device was last told (ui task only): brightness and button colours are sent only when they change, since a
  * knob tick on a side screen redraws on every step. Forgotten on reconnect (UI_FORCE) and when a send fails. */
@@ -280,6 +291,72 @@ static bool setup_pending(void)
     return v.setup_active || v.setup_locked;
 }
 
+static bool s_auth_overlay;   /* see draw_auth_overlay(); ui task only */
+
+static int run_offset(const run_t *o)
+{
+    return rt_run_offset((uint32_t)((esp_timer_get_time() - o->t0_us) / 1000), o->r.len - o->r.w);
+}
+
+/* Surface i was drawn anew into buf (width px wide), with the start of the text of r (NULL px: at rest). Returns how long its first pass takes
+ * when it is another text than before, else 0: the same one (its picture came in, say) goes on where it was. */
+static uint32_t run_start(int i, const render_run_t *r, uint16_t *buf, int width)
+{
+    run_t *o = &s_runs[i];
+    const bool same = o->r.px && r->px && o->r.id == r->id;
+    render_run_free(&o->r);
+    o->r = *r;
+    o->off = 0;
+    if (!r->px) {
+        return 0;
+    }
+    if (same) {
+        o->off = run_offset(o);
+        render_run_copy(&o->r, o->off, buf + (size_t)o->r.y * width + o->r.x, width);
+        return 0;
+    }
+    o->t0_us = esp_timer_get_time();
+    return rt_run_ms(r->len - r->w);
+}
+
+/* Move every long name to where it is now. Only the line with the text is sent (a tenth of a key). Returns the ms until the next step, or -1
+ * when nothing moves. At least half of the time the link to the device is left to everything else. */
+static int run_step(uint16_t *buf)
+{
+    bool any = false;
+    for (size_t i = 0; i < sizeof(s_runs) / sizeof(s_runs[0]); i++) {
+        any = any || s_runs[i].r.px;
+    }
+    if (!any) {
+        return -1;
+    }
+    if (s_auth_overlay || !ld_is_connected()) {   /* its keys lie over them; a new connection draws everything again */
+        return 500;
+    }
+    const int64_t t = esp_timer_get_time();
+    bool sent = false;
+    for (int i = 0; i < (int)(sizeof(s_runs) / sizeof(s_runs[0])); i++) {
+        run_t *o = &s_runs[i];
+        const int off = o->r.px ? run_offset(o) : o->off;
+        if (off == o->off) {
+            continue;
+        }
+        render_run_copy(&o->r, off, buf, o->r.w);
+        const uint16_t x = (uint16_t)o->r.x, y = (uint16_t)o->r.y, w = (uint16_t)o->r.w, h = (uint16_t)o->r.h;
+        if ((i < MAX_KEYS ? ld_draw_key_part((uint8_t)i, x, y, w, h, buf) : ld_draw_side_part((uint8_t)(i - MAX_KEYS), x, y, w, h, buf)) != ESP_OK) {
+            ESP_LOGW(TAG, "text of surface %d not sent", i);
+            return 500;
+        }
+        o->off = off;
+        sent = true;
+    }
+    if (sent) {
+        s_draw_pending = ld_refresh() != ESP_OK;
+    }
+    const int busy = (int)((esp_timer_get_time() - t) / 1000);
+    return busy * 2 > RUN_FRAME_MS ? busy : RUN_FRAME_MS - busy;
+}
+
 /* REQ-0012: redraw only the keys that changed */
 static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
 {
@@ -371,6 +448,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             rf.has_bg = f.has_bg;
             rf.bg565 = f.bg565;
             rf.caption = f.caption[0] ? f.caption : NULL;
+            rf.run = f.playing;
             rf.sig = f.sig;
         }
         uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
@@ -380,11 +458,13 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         if (rf.art && rf.image) {
             services_fit_art(img, s_art, render_face_art_size(&k, &rf), rf.has_bg ? rf.bg565 : k.bg565);
         }
-        if ((has_face ? render_key_face(&k, &rf, buf) : render_key(&k, buf)) != ESP_OK) {
+        render_run_t run = { 0 };
+        if ((has_face ? render_key_face(&k, &rf, buf, &run) : render_key(&k, buf)) != ESP_OK) {
             ESP_LOGW(TAG, "render key %d failed", i);
             continue;
         }
         s_sig_valid[i] = false; /* only trusted once the device accepted the frame */
+        run_start(i, &run, buf, LD_KEY_SIZE);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
             memset(s_sig_valid, 0, sizeof(s_sig_valid)); /* unknown device state: redraw everything next time */
@@ -412,16 +492,22 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                 d.art_tag = sf.tag;
                 d.art565 = sf.has_image ? s_art : NULL;
                 d.art_gen = sf.sig;
+                d.run = sf.run[0] ? sf.run : NULL;
             }
             uint32_t sig = render_side_sig(&d);
             if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
                 continue;
             }
-            if (render_side(&d, buf) != ESP_OK) {
+            render_run_t run;
+            if (render_side(&d, buf, &run) != ESP_OK) {
                 ESP_LOGW(TAG, "render side %d failed", id);
                 continue;
             }
             s_side_valid[id] = false;
+            const uint32_t reading = run_start(RUN_SIDE(id), &run, buf, LD_SIDE_W);
+            if (reading && d.choosing) {
+                services_dial_reading(id, reading);
+            }
             if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
                 ESP_LOGW(TAG, "draw side %d failed", id);
                 memset(s_sig_valid, 0, sizeof(s_sig_valid));
@@ -445,7 +531,6 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
 
 /* ---- auth overlay: 4 keys of the middle row show the password-reset progress, or the one-time setup code while no
  * password is set (ASCII only: no custom font needed) ---- */
-static bool s_auth_overlay;   /* ui task only */
 
 static void auth_ui_notify(void)
 {
@@ -516,9 +601,10 @@ static void ui_task(void *arg)
     if (!pc_scratch) {
         ESP_LOGW(TAG, "no memory for the PC overlay image buffer: PC images disabled");
     }
+    int wait = -1;
     for (;;) {
         uint32_t bits = 0;
-        xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY);
+        xTaskNotifyWait(0, UINT32_MAX, &bits, wait < 0 ? portMAX_DELAY : pdMS_TO_TICKS(wait));
         if (bits & UI_MQTT) {
             char uri[128];
             config_mqtt_uri(uri, sizeof(uri));
@@ -533,6 +619,7 @@ static void ui_task(void *arg)
         if (bits & (UI_REDRAW | UI_AUTH)) {
             draw_auth_overlay(buf, img);
         }
+        wait = run_step(buf);
     }
 }
 

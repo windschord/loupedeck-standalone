@@ -323,26 +323,27 @@ static void test_player_json(void)
           !spotify_parse_player("{\"a\":", &np), "non objects");
     /* long strings are cut on a character boundary */
     char js[2048];
-    char name[200];
+    char name[400];
     size_t o = 0;
-    for (int i = 0; i < 60; i++) {   /* 60 x 3 bytes = 180 bytes */
+    for (int i = 0; i < 120; i++) {   /* 120 x 3 bytes = 360 bytes */
         memcpy(name + o, "\xe6\x97\xa5", 3);
         o += 3;
     }
     name[o] = 0;
     snprintf(js, sizeof(js), "{\"device\":{\"name\":\"%s\"},\"item\":{\"name\":\"%s\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"%s\"}]}}", name, name, name, name);
     CHECK(spotify_parse_player(js, &np), "long strings parse");
-    CHECK(strlen(np.title) == 93 && strlen(np.artist) <= 95 && strlen(np.device) == 45, "cut at char boundary: %zu %zu %zu", strlen(np.title), strlen(np.artist), strlen(np.device));
+    CHECK(strlen(np.title) == 303 && strlen(np.artist) <= 303 && strlen(np.device) == 126, "cut at char boundary: %zu %zu %zu", strlen(np.title), strlen(np.artist), strlen(np.device));
     CHECK(strlen(np.title) % 3 == 0 && strlen(np.artist) % 3 == 0 && strlen(np.device) % 3 == 0, "no split sequences");
     {   /* the separator is only added when at least one character of the next name fits */
-        char a94[100], js2[400];
-        memset(a94, 'a', 94);
-        a94[94] = 0;
-        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", a94);
-        CHECK(spotify_parse_player(js2, &np) && !strcmp(np.artist, a94), "no dangling separator (%zu)", strlen(np.artist));
-        a94[92] = 0;   /* 92 chars + ", " + 1 char = 95 <= 95 */
-        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", a94);
-        CHECK(spotify_parse_player(js2, &np) && strlen(np.artist) == 92 + 3 && !strcmp(np.artist + 92, ", B"), "name that just fits is kept");
+        const size_t max = sizeof(np.artist) - 1;
+        char first[SVC_NAME_MAX], js2[SVC_NAME_MAX + 100];
+        memset(first, 'a', max - 1);
+        first[max - 1] = 0;
+        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", first);
+        CHECK(spotify_parse_player(js2, &np) && !strcmp(np.artist, first), "no dangling separator (%zu)", strlen(np.artist));
+        first[max - 3] = 0;   /* + ", " + 1 character = max */
+        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", first);
+        CHECK(spotify_parse_player(js2, &np) && strlen(np.artist) == max && !strcmp(np.artist + max - 3, ", B"), "name that just fits is kept");
     }
     CHECK(strstr(np.artist, ", ") == NULL || strlen(np.artist) < sizeof(np.artist), "artist stays inside the buffer");
 }
@@ -367,12 +368,12 @@ static void test_lists(void)
     CHECK(spotify_playlists_more("{\"items\":[],\"next\":\"https://api.spotify.com/v1/me/playlists?offset=20&limit=20\"}"), "more: next url");
     CHECK(!spotify_playlists_more("{\"items\":[],\"next\":null}") && !spotify_playlists_more("{\"items\":[]}") &&
           !spotify_playlists_more("{\"next\":\"\"}") && !spotify_playlists_more("x") && !spotify_playlists_more(NULL), "no more");
-    char longname[200];
-    memset(longname, 'a', 120);
-    longname[120] = 0;
-    char buf[400];
+    char longname[400];
+    memset(longname, 'a', 350);
+    longname[350] = 0;
+    char buf[600];
     snprintf(buf, sizeof(buf), "{\"items\":[{\"name\":\"%s\",\"uri\":\"spotify:playlist:" PLS "\"}]}", longname);
-    CHECK(spotify_parse_playlists(buf, pl, 3) == 1 && strlen(pl[0].name) == 47, "long name cut");
+    CHECK(spotify_parse_playlists(buf, pl, 3) == 1 && strlen(pl[0].name) == SVC_NAME_MAX - 1, "long name cut");
 
     spotify_device_t dv[4];
     const char *dj = "{\"devices\":[{\"id\":\"d1\",\"name\":\"Living Room\",\"is_active\":false,\"is_restricted\":false,\"volume_percent\":30},"

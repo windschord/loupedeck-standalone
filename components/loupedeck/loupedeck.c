@@ -462,6 +462,32 @@ esp_err_t ld_draw_side_ex(uint8_t knob_id, const uint16_t *px, bool refresh)
     return ld_draw_rect_ex(x, y, LD_SIDE_W, LD_SIDE_H, px, refresh);
 }
 
+esp_err_t ld_draw_key_part(uint8_t index, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *px)
+{
+    const ld_dev_desc_t *d = s.dev;
+    if (!d || !s.connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (index >= d->cols * d->rows || x + w > LD_KEY_SIZE || y + h > LD_KEY_SIZE) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return ld_draw_rect_ex((uint16_t)(d->key_x0 + (index % d->cols) * LD_KEY_SIZE + x), (uint16_t)((index / d->cols) * LD_KEY_SIZE + y), w, h, px,
+                           false);
+}
+
+esp_err_t ld_draw_side_part(uint8_t knob_id, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *px)
+{
+    uint16_t sx, sy;
+    const ld_dev_desc_t *d = s.dev;
+    if (!d || !s.connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!d->side_strips || !ld_side_slot(knob_id, &sx, &sy) || x + w > LD_SIDE_W || y + h > LD_SIDE_H) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return ld_draw_rect_ex((uint16_t)(sx + x), (uint16_t)(sy + y), w, h, px, false);
+}
+
 esp_err_t ld_draw_side(uint8_t knob_id, const uint16_t *px)
 {
     return ld_draw_side_ex(knob_id, px, true);

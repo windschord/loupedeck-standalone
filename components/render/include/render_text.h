@@ -45,6 +45,21 @@ typedef struct {
  */
 int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
 
+/** Is all of `text` visible inside w x h px at this size, with the breaks of rt_fit()? */
+bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f);
+
+/*
+ * A name from a service that does not fit moves to the left until its end was visible, then starts over: RT_RUN_HOLD_MS at its start,
+ * RT_RUN_PX_S, RT_RUN_END_MS at its end. over: by how many px it is wider than its place.
+ */
+#define RT_RUN_HOLD_MS 1500
+#define RT_RUN_PX_S 50
+#define RT_RUN_END_MS 1000
+/** Time until it was shown from start to end once. */
+uint32_t rt_run_ms(int over);
+/** How far it has moved (0..over) `ms` after it appeared. */
+int rt_run_offset(uint32_t ms, int over);
+
 /** `min` of rt_fit() for the text of a service (a title of any length): RT_12 with Japanese, which is hard to read when smaller, else RT_10. */
 int rt_service_min(const char *text);
 

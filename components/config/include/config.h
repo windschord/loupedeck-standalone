@@ -123,6 +123,7 @@ typedef struct {
     const uint16_t *art565;     /* RENDER_SIDE_ART square, RGB565 LE; valid during the render call */
     uint32_t art_gen;           /* changes whenever the picture does */
     uint8_t row;                /* place of the side screen: 0 top, 1 middle, 2 bottom */
+    const char *run;            /* the whole text of a service: it moves when it does not fit; NULL = the label, at rest. Valid during the render call */
 } config_knob_disp_t;
 
 typedef enum { CONFIG_KNOB_CW = 0, CONFIG_KNOB_CCW, CONFIG_KNOB_PRESS } config_knob_act_t;

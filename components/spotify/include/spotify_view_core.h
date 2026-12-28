@@ -41,8 +41,8 @@ void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which
 
 typedef struct {
     char uri[SPOTIFY_URI_MAX];
-    char title[48];
-    char artist[48];
+    char title[SVC_NAME_MAX];
+    char artist[96];                    /* shown only until the player state is read again */
     char art[SVC_IMG_URL_MAX];          /* "" = no cover */
 } spotify_track_t;
 
@@ -78,7 +78,7 @@ bool spotify_parse_oembed(const char *json, char *name, size_t name_cap, char *a
 #define SPOTIFY_COVER_RETRY_MS (10 * 60 * 1000)
 typedef struct {
     char uri[SPOTIFY_URI_MAX];          /* "" = free */
-    char name[48];                      /* "" = not known */
+    char name[SVC_NAME_MAX];            /* "" = not known */
     char art[SVC_IMG_URL_MAX];          /* "" = none known */
     int64_t next_ms;                    /* look again when it is wanted after this */
     bool want;                          /* something on the screen asked for it, and it is time to look */
@@ -112,7 +112,7 @@ char *spotify_body_play_offset(const char *context_uri, const char *track_uri);
 /* The list only grows while it is browsed: an index keeps meaning the same song. */
 typedef struct {
     char ctx[SPOTIFY_URI_MAX];          /* the playlist / album, "" = nothing loaded */
-    char name[48];                      /* "" = unknown */
+    char name[SVC_NAME_MAX];            /* "" = unknown */
     uint32_t gen;                       /* services_link_gen() it belongs to */
     bool unavailable;                   /* Spotify does not give out the songs (a playlist made by Spotify, a private one of somebody else): it can only be played as a whole */
     bool more;                          /* the list goes on after next_offset */

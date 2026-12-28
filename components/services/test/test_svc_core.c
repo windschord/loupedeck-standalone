@@ -503,6 +503,27 @@ static void test_dial(void)
     CHECK(svc_dial_press(&one, &cb1, true, 1000 + SVC_DIAL_REFRESH_MS - 1) == SVC_DIAL_IDLE && r1.n_enter == 2, "recent list kept");
     CHECK(svc_dial_press(&one, &cb1, true, 1000 + SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 3, "old list reloaded");
     CHECK(svc_dial_press(&one, &cb1, false, 1001 + SVC_DIAL_REFRESH_MS) == SVC_DIAL_IDLE && r1.n_enter == 4 && r1.n_apply == 1, "no action: reloaded every time");
+    /* a long name on its way across the screen: the candidate stays until it was shown to its end, whatever touches it meanwhile */
+    svc_dial_init(&one, &modes[1], 1);
+    svc_dial_hold(&one, 500000, 300000);
+    CHECK(svc_dial_wait_ms(&one, 300000) == -1, "no candidate: nothing to hold");
+    svc_dial_rotate(&one, &cb1, 1, 300000);
+    svc_dial_hold(&one, 300100, 300000);
+    CHECK(svc_dial_wait_ms(&one, 300000) == SVC_DIAL_CANCEL_MS, "a short name: the usual time");
+    svc_dial_hold(&one, 312000, 300000);
+    svc_dial_touch(&one, 301000);
+    svc_dial_tick(&one, &cb1, 311999);
+    CHECK(one.cand_pending && svc_dial_wait_ms(&one, 311999) == 1, "still being read");
+    svc_dial_tick(&one, &cb1, 312000);
+    CHECK(!one.cand_pending, "dropped after that");
+    svc_dial_rotate(&one, &cb1, 1, 400000);
+    svc_dial_hold(&one, 412000, 400000);
+    svc_dial_touch(&one, 410000);
+    CHECK(svc_dial_wait_ms(&one, 410000) == SVC_DIAL_CANCEL_MS, "a touch near its end counts in full");
+    svc_dial_rotate(&one, &cb1, 1, 411000);
+    CHECK(svc_dial_wait_ms(&one, 411000) == SVC_DIAL_CANCEL_MS, "another candidate: the usual time again");
+    svc_dial_hold(&one, 999000, 411000);
+    CHECK(svc_dial_wait_ms(&one, 411000) == SVC_DIAL_HOLD_MAX_MS, "never longer than that");
     /* bounds of init */
     svc_dial_init(&one, NULL, 0);
     CHECK(one.n == 1, "n clamped up");

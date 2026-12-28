@@ -111,9 +111,13 @@ typedef struct {
     const char *scopes;          /* space separated */
 } svc_oauth_t;
 
+#define SVC_NAME_MAX 304         /* a name from a service, UTF-8 with the NUL: 100 Japanese characters */
+#define SVC_TEXT_MAX 400         /* a line made of names ("title - artist") */
+
 /** What the side screen shows for a dial mode (filled by the service, formatted by the services task). */
 typedef struct {
-    char text[64];               /* UTF-8; shown under the mode label (cut to fit) */
+    char text[SVC_TEXT_MAX];     /* UTF-8; shown under the mode label (cut to fit, or in motion: `playing`, or while it is a candidate) */
+    bool playing;                /* the text names the song of now: in motion as long as it is shown, when it does not fit */
     bool has_value;              /* also draw number + bar */
     double value, vmin, vmax;
     bool art;                    /* the text names something with a picture (a playlist, a song): the side screen shows both */
@@ -134,7 +138,8 @@ typedef struct {
     uint16_t bg565;
     bool has_image;              /* the 90x90 RGB565 LE image buffer passed to the hook was filled */
     bool cover;                  /* the image is artwork: shown whole and smaller than the key, nothing over it, the caption below it */
-    char caption[48];            /* one line at the bottom (ellipsis when too long); "" = none */
+    char caption[SVC_NAME_MAX];  /* one line at the bottom (ellipsis when too long); "" = none */
+    bool playing;                /* the caption names the song of now: it moves when it is too long, so that all of it can be read */
     uint32_t sig;                /* changes whenever anything above changes (redraw signature) */
 } svc_face_t;
 
@@ -295,8 +300,12 @@ void svc_dial_cancel(svc_dial_t *d, const svc_dial_cb_t *cb, uint64_t now);
  *  a commit ends the whole selection. */
 typedef enum { SVC_REL_NONE = 0, SVC_REL_TOUCH, SVC_REL_CANCEL } svc_dial_rel_t;
 svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *other, bool committed);
-/** Restart the idle time of a highlighted candidate. */
+/** Restart the idle time of a highlighted candidate (a longer time to read it stays, svc_dial_hold()). */
 void svc_dial_touch(svc_dial_t *d, uint64_t now);
+/** The name of the candidate is long and moves across the side screen: do not drop it before `until`, when all of it has been shown (at most
+ *  SVC_DIAL_HOLD_MAX_MS from now). The next rotation starts over with the usual idle time. */
+#define SVC_DIAL_HOLD_MAX_MS 30000
+void svc_dial_hold(svc_dial_t *d, uint64_t until, uint64_t now);
 /** Call after svc_dial_rotate() with the time it returned (hooks may have blocked): what it chose is on the screen since then. The idle time
  *  of the candidate and the wait after a failed load start here. */
 void svc_dial_shown(svc_dial_t *d, uint64_t now);

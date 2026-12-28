@@ -27,7 +27,7 @@
 #define TRACK_SKIP_MAX 5          /* ticks of the "track" dial mode turned into next/previous per flush */
 #define TRACK_REFETCH_DELAY_MS 500
 #define FIXED_MAX 8
-#define WORKER_STACK 10240
+#define WORKER_STACK 12288
 #define POLL_IO_WAIT_MS 300       /* the poll never queues behind a long operation: it simply tries again a moment later */
 #define TL_IO_WAIT_MS 6000
 #define TL_ERR_SHOW_MS 3000
@@ -54,7 +54,7 @@ static spotify_cover_t *s_covers;            /* PSRAM, SPOTIFY_COVERS_MAX entrie
 static uint32_t s_covers_clock;
 static spotify_device_t s_dev[SPOTIFY_DEVICES_MAX];
 static int s_ndev = -1;
-static char s_applied[48];                   /* name of the playlist the dial applied last */
+static char s_applied[SVC_NAME_MAX];                   /* name of the playlist the dial applied last */
 /* Identity (playlist URI / device id) of the candidate each dial binding (page + knob, SVC_DIAL_KEY) last SHOWED from a shared
  * list (see spotify_core.h). apply() resolves the shown identity again and aborts when it is gone or was never recorded. */
 static spotify_cand_t s_cand[SVC_DIAL_KEYS];
@@ -359,7 +359,7 @@ static int fetch_cover(const char *uri, char *name, size_t name_cap, char *art, 
     }
     const int retry = r.status == 429 ? spotify_retry_ms(r.retry_after > 0 ? r.retry_after : -1) : 0;
     if (r.status == 200) {
-        char title[48];
+        char title[SVC_NAME_MAX];
         spotify_parse_oembed(r.body, title, sizeof(title), art, art_cap);
         if (!name[0]) {
             svc_utf8_copy(name, name_cap, title);
@@ -909,6 +909,7 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
     out->has_bg = true;
     out->bg565 = 0x0000;
     bool playing = cur[0] && !strcmp(cur, t.uri);
+    out->playing = playing;
     if (failed) {
         out->symbol = SVC_SYM_WARNING;
     } else if (t.art[0]) {
@@ -1035,6 +1036,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     if (!strcmp(op, "now_playing")) {
         const char *which = svc_param_str(action, "caption");
         spotify_np_caption(&np, valid, which, out->caption, sizeof(out->caption));
+        out->playing = true;
         bool active = valid && np.active;
         if (active && np.art[0]) {
             out->cover = true;
@@ -1208,7 +1210,7 @@ static esp_err_t songs_load_page(void)
 /* dial_prepare of the song mode. run: io lock held. */
 static int songs_prepare(int knob, bool run)
 {
-    char ctx[SPOTIFY_URI_MAX] = "", name[48];
+    char ctx[SPOTIFY_URI_MAX] = "", name[SVC_NAME_MAX];
     bool browsed, has, known, empty;
     CACHE_LOCK();
     has = song_target(knob, ctx, name, sizeof(name), &browsed);
@@ -1514,7 +1516,7 @@ static void lists_work(void)
 /* One picture per call; true = more are waiting. */
 static bool covers_work(void)
 {
-    char uri[SPOTIFY_URI_MAX] = "", name[48], art[SVC_IMG_URL_MAX];
+    char uri[SPOTIFY_URI_MAX] = "", name[SVC_NAME_MAX], art[SVC_IMG_URL_MAX];
     CACHE_LOCK();
     const bool again = spotify_cover_expired(s_covers, SPOTIFY_COVERS_MAX, mono_ms());
     int i = spotify_cover_due(s_covers, SPOTIFY_COVERS_MAX);
@@ -1789,7 +1791,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
         return songs_apply(knob, idx);
     }
     if (is_mode(m, "playlist")) {
-        char uri[SPOTIFY_URI_MAX], name[48] = "";
+        char uri[SPOTIFY_URI_MAX], name[SVC_NAME_MAX] = "";
         bool ok = false;
         if (fixed_list(cfg)) {
             ok = fixed_norm(cfg, idx, uri, sizeof(uri)) == 0;
@@ -1941,10 +1943,11 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         }
     } else if (is_mode(m, "track") || is_mode(m, "song")) {
         if (s_np_valid && s_np.active && s_np.title[0]) {
-            char both[200];
+            char both[SVC_TEXT_MAX];
             snprintf(both, sizeof(both), s_np.artist[0] ? "%s - %s" : "%s", s_np.title, s_np.artist);
             svc_utf8_copy(out->text, sizeof(out->text), both);
             view_art(out, s_np.art);
+            out->playing = true;
         } else {
             strlcpy(out->text, "--", sizeof(out->text));
         }

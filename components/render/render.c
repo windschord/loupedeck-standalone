@@ -319,6 +319,7 @@ typedef struct {
     uint8_t row;
     int art_size;               /* keys: art565 is artwork of this size, 0 = none */
     const uint16_t *art565;
+    const char *run;            /* the whole text of a service, which moves when it does not fit; NULL = at rest */
 } surface_t;
 
 static lv_color_t color565(uint16_t c)
@@ -407,6 +408,34 @@ static lv_obj_t *put_text(lv_obj_t *root, const surface_t *sf, const char *text,
     return lb;
 }
 
+/* ---- a text that moves ---- */
+
+#define RUN_TEXT_MAX 416   /* SVC_TEXT_MAX and the symbol before it */
+/* What the surface being drawn (s_lock held) wants to move: set by put_run(), used by render_surface(). */
+static struct {
+    bool on, dim;
+    char text[RUN_TEXT_MAX];
+    int x, y, w;
+    lv_color_t color;
+} s_run;
+
+/* The place x, y, w x h of a text of a service. true: it does not fit there at its normal size and moves, in one line in the middle of the
+ * place; nothing is drawn now. dim: on the dark strip of a key face. */
+static bool put_run(const surface_t *sf, const char *text, lv_color_t color, int x, int y, int w, int h, bool dim)
+{
+    if (!sf->run || rt_whole(text, RT_14, w, h, &s_fonts)) {
+        return false;
+    }
+    s_run.on = true;
+    s_run.dim = dim;
+    snprintf(s_run.text, sizeof(s_run.text), "%s", text);
+    s_run.x = x;
+    s_run.y = y + (h > small_h() ? (h - small_h()) / 2 : 0);
+    s_run.w = w;
+    s_run.color = color;
+    return true;
+}
+
 static int label_size(const surface_t *sf)
 {
     return sf->size < sizeof(s_label_size) ? s_label_size[sf->size] : RT_20;
@@ -434,7 +463,7 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
     const int hsz = rt_is_symbol_line(head) ? RT_28 : label_size(sf);
     const int hh = lv_font_get_line_height(font_for(hsz));
     put_text(root, sf, head, hsz, LABEL, SIDE_EDGE, SIDE_EDGE_Y, w, hh, CONFIG_LABEL_CENTER, readable);
-    char rest[64];
+    char rest[RUN_TEXT_MAX];
     snprintf(rest, sizeof(rest), "%s", nl + 1);
     for (char *c = rest; *c; c++) {
         if (*c == '\n') {
@@ -445,6 +474,9 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
         const int top = SIDE_EDGE_Y + hh + 2;
         const bool service = rt_is_symbol_line(head);
         char two[sizeof(rest) + 1];
+        if (!readable && put_run(sf, rest, lv_color_make(sf->r, sf->g, sf->b), SIDE_EDGE, top, w, bottom - top, false)) {
+            return;
+        }
         put_text(root, sf, service ? rt_break_slash(rest, w, &s_fonts, two, sizeof(two)) : rest, RT_20, service ? rt_service_min(rest) : LABEL,
                  SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER, readable);
     }
@@ -591,15 +623,21 @@ static const lv_font_t *symbol_font(void)
 static void draw_face(lv_obj_t *root, const surface_t *sf)
 {
     bool cap = sf->caption && sf->caption[0];
-    char clean[96] = "";
+    char clean[RUN_TEXT_MAX] = "";
     if (cap) {
         rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)font_for(RT_14), NULL);
         cap = clean[0] != 0;
     }
     char out[128] = "";
     int lines = 0, size = RT_14;
-    if (cap) {
-        size = rt_fit(clean, RT_14, sf->own_caption ? LABEL : rt_service_min(clean), sf->w - 2 * KEY_EDGE, 2 * small_h(), &s_fonts, out, sizeof(out), &lines);
+    const int tw = sf->w - 2 * KEY_EDGE;
+    const bool moves = cap && !sf->image && put_run(sf, clean, lv_color_make(sf->r, sf->g, sf->b), KEY_EDGE, sf->h - KEY_EDGE - 2 * small_h(), tw,
+                                                    2 * small_h(), true);
+    if (moves) {   /* one line, at the bottom */
+        s_run.y = sf->h - KEY_EDGE - small_h();
+        lines = 1;
+    } else if (cap) {
+        size = rt_fit(clean, RT_14, sf->own_caption ? LABEL : rt_service_min(clean), tw, 2 * small_h(), &s_fonts, out, sizeof(out), &lines);
     }
     if (sf->symbol) {
         lv_obj_t *sy = lv_label_create(root);
@@ -609,6 +647,10 @@ static void draw_face(lv_obj_t *root, const surface_t *sf)
         lv_obj_align(sy, LV_ALIGN_CENTER, 0, lines > 1 ? -15 : cap ? -10 : 0);
     }
     if (!cap) {
+        return;
+    }
+    if (moves) {
+        lv_obj_set_style_bg_opa(new_rect(root, 0, s_run.y, sf->w, small_h(), lv_color_black()), LV_OPA_70, 0);
         return;
     }
     lv_obj_t *lb = new_label(root, sf, sf->w, size, out, true);   /* the strip is as wide as the key, the text is not */
@@ -739,13 +781,16 @@ static void put_art(lv_obj_t *root, const surface_t *sf, int size, int ay, lv_im
 #define KEY_ART_NAMED 56
 static void draw_art_key(lv_obj_t *root, const surface_t *sf, lv_image_dsc_t *dsc)
 {
-    char clean[96] = "";
+    char clean[RUN_TEXT_MAX] = "";
     if (sf->caption) {
         rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)font_for(RT_14), NULL);
     }
     put_art(root, sf, sf->art_size, KEY_EDGE, dsc);
     if (sf->art_size < RENDER_KEY_ART_MAX && clean[0]) {
         const int top = KEY_EDGE + sf->art_size, room = sf->h - KEY_EDGE - top;
+        if (put_run(sf, clean, lv_color_make(sf->r, sf->g, sf->b), KEY_EDGE, top + (room - small_h()) / 2, sf->w - 2 * KEY_EDGE, small_h(), false)) {
+            return;
+        }
         put_text(root, sf, clean, RT_14, sf->own_caption ? LABEL : rt_service_min(clean), KEY_EDGE, top + (room - small_h()) / 2, sf->w - 2 * KEY_EDGE, small_h(),
                  CONFIG_LABEL_CENTER, false);
     }
@@ -758,7 +803,8 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
     const int height = 78, ay = sf->row == 0 ? 9 : sf->row == 1 ? 6 : 3;
     put_art(root, sf, RENDER_SIDE_ART, ay, dsc);
     const char *text = rt_skip_symbol_line(label, NULL);
-    char tagged[104];
+    const lv_color_t color = lv_color_make(sf->r, sf->g, sf->b);
+    char tagged[RUN_TEXT_MAX];
     if (sf->art_tag && text > label) {
         snprintf(tagged, sizeof(tagged), "%.*s %s", (int)(text - label - 1), label, text);   /* without the line break */
         text = tagged;
@@ -766,9 +812,23 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
     const int lh = small_h(), w = sf->w - 2 * SIDE_EDGE, top = ay + RENDER_SIDE_ART, room = height - RENDER_SIDE_ART;
     if (sf->choosing) {
         const int press = room - lh > lh ? lh : room > lh ? room - lh : 0;   /* a tall font of the user's: the bar gives way, not the name */
-        put_text(root, sf, text, RT_14, rt_service_min(text), SIDE_EDGE, top + (room - press - lh) / 2, w, lh, CONFIG_LABEL_CENTER, false);
+        if (!put_run(sf, text, color, SIDE_EDGE, top + (room - press - lh) / 2, w, lh, false)) {
+            put_text(root, sf, text, RT_14, rt_service_min(text), SIDE_EDGE, top + (room - press - lh) / 2, w, lh, CONFIG_LABEL_CENTER, false);
+        }
         if (press) {
             put_press(root, sf, top + room, press);
+        }
+        return;
+    }
+    if (put_run(sf, text, color, SIDE_EDGE, top, w, room, false)) {
+        const char *name = rt_skip_symbol_line(label, NULL);
+        if (text == tagged && room >= 2 * lh) {   /* the symbol stays in sight, above the name */
+            char tag[16];
+            snprintf(tag, sizeof(tag), "%.*s", (int)(name - label - 1), label);
+            const int first = top + (room - 2 * lh) / 2;
+            put_line(root, sf, tag, LABEL, color, SIDE_EDGE, first, w, LV_TEXT_ALIGN_CENTER);
+            snprintf(s_run.text, sizeof(s_run.text), "%s", name);
+            s_run.y = first + lh;
         }
         return;
     }
@@ -795,7 +855,10 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         const int max = press ? 2 : 3;
         char two[104], out[128];
         int lines, th = 0, size = RT_14;
-        if (text[0] && fit > 0) {
+        const bool moves = text[0] && fit > 0 && put_run(sf, text, text_color, SIDE_EDGE, 0, w, (max < fit ? max : fit) * lh, false);
+        if (moves) {
+            th = lh;
+        } else if (text[0] && fit > 0) {
             size = rt_fit(rt_break_slash(text, w, &s_fonts, two, sizeof(two)), RT_14, symbol && text != sf->base_label ? rt_service_min(text) : LABEL, w,
                           (max < fit ? max : fit) * lh, &s_fonts, out, sizeof(out), &lines);
             th = lines * lv_font_get_line_height(font_for(size));
@@ -805,7 +868,9 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
             put_press(root, sf, sh, press);
         }
         put_icon(root, ic, BUILTIN_ICON_SMALL, color, (sf->w - BUILTIN_ICON_SMALL) / 2, top);
-        if (th) {
+        if (moves) {
+            s_run.y = top + BUILTIN_ICON_SMALL + 5;
+        } else if (th) {
             lv_obj_t *lb = new_label(root, sf, w, size, out, false);
             lv_obj_set_style_text_color(lb, text_color, 0);
             lv_obj_set_pos(lb, SIDE_EDGE, top + BUILTIN_ICON_SMALL + 5);
@@ -846,8 +911,88 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
     }
 }
 
-static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
+/* Start with an empty screen in the background colour; returns the w x h container to draw into: alignment is relative to it, not to the
+ * 90x90 display. */
+static lv_obj_t *new_screen(lv_color_t bg, int w, int h)
 {
+    lv_obj_t *scr = lv_display_get_screen_active(s_disp);
+    lv_obj_clean(scr);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(scr, bg, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *root = lv_obj_create(scr);
+    lv_obj_remove_style_all(root);
+    lv_obj_set_pos(root, 0, 0);
+    lv_obj_set_size(root, w, h);
+    return root;
+}
+
+static void refresh(void)
+{
+    lv_obj_invalidate(lv_display_get_screen_active(s_disp)); /* FULL mode: guarantee a full redraw even when nothing visibly changed */
+    lv_refr_now(s_disp);
+}
+
+/* The whole text of s_run in one line, drawn piece by piece on the 90x90 display. false: it does not move after all (no memory,
+ * no room for the line). */
+static bool draw_run(lv_color_t bg, int surface_h, render_run_t *r)
+{
+    const lv_font_t *font = font_for(RT_14);
+    const int h = small_h(), len = text_width(s_run.text, font);
+    if (s_run.y < 0 || s_run.y + h > surface_h || len <= s_run.w) {
+        return false;
+    }
+    uint16_t *px = heap_caps_malloc((size_t)len * h * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!px) {
+        ESP_LOGW(TAG, "no memory for a text of %d px", len);
+        return false;
+    }
+    for (int x = 0; x < len; x += KEY_W) {
+        lv_obj_t *root = new_screen(bg, KEY_W, KEY_H);
+        if (s_run.dim) {
+            lv_obj_set_style_bg_opa(new_rect(root, 0, 0, KEY_W, KEY_H, lv_color_black()), LV_OPA_70, 0);
+        }
+        lv_obj_t *lb = lv_label_create(root);
+        lv_label_set_long_mode(lb, LV_LABEL_LONG_CLIP);
+        lv_obj_set_size(lb, len + 1, h);
+        lv_obj_set_style_text_font(lb, font, 0);
+        lv_obj_set_style_text_color(lb, s_run.color, 0);
+        lv_label_set_text(lb, s_run.text);
+        lv_obj_set_pos(lb, -x, 0);
+        refresh();
+        const int w = len - x < KEY_W ? len - x : KEY_W;
+        for (int y = 0; y < h; y++) {
+            memcpy(px + (size_t)y * len + x, s_fb + (size_t)y * KEY_STRIDE, (size_t)w * 2);
+        }
+    }
+    *r = (render_run_t){ .px = px, .len = len, .x = s_run.x, .y = s_run.y, .w = s_run.w, .h = h };
+    const int place[4] = { r->x, r->y, r->w, r->h };
+    r->id = fnv(fnv(2166136261u, s_run.text, strlen(s_run.text)), place, sizeof(place));
+    return true;
+}
+
+void render_run_free(render_run_t *r)
+{
+    heap_caps_free(r->px);
+    memset(r, 0, sizeof(*r));
+}
+
+void render_run_copy(const render_run_t *r, int off, uint16_t *out, int stride)
+{
+    const int max = r->len - r->w;
+    off = off < 0 ? 0 : off > max ? max : off;
+    for (int y = 0; y < r->h; y++) {
+        memcpy(out + (size_t)y * stride, r->px + (size_t)y * r->len + off, (size_t)r->w * 2);
+    }
+}
+
+static esp_err_t render_surface(surface_t *sf, uint16_t *out, render_run_t *run)
+{
+    if (run) {
+        memset(run, 0, sizeof(*run));
+    } else {
+        sf->run = NULL;
+    }
     if (ensure_lock() != ESP_OK) {
         return ESP_ERR_NO_MEM;
     }
@@ -884,16 +1029,10 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
      * every use (sdkconfig.defaults also pins the cache size to 0).
      */
     lv_image_cache_drop(&dsc);
-    lv_obj_t *scr = lv_display_get_screen_active(s_disp);
-    lv_obj_clean(scr);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(scr, sf->present ? color565(sf->bg565) : lv_color_black(), 0);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
-    /* a w x h container: alignment below is relative to the surface, not to the 90x90 display */
-    lv_obj_t *root = lv_obj_create(scr);
-    lv_obj_remove_style_all(root);
-    lv_obj_set_pos(root, 0, 0);
-    lv_obj_set_size(root, sf->w, sf->h);
+    const lv_color_t bg = sf->present ? color565(sf->bg565) : lv_color_black();
+again:
+    s_run.on = false;
+    lv_obj_t *root = new_screen(bg, sf->w, sf->h);
     if (icon_src) {
         lv_obj_t *img = lv_image_create(root);
         lv_image_set_src(img, &dsc);
@@ -906,10 +1045,13 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
         draw_face(root, sf);
     }
     /* Side screens: replace what the font cannot draw (no tofu boxes; e.g. a Japanese track title without a user TTF). */
-    char clean[96];
+    char clean[RUN_TEXT_MAX], whole[RUN_TEXT_MAX];
     const char *text = sf->label;
     if (sf->side && sf->present) {
-        rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(RT_20), NULL);
+        if (sf->run) {   /* the first line of the label is the symbol of the mode; its text is cut */
+            snprintf(whole, sizeof(whole), "%.*s\n%s", (int)rt_first_line_len(sf->label), sf->label, sf->run);
+        }
+        rt_sanitize(clean, sizeof(clean), sf->run ? whole : sf->label, glyph_cb, (void *)font_for(RT_20), NULL);
         text = clean;
     }
     const builtin_icon_t *ic = icon_src || !sf->present || sf->art_size || (sf->symbol && !sf->side) ? NULL : builtin_icon_find(config_icon_builtin(sf->icon));
@@ -934,13 +1076,20 @@ static esp_err_t render_surface(const surface_t *sf, uint16_t *out)
     } else if (sf->present && !sf->side && sf->label[0]) {
         put_text(root, sf, sf->label, label_size(sf), LABEL, KEY_EDGE, KEY_EDGE, sf->w - 2 * KEY_EDGE, sf->h - 2 * KEY_EDGE, sf->pos, icon_src != NULL);
     }
-    lv_obj_invalidate(scr); /* FULL mode: guarantee a full redraw even when nothing visibly changed */
-    lv_refr_now(s_disp);
+    refresh();
     /* LVGL RGB565 is native little-endian: no byte swap needed. Crop to the surface width (row stride is KEY_STRIDE). */
     for (int y = 0; y < sf->h; y++) {
         memcpy(out + (size_t)y * sf->w, s_fb + (size_t)y * KEY_STRIDE, (size_t)sf->w * 2);
     }
-    lv_obj_clean(scr);                      /* drop references to icon/font before they can be freed */
+    if (s_run.on) {
+        if (draw_run(bg, sf->h, run)) {
+            render_run_copy(run, 0, out + (size_t)run->y * sf->w + run->x, sf->w);
+        } else {
+            sf->run = NULL;   /* at rest, cut to fit */
+            goto again;
+        }
+    }
+    lv_obj_clean(lv_display_get_screen_active(s_disp));   /* drop references to icon/font before they can be freed */
     lv_image_cache_drop(&dsc);
     if ((art || sf->art_size) && sf->art565) {
         lv_image_cache_drop(&art_dsc);
@@ -961,7 +1110,7 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out)
         .ram_image = k->image565,
         .ir = k->icon_r, .ig = k->icon_g, .ib = k->icon_b, .state = k->state, .state_text = k->state_text, .dimmed = k->dimmed,
     };
-    return render_surface(&sf, out);
+    return render_surface(&sf, out, NULL);
 }
 
 int render_face_art_size(const config_key_t *k, const render_face_t *f)
@@ -969,7 +1118,7 @@ int render_face_art_size(const config_key_t *k, const render_face_t *f)
     return k->label[0] || (f->caption && f->caption[0]) ? KEY_ART_NAMED : RENDER_KEY_ART_MAX;
 }
 
-esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out)
+esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_t *out, render_run_t *run)
 {
     if (!k || !f || !out) {
         return ESP_ERR_INVALID_ARG;
@@ -982,8 +1131,9 @@ esp_err_t render_key_face(const config_key_t *k, const render_face_t *f, uint16_
         .art565 = f->art ? f->image : NULL, .art_size = f->art ? render_face_art_size(k, f) : 0,
         .caption = k->label[0] ? k->label : f->caption,   /* a label the user configured wins over the service's caption */
         .own_caption = k->label[0] != 0,
+        .run = f->run && !k->label[0] ? f->caption : NULL,
     };
-    return render_surface(&sf, out);
+    return render_surface(&sf, out, run);
 }
 
 uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f)
@@ -991,7 +1141,7 @@ uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f)
     uint32_t h = render_key_sig(k);
     h = fnv(h, "F", 1);
     h = fnv(h, &f->sig, sizeof(f->sig));
-    uint8_t t[8] = { f->art, f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL };
+    uint8_t t[9] = { f->art, f->run, f->image != NULL, f->has_fg, f->fg[0], f->fg[1], f->fg[2], f->has_bg, f->symbol != NULL };
     h = fnv(h, t, sizeof(t));
     h = fnv(h, &f->bg565, sizeof(f->bg565));
     if (f->symbol) {
@@ -1004,7 +1154,7 @@ uint32_t render_key_face_sig(const config_key_t *k, const render_face_t *f)
     return h;
 }
 
-esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
+esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out, render_run_t *run)
 {
     if (!d || !out) {
         return ESP_ERR_INVALID_ARG;
@@ -1015,8 +1165,9 @@ esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out)
         .has_value = d->has_value, .value = d->value, .vmin = d->vmin, .vmax = d->vmax, .bar = d->bar,
         .ram_image = d->image565, .side = true, .ir = d->icon_r, .ig = d->icon_g, .ib = d->icon_b, .base_label = d->base_label,
         .dimmed = d->dimmed, .choosing = d->choosing, .art = d->art, .art_tag = d->art_tag, .row = d->row, .art565 = d->art565,
+        .run = d->run && d->run[0] ? d->run : NULL,
     };
-    return render_surface(&sf, out);
+    return render_surface(&sf, out, run);
 }
 
 uint32_t render_side_sig(const config_knob_disp_t *d)
@@ -1043,6 +1194,10 @@ uint32_t render_side_sig(const config_knob_disp_t *d)
     h = fnv(h, art, sizeof(art));
     if (d->art) {
         h = fnv(h, &d->art_gen, sizeof(d->art_gen));
+    }
+    if (d->run) {
+        h = fnv(h, "R", 1);
+        h = fnv(h, d->run, strlen(d->run));
     }
     h = fnv(h, &d->has_value, 1);
     if (d->has_value) {

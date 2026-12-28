@@ -325,6 +325,37 @@ int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t 
     return size;
 }
 
+bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f)
+{
+    char out[LINE_MAX_BYTES];
+    rt_out_t o = { .out = out, .cap = sizeof(out) };
+    for (int jp = 0; jp <= (size <= RT_14); jp++) {
+        const int n = wrap(text, size, w, jp, 0, f, &o);
+        if (n >= 0 && n * f->line_h(f->ctx, size) <= h) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t rt_run_ms(int over)
+{
+    return RT_RUN_HOLD_MS + (over > 0 ? (uint32_t)over * 1000u / RT_RUN_PX_S : 0) + RT_RUN_END_MS;
+}
+
+int rt_run_offset(uint32_t ms, int over)
+{
+    if (over <= 0) {
+        return 0;
+    }
+    const uint32_t t = ms % rt_run_ms(over);
+    if (t < RT_RUN_HOLD_MS) {
+        return 0;
+    }
+    const uint32_t px = (t - RT_RUN_HOLD_MS) * RT_RUN_PX_S / 1000;
+    return px < (uint32_t)over ? (int)px : over;
+}
+
 int rt_service_min(const char *text)
 {
     uint32_t c;

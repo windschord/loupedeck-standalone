@@ -816,8 +816,17 @@ svc_dial_rel_t svc_dial_relation(const svc_mode_t *acting, const svc_mode_t *oth
 
 void svc_dial_touch(svc_dial_t *d, uint64_t now)
 {
-    if (d->cand_pending) {
+    if (d->cand_pending && d->cancel_at < now + d->flush_ms[d->cur]) {
         d->cancel_at = now + d->flush_ms[d->cur];
+    }
+}
+
+void svc_dial_hold(svc_dial_t *d, uint64_t until, uint64_t now)
+{
+    const uint64_t max = now + SVC_DIAL_HOLD_MAX_MS;
+    until = until < max ? until : max;
+    if (d->cand_pending && d->cancel_at < until) {
+        d->cancel_at = until;
     }
 }
 
