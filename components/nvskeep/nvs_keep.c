@@ -1,4 +1,4 @@
-#include "nvs_keep.h"
+#include "nvs_keep_priv.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -263,11 +263,64 @@ static bool copy_all(bool (*fn)(const nvs_entry_info_t *))
     return entries_all(KEEP_LABEL, fn, &n) && n == s_entries;
 }
 
+/* The library does not report every read, write or erase that fails, above all not while it tidies up in nvs_flash_init(): it goes
+ * on with what it has in RAM, which is not what is in the flash. Entries then seem not to be there, are removed as left over, or are
+ * damaged by the next write. So all of them are watched (--wrap in CMakeLists.txt): after a failure the library cannot write any
+ * more until NVS is opened again. */
+static volatile bool s_failed, s_open;
+
+static esp_err_t watch(const esp_partition_t *p, esp_err_t err)
+{
+    if (err != ESP_OK && s_nvs && p->address == s_nvs->address) {
+        s_failed = true;
+    }
+    return err;
+}
+static bool blocked(const esp_partition_t *p) { return s_open && s_failed && p->address == s_nvs->address; }
+
+/* Tidying up is also needed to read what an interrupted write left. In a view it is only done in the library's RAM. */
+static bool is_view(const esp_partition_t *p) { return p == &s_view || p == &s_keep_view; }
+
+#define WRAP(name, ...) \
+    esp_err_t __real_##name(const esp_partition_t *p, size_t at, __VA_ARGS__); \
+    esp_err_t __wrap_##name(const esp_partition_t *p, size_t at, __VA_ARGS__); \
+    esp_err_t __wrap_##name(const esp_partition_t *p, size_t at, __VA_ARGS__)
+WRAP(esp_partition_read, void *to, size_t size) { return watch(p, __real_esp_partition_read(p, at, to, size)); }
+WRAP(esp_partition_read_raw, void *to, size_t size) { return watch(p, __real_esp_partition_read_raw(p, at, to, size)); }
+WRAP(esp_partition_write, const void *from, size_t size)
+{
+    return is_view(p) ? ESP_OK : blocked(p) ? ESP_FAIL : watch(p, __real_esp_partition_write(p, at, from, size));
+}
+WRAP(esp_partition_write_raw, const void *from, size_t size)
+{
+    return is_view(p) ? ESP_OK : blocked(p) ? ESP_FAIL : watch(p, __real_esp_partition_write_raw(p, at, from, size));
+}
+WRAP(esp_partition_erase_range, size_t size)
+{
+    return is_view(p) ? ESP_OK : blocked(p) ? ESP_FAIL : watch(p, __real_esp_partition_erase_range(p, at, size));
+}
+
+bool nvs_keep_failed(void) { return s_failed; }
+
+static void nvs_close_all(void)
+{
+    nvs_flash_deinit();
+    s_open = false;
+}
+
+static esp_err_t nvs_init(void)
+{
+    s_failed = false;
+    s_open = true;
+    const esp_err_t err = nvs_flash_init();
+    return err == ESP_OK && s_failed ? ESP_FAIL : err;
+}
+
 /* As at the next boot: what the library has in RAM may be better than what is in the flash */
 static bool reopen(void)
 {
-    nvs_flash_deinit();
-    return nvs_flash_init() == ESP_OK;
+    nvs_close_all();
+    return nvs_init() == ESP_OK;
 }
 
 /* In nvs: the crc of a copy that is completely in nvs again, but could not be erased. Nothing is added from it any more: what is
@@ -324,22 +377,24 @@ static esp_err_t open_view(const esp_partition_t *p, const char *label)
 static esp_err_t open_read_only(const esp_partition_t *p, nvs_keep_result_t *result)
 {
     *result = NVS_KEEP_READ_ONLY;
-    ESP_LOGE(TAG, "NVS could not be repaired and is only read: nothing was erased, but changes of the password, API tokens and "
-                  "service links are refused until a restart can repair it");
-    return open_view(p, NVS_LABEL);
+    ESP_LOGE(TAG, "NVS could not be repaired or written and is only read: nothing was erased, but changes of the password, API tokens "
+                  "and service links are refused until it can");
+    s_failed = false;       /* a view is right whatever failed before */
+    const esp_err_t err = open_view(p, NVS_LABEL);
+    return err == ESP_OK && s_failed ? ESP_FAIL : err;
 }
 
 /* While the copy stays and would be added again, nvs must not take changes: what the user deletes would come back. */
 static bool nvs_read_only(nvs_keep_result_t *result)
 {
     for (int i = 0; i < 3; i++) {
-        nvs_flash_deinit();
+        nvs_close_all();
         if (open_read_only(s_nvs, result) == ESP_OK) {
             return true;
         }
         reopen();       /* the library may have to tidy up first */
     }
-    nvs_flash_deinit();
+    nvs_close_all();
     return false;
 }
 
@@ -383,7 +438,7 @@ static nvs_now_t nvs_now(void)
         return NVS_EMPTY;
     }
     for (int i = 0; i < 3; i++) {
-        const esp_err_t err = nvs_flash_init();
+        const esp_err_t err = nvs_init();
         if (err == ESP_OK) {
             return NVS_USED;
         }
@@ -413,7 +468,7 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
     const bool may_be_done = now == NVS_USED && s_unsure;       /* then nothing may be added */
     bool ok = !may_be_done && copy_all(NULL);
     if (now == NVS_EMPTY) {
-        ok = ok && esp_partition_erase_range(s_nvs, 0, s_nvs->size) == ESP_OK && nvs_flash_init() == ESP_OK && copy_all(entry_write) &&
+        ok = ok && esp_partition_erase_range(s_nvs, 0, s_nvs->size) == ESP_OK && nvs_init() == ESP_OK && copy_all(entry_write) &&
              reopen() && copy_all(entry_same);
     } else if (now == NVS_USED && !may_be_done) {
         for (int i = 0; i < 3; i++) {
@@ -455,7 +510,7 @@ static esp_err_t repair(bool resumed, nvs_keep_result_t *result)
         }
     }
     nvs_flash_deinit_partition(KEEP_LABEL);
-    nvs_flash_deinit();
+    nvs_close_all();
     uint32_t crc;
     if (now == NVS_EMPTY && raw_copy(s_keep, s_nvs, s_nvs->size, &crc) && copy_drop()) {
         return open_read_only(s_nvs, result);
@@ -468,7 +523,7 @@ static bool can_fit(uint32_t *entries)
 {
     nvs_stats_t st = { 0 };
     bool ok = open_view(s_nvs, NVS_LABEL) == ESP_OK && nvs_get_stats(NVS_LABEL, &st) == ESP_OK && entries_all(NVS_LABEL, NULL, entries);
-    nvs_flash_deinit();
+    nvs_close_all();
     return ok && st.used_entries <= (s_nvs->size / SECTOR - 1) * PAGE_ENTRIES;
 }
 
@@ -484,7 +539,7 @@ static esp_err_t start(nvs_keep_result_t *result)
     *result = NVS_KEEP_AS_IS;
     s_nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NVS_LABEL);
     if (!s_nvs) {
-        return nvs_flash_init();
+        return nvs_flash_init();     /* says why */
     }
     s_keep = esp_partition_find_first(KEEP_TYPE, KEEP_SUBTYPE, KEEP_LABEL);
     if (s_keep && s_keep->size < s_nvs->size + SECTOR) {
@@ -512,9 +567,19 @@ static esp_err_t start(nvs_keep_result_t *result)
             break;
         }
     }
-    esp_err_t err = nvs_flash_init();
-    if (err != ESP_ERR_NVS_NO_FREE_PAGES) {
-        return err;
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 3; i++) {
+        err = nvs_init();
+        if (err == ESP_ERR_NVS_NO_FREE_PAGES) {
+            break;
+        }
+        if (err == ESP_OK || err == ESP_ERR_NVS_NEW_VERSION_FOUND || err == ESP_ERR_NO_MEM) {
+            return err;
+        }
+        nvs_close_all();
+    }
+    if (err != ESP_ERR_NVS_NO_FREE_PAGES) {     /* the flash fails: what is there can still be read */
+        return open_read_only(s_nvs, result);
     }
     uint32_t entries;
     if (s_keep && can_fit(&entries) && copy_make(entries)) {
@@ -523,8 +588,9 @@ static esp_err_t start(nvs_keep_result_t *result)
     return open_read_only(s_nvs, result);
 }
 
-esp_err_t nvs_keep_init(nvs_keep_result_t *result)
+esp_err_t nvs_keep_open(nvs_keep_result_t *result)
 {
+    nvs_close_all();
     const esp_err_t err = start(result);
     s_read_only = err == ESP_OK && *result == NVS_KEEP_READ_ONLY;
     return err;

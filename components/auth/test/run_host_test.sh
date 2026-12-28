@@ -24,6 +24,6 @@ sflags="-O1"
 cc -std=gnu99 -D_GNU_SOURCE $sflags -Wall -Wextra -Werror -I"$here/../include" -c "$here/auth_crypto_host.c" -o "$out/crypto.o"
 # shellcheck disable=SC2086
 cc -std=gnu99 -D_GNU_SOURCE $sflags -Dauth_pbkdf2_sha256=test_pbkdf2 -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" \
-   -I"$here/../../config/test/stubs" "$here/test_auth_service.c" "$here/../auth_core.c" "$here/../auth_store.c" \
+   -I"$here/../../nvskeep/include" -I"$here/../../config/test/stubs" "$here/test_auth_service.c" "$here/../auth_core.c" "$here/../auth_store.c" \
    "$here/../auth_reset.c" "$here/../auth_screen.c" "$out/crypto.o" -o "$out/test_auth_service"
 "$out/test_auth_service"

@@ -20,60 +20,40 @@ int test_pbkdf2(const uint8_t *pw, size_t pl, const uint8_t *salt, size_t sl, ui
     return auth_pbkdf2_sha256(pw, pl, salt, sl, iter > 1000 ? iter / 1000 : iter, out, outlen);
 }
 
-/* ---- NVS: the two keys of the namespace */
+/* ---- nvs_keep.h: the two keys of the namespace. That a save is all or nothing is tested in components/nvskeep */
 static struct { char rec[4096]; size_t n; bool ops; } g_nvs;
-static bool g_read_only, g_rec_fails, g_commit_fails, g_ops_fails;
-esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h)
+static bool g_read_only, g_fails;
+esp_err_t nvs_keep_save(const nvs_keep_item_t *item, int n)
+{
+    if (g_read_only || g_fails) {
+        return g_read_only ? ESP_ERR_NVS_READ_ONLY : ESP_FAIL;
+    }
+    for (int i = 0; i < n; i++) {
+        CHECK(strcmp(item[i].ns, "auth") == 0);
+        if (strcmp(item[i].key, NVS_KEY) == 0) {
+            CHECK(item[i].kind == NVS_KEEP_BLOB && item[i].len < sizeof(g_nvs.rec) && !memchr(item[i].value, 0, item[i].len));
+            memcpy(g_nvs.rec, item[i].value, item[i].len);
+            g_nvs.n = item[i].len;
+        } else {
+            CHECK(strcmp(item[i].key, NVS_KEY_OPS) == 0 && item[i].kind == NVS_KEEP_U8);
+            g_nvs.ops = item[i].value && *(const uint8_t *)item[i].value;
+        }
+    }
+    return ESP_OK;
+}
+esp_err_t nvs_keep_get(const char *ns, const char *key, nvs_keep_kind_t kind, void *out, size_t *len)
 {
     CHECK(strcmp(ns, "auth") == 0);
-    *h = 1;
-    return mode == NVS_READWRITE && g_read_only ? ESP_ERR_NVS_READ_ONLY : ESP_OK;
-}
-void nvs_close(nvs_handle_t h) { (void)h; }
-esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return g_commit_fails ? ESP_FAIL : ESP_OK; }
-esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
-{
-    (void)h;
+    if (kind == NVS_KEEP_U8) {
+        *(uint8_t *)out = 1;
+        return strcmp(key, NVS_KEY_OPS) == 0 && g_nvs.ops ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+    }
     if (strcmp(key, NVS_KEY) != 0 || !g_nvs.n) {
         return ESP_ERR_NVS_NOT_FOUND;
     }
+    CHECK(*len >= g_nvs.n);
     memcpy(out, g_nvs.rec, g_nvs.n);
     *len = g_nvs.n;
-    return ESP_OK;
-}
-esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len)
-{
-    (void)h;
-    if (g_rec_fails || strcmp(key, NVS_KEY) != 0 || len > sizeof(g_nvs.rec)) {
-        return ESP_FAIL;
-    }
-    memcpy(g_nvs.rec, v, len);
-    g_nvs.n = len;
-    return ESP_OK;
-}
-esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out)
-{
-    (void)h;
-    *out = 1;
-    return strcmp(key, NVS_KEY_OPS) == 0 && g_nvs.ops ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
-}
-esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v)
-{
-    (void)h;
-    g_nvs.ops = strcmp(key, NVS_KEY_OPS) == 0 && v;
-    return ESP_OK;
-}
-esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
-{
-    (void)h;
-    if (g_ops_fails) {
-        return ESP_FAIL;
-    }
-    if (strcmp(key, NVS_KEY) == 0) {
-        g_nvs.n = 0;
-    } else {
-        g_nvs.ops = false;
-    }
     return ESP_OK;
 }
 
@@ -165,7 +145,7 @@ static bool login(const char *pw) { return auth_service_login(pw, strlen(pw), 1,
 static void new_device(void)
 {
     memset(&g_nvs, 0, sizeof(g_nvs));
-    g_read_only = g_rec_fails = g_commit_fails = false;
+    g_read_only = g_fails = false;
     boot();
     CHECK(setup_screen("SETUP CODE") && setup(PW1) == AUTH_OK && shows(0, ""));
 }
@@ -188,10 +168,10 @@ static void test_reset_saved(void)
  * old password and without a way to save a new one. */
 static void test_reset_not_saved(void)
 {
-    for (int how = 0; how < 3; how++) {
+    for (int how = 0; how < 2; how++) {
         new_device();
         CHECK(auth_service_set_ops_open(true) == AUTH_OK);
-        *(how == 0 ? &g_read_only : how == 1 ? &g_rec_fails : &g_commit_fails) = true;
+        *(how == 0 ? &g_read_only : &g_fails) = true;
         const size_t before = g_nvs.n;
         g_notified = 0;
         press_reset();
@@ -200,13 +180,10 @@ static void test_reset_not_saved(void)
         g_notified = 0;
         pass_ms(DONE_SHOW_MS);
         CHECK(shows(0, "") && g_notified > 0);
-        if (how == 2) {
-            continue;       /* a commit that fails says nothing about what is stored */
-        }
         CHECK(g_nvs.n == before);
         boot();
         CHECK(shows(0, "") && login(PW1) && auth_service_ops_open());
-        g_read_only = g_rec_fails = false;      /* repaired: it works now */
+        g_read_only = g_fails = false;      /* repaired: it works now */
         press_reset();
         CHECK(shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI"));
         boot();
@@ -231,13 +208,25 @@ static void test_ops_not_saved(void)
     g_read_only = true;     /* off could not be saved: it stays on, also after a restart */
     CHECK(auth_service_set_ops_open(true) == AUTH_E_IO && !auth_service_ops_open() && !auth_service_ops_unsaved());
     CHECK(auth_service_set_ops_open(false) == AUTH_OK);     /* needed already, in NVS as well */
-    g_read_only = false;    /* reset, but the mark stays: without a password it says nothing, and the next password removes it */
+    /* open again although it was said that credentials are needed: every later save of the record sets that right, too */
+    g_read_only = false;
     CHECK(auth_service_set_ops_open(true) == AUTH_OK);
-    g_ops_fails = true;
+    g_fails = true;
+    CHECK(auth_service_set_ops_open(false) == AUTH_E_IO && auth_service_ops_unsaved() && g_nvs.ops);
+    g_fails = false;
+    char tok[AUTH_TOKEN_STR_LEN + 1];
+    uint32_t id;
+    CHECK(auth_service_token_create("a", 1, tok, &id) == AUTH_OK && !auth_service_ops_unsaved() && !g_nvs.ops);
+    /* left over from a password that is gone (an older firmware saved the two one after the other) */
     press_reset();
-    CHECK(auth_service_kind() == AUTH_UNSET && g_nvs.ops && !auth_service_ops_unsaved() && setup(PW2) == AUTH_E_IO);
-    g_ops_fails = false;
-    CHECK(setup(PW2) == AUTH_OK && !g_nvs.ops && !auth_service_ops_unsaved());
+    g_nvs.ops = true;
+    boot();
+    CHECK(auth_service_kind() == AUTH_UNSET && !g_nvs.ops);
+    g_nvs.ops = g_fails = true;
+    boot();
+    CHECK(auth_service_kind() == AUTH_UNSET && g_nvs.ops && !auth_service_ops_unsaved());
+    g_fails = false;
+    CHECK(setup(PW2) == AUTH_OK && !g_nvs.ops && !auth_service_ops_open());
 }
 
 static void test_reset_failed(void)

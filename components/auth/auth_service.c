@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 #include "auth_store.h"
 #include "nvs.h"
+#include "nvs_keep.h"
 
 static const char *TAG = "auth";
 
@@ -29,7 +30,7 @@ static bool s_crypto_ok;      /* RNG seeded and PBKDF2 self-test passed; otherwi
 static bool s_ops_unsaved;    /* s_lock: credentials are needed again for every API, but NVS still says that they are not */
 
 /* ---- credential storage: NVS namespace "auth", key "rec" (not LittleFS: POST /api/storage/format must not erase it).
- * One blob per commit: NVS keeps the old value until the new one is written, so a power cut leaves one complete record. */
+ * Every change is all or nothing, also after a restart (nvs_keep_save()): one complete record, and the setting that belongs to it. */
 #define NVS_NS  "auth"
 #define NVS_KEY "rec"
 /* u8, only present while the state / button press API is open (REQ-0034). Not part of the record: a firmware without this
@@ -39,91 +40,40 @@ static bool s_ops_unsaved;    /* s_lock: credentials are needed again for every 
 static int nvs_rd(void *ctx, char *buf, size_t cap, size_t *n)
 {
     (void)ctx;
-    nvs_handle_t h;
-    esp_err_t e = nvs_open(NVS_NS, NVS_READONLY, &h);
-    if (e == ESP_ERR_NVS_NOT_FOUND) {
-        return 1;   /* namespace never written: first boot */
-    }
-    if (e != ESP_OK) {
-        return -1;
-    }
-    size_t sz = cap;
-    e = nvs_get_blob(h, NVS_KEY, buf, &sz);
-    nvs_close(h);
-    if (e == ESP_ERR_NVS_NOT_FOUND) {
-        return 1;
-    }
-    if (e != ESP_OK) {
-        return -1;
-    }
-    *n = sz;
-    return 0;
+    *n = cap;
+    const esp_err_t e = nvs_keep_get(NVS_NS, NVS_KEY, NVS_KEEP_BLOB, buf, n);
+    return e == ESP_OK ? 0 : e == ESP_ERR_NVS_NOT_FOUND ? 1 : -1;   /* 1: never written, first boot */
 }
 
+static nvs_keep_item_t ops_item(bool open)
+{
+    static const uint8_t one = 1;
+    return (nvs_keep_item_t){ .ns = NVS_NS, .key = NVS_KEY_OPS, .kind = NVS_KEEP_U8, .value = open ? &one : NULL };
+}
+
+/* ctx: the auth_t that buf was made from */
 static int nvs_wr(void *ctx, const char *buf, size_t n)
 {
-    (void)ctx;
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
-        return -1;
-    }
-    esp_err_t e = nvs_set_blob(h, NVS_KEY, buf, n);
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
-    return e == ESP_OK ? 0 : -1;
-}
-
-static void nvs_er(void *ctx)
-{
-    (void)ctx;
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_key(h, NVS_KEY);
-        nvs_commit(h);
-        nvs_close(h);
-    }
+    const nvs_keep_item_t item[] = {
+        { .ns = NVS_NS, .key = NVS_KEY, .kind = NVS_KEEP_BLOB, .value = buf, .len = n },
+        ops_item(((const auth_t *)ctx)->ops_open),
+    };
+    return nvs_keep_save(item, 2) == ESP_OK ? 0 : -1;
 }
 
 static bool ops_open_read(void)
 {
-    nvs_handle_t h;
     uint8_t v = 0;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_u8(h, NVS_KEY_OPS, &v) != ESP_OK) {
-            v = 0;      /* missing or unreadable: credentials are needed */
-        }
-        nvs_close(h);
-    }
-    return v == 1;
-}
-
-static bool ops_open_put(bool open)
-{
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
-        return false;
-    }
-    esp_err_t e = open ? nvs_set_u8(h, NVS_KEY_OPS, 1) : nvs_erase_key(h, NVS_KEY_OPS);
-    if (e == ESP_ERR_NVS_NOT_FOUND) {
-        e = ESP_OK;     /* nothing to erase */
-    }
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
-    return e == ESP_OK;
+    return nvs_keep_get(NVS_NS, NVS_KEY_OPS, NVS_KEEP_U8, &v, NULL) == ESP_OK && v == 1;    /* missing or unreadable: credentials are needed */
 }
 
 static bool ops_open_write(bool open)
 {
-    const bool ok = ops_open_put(open);
+    const nvs_keep_item_t item = ops_item(open);
+    const bool ok = nvs_keep_save(&item, 1) == ESP_OK;
     s_ops_unsaved = !ok && ops_open_read();     /* after a failure s_auth.ops_open is always false */
     return ok;
 }
-
-static const auth_backend_t s_nvs = { .read = nvs_rd, .write = nvs_wr, .erase = nvs_er, .ctx = NULL };
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
@@ -148,11 +98,13 @@ void auth_service_clock_hint(uint32_t unix_s)
 /* Persist `cand` and, only if that worked, make it the live state. Called with the lock held. */
 static auth_err_t commit_locked(const auth_t *cand)
 {
-    if (auth_store_save_b(cand, &s_nvs) != AUTH_OK) {
+    const auth_backend_t be = { .write = nvs_wr, .ctx = (void *)cand };
+    if (auth_store_save_b(cand, &be) != AUTH_OK) {
         ESP_LOGE(TAG, "could not save the credential file");
         return AUTH_E_IO;
     }
     memcpy(&s_auth, cand, sizeof(s_auth));
+    s_ops_unsaved = false;
     return AUTH_OK;
 }
 
@@ -172,10 +124,7 @@ static bool do_reset(void)
     lock();
     memcpy(cand, &s_auth, sizeof(*cand));
     auth_reset_password(cand);
-    const bool saved = commit_locked(cand) == AUTH_OK;
-    if (saved && !ops_open_write(false)) {
-        ESP_LOGE(TAG, "reset: could not turn the API authentication back on in NVS (tried again before the next password is set)");
-    }
+    const bool saved = commit_locked(cand) == AUTH_OK;     /* credentials are needed again for every API: auth_reset_password() */
     unlock();
     free(cand);
     if (saved) {
@@ -226,7 +175,8 @@ esp_err_t auth_service_init(void)
         s_crypto_ok = false;
         ESP_LOGE(TAG, "PBKDF2 self-test FAILED: authentication is disabled (all protected endpoints refuse)");
     }
-    auth_load_result_t r = s_crypto_ok ? auth_store_load_b(&s_auth, &s_nvs) : AUTH_LOAD_CORRUPT;
+    const auth_backend_t be = { .read = nvs_rd };
+    auth_load_result_t r = s_crypto_ok ? auth_store_load_b(&s_auth, &be) : AUTH_LOAD_CORRUPT;
     if (!s_crypto_ok) {
         auth_init(&s_auth);
         s_auth.kind = AUTH_CORRUPT;
@@ -303,15 +253,6 @@ static auth_err_t install_password(const char *pw, size_t len, char *sid_out, bo
     memcpy(neu->trusted_ip, s_auth.trusted_ip, sizeof(neu->trusted_ip));
     neu->trusted_next = s_auth.trusted_next;
     neu->ops_open = s_auth.ops_open;
-    if (require_unset) {    /* first password: an "open" that a reset could not erase must not come back at the next boot */
-        neu->ops_open = false;
-        if (!ops_open_write(false)) {
-            unlock();
-            auth_wipe(neu, sizeof(*neu));
-            free(neu);
-            return AUTH_E_IO;
-        }
-    }
     e = commit_locked(neu);            /* sessions are not copied: every session is dropped */
     if (e == AUTH_OK && sid_out) {
         e = auth_session_create(&s_auth, now_ms(), sid_out);

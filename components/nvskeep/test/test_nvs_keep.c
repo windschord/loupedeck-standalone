@@ -1,4 +1,5 @@
-/* Host test for nvs_keep.c (REQ-0037): an NVS without a free page keeps every entry, whatever fails and whenever the power goes.
+/* Host test for nvs_keep.c (REQ-0037): an NVS without a free page keeps every entry, whatever fails and whenever the power goes;
+ * and for nvs_save.c (REQ-0037, REQ-0055): a save that failed changes nothing, also after a restart.
  * The NVS library is the real one. Each boot is a process of its own; the flash is shared memory. */
 #include <errno.h>
 #include <stdio.h>
@@ -24,6 +25,7 @@ typedef struct {
     int cut_at;         /* the power goes in the middle of this one (-1: never) */
     int fail_from, fail_to; /* these fail */
     char fail_on;       /* 'n': nvs, 'k': nvs_keep, 'b': both */
+    bool then_blind;    /* from the first of these on, nvs cannot be read either */
     int cut_part;       /* of 48: how much of the operation is done then; 0: half */
     int nvs_erased;     /* the operation that erased all of nvs */
     int wrong_at;       /* this write says it worked, but a bit is wrong */
@@ -96,6 +98,10 @@ static long op(const esp_partition_t *p, size_t at, size_t size)
     }
     const int n = g->ops++;
     if (n >= g->fail_from && n < g->fail_to && (g->fail_on == 'b' || (g->fail_on == 'k') == (p->address != 0))) {
+        if (g->then_blind) {
+            g->read_from = 0;
+            g->read_to = 1 << 30;
+        }
         return -1;
     }
     return n != g->cut_at ? (long)size : (long)(g->cut_part ? size * (size_t)g->cut_part / 48 : size / 2);
@@ -273,6 +279,7 @@ static void flash_ok(void)
     g->cut_part = 0;
     g->fail_from = g->fail_to = 0;
     g->fail_on = 0;
+    g->then_blind = false;
     g->wrong_at = -1;
     g->reads = g->read_from = g->read_to = 0;
     g->read_on = 0;
@@ -905,12 +912,483 @@ static void test_newer_version(void)
 }
 
 /* Each test starts from its own flash, so run_host_test.sh runs them at the same time. Argument: its number; none: all */
+/* ---- nvs_save.c: a save is all or nothing, now and after a restart */
+
+/* The values of generation n: a password record, a u8 that is only there in odd ones, a link of two keys */
+static char s_rec[1501], s_id[65], s_tok[580];
+static const uint8_t ONE = 1;
+static int gen_items(int n, nvs_keep_item_t it[4])
+{
+    memset(s_rec, 'a' + n % 26, sizeof(s_rec) - 1);
+    memset(s_rec + 700, '\n', 3);
+    memset(s_id, 'A' + n % 26, sizeof(s_id) - 1);
+    memset(s_tok, '0' + n % 10, sizeof(s_tok) - 1);
+    const size_t len = 900 + (size_t)(n * 97 % 600);
+    it[0] = (nvs_keep_item_t){ "auth", "rec", NVS_KEEP_BLOB, s_rec, len };
+    it[1] = (nvs_keep_item_t){ "auth", "ops_open", NVS_KEEP_U8, n % 2 ? &ONE : NULL, 0 };
+    it[2] = (nvs_keep_item_t){ "svc_x", "client_id", NVS_KEEP_STR, s_id, 0 };
+    it[3] = (nvs_keep_item_t){ "svc_x", "refresh", NVS_KEEP_STR, n % 3 ? s_tok : NULL, 0 };
+    return 4;
+}
+static bool item_is(const nvs_keep_item_t *it)
+{
+    static char b[4096];
+    size_t len = sizeof(b);
+    const esp_err_t err = nvs_keep_get(it->ns, it->key, it->kind, b, &len);
+    if (!it->value) {
+        return err == ESP_ERR_NVS_NOT_FOUND;
+    }
+    return err == ESP_OK && (it->kind == NVS_KEEP_U8 ? b[0] == *(const char *)it->value
+                             : len == (it->kind == NVS_KEEP_STR ? strlen(it->value) + 1 : it->len) && memcmp(b, it->value, len) == 0);
+}
+static bool gen_is(int n)
+{
+    nvs_keep_item_t it[4];
+    gen_items(n, it);
+    return item_is(&it[0]) && item_is(&it[1]) && item_is(&it[2]) && item_is(&it[3]);
+}
+static esp_err_t gen_save(int n)
+{
+    nvs_keep_item_t it[4];
+    return nvs_keep_save(it, gen_items(n, it));
+}
+static bool undo_there(void)
+{
+    nvs_handle_t h;
+    size_t n = 0;
+    const bool there = nvs_open("nvs_keep", NVS_READONLY, &h) == ESP_OK && nvs_get_str(h, "undo", NULL, &n) == ESP_OK;
+    nvs_close(h);
+    return there;
+}
+
+static int s_from, s_len, s_start;      /* what fails: how many operations, from which one of the save on */
+static bool s_still;                    /* the flash still fails at the next start */
+static uint8_t s_before[8 * SECTOR];
+static struct { int gen, ops; } *s_said;    /* shared: the generation that counts according to nvs_keep_save(); operations of the save */
+
+static void save_start(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK);
+    for (int i = 0; i <= s_start; i++) {        /* the pages are filled differently, one time also with a page to be moved */
+        CHECK(gen_save(i) == ESP_OK && gen_is(i));
+    }
+    s_said->gen = s_start;
+}
+static void save_fails(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && gen_is(s_said->gen));
+    const int ops = g->ops;
+    g->fail_from = ops + s_from;
+    g->fail_to = ops + s_from + s_len;
+    g->fail_on = 'n';
+    g->cut_at = s_len ? -1 : g->fail_from;
+    const int next = s_said->gen + 1;
+    const esp_err_t err = gen_save(next);
+    s_said->ops = g->ops - ops;
+    s_said->gen += err == ESP_OK;
+    CHECK(gen_is(s_said->gen));         /* what was said is so at once */
+    g->cut_at = -1;
+    if (s_from % 2) {                   /* works again: so does the next save, without a restart */
+        g->fail_from = g->fail_to = 0;
+        CHECK(gen_save(next + 1) == ESP_OK && gen_is(next + 1) && !undo_there());
+        s_said->gen = next + 1;
+    }
+}
+static void save_after(void)
+{
+    nvs_keep_result_t r;
+    if (s_still) {
+        g->fail_from = g->ops;
+        g->fail_to = g->ops + 100000;
+        g->fail_on = 'n';
+    }
+    CHECK(nvs_keep_init(&r) == ESP_OK && gen_is(s_said->gen));
+    g->fail_from = g->fail_to = 0;
+    if (!s_still) {
+        CHECK(!undo_there() && r == NVS_KEEP_AS_IS);
+        const int ops = g->ops;
+        CHECK(gen_save(s_said->gen) == ESP_OK && g->ops == ops);        /* nothing new: nothing written */
+        s_said->gen++;
+        CHECK(gen_save(s_said->gen) == ESP_OK && gen_is(s_said->gen));
+    }
+}
+static void save_prepare(void)
+{
+    flash_ok();
+    memset(g->nvs, 0xff, sizeof(g->nvs));
+    memset(g->keep, 0xff, sizeof(g->keep));
+    in_child(save_start);
+    memcpy(s_before, g->nvs, sizeof(s_before));
+}
+
+/* The flash fails for 1, 2, 5 .. operations, from every one of a save on, and also until after the next start */
+static void test_save_errors(void)
+{
+    static const int len[] = { 1, 2, 5, 20, 100000 };
+    for (s_start = 0; s_start < 14; s_start++) {
+        save_prepare();
+        for (size_t l = 0; l < sizeof(len) / sizeof(len[0]); l++) {
+            s_said->ops = 1 << 20;
+            for (s_from = 0; s_from < s_said->ops || s_from < 40; s_from++) {
+                s_len = len[l];
+                snprintf(g->now, sizeof(g->now), "save %d fails from %d for %d", s_start, s_from, s_len);
+                flash_ok();
+                memcpy(g->nvs, s_before, sizeof(s_before));
+                s_said->gen = s_start;
+                in_child(save_fails);
+                if (s_len > 100) {
+                    s_still = true;
+                    in_child(save_after);
+                    s_still = false;
+                }
+                flash_ok();
+                in_child(save_after);
+                in_child(save_after);
+            }
+        }
+    }
+}
+
+/* The power goes at every operation of a save, and again while the next start puts things right: all of the old values or all of
+ * the new ones */
+static void save_cut(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && gen_is(s_start));
+    g->cut_at = g->ops + s_from;
+    CHECK(gen_save(s_start + 1) == ESP_OK);
+}
+static void save_cut_boot(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && !undo_there() && gen_is(s_start) != gen_is(s_start + 1));
+}
+static void save_cut_after(void)
+{
+    save_cut_boot();
+    CHECK(gen_save(s_start + 2) == ESP_OK && gen_is(s_start + 2));
+}
+static void test_save_power_cut(void)
+{
+    static const int part[] = { 0, 7, 47 };
+    for (s_start = 0; s_start < 14; s_start++) {
+        save_prepare();
+        bool cut = true;
+        for (s_from = 0; cut; s_from++) {
+            for (int p = 0; p < 3; p++) {
+                snprintf(g->now, sizeof(g->now), "save %d power cut at %d %d", s_start, s_from, p);
+                flash_ok();
+                memcpy(g->nvs, s_before, sizeof(s_before));
+                g->cut_part = part[p];
+                g->cut_at = 1 << 30;
+                cut = in_child(save_cut) == 77;
+                if (cut && p > 0) {
+                    flash_ok();
+                    g->cut_part = part[p];
+                    g->cut_at = s_from * p % 23;
+                    in_child(save_cut_boot);
+                }
+                flash_ok();
+                in_child(save_cut_after);
+            }
+        }
+        CHECK(s_from > 30);
+    }
+}
+
+/* Many saves with the flash failing now and then, for a write, an erase or a read, also of another task that uses NVS directly.
+ * Not reads and writes at the same time until the restart: then what is saved can stay unknown (see nvs_save.c). */
+static unsigned s_seed;
+static unsigned rnd(unsigned n) { return (s_seed = s_seed * 1103515245u + 12345u) / 65536 % n; }
+static void save_many(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && gen_is(s_said->gen) && !undo_there());
+    for (int i = 0; i < 12; i++) {
+        static const int len[] = { 1, 1, 2, 3, 8, 40, 200 };
+        if (rnd(3) > 0) {
+            g->fail_from = g->ops + (int)rnd(60);
+            g->fail_to = g->fail_from + len[rnd(7)];
+            g->fail_on = 'n';
+        }
+        if (rnd(4) == 0) {
+            g->fail_from = g->fail_to = 0;
+            g->read_from = g->reads + (int)rnd(500);
+            g->read_to = g->read_from + len[rnd(7)];
+            g->read_on = 'n';
+        }
+        if (rnd(3) == 0) {
+            nvs_handle_t h;
+            if (nvs_open("crash", NVS_READWRITE, &h) == ESP_OK) {
+                nvs_set_blob(h, "r0", g_blob, 100 + rnd(400));
+                nvs_close(h);
+            }
+        }
+        const int next = s_said->gen + 1 + (int)rnd(5);
+        if (gen_save(next) == ESP_OK) {
+            s_said->gen = next;
+        }
+        g->read_from = g->read_to = 0;
+        CHECK(gen_is(s_said->gen));
+    }
+}
+static void test_save_many(void)
+{
+    s_start = 0;
+    for (unsigned seed = 0; seed < 400; seed++) {
+        save_prepare();
+        s_seed = seed;
+        for (int boot = 0; boot < 3; boot++) {
+            snprintf(g->now, sizeof(g->now), "many saves %u %d", seed, boot);
+            s_seed += 1000003u * (unsigned)boot;
+            in_child(save_many);
+            flash_ok();
+        }
+        in_child(save_after);
+    }
+}
+
+/* Not enough memory, or a read that fails: it is said, and nothing changes */
+static void save_no_memory(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK);
+    g->alloc_fail = g->allocs + s_from;
+    g->alloc_n = 1;
+    const int allocs = g->allocs;
+    s_said->gen += gen_save(s_start + 1) == ESP_OK;
+    s_said->ops = g->allocs - allocs > s_from;
+    g->alloc_fail = g->alloc_n = 0;
+    CHECK(gen_is(s_said->gen));
+}
+static void save_read_error(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK);
+    const int reads = g->reads;
+    g->read_from = reads + s_from;
+    g->read_to = g->read_from + s_len;
+    g->read_on = 'n';
+    s_said->gen += gen_save(s_start + 1) == ESP_OK;
+    s_said->ops = g->reads - reads > s_from;
+    g->read_from = g->read_to = 0;
+    CHECK(gen_is(s_said->gen));
+}
+static void test_save_other_errors(void)
+{
+    s_start = 5;
+    save_prepare();
+    for (int kind = 0; kind < 4; kind++) {
+        s_len = kind == 1 ? 1 : kind == 2 ? 3 : 1000;
+        s_said->ops = 1;        /* the error happened */
+        for (s_from = 0; s_said->ops; s_from++) {
+            snprintf(g->now, sizeof(g->now), "save: other error %d from %d", kind, s_from);
+            flash_ok();
+            memcpy(g->nvs, s_before, sizeof(s_before));
+            s_said->gen = s_start;
+            in_child(kind ? save_read_error : save_no_memory);
+            flash_ok();
+            in_child(save_after);
+        }
+        CHECK(s_from > (kind ? 50 : 5));
+    }
+}
+
+/* A write fails, and from then on nothing can be read: whether "undo" is gone is not known. What was said is still so when it
+ * works again. And a save after another task's failure needs no second try. */
+static void save_blind(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK);
+    const int ops = g->ops;
+    g->fail_from = ops + s_from;
+    g->fail_to = 1 << 30;
+    g->fail_on = 'n';
+    g->then_blind = true;
+    s_said->gen += gen_save(s_start + 1) == ESP_OK;
+    s_said->ops = g->ops - ops > s_from;
+    flash_ok();
+    CHECK(gen_is(s_said->gen) && !undo_there());
+}
+static void save_after_others(void)
+{
+    nvs_keep_result_t r;
+    nvs_handle_t h;
+    CHECK(nvs_keep_init(&r) == ESP_OK && nvs_open("crash", NVS_READWRITE, &h) == ESP_OK);
+    g->fail_from = g->ops + s_from;
+    g->fail_to = g->fail_from + 1;
+    g->fail_on = 'n';
+    s_said->ops = nvs_set_blob(h, "r0", g_blob, 400) != ESP_OK;
+    nvs_close(h);
+    g->fail_from = g->fail_to = 0;
+    CHECK(gen_save(s_start + 1) == ESP_OK && gen_is(s_start + 1));
+    s_said->gen = s_start + 1;
+}
+static void test_save_blind(void)
+{
+    s_start = 5;
+    save_prepare();
+    for (int kind = 0; kind < 2; kind++) {
+        s_said->ops = 1;
+        for (s_from = 0; s_said->ops; s_from++) {
+            snprintf(g->now, sizeof(g->now), "save: %s %d", kind ? "after others" : "blind", s_from);
+            flash_ok();
+            memcpy(g->nvs, s_before, sizeof(s_before));
+            s_said->gen = s_start;
+            in_child(kind ? save_after_others : save_blind);
+            flash_ok();
+            in_child(save_after);
+        }
+        CHECK(s_from > (kind ? 5 : 30));
+    }
+}
+
+/* A read fails at the start, after a save or after one that was interrupted: nothing is taken for left over and removed, and the
+ * right values are used, or the device starts again */
+static void boot_read_error(void)
+{
+    nvs_keep_result_t r;
+    g->read_from = s_from;
+    g->read_to = s_from + s_len;
+    g->read_on = 'n';
+    const esp_err_t err = nvs_keep_init(&r);
+    s_said->ops = g->reads > s_from;
+    g->read_from = g->read_to = 0;
+    CHECK(err != ESP_OK || gen_is(s_start));
+    /* nothing can be read: that is not "nothing is registered" */
+    CHECK(err != ESP_OK || r == NVS_KEEP_READ_ONLY || s_len < 100 || !s_said->ops);
+}
+static void test_save_boot_read_errors(void)
+{
+    static const int len[] = { 1, 3, 1 << 20 };
+    static uint8_t cut[sizeof(s_before)];
+    for (s_start = 0; s_start < 14; s_start++) {
+        save_prepare();
+        for (int kind = 0; kind < 6; kind++) {
+            memcpy(cut, s_before, sizeof(cut));
+            if (kind >= 3) {
+                flash_ok();
+                memcpy(g->nvs, s_before, sizeof(s_before));
+                g->cut_at = 1 << 30;
+                s_from = 25;        /* after "undo", and before it is removed again */
+                CHECK(in_child(save_cut) == 77);
+                memcpy(cut, g->nvs, sizeof(cut));
+            }
+            s_len = len[kind % 3];
+            s_said->ops = 1;
+            for (s_from = 0; s_said->ops; s_from++) {
+                snprintf(g->now, sizeof(g->now), "boot %d %d: read error at %d", s_start, kind, s_from);
+                flash_ok();
+                memcpy(g->nvs, cut, sizeof(cut));
+                s_said->gen = s_start;
+                in_child(boot_read_error);
+                flash_ok();
+                in_child(save_after);
+            }
+        }
+    }
+}
+
+/* The power goes in a save, then another firmware runs, which knows nothing of nvs_keep_save(), and the user registers something
+ * there: that counts, and the rest is as it was before the save */
+static void other_registers(void)
+{
+    nvs_handle_t h;
+    CHECK(nvs_flash_init() == ESP_OK && nvs_open("svc_x", NVS_READWRITE, &h) == ESP_OK);
+    CHECK(nvs_set_str(h, "client_id", "other") == ESP_OK);
+    nvs_close(h);
+}
+static void other_kept(void)
+{
+    nvs_keep_result_t r;
+    nvs_keep_item_t it[4];
+    CHECK(nvs_keep_init(&r) == ESP_OK && !undo_there());
+    CHECK(has_str("svc_x", "client_id", "other"));
+    gen_items(s_start, it);
+    const bool old = item_is(&it[0]) && item_is(&it[1]) && item_is(&it[3]);
+    gen_items(s_start + 1, it);
+    CHECK(old != (item_is(&it[0]) && item_is(&it[1]) && item_is(&it[3])));
+    s_said->gen += old;
+}
+static void test_save_other_firmware(void)
+{
+    s_start = 4;
+    save_prepare();
+    s_said->gen = 0;
+    int code = 77;
+    for (s_from = 0; code == 77; s_from++) {
+        snprintf(g->now, sizeof(g->now), "save: other firmware %d", s_from);
+        flash_ok();
+        memcpy(g->nvs, s_before, sizeof(s_before));
+        g->cut_at = 1 << 30;
+        code = in_child(save_cut);
+        flash_ok();
+        in_child(other_registers);
+        in_child(other_kept);
+    }
+    CHECK(s_said->gen > 20);
+}
+
+/* What cannot be saved is refused before anything is written */
+static void save_refused(void)
+{
+    nvs_keep_result_t r;
+    static char big[4001];
+    memset(big, 'x', sizeof(big) - 1);
+    CHECK(nvs_keep_init(&r) == ESP_OK);
+    nvs_handle_t h, other;
+    CHECK(nvs_open("t", NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, "zero", "a\0b", 3) == ESP_OK);
+    CHECK(nvs_set_blob(h, "big", big, 4000) == ESP_OK && nvs_open("other", NVS_READWRITE, &other) == ESP_OK);
+    const int ops = g->ops;
+    nvs_keep_item_t it = { "t", "zero", NVS_KEEP_BLOB, "new", 3 };
+    CHECK(nvs_keep_save(&it, 1) == ESP_ERR_INVALID_SIZE);
+    it.key = "big";
+    CHECK(nvs_keep_save(&it, 1) == ESP_ERR_INVALID_SIZE && g->ops == ops);
+    char b[8];
+    size_t len = sizeof(b);
+    CHECK(nvs_keep_get("t", "zero", NVS_KEEP_BLOB, b, &len) == ESP_OK && len == 3 && memcmp(b, "a\0b", 3) == 0);
+    len = 2;
+    CHECK(nvs_keep_get("t", "zero", NVS_KEEP_BLOB, b, &len) == ESP_ERR_NVS_INVALID_LENGTH);
+    len = sizeof(b);
+    CHECK(nvs_keep_get("t", "none", NVS_KEEP_STR, b, &len) == ESP_ERR_NVS_NOT_FOUND);
+    CHECK(nvs_keep_get("none", "none", NVS_KEEP_STR, b, &len) == ESP_ERR_NVS_NOT_FOUND);
+    /* a normal save does not disturb who has NVS open */
+    CHECK(gen_save(1) == ESP_OK && nvs_set_u8(other, "x", 1) == ESP_OK);
+}
+static void save_read_only(void)
+{
+    nvs_keep_result_t r;
+    CHECK(nvs_keep_init(&r) == ESP_OK && r == NVS_KEEP_READ_ONLY);
+    nvs_handle_t h;
+    CHECK(nvs_open("auth", NVS_READONLY, &h) == ESP_OK);
+    const int ops = g->ops;
+    CHECK(gen_save(1) == ESP_ERR_NVS_READ_ONLY && g->ops == ops && nvs_keep_read_only());
+    uint8_t v = 0;
+    CHECK(nvs_get_u8(h, "ops_open", &v) == ESP_OK && v == 1);     /* not opened again for nothing */
+    v = 0;
+    CHECK(nvs_keep_get("auth", "ops_open", NVS_KEEP_U8, &v, NULL) == ESP_OK && v == 1);
+}
+static void test_save_refused(void)
+{
+    s_start = 0;
+    save_prepare();
+    in_child(save_refused);
+    full_nvs(false);
+    p_keep.size = SECTOR;       /* too small to repair nvs */
+    in_child(save_read_only);
+    p_keep.size = sizeof(g->keep);
+}
+
 int main(int argc, char **argv)
 {
     static void (*const tests[])(void) = {
         test_normal, test_repair, test_power_cut, test_errors, test_put_back, test_wrong_writes, test_read_errors, test_no_memory,
         test_other_firmware, test_other_firmware_errors, test_damaged_copy, test_read_only, test_newer_version,
-        test_partly_erased, test_copy_stays, test_copy_stays_unmarked,
+        test_partly_erased, test_copy_stays, test_copy_stays_unmarked, test_save_errors, test_save_power_cut,
+        test_save_many, test_save_other_errors, test_save_other_firmware, test_save_refused, test_save_blind,
+        test_save_boot_read_errors,
     };
     const int n = sizeof(tests) / sizeof(tests[0]), only = argc > 1 ? atoi(argv[1]) : -1;
     if (only >= n) {
@@ -918,6 +1396,10 @@ int main(int argc, char **argv)
     }
     g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (g == MAP_FAILED) {
+        return 1;
+    }
+    s_said = mmap(NULL, sizeof(*s_said), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (s_said == MAP_FAILED) {
         return 1;
     }
     values_init();
