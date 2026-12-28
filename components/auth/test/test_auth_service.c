@@ -1,4 +1,4 @@
-/* What the owner is told when the password, a token or the physical reset cannot be saved in NVS (REQ-0037), and what is then
+/* What the owner is told when the password, a token or the physical reset cannot be saved in NVS (REQ-0055), and what is then
  * in use now and after a restart: auth_service.c with NVS in RAM, and the texts on the device (auth_screen.c). */
 #include <stdarg.h>
 #include <stdio.h>
@@ -93,7 +93,7 @@ static void boot(void)
     s_reset_ok = s_ops_unsaved = false;
     s_last_view_key = 0;
     g_us = 1000000;
-    CHECK(auth_service_init(false) == ESP_OK);
+    CHECK(auth_service_init() == ESP_OK);
     auth_service_set_ui_notify(notified);
 }
 
@@ -183,7 +183,7 @@ static void test_reset_saved(void)
     CHECK(auth_service_kind() == AUTH_UNSET && setup(PW2) == AUTH_OK && login(PW2) && !auth_service_ops_open());
 }
 
-#define FAILED "RESET FAILED|NOTHING CHANGED|RESTART AND|TRY AGAIN"
+#define FAILED "RESET FAILED|RESTART|STILL FAILS?|REFLASH"
 /* Refused, and that is said: the old password works, now and after a restart. Nobody is locked out, as they would be without the
  * old password and without a way to save a new one. */
 static void test_reset_not_saved(void)
@@ -206,7 +206,7 @@ static void test_reset_not_saved(void)
         CHECK(g_nvs.n == before);
         boot();
         CHECK(shows(0, "") && login(PW1) && auth_service_ops_open());
-        g_read_only = g_rec_fails = false;      /* "try again": it works now */
+        g_read_only = g_rec_fails = false;      /* repaired: it works now */
         press_reset();
         CHECK(shows(AUTH_SCREEN_DONE, "PASSWORD|CLEARED|SET A NEW ONE|IN THE WEB UI"));
         boot();
@@ -238,25 +238,6 @@ static void test_ops_not_saved(void)
     CHECK(auth_service_kind() == AUTH_UNSET && g_nvs.ops && !auth_service_ops_unsaved() && setup(PW2) == AUTH_E_IO);
     g_ops_fails = false;
     CHECK(setup(PW2) == AUTH_OK && !g_nvs.ops && !auth_service_ops_unsaved());
-}
-
-/* NVS was erased at boot: a reset that fails does not hide that */
-static void test_creds_lost(void)
-{
-    char want[100];
-    memset(&g_nvs, 0, sizeof(g_nvs));
-    boot();
-    s_creds_lost = true;
-    g_read_only = true;
-    press_reset();
-    CHECK(shows(AUTH_SCREEN_ALERT, FAILED));
-    pass_ms(DONE_SHOW_MS);
-    snprintf(want, sizeof(want), "CREDENTIALS LOST|%s|ENTER IT IN|THE WEB UI", s_auth.setup_code);
-    CHECK(shows(AUTH_SCREEN_SETUP, want));
-    g_read_only = false;
-    press_reset();
-    pass_ms(DONE_SHOW_MS);
-    CHECK(setup_screen("SETUP CODE"));
 }
 
 static void test_reset_failed(void)
@@ -302,8 +283,8 @@ static void test_screen(void)
     CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_PROGRESS && strcmp(s.label[0], "RESET PW") == 0 && strcmp(s.label[2], "3 / 10 s") == 0);
     v = (auth_reset_view_t){ .setup_locked = true };
     CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_ALERT && strcmp(s.label[0], "SETUP LOCKED") == 0);
-    v = (auth_reset_view_t){ .setup_active = true, .creds_lost = true, .setup_code = "123456" };
-    CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_SETUP && strcmp(s.label[0], "CREDENTIALS LOST") == 0 && strcmp(s.label[1], "123456") == 0);
+    v = (auth_reset_view_t){ .setup_active = true, .setup_code = "123456" };
+    CHECK(auth_screen(&v, &s) && s.kind == AUTH_SCREEN_SETUP && strcmp(s.label[0], "SETUP CODE") == 0 && strcmp(s.label[1], "123456") == 0);
 }
 
 int main(void)
@@ -311,7 +292,6 @@ int main(void)
     test_reset_saved();
     test_reset_not_saved();
     test_ops_not_saved();
-    test_creds_lost();
     test_reset_failed();
     test_refused();
     test_screen();

@@ -27,7 +27,7 @@
 | 初回設定 | `POST /api/auth/setup` `{password, code}` | 未設定の間だけ + 本体画面のコード + CSRF 検査 |
 | 操作 | `GET /api/state`、`POST /api/press` | 認証必須 (セッション or Bearer)。§2.1 の設定で認証をオフにできる |
 | セッション限定 | `POST /api/auth/password`、`PUT /api/auth/settings`、`GET/POST /api/auth/tokens`、`DELETE /api/auth/tokens/{id}`、`POST /api/pc/pair`、`DELETE /api/pc` (PC エージェントのペアリング / 解除: API トークンでは PC リンクの接続先を変えられない。すでにペアリング済みなら `POST /api/pc/pair` は 409 で、先に解除が必要)、`POST /api/storage/format` (SD カードのペアリング記録も消えて PC リンクが解除されるので、解除と同じくセッション限定。消去を始めた後に一部が失敗しても RAM 上のペアリングは解除し、応答は 500 のまま) | パスワードのセッション (Bearer 不可) |
-| 保護 (セッション or Bearer) | **読み取りも含め上記以外すべて**: `GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/config/reset`、`GET /api/config/history` と `/api/config/history/*`、`POST /api/config/history/{id}/restore`、`GET /api/crashes` と `/api/crashes/*`、`POST /api/backup/secrets` と `/import`、`GET /api/services`、`POST /api/services/*`、`GET /api/pc`、`GET /api/pc/discover`、`GET /api/icons`、`GET/POST/DELETE /api/icons/*`、`GET/POST/DELETE /api/fonts/label.ttf`、`POST /api/actions/test` (`pc` アクションもここを通るので、認証なしでは PC へキー入力を送れない)、`GET /api/scripts`、`GET/PUT/DELETE /api/scripts/*`、`POST /api/scripts/reload`、`POST /api/scripts/safe_mode/clear`、`GET /api/scripts/log` | 認証必須 |
+| 保護 (セッション or Bearer) | **読み取りも含め上記以外すべて**: `GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/config/prepare`、`POST /api/config/reset`、`GET /api/config/history` と `/api/config/history/*`、`POST /api/config/history/{id}/restore`、`GET /api/crashes` と `/api/crashes/*`、`POST /api/backup/secrets` と `/import`、`GET /api/services`、`POST /api/services/*`、`GET /api/pc`、`GET /api/pc/discover`、`GET /api/icons`、`GET/POST/DELETE /api/icons/*`、`GET/POST/DELETE /api/fonts/label.ttf`、`POST /api/actions/test` (`pc` アクションもここを通るので、認証なしでは PC へキー入力を送れない)、`GET /api/scripts`、`GET/PUT/DELETE /api/scripts/*`、`POST /api/scripts/reload`、`POST /api/scripts/safe_mode/clear`、`GET /api/scripts/log` | 認証必須 |
 
 読み取り専用の GET も保護する理由: 設定・スクリプト (HA のトークンなどが書かれ得る)・以前の設定・落ちた記録 (メモリの一部とスクリプトの行を含む)・IP・シリアル番号・ログが読めるため。公開するのは UI の HTML と最小限のヘルスチェックだけ (§2.1 の設定をオフにした時は、`GET /api/state` の一部も)。OTA (#33)・マクロ (#32) は未実装だが、追加時は保護 (`AUTH_GUARD`) を必須にする。`POST /api/storage/format` (セッション限定) は SD カードの `loupedeck/` フォルダの中身を消すが、**認証情報は NVS にあるので消えない** (パスワード・トークンは変わらず、未認証の初回設定も受け付けない。REQ-0109)。これはホストテストでは検証できないため、CI の `scripts/check_auth_storage.sh` が「`components/config` と `h_storage_format` が NVS の API や `auth` 名前空間を参照しないこと、NVS 消去は `main/main.c` と `components/auth` だけ」をソース検査し、実機では docs/TESTING.md の手順で確認する。
 
@@ -53,7 +53,7 @@
 * `/api/press` で右端の丸ボタンを押しても、物理リセット (§5) と初回設定の再開には数えない (`ld_button_evt_t.remote`)。
 * `/api/press` は本体を振動させない。Loupedeck が未接続でも、起動から 60 秒以内の右端の丸ボタンでも、割り当てを実行する。回数の制限はないので、オフの間に大量に送られると本体の操作の取りこぼしが起き得る。
 * `PUT /api/auth/settings` は、パスワードが未設定なら 401 (`setup_required`)、NVS に保存できなければ 503。必須に戻す時は、保存できなくてもその場では必須になる (再起動するとオフに戻るので、やり直す)。
-* 保存先は NVS の名前空間 `auth`、キー `ops_open` (オフの間だけ存在)。`rec` に入れないのは、この設定を知らない以前のファームウェアに戻した時に、レコードの破損と扱われてトークンまで失わないようにするため。`config.json` に入れないのは、トークンでの設定の保存・設定の復元・SD カードの差し替えで認証が外れないようにするため。
+* 保存先は NVS の名前空間 `auth`、キー `ops_open` (オフの間だけ存在)。`rec` に入れないのは、この設定を知らないファームウェアが、レコードの破損と扱ってトークンまで失うのを避けるため (決めた時の理由。ダウングレードを認めなくなった後も、分けたままにする)。`config.json` に入れないのは、トークンでの設定の保存・設定の復元・SD カードの差し替えで認証が外れないようにするため。
 
 ## 3. 保存と比較
 
@@ -71,7 +71,6 @@ sum <ここまでの SHA-256>
 * パスワード: PBKDF2-HMAC-SHA256 (PSA Crypto の `psa_mac_*` (HMAC-SHA256) で実装したループ。長い計算中は 2048 回ごとに 1 tick 譲り、タスクウォッチドッグと他タスクを止めない)、salt は DRBG (§6) の乱数 16 バイト、**反復回数はレコードに保存** (定数 `AUTH_PBKDF2_ITERATIONS` を上げると、次の成功ログイン時に自動で再ハッシュ)。
 * トークンとセッション ID は SHA-256 のハッシュだけを保持 (平文は発行時の 1 回だけ)。ハッシュ・パスワードの比較はすべて定数時間 (`auth_ct_equal`、テーブル全件を走査して途中で抜けない)。
 * **NVS に空きページがない時 (`ESP_ERR_NVS_NO_FREE_PAGES`)**: 消さずに `components/nvskeep` が直す (REQ-0037)。NVS 全体を内蔵フラッシュの `nvs_keep` に写し、写し終えた印を付けてから、項目を 1 つずつ書き直し、開き直して読み比べる。途中で電源が切れたら次の起動で続ける。NVS に控えにないものが何もなければ (消している途中で切れた時も)、消して最初からやり直す。その間に、この処理のない以前のファームウェアを書き込んで使うと、そのファームウェアには何も登録されていないように見え、控えも残る。このファームウェアに戻した時は、以前のファームウェアで登録し直したものを優先し、足りないものだけを控えから戻す。戻し終えるまで控えを残し、起動のたびに続ける。戻しきれなかった起動では、足りないものがあるまま、読むだけにする (変更を受け付けると、消したものが次の起動で控えから戻るため)。控えにはパスワードのハッシュ・トークンのハッシュ・連携情報が入るので、直し終えたら消し、消し残しは次の起動で消す (SD カードには写さない)。控えを消せない時は、戻し終えたことを NVS に書いて、以後は控えから足さない (後で消したものが戻らない)。それを書けない時や、読んで確かめられない時は、読むだけにする。修理の途中の NVS をフラッシュから読めない時は、古い控えを見せずに再起動する。読めるのにライブラリが開けない時 (書き込みの故障が続く時など) だけは控えのほうを読むので、替える前のパスワードが通ることがある。印があるのに中身が書いた時と違う控えは、使わず、消さずに残してログに出す。直せない時は NVS を読むだけにする: ログインと連携は使えるが、変更は保存できない。Web UI でのパスワード・API トークンの変更は 503 で断り、物理リセットも画面に `RESET FAILED` を出して断り (§5)、元のまま変えない。連携先がその間に更新トークンを入れ替えると、今は使えるが、再起動の後に連携のやり直しが要ることがある (Web UI に出す)。Web UI の上には、保存できないことを出し続ける。漏れたトークンを取り消したい時や、最初からやり直すには `idf.py erase-flash`。
-* **NVS 全体の消去 (`nvs_flash_erase()` フォールバック)**: 起動時に NVS の形式が新しすぎる (`ESP_ERR_NVS_NEW_VERSION_FOUND`) と、`main/main.c` は NVS 全体を消去して続行する (本 PR で認証情報を NVS に置いたため、パスワードと全 API トークンもこの時に消える)。黙って初回設定に戻さないよう、消去した事実を `auth_service_init(nvs_was_erased)` に渡し、`ESP_LOGE` ("CREDENTIALS LOST") に記録し、パスワードが設定されるまで画面のセットアップコード表示の見出しを `CREDENTIALS LOST` にする。初回設定は通常どおりセットアップコードが必要なので、遠隔からの乗っ取りにはならない。ただし新品の初回起動など「元から何も無かった」場合も同じ表示になり得る (区別できない)。認証情報を専用の NVS パーティションに分け、そちらには消去フォールバックを掛けない案は、パーティション表の変更を伴うためこの PR では行わず、別 Issue (フォローアップ) とした。
 * **起動時の自己テスト**: `auth_service_init()` は乱数の初期化に続いて PBKDF2-HMAC-SHA256 の既知解テスト (RFC 7914 の c=1・64 バイト出力と、c=2 の値。ホストテストと同じ値) を実機の実装で実行する。失敗した場合は認証情報を一切扱わない (状態は `AUTH_CORRUPT` = 保護 API は 503、初回設定も物理リセットも拒否、ログに `ESP_LOGE`)。
 * **破損したレコードは fail closed**: 保護 API も初回設定も拒否し (503)、乗っ取りを防ぐ。復旧は物理リセットのみ (破損時はトークンも全消去)。
 * 最終使用日時は RAM のみ (再起動で消え、次に使われた時に更新)。本体には電池付きの時計が無く、起動後に SNTP (`pool.ntp.org`) で合わせる。まだ合っていない時は、パスワードの確認に通ったブラウザの時刻 (ログイン/設定/トークン発行のボディ) を採用する。`X-LD-Time` ヘッダは API トークンでも送れるので、時計には使わない。合った後はブラウザの時刻では変えない (時刻が合うまでの作成日時は「-」)。
@@ -105,7 +104,7 @@ sum <ここまでの SHA-256>
 2. 8 番目の丸ボタンを **10 秒間押し続ける**。キー画面の中段に `RESET PW / KEEP HOLDING / n / 10 s` と進捗が出る (途中で離す、または別のボタンを押すと取り消し)。
 3. 10 秒たつと確認画面 `RESET PW? / PRESS BTN 8 / TO CONFIRM / n s LEFT` になる。**15 秒以内に同じボタンをもう一度押す**と実行。15 秒たつか別のボタンを押すと取り消し。
 4. 実行すると「パスワードと全セッション」が消え、`PASSWORD / CLEARED / SET A NEW ONE / IN THE WEB UI` が出る。Web UI を開くと初回設定画面になる。
-   * **できなかった時** (内蔵フラッシュに保存できない、メモリ不足、起動時の自己テストの失敗) は、赤で `RESET FAILED / NOTHING CHANGED / RESTART AND / TRY AGAIN` を出し、パスワードもセッションも変えない。保存できないのに消すと、新しいパスワードも保存できないので、再起動して元のパスワードに戻るまで誰もログインできなくなるため。
+   * **できなかった時** (内蔵フラッシュに保存できない、メモリ不足、起動時の自己テストの失敗) は、赤で `RESET FAILED / RESTART / STILL FAILS? / REFLASH` を出し、パスワードもセッションも変えない。保存できないのに消すと、新しいパスワードも保存できないので、再起動して元のパスワードに戻るまで誰もログインできなくなるため。
 
 * **状態の確認とボタン操作の認証は必須に戻る** (§2.1)。
 * **API トークン、設定、スクリプトは残る** (コンテナ側の設定をやり直さずに済ませるため)。**パスワード未設定の間も、既存のトークンは Bearer で引き続き使える** (トークンで操作できる範囲は変わらない)。ブラウザのセッションは存在しない (全て破棄済み)。

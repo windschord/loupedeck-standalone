@@ -36,7 +36,7 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 extern const char icons_js_start[] asm("_binary_icons_js_start");
 extern const char icons_js_end[] asm("_binary_icons_js_end");
 
-#define JSON_MAX_BODY CONFIG_MAX_BYTES
+#define JSON_MAX_BODY CONFIG_MAX_FILE_BYTES
 
 static esp_err_t send_json(httpd_req_t *req, const char *status, const char *json)
 {
@@ -406,9 +406,9 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddBoolToObject(st, "config_recovered", si.config_recovered);
     cJSON_AddBoolToObject(st, "config_bad_saved", si.bad_saved); /* config.json.bad on the card holds the invalid file */
     cJSON_AddBoolToObject(st, "config_invalid_kept", si.invalid_kept); /* there is no such copy: a save tries again, then overwrites */
-    cJSON_AddNumberToObject(st, "config_newer_format", si.newer_format);        /* 0: no; see config.h for these three */
-    cJSON_AddNumberToObject(st, "config_converted_from", si.converted_from);
+    cJSON_AddNumberToObject(st, "config_converted_from", si.converted_from);    /* 0: no; see config.h for these two */
     cJSON_AddBoolToObject(st, "config_convert_failed", si.convert_failed);
+    cJSON_AddBoolToObject(st, "migrate_failed", si.migrate_failed);     /* they are still only there */
     cJSON_AddBoolToObject(st, "migrated", si.migrated); /* settings copied from the internal flash at this boot */
     if (known) {
         cJSON_AddStringToObject(st, "note", si.note);   /* free text: may quote the settings */
@@ -986,14 +986,9 @@ static esp_err_t h_clear_safe_mode(httpd_req_t *req)
     AUTH_GUARD(req);
     REQUIRE_SCRIPTING(req);
     esp_err_t cr = script_safe_mode_clear();
-    if (cr == ESP_ERR_INVALID_STATE) {   /* restart into safe mode committed: clearing now is pointless */
-        return send_error(req, "409 Conflict", "the device is restarting into safe mode; clear it after the restart");
-    }
-    if (cr == ESP_ERR_NOT_FINISHED) {    /* raced with a safe-mode entry that does not restart: retry right away */
-        return send_error(req, "409 Conflict", "safe mode was being entered at the same moment; try clearing again");
-    }
-    if (cr != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", "safe mode could not be cleared (NVS write failed)");
+    if (cr != ESP_OK) {     /* 409: the device is restarting into safe mode, or safe mode is just being entered */
+        return send_error(req, cr == ESP_ERR_INVALID_STATE || cr == ESP_ERR_NOT_FINISHED ? "409 Conflict" : "500 Internal Server Error",
+                          script_safe_mode_clear_error(cr));
     }
     cJSON *j = cJSON_CreateObject();
     cJSON_AddBoolToObject(j, "ok", true);
@@ -1226,7 +1221,7 @@ static esp_err_t send_pw_error(httpd_req_t *req, auth_err_t e)
     case AUTH_E_PW_CHARS: return send_error(req, "400 Bad Request", MSG_PW_CHARS);
     case AUTH_E_PW_SHORT: return send_error(req, "400 Bad Request", MSG_PW_SHORT);
     case AUTH_E_PW_LONG:  return send_error(req, "400 Bad Request", MSG_PW_LONG);
-    case AUTH_E_IO:       return send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした（フラッシュ未マウントか空き不足）");
+    case AUTH_E_IO:       return send_error(req, "503 Service Unavailable", "パスワードを保存できませんでした。" NVS_KEEP_ADVICE);
     case AUTH_E_STATE:    return send_error(req, "409 Conflict", "password is already set or the credential file is corrupt");
     default:              return send_error(req, "500 Internal Server Error", "internal error");
     }
@@ -1302,7 +1297,7 @@ static esp_err_t h_auth_settings(httpd_req_t *req)
     if (e != AUTH_OK) {
         return e == AUTH_E_STATE ? send_error(req, "409 Conflict", "no password is set")
                : required ? send_error(req, "503 Service Unavailable", "認証は必須に戻りましたが、保存できませんでした。再起動するとオフに戻るので、もう一度お試しください")
-                          : send_error(req, "503 Service Unavailable", "設定を保存できませんでした");
+                          : send_error(req, "503 Service Unavailable", "API の認証の変更を保存できませんでした。" NVS_KEEP_ADVICE);
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -1481,7 +1476,7 @@ static esp_err_t h_auth_tokens_create(httpd_req_t *req)
         } else if (e == AUTH_E_FULL) {
             r = send_error(req, "409 Conflict", "トークンは最大 8 個までです。不要なものを無効化してください");
         } else {
-            r = send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした");
+            r = send_error(req, "503 Service Unavailable", "API トークンを保存できませんでした。" NVS_KEEP_ADVICE);
         }
         auth_wipe(tok, sizeof(tok));
     }
@@ -1504,7 +1499,7 @@ static esp_err_t h_auth_tokens_delete(httpd_req_t *req)
         return send_error(req, "404 Not Found", "no such token");
     }
     if (e != AUTH_OK) {
-        return send_error(req, "503 Service Unavailable", "認証情報を保存できませんでした");
+        return send_error(req, "503 Service Unavailable", "API トークンの無効化を保存できませんでした。" NVS_KEEP_ADVICE);
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
@@ -1642,6 +1637,8 @@ static esp_err_t h_services_post(httpd_req_t *req)
  * The Web UI assembles the backup file itself from the existing APIs (config, scripts, icons). What lives only on the device are the
  * integration credentials, and the browser cannot encrypt them (plain HTTP: no crypto.subtle), so these endpoints do it:
  *   POST /api/config/validate        <config JSON>  -> 200 {"ok":true} | 400 {"error"}      (dry run of PUT /api/config)
+ *   POST /api/config/prepare         -> 200 {"ok":true} | 409 {"error"}: keep the config.json that a save would replace, or say why it
+ *                                    would be refused; called before the other parts of a restore are written
  *   POST /api/config/reset           {"confirm":"RESET"} -> config = firmware default (icons, scripts, credentials untouched)
  *   POST /api/backup/secrets         {"encrypt":bool,"passphrase":"..."} -> plain or encrypted envelope (backup.h)
  *   POST /api/backup/secrets/import  {"secrets":<envelope>,"passphrase":"...","dry_run":bool} -> per-service results
@@ -1692,13 +1689,25 @@ static esp_err_t h_config_validate(httpd_req_t *req)
         return body_failed(req, rr, "empty, oversized or unreadable body");
     }
     char err[128] = "";
-    cJSON *j = config_json_parse_limited(body, err, sizeof(err));
+    esp_err_t r = config_check_text(body, err, sizeof(err));
     free(body);
-    if (!j || config_check(j, err, sizeof(err)) != ESP_OK) {
-        cJSON_Delete(j);
+    if (r == ESP_ERR_NO_MEM) {
+        return send_error(req, "503 Service Unavailable", "out of memory");
+    }
+    if (r != ESP_OK) {
         return send_error(req, "400 Bad Request", err[0] ? err : "invalid config");
     }
-    cJSON_Delete(j);
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t h_config_prepare(httpd_req_t *req)
+{
+    AUTH_GUARD(req);
+    char err[256] = "";
+    esp_err_t r = config_prepare_save(err, sizeof(err));
+    if (r != ESP_OK) {
+        return send_error(req, "409 Conflict", err[0] ? err : "the current config cannot be kept");
+    }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
@@ -1809,7 +1818,7 @@ static esp_err_t h_backup_secrets_import(httpd_req_t *req)
     for (size_t i = 0; arr && i < n; i++) {
         const svc_service_t *s = svc_find(v[i].service);
         const char *status = "ok";
-        char msg[160] = "";
+        char msg[256] = "";
         if (!s || s->auth != SVC_AUTH_OAUTH_PKCE) {
             status = "skipped";
             strlcpy(msg, "この本体にこのサービスはありません", sizeof(msg));
@@ -1879,6 +1888,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/crashes",          .method = HTTP_GET,  .handler = h_list_crashes },
         { .uri = "/api/crashes/*",        .method = HTTP_GET,  .handler = h_get_crash },
         { .uri = "/api/config/validate", .method = HTTP_POST,  .handler = h_config_validate },
+        { .uri = "/api/config/prepare", .method = HTTP_POST,   .handler = h_config_prepare },
         { .uri = "/api/config/reset",   .method = HTTP_POST,   .handler = h_config_reset },
         { .uri = "/api/backup/secrets", .method = HTTP_POST,   .handler = h_backup_secrets },
         { .uri = "/api/backup/secrets/import", .method = HTTP_POST, .handler = h_backup_secrets_import },

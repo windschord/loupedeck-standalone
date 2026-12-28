@@ -51,6 +51,7 @@ policy:
     - components/services
     - components/spotify
     - components/storage
+    - components/upgrade
     - components/webui
   trace_tests:
     - components/loupedeck/test
@@ -60,11 +61,13 @@ policy:
     - components/crashlog/test
     - components/ipscreen/test
     - components/storage/test
+    - components/upgrade/test
     - components/webui/test
     - components/spotify/test
     - components/services/test
     - components/nvskeep/test
     - components/auth/test/test_auth_ops.c
+    - components/auth/test/test_auth_service.c
   # 実装側から除くパス（CHANGELOG.md・.github・.claude・docs・scripts/reqctl.py と Markdown の文書は常に除く）
   trace_exclude: []
   trace_inline_tests: false
