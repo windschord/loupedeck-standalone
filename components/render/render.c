@@ -70,7 +70,7 @@ static esp_err_t init_locked(void)
         return ESP_OK;
     }
     lv_init();
-    /* Without kerning, like the user's own font: the width of a text is the sum of its characters, which the Web UI can add up too (label_fit.js) */
+    /* Without kerning, like the user's own font: the width of a text is the sum of its characters, which the Web UI can add up too (labelFit) */
     static const lv_font_t *const builtin[RT_SIZES] = { &lv_font_montserrat_10, &lv_font_montserrat_12, &lv_font_montserrat_14, &lv_font_montserrat_16,
                                                         &lv_font_montserrat_18, &lv_font_montserrat_20, &lv_font_montserrat_28 };
     for (int i = 0; i < RT_SIZES; i++) {
@@ -133,10 +133,11 @@ static bool create_ttf(int size)
 static const lv_font_t *font_for(int size)
 {
     if (s_ttf_data && !s_ttf[size] && !s_ttf_bad[size] && !create_ttf(size)) {
-        s_ttf_bad[size] = true;   /* out of memory: the built-in font until the next load, not a try for every text */
+        s_ttf_bad[size] = true;   /* out of memory: until the next load, not a try for every text */
         ESP_LOGW(TAG, "label.ttf: no font of %d px", rt_px[size]);
     }
-    return s_ttf[size] ? s_ttf[size] : &s_builtin[size];
+    /* the size that was created with the file rather than a built-in font, which may lack the characters */
+    return s_ttf[size] ? s_ttf[size] : s_ttf[RT_14] ? s_ttf[RT_14] : &s_builtin[size];
 }
 
 /* (Re)load CONFIG_FONT_PATH if present. Caller holds s_lock and no LVGL object uses the fonts. */
@@ -391,16 +392,17 @@ static int small_h(void)
 #define KEY_EDGE 7
 #define SIDE_EDGE 7        /* left and right */
 #define SIDE_EDGE_Y 8
-#define LABEL RT_10        /* `floor` of rt_fit(): what the user wrote gets as small as it takes to show all of it... */
-#define SERVICE RT_14      /* ...but the title of a song, which can be long, only as small as it takes not to break a word */
+/* Smallest size (rt_fit()): all of what the user wrote is shown, the title of a song stays readable and is cut instead. */
+#define LABEL RT_10
+#define SERVICE RT_12
 
 /* `text` as large as it fits into the box, at most `start`; placed at the top, in the middle or at the bottom of it (config_label_pos_t). */
-static lv_obj_t *put_text(lv_obj_t *root, const surface_t *sf, const char *text, int start, int floor, int x, int y, int w, int h, int pos,
+static lv_obj_t *put_text(lv_obj_t *root, const surface_t *sf, const char *text, int start, int min, int x, int y, int w, int h, int pos,
                           bool readable)
 {
     char out[128];
     int lines;
-    const int size = rt_fit(text, start, floor, w, h, &s_fonts, out, sizeof(out), &lines);
+    const int size = rt_fit(text, start, min, w, h, &s_fonts, out, sizeof(out), &lines);
     const int th = lines * lv_font_get_line_height(font_for(size));
     lv_obj_t *lb = new_label(root, sf, w, size, out, readable);
     lv_obj_set_pos(lb, x, y + (pos == CONFIG_LABEL_TOP ? 0 : pos == CONFIG_LABEL_BOTTOM ? h - th : (h - th) / 2));
@@ -443,7 +445,7 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
     }
     if (rest[0]) {
         const int top = SIDE_EDGE_Y + hh + 2;
-        put_text(root, sf, rest, RT_20, SERVICE, SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER, readable);
+        put_text(root, sf, rest, RT_20, rt_is_symbol_line(head) ? SERVICE : LABEL, SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER, readable);
     }
 }
 
@@ -464,7 +466,7 @@ static int fit_number(char *num, size_t cap, double value, int start, int w)
 
 /*
  * Value layout of a side screen (60x90). horizontal: label on top, number in the middle, bar along the bottom.
- * vertical: bar down the right edge, label/number in the remaining 44px on the left.
+ * vertical: bar down the right edge, label/number in the remaining 37px on the left.
  */
 static void draw_value(lv_obj_t *scr, const surface_t *sf, const char *label, bool has_icon)
 {
@@ -593,19 +595,21 @@ static void draw_face(lv_obj_t *root, const surface_t *sf)
         rt_sanitize(clean, sizeof(clean), sf->caption, glyph_cb, (void *)font_for(RT_14), NULL);
         cap = clean[0] != 0;
     }
+    char out[128] = "";
+    int lines = 0, size = RT_14;
+    if (cap) {
+        size = rt_fit(clean, RT_14, sf->own_caption ? LABEL : SERVICE, sf->w - 2 * KEY_EDGE, 2 * small_h(), &s_fonts, out, sizeof(out), &lines);
+    }
     if (sf->symbol) {
         lv_obj_t *sy = lv_label_create(root);
         lv_obj_set_style_text_font(sy, symbol_font(), 0);
         lv_obj_set_style_text_color(sy, lv_color_make(sf->r, sf->g, sf->b), 0);
         lv_label_set_text(sy, sf->symbol);
-        lv_obj_align(sy, LV_ALIGN_CENTER, 0, cap ? -10 : 0);
+        lv_obj_align(sy, LV_ALIGN_CENTER, 0, lines > 1 ? -15 : cap ? -10 : 0);
     }
     if (!cap) {
         return;
     }
-    char out[128];
-    int lines;
-    const int size = rt_fit(clean, RT_14, sf->own_caption ? LABEL : SERVICE, sf->w - 2 * KEY_EDGE, 2 * small_h(), &s_fonts, out, sizeof(out), &lines);
     lv_obj_t *lb = new_label(root, sf, sf->w, size, out, true);   /* the strip is as wide as the key, the text is not */
     lv_obj_set_style_bg_opa(lb, LV_OPA_70, 0);
     lv_obj_align(lb, LV_ALIGN_BOTTOM_MID, 0, -KEY_EDGE);
@@ -636,9 +640,9 @@ static void put_icon(lv_obj_t *root, const builtin_icon_t *ic, int size, lv_colo
 }
 
 /* One line in `color`, at most small, in a line of the small font at x, y. */
-static lv_obj_t *put_line(lv_obj_t *root, const surface_t *sf, const char *text, int floor, lv_color_t color, int x, int y, int w, lv_text_align_t align)
+static lv_obj_t *put_line(lv_obj_t *root, const surface_t *sf, const char *text, int min, lv_color_t color, int x, int y, int w, lv_text_align_t align)
 {
-    lv_obj_t *lb = put_text(root, sf, text, RT_14, floor, x, y, w, small_h(), CONFIG_LABEL_CENTER, false);
+    lv_obj_t *lb = put_text(root, sf, text, RT_14, min, x, y, w, small_h(), CONFIG_LABEL_CENTER, false);
     lv_obj_set_style_text_color(lb, color, 0);
     lv_obj_set_style_text_align(lb, align, 0);
     return lb;
