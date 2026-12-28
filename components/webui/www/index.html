@@ -306,11 +306,11 @@ function setIcon(s,v){s.value=v;if(v&&s.value!==v){const o=document.createElemen
 /* ==LABELFIT-PURE-BEGIN== the size and the line breaks of a label as the device draws it (REQ-0057): the same steps as rt_fit() in
    components/render/render_text.c, compared by test/test_label_fit.js. Widths and line heights are those of the fonts in the firmware, for
    ' '..'~', '°' and '•', a base-36 digit of px each (checked by scripts/check_label_font.py in the firmware build). */
-const FIT_PX=[10,12,14,16,18,20,28], FIT_LH=[11,13,16,18,20,22,31], FIT_W=[
+const FIT_PX=[10,12,14,16,18,20,28], FIT_LH=[11,15,16,18,21,22,30], FIT_W=[
 '33476872334624247466766666226666a787876883576a887876687b777343656676764773363b7677454769665434643',
 '33587a83445735348477877787337777c999a889a4697baa9a977a9e888444767787874883373d888856587b776444754',
 '446a9ca3556835359588989899338888fabac99bb47a8dbcaca98bag9995558788a8a95aa4494fa9aa676a8d887545864',
-'446baeb355694646b699b9aaaa449999hccbdbacd58cafddcdca9dbibab56598aab9ba6bb45a4hbabb787b9e998656975',
+'446baeb355694646b699b9aaaa449999hcccdbacd58cafddcdca9dbibab56598aab9ba6bb45a4hbabb787b9e998656975',
 '557dbfc4667b4746c7aacabbcb44bbbajdedfcbef69dbhffdfdbbedkccc666b9bbcacb6cc55b5jcbcc797cagaa9656b86',
 '558eche4778c5857d7cbdcccdc55cccblffehddfg6aecjghehfccgenddd777caccebec7ee66c6ledee8a8ebibba767c86',
 '88bkhoj699bg6b6ajaggjghhih66ggggtllknjimn9ekhrnokokhgmkwjii9a9gehhjgjhajj88h8ujijjcecjgpfgfa8agc9'];
