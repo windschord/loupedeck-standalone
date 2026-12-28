@@ -301,7 +301,7 @@ esp_err_t script_safe_mode_clear(void)
         return ESP_ERR_TIMEOUT;   /* nothing changed: still in safe mode */
     case SCRIPT_CLEAR_NVS:
         script_log("ERROR: safe mode not cleared: NVS write failed (%s)", esp_err_to_name((esp_err_t)nerr));
-        return (esp_err_t)nerr;
+        return ESP_FAIL;        /* not nerr: it could be one of the numbers above */
     default:
         script_log("ERROR: safe mode not cleared: it was entered again meanwhile (no restart)");
         return ESP_ERR_NOT_FINISHED;
@@ -311,10 +311,13 @@ esp_err_t script_safe_mode_clear(void)
 const char *script_safe_mode_clear_error(esp_err_t e)
 {
     switch (e) {
-    case ESP_ERR_INVALID_STATE: return "再起動の途中のため、セーフモードを終えられませんでした。再起動した後に、もう一度再読込してください。";
-    case ESP_ERR_NOT_FINISHED:  /* it was entered at the same moment */
-    case ESP_ERR_TIMEOUT:       return "セーフモードを終えられませんでした。もう一度再読込してください。";
-    default:                    return "セーフモードの終了を保存できませんでした。" NVS_KEEP_ADVICE;
+    case ESP_ERR_INVALID_STATE: /* it starts in safe mode */
+        return "再起動の途中のため、セーフモードを終えられませんでした。再起動した後に、もう一度再読込してください。";
+    case ESP_ERR_NOT_FINISHED:      /* it was entered at the same moment */
+    case ESP_ERR_TIMEOUT:
+        return "セーフモードを終えられませんでした。もう一度再読込してください。";
+    default:
+        return "セーフモードの終了を保存できませんでした。" NVS_KEEP_ADVICE;
     }
 }
 

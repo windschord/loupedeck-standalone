@@ -54,8 +54,17 @@ const bytes = t => Buffer.byteLength(t) + 1;
 const task = src('script/script_task.c'), clear = task.slice(task.indexOf('script_safe_mode_clear_error(esp_err_t e)\n{'));
 const texts = [...clear.slice(0, clear.indexOf('\n}')).matchAll(/return "(.*?)"( NVS_KEEP_ADVICE)?;/g)].map(x => x[1] + (x[2] ? advice : ''));
 assert.strictEqual(texts.length, 3);
-for (const size of [...task.matchAll(/static char s_(?:reload|rl_done)_err\[(\d+)\]/g), ...src('webui/webui.c').matchAll(/char err\[(\d+)\] = "";\s+esp_err_t r = script_reload/g)].map(x => +x[1]))
-  for (const t of texts) assert(bytes(t) <= size, bytes(t) + ' > ' + size);
+// ... each for its own reason (REQ-0055): a restart that is under way and a busy moment are not a failure to save
+const codes = clear.slice(0, clear.indexOf('\n}')).split('return ').map(x => (x.match(/ESP_ERR_\w+|default/g) || []).join());
+assert.deepStrictEqual(codes, ['ESP_ERR_INVALID_STATE', 'ESP_ERR_NOT_FINISHED,ESP_ERR_TIMEOUT', 'default', '']);
+assert(/再起動した後/.test(texts[0]) && /もう一度再読込/.test(texts[1]) && texts[2].endsWith(advice));
+assert(/case SCRIPT_CLEAR_REBOOT:[^:]*?return ESP_ERR_INVALID_STATE;/.test(task.replace(/"[^"]*"/g, '')) && /case SCRIPT_CLEAR_BUSY:[^:]*?return ESP_ERR_TIMEOUT;/.test(task.replace(/"[^"]*"/g, '')));
+assert(/case SCRIPT_CLEAR_NVS:[^:]*?return ESP_FAIL;/.test(task.replace(/"[^"]*"/g, '')));
+assert(task.includes('strlcpy(s_reload_err, script_safe_mode_clear_error(cleared), sizeof(s_reload_err));'));
+assert(/cr == ESP_ERR_INVALID_STATE \|\| cr == ESP_ERR_NOT_FINISHED \? "409 Conflict" : "500 Internal Server Error",\s+script_safe_mode_clear_error\(cr\)/.test(src('webui/webui.c')));
+const sizes = [...task.matchAll(/static char s_(?:reload|rl_done)_err\[(\d+)\]/g), ...src('webui/webui.c').matchAll(/char err\[(\d+)\] = "";\s+esp_err_t r = script_reload/g)].map(x => +x[1]);
+assert.strictEqual(sizes.length, 3);
+for (const size of sizes) for (const t of texts) assert(bytes(t) <= size, bytes(t) + ' > ' + size);
 for (const t of refused('services/services.c')) assert(bytes(t + advice) <= +src('services/services.c').match(/#define ERR_MAX +(\d+)/)[1]);
 for (const [call, buf] of [['services_set_client_id(', 'err'], ['services_import_secrets(', 'msg']]) {
   const w = src('webui/webui.c'), i = w.indexOf(call), size = +w.slice(w.lastIndexOf('char ' + buf + '[', i)).match(/\[(\d+)\]/)[1];
