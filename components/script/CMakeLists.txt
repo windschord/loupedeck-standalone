@@ -4,7 +4,7 @@ idf_component_register(SRCS "script_vm.c" "script_mods.c" "script_task.c" "scrip
                        INCLUDE_DIRS "include"
                        REQUIRES cjson storage
                        PRIV_REQUIRES berry config actions crashlog services spotify loupedeck render esp_http_client esp-tls mbedtls esp_timer
-                                     esp_event freertos log nvs_flash esp_system)
+                                     esp_event freertos log nvs_flash nvskeep esp_system)
 
 if(CONFIG_LDP_TEST_DEFAULTS)
     target_add_binary_data(${COMPONENT_LIB} "test_defaults/main.be" TEXT)
