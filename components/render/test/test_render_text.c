@@ -23,22 +23,98 @@ static bool no_dots(void *ctx, uint32_t cp)
     (void)ctx;
     return cp >= 0x41 && cp < 0x7F;
 }
-static int w8(void *ctx, const char *s)   /* 8 px per byte */
+/* Fake fonts: a character is as wide as half the size, a Japanese one (3 bytes) as the size; a line is 2 px higher than the size. */
+static int fw(void *ctx, int size, const char *s)
 {
     (void)ctx;
-    return (int)strlen(s) * 8;
+    int n = 0;
+    for (; *s; s++) {
+        n += ((unsigned char)*s & 0xC0) == 0x80 ? 0 : (unsigned char)*s >= 0xE0 ? 2 : 1;
+    }
+    return n * rt_px[size] / 2;
+}
+static int fh(void *ctx, int size)
+{
+    (void)ctx;
+    return rt_px[size] + 2;
 }
 
-static int wkern(void *ctx, const char *s)   /* 8 px per byte, -1 px for each "AV" pair: NOT additive over fragments */
+static void fit(const char *text, int start, int floor, int w, int h, int size, const char *want)
 {
-    (void)ctx;
-    int w = (int)strlen(s) * 8;
-    for (const char *p = s; p[0] && p[1]; p++) {
-        if (p[0] == 'A' && p[1] == 'V') {
-            w--;
-        }
+    static const rt_fonts_t f = { fw, fh, NULL };
+    char out[128];
+    int lines = -1, n = 0;
+    const int got = rt_fit(text, start, floor, w, h, &f, out, sizeof(out), &lines);
+    for (const char *c = want; *want && c; c = strchr(c, '\n'), c = c ? c + 1 : NULL) {
+        n++;
     }
-    return w;
+    CHECK(got == size && lines == n && !strcmp(out, want), "'%s' in %dx%d: size %d '%s' (%d lines), want %d '%s'", text, w, h, got, out, lines, size,
+          want);
+}
+
+/* REQ-0056 */
+static void test_fit(void)
+{
+    /* a word is never broken: the size goes down until it fits, by one step at a time */
+    fit("Music", RT_20, RT_10, 76, 76, RT_20, "Music");
+    fit("Speaker", RT_20, RT_10, 70, 76, RT_20, "Speaker");      /* exactly as wide as the box */
+    fit("Speaker", RT_20, RT_10, 69, 76, RT_18, "Speaker");
+    fit("SmartHome", RT_14, RT_10, 62, 76, RT_12, "SmartHome");
+    fit("Dimmer", RT_14, RT_10, 35, 74, RT_10, "Dimmer");
+    fit("PC Mute", RT_20, RT_10, 50, 76, RT_20, "PC\nMute");     /* between words it may be */
+    fit("Living Room Light", RT_20, RT_10, 76, 76, RT_20, "Living\nRoom\nLight");
+    fit("a b c", RT_20, RT_10, 30, 76, RT_20, "a b\nc");
+    fit("NOT PAIRED", RT_14, RT_10, 76, 76, RT_14, "NOT PAIRED");
+    fit("Big", RT_28, RT_10, 76, 76, RT_28, "Big");
+    /* line breaks of the user, spaces, nothing at all */
+    fit("a\nb", RT_20, RT_10, 76, 76, RT_20, "a\nb");
+    fit("  a   b ", RT_20, RT_10, 76, 76, RT_20, "a   b");
+    fit("a \n b\n", RT_20, RT_10, 76, 76, RT_20, "a\nb");
+    fit("", RT_20, RT_10, 76, 76, RT_20, "");
+    fit("   ", RT_20, RT_10, 76, 76, RT_20, "");
+    /* too many lines: smaller, down to `floor`; there the last line is cut */
+    fit("Kitchen ceiling light", RT_14, RT_10, 49, 36, RT_10, "Kitchen\nceiling\nlight");
+    fit("Kitchen ceiling light", RT_14, RT_14, 49, 36, RT_14, "Kitchen\nceil...");
+    fit("Kitchen ceiling light", RT_20, RT_14, 49, 36, RT_14, "Kitchen\nceil...");
+    fit("Night Walk Home", RT_14, RT_14, 40, 16, RT_14, "Ni...");
+    fit("Kitchen ceiling light on", RT_14, RT_10, 35, 24, RT_10, "Kitchen\nceil...");
+    fit("a\nb\nc", RT_14, RT_10, 76, 24, RT_10, "a\nb...");
+    fit("a\nb \n ", RT_14, RT_10, 76, 32, RT_14, "a\nb");         /* nothing follows: no dots */
+    /* below `floor`, but only as far as it takes to keep a word whole */
+    fit("Unforgotten days of rain", RT_14, RT_14, 55, 24, RT_10, "Unforgotten\ndays of...");
+    /* a word that is too wide at every size */
+    fit("Unbelievable", RT_14, RT_14, 46, 36, RT_14, "Unb...");
+    fit("Unbelievable", RT_20, RT_10, 46, 74, RT_10, "Unbeli...");
+    fit("Unbelievable day", RT_14, RT_14, 46, 36, RT_14, "Unb...\nday");
+    fit("W", RT_14, RT_10, 3, 36, RT_10, "...");
+    /* a start below the floor is kept */
+    fit("Unbelievable", RT_12, RT_14, 40, 36, RT_12, "Unb...");
+    /* Japanese has no spaces: smaller to stay on one line down to 14 px, then broken between characters, but not before 、 or ー */
+    fit("照明", RT_20, RT_10, 76, 76, RT_20, "照明");
+    fit("リビング", RT_20, RT_10, 76, 76, RT_18, "リビング");
+    fit("リビングの照明", RT_20, RT_10, 76, 76, RT_14, "リビングの\n照明");
+    fit("あいうえお、か", RT_20, RT_10, 76, 76, RT_14, "あいうえ\nお、か");
+    fit("サーバールーム", RT_14, RT_10, 28, 76, RT_14, "サー\nバー\nルー\nム");
+    fit("PC照明", RT_14, RT_10, 28, 76, RT_14, "PC照\n明");
+    fit("曲曲曲曲曲曲曲曲", RT_14, RT_14, 46, 34, RT_14, "曲曲曲\n曲...");
+    /* bytes that are not UTF-8 end the text neither early nor late */
+    fit("a\xE3\x81", RT_14, RT_10, 76, 76, RT_14, "a\xE3\x81");
+    fit("\xFF\xFE", RT_14, RT_10, 76, 76, RT_14, "\xFF\xFE");
+    /* sizes that do not exist, a box lower than a line */
+    fit("ab", 99, RT_10, 76, 76, RT_28, "ab");
+    fit("ab", -1, RT_10, 76, 76, RT_10, "ab");
+    fit("ab cd", RT_14, RT_10, 16, 3, RT_10, "...");
+
+    /* the output buffer is never overrun, however long the text is */
+    static const rt_fonts_t f = { fw, fh, NULL };
+    char longw[300], out[8];
+    int lines;
+    memset(longw, 'x', sizeof(longw) - 1);
+    longw[sizeof(longw) - 1] = 0;
+    longw[150] = ' ';
+    memset(out, 'z', sizeof(out));
+    rt_fit(longw, RT_28, RT_10, 76, 76, &f, out, 7, &lines);
+    CHECK(strlen(out) < 7 && out[7] == 'z' && lines == 2, "long text: '%s', %d lines", out, lines);
 }
 
 static void san(const char *in, const char *want, int want_dropped, rt_glyph_fn f)
@@ -52,6 +128,7 @@ static void san(const char *in, const char *want, int want_dropped, rt_glyph_fn 
 
 int main(void)
 {
+    test_fit();
     san("Changes", "Changes", 0, ascii_sym);
     san("\xEF\x80\xA8\n58", "\xEF\x80\xA8\n58", 0, ascii_sym);                       /* symbol + text kept */
     san("\xEF\x80\xA8\n\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E", "\xEF\x80\xA8\n~", 3, ascii_sym);   /* Japanese only -> ~ */
@@ -89,32 +166,9 @@ int main(void)
     CHECK(rt_sanitize(sp4, sizeof(sp4), "a b", NULL, NULL, NULL) == 3 && !strcmp(sp4, "a b"), "space + char fit exactly");
     char sp4e[4];   /* ellipsis replacement: the space goes together with the "..." */
     CHECK(rt_sanitize(sp4e, sizeof(sp4e), "a \xE2\x80\xA6", ascii_sym, NULL, NULL) == 1 && !strcmp(sp4e, "a"), "no trailing space before '...': '%s'", sp4e);
-    CHECK(rt_words_fit("Play Pause", 80, w8, NULL), "10 chars fit 80? words 5 chars = 40");
-    CHECK(rt_words_fit("Play/Pause", 80, w8, NULL), "exactly 80");
-    CHECK(!rt_words_fit("Play/Pause", 79, w8, NULL), "word wider");
-    CHECK(!rt_words_fit("a\nVolumeX", 55, w8, NULL), "second line word wider");
-    CHECK(rt_words_fit("", 1, w8, NULL) && rt_words_fit(NULL, 1, w8, NULL) && rt_words_fit("x", 1, NULL, NULL), "trivial");
-    CHECK(rt_words_fit("  a  b ", 8, w8, NULL), "extra spaces");
     char longw[200];
     memset(longw, 'x', 150);
     longw[150] = 0;
-    CHECK(!rt_words_fit(longw, 100, w8, NULL), "absurd word does not fit");
-    CHECK(rt_words_fit(longw, 100000, w8, NULL), "absurd word fits a huge width");
-
-    char w64[65];   /* one word of 63 + 1 bytes is ONE word: 64 * 8 = 512 > 504 */
-    memset(w64, 'x', 64);
-    w64[64] = 0;
-    CHECK(!rt_words_fit(w64, 504, w8, NULL), "a word split across the measuring buffer is measured as a whole");
-    CHECK(rt_words_fit(w64, 512, w8, NULL), "...and fits its exact width");
-    char kw[65];   /* 62 x + "AV" = one word: 64 * 8 - 1 (kerning) = 511; summing fragments would give 512 */
-    memset(kw, 'x', 62);
-    memcpy(kw + 62, "AV", 3);
-    CHECK(rt_words_fit(kw, 511, wkern, NULL), "a kerned word is measured in one call (fits its real width)");
-    CHECK(!rt_words_fit(kw, 510, wkern, NULL), "...and not narrower");
-    char kl[201];   /* longer than the stack buffer: still ONE call */
-    memset(kl, 'x', 198);
-    memcpy(kl + 198, "AV", 3);
-    CHECK(rt_words_fit(kl, 200 * 8 - 1, wkern, NULL) && !rt_words_fit(kl, 200 * 8 - 2, wkern, NULL), "long kerned word");
     CHECK(rt_is_symbol_line("\xEF\x80\xA8"), "symbol");
     CHECK(rt_is_symbol_line("\xEF\x80\xA8\n58"), "only the first line counts");
     CHECK(rt_is_symbol_line(" \xEF\x80\xA8 "), "spaces around");

@@ -13,8 +13,6 @@ extern "C" {
 
 /** Does the font in use (including its fallback chain) have a glyph for this code point? */
 typedef bool (*rt_glyph_fn)(void *ctx, uint32_t cp);
-/** Pixel width of one single-line string in the font/size selected by the caller. */
-typedef int (*rt_width_fn)(void *ctx, const char *s);
 
 /**
  * Copy src to dst (cap bytes) replacing what the font cannot draw so no tofu box appears:
@@ -26,8 +24,27 @@ typedef int (*rt_width_fn)(void *ctx, const char *s);
  */
 size_t rt_sanitize(char *dst, size_t cap, const char *src, rt_glyph_fn has, void *ctx, int *dropped);
 
-/** true when every word (separated by space or newline) is at most max_w px wide with the given width function. */
-bool rt_words_fit(const char *text, int max_w, rt_width_fn width, void *ctx);
+/* Font sizes of the labels, smallest first: index into the pixel sizes 10, 12, 14, 16, 18, 20, 28 (rt_px). 14, 20 and 28 are what
+ * "small", "medium" and "large" stand for; the others are only used to make a text fit. */
+enum { RT_10, RT_12, RT_14, RT_16, RT_18, RT_20, RT_28, RT_SIZES };
+extern const uint8_t rt_px[RT_SIZES];
+
+/** The fonts: pixel width of one line of text, and the line height, at one of the sizes above. */
+typedef struct {
+    int (*width)(void *ctx, int size, const char *s);
+    int (*line_h)(void *ctx, int size);
+    void *ctx;
+} rt_fonts_t;
+
+/**
+ * REQ-0056: lay `text` out inside w x h px: the largest size <= start at which it is whole, broken only between words ('\n' and spaces;
+ * between Japanese characters from RT_14 down). Below `floor` it only gets smaller to keep a word whole, not to show more lines.
+ * What still does not fit is cut with "...": a word that is too wide even at RT_10 at its end (then in the size `floor`), too many lines
+ * at the end of the last one.
+ * Writes the lines to out (cap bytes, separated by '\n', never longer than w) and their number to *lines (0 for an empty text).
+ * Returns the size. The Web UI does the same (labelFit in www/label_fit.js; test/test_label_fit.sh compares the two).
+ */
+int rt_fit(const char *text, int start, int floor, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
 
 /** true when the line is non-empty and made only of symbol glyphs (private-use U+E000..F8FF, e.g. LV_SYMBOL_*) and spaces. */
 bool rt_is_symbol_line(const char *s);

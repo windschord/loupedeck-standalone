@@ -21,7 +21,7 @@ extern "C" {
  * Call from a normal task with a >= 8KB stack (the UI task); never from the USB callback context.
  *
  * If CONFIG_FONT_PATH exists it is used through LVGL tiny_ttf (the whole file
- * is held in PSRAM), otherwise the built-in Montserrat 14/20/28 (ASCII only) is used.
+ * is held in PSRAM), otherwise the built-in Montserrat (ASCII only) is used.
  */
 esp_err_t render_key(const config_key_t *k, uint16_t *out);
 
@@ -29,14 +29,14 @@ esp_err_t render_key(const config_key_t *k, uint16_t *out);
  * Compose a 60x90 side-screen image (the slot next to a knob) into `out` (LD_SIDE_PIXELS uint16_t, RGB565 LE, row-major
  * 60 wide). Same off-screen LVGL path, fonts and locking as render_key(): background colour, optional icon
  * CONFIG_ICON_DIR/<icon> (raw RGB565 LE 60x90 = CONFIG_SIDE_ICON_BYTES; a file of another size is ignored), label
- * (default small font, centered, wraps at 56px), and, when d->has_value, the number plus a horizontal or vertical bar
+ * (default small font, centered; as small as it takes to stay inside the visible part without breaking a word: rt_fit()), and, when d->has_value, the number plus a horizontal or vertical bar
  * (d->bar) filled according to [vmin, vmax]. !d->present renders black.
  */
 esp_err_t render_side(const config_knob_disp_t *d, uint16_t *out);
 /*
  * The frame of the Loupedeck Live covers the edge of the screen (REQ-0053, measured on photos of the device): of a key 5 px on every
  * side are hidden, of a side screen 6 px left and right, and the first 7 rows of the upper and the last 5 of the lower one. Pictures and
- * their names keep a little more distance, so that they are whole also when looked at from the side.
+ * text (REQ-0056) keep a little more distance, so that they are whole also when looked at from the side.
  */
 #define RENDER_SIDE_ART 44   /* side of d->art565; d->art draws it above the text (without its symbol line), inside the visible part */
 

@@ -1114,6 +1114,28 @@ requirements:
       - kind: manual
         ref: 実機で、バックアップファイルの config の format を 99 に書き換えて読み込み、ファームウェアを新しくしてから読み込み直す案内が出て、今の設定が変わらないことを確認する
         method: device
+  - id: REQ-0056
+    title: 本体の文字を欠けずに見せる
+    statement: システムは、キーとノブの横の画面の文字を、本体の縁に隠れない範囲に表示しなければならず、単語の途中で改行してはならない。設定した大きさで収まらない時は、収まる大きさまで文字を小さくしなければならない。最小の10ドットでも収まらない時は、末尾を「...」に替えて、続きがあることを示さなければならない。曲名など連携先から届く文字は、1つの単語が収まるなら14ドットより小さくせず、入りきらない分の末尾を「...」に替えなければならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-004
+    depends_on:
+      - REQ-0012
+    rationale:
+      why: ラベルは、キーを押す前に何のキーかを読み取るためのもので、端が欠けたり、単語の最後の1文字だけが次の行に落ちたりすると読み取りにくいため。設定した文字は、小さくなっても全部読めるほうがよい。連携先から届く文字は長さを選べないので、読める大きさを優先する
+      source: 2026-12-26 に所有者が実機の写真を示して「本体と Web 画面の見た目が違う」と伝えたことへの、開発側の案。文面と、10ドットと14ドットの値は、所有者の確認を待っている
+      decided_at: "2026-12-28"
+      tradeoff: 長いラベルは、これまでより小さく表示される。カーニング（文字の組み合わせごとの詰め）はやめる。文字の幅を足し算だけで求められ、Web 画面でも同じ結果になるため
+    verification:
+      - kind: test
+        ref: components/render/test/test_render_text.c::test_fit
+      - kind: acceptance
+        ref: 実機で、キーに「SmartHome」「Meeting」「Speaker」、上・中・下のノブの横に「Volume」「Dimmer」「Repeat」と設定し、普段座る位置から見る
+        observable: どの文字も端が欠けず、1行に収まる。「SmartHome」や「Dimmer」の最後の文字が、次の行に落ちない
+        method: device
 stories:
   - id: US-001
     as_a: Loupedeck Live の所有者
