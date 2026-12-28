@@ -30,7 +30,7 @@ static const svc_param_t P_CONTEXT[] = {
       .hint = "spotify:playlist:... または https://open.spotify.com/playlist/...", .check = spotify_check_context },
 };
 static const svc_param_t P_NOWPLAYING[] = {
-    { .name = "caption", .label = "ジャケットに重ねる文字", .type = SVC_P_ENUM, .choices = "none|title|artist",
+    { .name = "caption", .label = "ジャケットの下に出す文字", .type = SVC_P_ENUM, .choices = "none|title|artist",
       .choice_labels = "なし|曲名|アーティスト" },
 };
 static const svc_param_t P_TRACKLIST[] = {

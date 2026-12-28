@@ -88,15 +88,18 @@ bool svc_image_cached(const char *url);
 /* ---- keys (main.c) ---- */
 
 /** What the service of a configured key action wants that key to show (symbol / album art / caption). action: the key's action
- *  object; plain: the key has no label / icon of its own. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
-bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
-#define SVC_SIDE_ART 48              /* side of the square picture on a side screen */
+ *  object; own: SVC_OWN_* of the key. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
+bool services_key_face(const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out);
+/** Scale a whole face picture (SVC_FACE_PIXELS) down to size x size with rounded corners on bg565. */
+void services_fit_art(const uint16_t *face, uint16_t *out, int size, uint16_t bg565);
+#define SVC_SIDE_ART 44              /* side of the square picture on a side screen */
 #define SVC_SIDE_ART_PIXELS (SVC_SIDE_ART * SVC_SIDE_ART)
-#define SVC_SIDE_ART_RADIUS 4
+#define SVC_ART_RADIUS 4
 /** What the service dial on knob (1..6) of the active page shows besides its text. */
 typedef struct {
     bool choosing;                   /* a candidate that is not chosen yet: pressing the knob decides */
     bool art;                        /* the text belongs to a picture: leave the place for it even while it is not there yet */
+    bool tag;                        /* the knob has several modes: tell with the mode's symbol which one this is */
     bool has_image;                  /* img was filled: SVC_SIDE_ART square, RGB565 LE, rounded corners on bg565 */
     uint32_t sig;                    /* changes whenever the picture does; 0 = the text has none */
 } svc_side_face_t;

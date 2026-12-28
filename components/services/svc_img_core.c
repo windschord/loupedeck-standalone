@@ -38,30 +38,28 @@ bool svc_img_fit_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int 
     if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || sw > 4096 || sh > 4096) {
         return false;
     }
-    /* centre crop of the source to the aspect ratio dw:dh (compare sw*dh with sh*dw: no floating point) */
-    int cx = 0, cy = 0, cw = sw, ch = sh;
+    /* the part of the target that the whole picture covers (compare sw*dh with sh*dw: no floating point) */
+    int w = dw, h = dh;
     if ((long)sw * dh > (long)sh * dw) {
-        cw = (int)((long)sh * dw / dh);
-        if (cw < 1) {
-            cw = 1;
-        }
-        cx = (sw - cw) / 2;
-    } else if ((long)sw * dh < (long)sh * dw) {
-        ch = (int)((long)sw * dh / dw);
-        if (ch < 1) {
-            ch = 1;
-        }
-        cy = (sh - ch) / 2;
+        h = (int)((long)sh * dw / sw);
+        h = h < 1 ? 1 : h;
+    } else {
+        w = (int)((long)sw * dh / sh);
+        w = w < 1 ? 1 : w;
     }
-    for (int y = 0; y < dh; y++) {
-        int y0 = cy + (int)((long)y * ch / dh);
-        int y1 = cy + (int)((long)(y + 1) * ch / dh);
+    const int left = (dw - w) / 2, top = (dh - h) / 2;
+    if (w < dw || h < dh) {
+        memset(dst, 0, (size_t)dw * dh * sizeof(*dst));
+    }
+    for (int y = 0; y < h; y++) {
+        int y0 = (int)((long)y * sh / h);
+        int y1 = (int)((long)(y + 1) * sh / h);
         if (y1 <= y0) {
             y1 = y0 + 1;
         }
-        for (int x = 0; x < dw; x++) {
-            int x0 = cx + (int)((long)x * cw / dw);
-            int x1 = cx + (int)((long)(x + 1) * cw / dw);
+        for (int x = 0; x < w; x++) {
+            int x0 = (int)((long)x * sw / w);
+            int x1 = (int)((long)(x + 1) * sw / w);
             if (x1 <= x0) {
                 x1 = x0 + 1;
             }
@@ -75,7 +73,7 @@ bool svc_img_fit_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int 
                     n++;
                 }
             }
-            dst[(size_t)y * dw + x] = (uint16_t)((((r + n / 2) / n) << 11) | (((g + n / 2) / n) << 5) | ((b + n / 2) / n));
+            dst[(size_t)(top + y) * dw + left + x] = (uint16_t)((((r + n / 2) / n) << 11) | (((g + n / 2) / n) << 5) | ((b + n / 2) / n));
         }
     }
     return true;

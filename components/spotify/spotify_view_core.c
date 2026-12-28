@@ -1,4 +1,5 @@
 #include "spotify_view_core.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -287,6 +288,134 @@ bool spotify_parse_album_art(const char *json, char *url, size_t cap)
     bool ok = cJSON_IsObject(root) && spotify_pick_image(cJSON_GetObjectItem(root, "images"), SPOTIFY_ART_MIN_PX, url, cap);
     cJSON_Delete(root);
     return ok;
+}
+
+bool spotify_oembed_url(const char *uri, char *out, size_t cap)
+{
+    if (!uri || !out || cap == 0 || strncmp(uri, "spotify:", 8) != 0) {
+        return false;
+    }
+    const char *type = uri + 8, *id = strchr(type, ':');
+    if (!id || id == type || !id[1]) {
+        return false;
+    }
+    for (const char *p = type; *p; p++) {   /* a normalised URI: nothing in it needs escaping */
+        if (p != id && !isalnum((unsigned char)*p)) {
+            return false;
+        }
+    }
+    int n = snprintf(out, cap, "https://open.spotify.com/oembed?url=https%%3A%%2F%%2Fopen.spotify.com%%2F%.*s%%2F%s", (int)(id - type), type, id + 1);
+    return n > 0 && (size_t)n < cap;
+}
+
+bool spotify_parse_oembed(const char *json, char *name, size_t name_cap, char *art, size_t art_cap)
+{
+    if (!name || !name_cap || !art || !art_cap) {
+        return false;
+    }
+    name[0] = art[0] = 0;
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const cJSON *t = cJSON_GetObjectItem(root, "title"), *u = cJSON_GetObjectItem(root, "thumbnail_url");
+    if (cJSON_IsString(t)) {
+        svc_utf8_copy(name, name_cap, t->valuestring);
+    }
+    if (cJSON_IsString(u) && svc_img_url_ok(u->valuestring) && strlen(u->valuestring) < art_cap) {
+        strcpy(art, u->valuestring);
+    }
+    cJSON_Delete(root);
+    return art[0] != 0;
+}
+
+const spotify_cover_t *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask)
+{
+    if (!c || n <= 0 || !uri || !uri[0] || strlen(uri) >= sizeof(c[0].uri)) {
+        return NULL;
+    }
+    int at = -1, old = 0;
+    for (int i = 0; i < n && at < 0; i++) {
+        if (!strcmp(c[i].uri, uri)) {
+            at = i;
+        } else if (!c[i].uri[0] ? c[old].uri[0] != 0 : c[old].uri[0] && (int32_t)(c[i].used - c[old].used) < 0) {
+            old = i;
+        }
+    }
+    if (at < 0) {
+        at = old;
+        memset(&c[at], 0, sizeof(c[at]));
+        strcpy(c[at].uri, uri);
+        c[at].next_ms = now_ms;
+    }
+    c[at].used = clock;
+    if (now_ms >= c[at].next_ms) {
+        c[at].want = true;
+    }
+    if (ask && c[at].want) {
+        *ask = true;
+    }
+    return &c[at];
+}
+
+int spotify_cover_due(const spotify_cover_t *c, int n)
+{
+    for (int i = 0; c && i < n; i++) {
+        if (c[i].uri[0] && c[i].want) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool spotify_cover_expired(spotify_cover_t *c, int n, int64_t now_ms)
+{
+    bool any = false;
+    for (int i = 0; c && i < n; i++) {
+        if (c[i].uri[0] && !c[i].want && !c[i].told && now_ms >= c[i].next_ms) {
+            c[i].told = any = true;
+        }
+    }
+    return any;
+}
+
+bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *name, const char *art, int64_t now_ms)
+{
+    for (int i = 0; c && uri && uri[0] && i < n; i++) {
+        if (strcmp(c[i].uri, uri)) {
+            continue;
+        }
+        bool changed = false;
+        const bool have = art && art[0] && strlen(art) < sizeof(c[i].art);
+        c[i].want = c[i].told = false;
+        c[i].next_ms = now_ms + (have ? SPOTIFY_COVER_FRESH_MS : SPOTIFY_COVER_RETRY_MS);
+        if (have && strcmp(c[i].art, art)) {
+            strcpy(c[i].art, art);
+            changed = true;
+        }
+        if (name && name[0] && strlen(name) < sizeof(c[i].name) && strcmp(c[i].name, name)) {
+            strcpy(c[i].name, name);
+            changed = true;
+        }
+        return changed;
+    }
+    return false;
+}
+
+void spotify_cover_put_off(spotify_cover_t *c, int n, const char *uri, int64_t next_ms)
+{
+    for (int i = 0; c && uri && uri[0] && i < n; i++) {
+        if (!strcmp(c[i].uri, uri)) {
+            c[i].want = c[i].told = false;
+            c[i].next_ms = next_ms;
+        }
+    }
+}
+
+const char *spotify_idle_list(const char *playing, bool listed, const char *chosen, const char *first)
+{
+    char id[32];
+    if (playing && playing[0] && (listed || spotify_playlist_id(playing, id, sizeof(id)))) {
+        return playing;
+    }
+    return chosen && chosen[0] ? chosen : first ? first : "";
 }
 
 char *spotify_body_play_offset(const char *context_uri, const char *track_uri)

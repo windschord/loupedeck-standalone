@@ -133,9 +133,14 @@ typedef struct {
     bool has_bg;                 /* bg565 overrides the key's background */
     uint16_t bg565;
     bool has_image;              /* the 90x90 RGB565 LE image buffer passed to the hook was filled */
+    bool cover;                  /* the image is artwork: shown whole and smaller than the key, nothing over it, the caption below it */
     char caption[48];            /* one line at the bottom (ellipsis when too long); "" = none */
     uint32_t sig;                /* changes whenever anything above changes (redraw signature) */
 } svc_face_t;
+
+/** What the user gave a key of their own (bits, key_face()). */
+#define SVC_OWN_LABEL 1u
+#define SVC_OWN_ICON  2u
 
 /** A service-generated page of keys (e.g. Spotify track list): while active, it replaces the keys of the active config page. */
 typedef struct {
@@ -180,9 +185,9 @@ struct svc_service {
     /* cand: highlighted list index or -1; pending: ticks not yet sent (including the ones in flight) */
     void (*dial_view)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int cand, int pending,
                       svc_view_t *out);
-    /* Optional: what a key bound to `op` shows. plain = the key has no label / icon of its own (an explicit label always wins over
-     * automatic icons). img: SVC_FACE_PIXELS buffer for out->has_image. Called on the UI task: must not block on the network. */
-    bool (*key_face)(const svc_service_t *s, const char *op, const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
+    /* Optional: what a key bound to `op` shows. own = SVC_OWN_*: a label or an icon of the key's own always wins over an automatic
+     * icon. img: SVC_FACE_PIXELS buffer for out->has_image. Called on the UI task: must not block on the network. */
+    bool (*key_face)(const svc_service_t *s, const char *op, const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out);
     /* Optional: is what `op` switches on (1), off (0) or not known (-1)? text (cap bytes, "" before the call): a short ASCII text shown
      * instead of "On" / "Off". Called on the UI task: must not block on the network. */
     int (*key_state)(const svc_service_t *s, const char *op, char *text, size_t cap);
