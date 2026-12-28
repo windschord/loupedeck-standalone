@@ -631,7 +631,7 @@ static void task(void *arg)
                 }
             }
         }
-        hold_read();
+        hold_read();   /* always between the input and svc_dial_tick(): touching a dial ends what it was held for */
         now = now_ms();
         for (int p = 0; p < CONFIG_MAX_PAGES; p++) {
             for (int k = 1; k < KNOBS; k++) {
