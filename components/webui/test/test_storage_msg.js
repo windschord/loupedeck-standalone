@@ -39,8 +39,28 @@ const src = f => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
 for (const k of ['nvs', 'read_only', 'links_not_saved', 'api_auth_not_saved']) assert(src('webui/webui.c').includes('ToObject(' + (k === 'nvs' ? 'j' : 'nv') + ', "' + k + '"'), k);
 assert(/"api_auth_not_saved", auth_service_ops_unsaved\(\)/.test(src('webui/webui.c')) && /"read_only", nvs_keep_read_only\(\)/.test(src('webui/webui.c')));
 for (const k of ['unlink_pending', 'not_saved']) assert(src('services/services.c').includes('ToObject(o, "' + k + '"'), k);
-// ... and what was refused says that it was not saved (password, API without a login, new token, revoked token)
-assert.strictEqual((src('webui/webui.c').match(/"503 Service Unavailable", "(認証情報|設定)を保存できませんでした/g) || []).length, 4);
+// ... and what was refused says that it was not saved, and what to do next, in the same words everywhere
+const advice = src('nvskeep/include/nvs_keep.h').match(/#define NVS_KEEP_ADVICE "(.*)"/)[1];
+assert.strictEqual(advice, '再起動で直らなければ、ファームウェアを書き直してください。');
+const refused = f => [...src(f).matchAll(/"([^"\n]*保存できませんでした[^"\n]*。)" NVS_KEEP_ADVICE/g)].map(x => x[1]);
+assert.deepStrictEqual(refused('webui/webui.c'), ['パスワードを保存できませんでした。', 'API の認証の変更を保存できませんでした。',
+  'API トークンを保存できませんでした。', 'API トークンの無効化を保存できませんでした。']);
+assert.deepStrictEqual(refused('services/services.c'), ['連携を保存できませんでした。', 'Client ID を保存できませんでした。',
+  '連携情報を保存できませんでした。', '連携情報を保存できませんでした (Client ID だけ復元しました)。']);
+assert.deepStrictEqual(refused('script/script_task.c'), ['セーフモードの終了を保存できませんでした。']);
+assert(nvsMsg({ read_only: true }).endsWith('直らなければ、' + advice.split('、')[1]));
+// ... and fits into the buffers that carry it: it would be cut in the middle of a character
+const bytes = t => Buffer.byteLength(t) + 1;
+const task = src('script/script_task.c'), clear = task.slice(task.indexOf('script_safe_mode_clear_error(esp_err_t e)\n{'));
+const texts = [...clear.slice(0, clear.indexOf('\n}')).matchAll(/return "(.*?)"( NVS_KEEP_ADVICE)?;/g)].map(x => x[1] + (x[2] ? advice : ''));
+assert.strictEqual(texts.length, 3);
+for (const size of [...task.matchAll(/static char s_(?:reload|rl_done)_err\[(\d+)\]/g), ...src('webui/webui.c').matchAll(/char err\[(\d+)\] = "";\s+esp_err_t r = script_reload/g)].map(x => +x[1]))
+  for (const t of texts) assert(bytes(t) <= size, bytes(t) + ' > ' + size);
+for (const t of refused('services/services.c')) assert(bytes(t + advice) <= +src('services/services.c').match(/#define ERR_MAX +(\d+)/)[1]);
+for (const [call, buf] of [['services_set_client_id(', 'err'], ['services_import_secrets(', 'msg']]) {
+  const w = src('webui/webui.c'), i = w.indexOf(call), size = +w.slice(w.lastIndexOf('char ' + buf + '[', i)).match(/\[(\d+)\]/)[1];
+  assert(i > 0); for (const t of refused('services/services.c')) assert(bytes(t + advice) <= size, call + bytes(t + advice) + ' > ' + size);
+}
 // ... on the page: the warning line follows every poll, the service card shows its own
 const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert(i >= 0 && j > i, 'not found: ' + a); return html.slice(i, j); };
 (async () => {

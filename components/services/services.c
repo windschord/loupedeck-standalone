@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "nvs_keep.h"
 #include "psa/crypto.h"
 #include "actions.h"
 #include "services_internal.h"
@@ -806,7 +807,7 @@ static esp_err_t do_link(const svc_service_t *s, rt_t *r, const char *input, int
         /* gen and attempt are checked inside store_tokens under the same st hold as the write */
         e = store_tokens(r, t->access, t->refresh_new, expires, gen, attempt, true);   /* NVS first: a failed write leaves everything as it was */
         if (e != ESP_OK) {
-            svc_set_error(s, e == ESP_ERR_INVALID_STATE ? "連携中に設定が変更されたか、新しい認可が開始されました。やり直してください" : "トークンを NVS に保存できませんでした");
+            svc_set_error(s, e == ESP_ERR_INVALID_STATE ? "連携中に設定が変更されたか、新しい認可が開始されました。やり直してください" : "連携を保存できませんでした。" NVS_KEEP_ADVICE);
         } else {
             ST_LOCK(r);
             if (attempt == r->attempt) {   /* (a newer authorization started meanwhile keeps its own verifier / state) */
@@ -1045,7 +1046,7 @@ esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *e
     if (e != ESP_OK) {
         ST_UNLOCK(r);
         if (err && err_len) {
-            strlcpy(err, "NVS への保存に失敗しました (Client ID は変更されていません)", err_len);
+            strlcpy(err, "Client ID を保存できませんでした。" NVS_KEEP_ADVICE, err_len);
         }
         return e;
     }
@@ -1100,7 +1101,7 @@ esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *i
     if (e != ESP_OK) {
         ST_UNLOCK(r);
         if (err && err_len) {
-            strlcpy(err, "NVS への保存に失敗しました (連携は変更されていません)", err_len);
+            strlcpy(err, "連携情報を保存できませんでした。" NVS_KEEP_ADVICE, err_len);
         }
         return e;
     }
@@ -1112,7 +1113,7 @@ esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *i
         if (e == ESP_OK) {
             strlcpy(r->refresh, in->refresh_token, sizeof(r->refresh));
         } else if (err && err_len) {
-            strlcpy(err, "NVS への保存に失敗しました (Client ID だけ復元され、未連携です。連携タブで再認可してください)", err_len);
+            strlcpy(err, "連携情報を保存できませんでした (Client ID だけ復元しました)。" NVS_KEEP_ADVICE, err_len);
         }
     }
     ST_UNLOCK(r);

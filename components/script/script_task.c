@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "nvs_keep.h"
 #include "actions.h"
 #include "config.h"
 #include "crashlog.h"
@@ -304,6 +305,16 @@ esp_err_t script_safe_mode_clear(void)
     default:
         script_log("ERROR: safe mode not cleared: it was entered again meanwhile (no restart)");
         return ESP_ERR_NOT_FINISHED;
+    }
+}
+
+const char *script_safe_mode_clear_error(esp_err_t e)
+{
+    switch (e) {
+    case ESP_ERR_INVALID_STATE: return "再起動の途中のため、セーフモードを終えられませんでした。再起動した後に、もう一度再読込してください。";
+    case ESP_ERR_NOT_FINISHED:  /* it was entered at the same moment */
+    case ESP_ERR_TIMEOUT:       return "セーフモードを終えられませんでした。もう一度再読込してください。";
+    default:                    return "セーフモードの終了を保存できませんでした。" NVS_KEEP_ADVICE;
     }
 }
 
@@ -663,13 +674,9 @@ static void handle(const ev_t *ev)
             s_streak.count = 0;   /* a deliberate reload starts over */
         }
         {
-            bool clear_failed = false;
-            if (ev->a == 1 && s_safe) {
-                clear_failed = script_safe_mode_clear() != ESP_OK;
-            }
-            if (clear_failed) {
-                s_reload_err[0] = 0;
-                strlcpy(s_reload_err, "safe mode could not be cleared; main.be not loaded", sizeof(s_reload_err));
+            const esp_err_t cleared = ev->a == 1 && s_safe ? script_safe_mode_clear() : ESP_OK;
+            if (cleared != ESP_OK) {    /* main.be is not loaded */
+                strlcpy(s_reload_err, script_safe_mode_clear_error(cleared), sizeof(s_reload_err));
             } else {
                 do_reload(!s_safe);
             }
