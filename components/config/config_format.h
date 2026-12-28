@@ -1,5 +1,5 @@
 /*
- * The number of the format of config.json ("format") and the conversion of older files (REQ-0038, REQ-0039). Pure cJSON code,
+ * The number of the format of config.json ("format") and the conversion of older files (REQ-0038, REQ-0051, REQ-0052). Pure cJSON code,
  * tested on the host.
  *
  * Raise CONFIG_FORMAT when a file written by the new firmware could be refused or misunderstood by the firmware before it (a
