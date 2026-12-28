@@ -105,7 +105,7 @@ static const svc_mode_t MODES[] = {
 
 `auth` が `SVC_AUTH_OAUTH_PKCE` のサービスは `svc_oauth_t` (`authorize_url`、`token_url`、`redirect_uri`、`scopes`) を渡すだけで、次を共通モジュールが行う。
 
-1. **Client ID** の保存 (`POST /api/services/<id>/client`)。変更するとその Client ID に紐づく連携は解除される。refresh token の NVS レコードを消すことと Client ID を書くことは 1 回の `nvs_keep_save()` で行い (状態ロックを持ったまま)、どこで失敗・停電しても、両方とも変わるか、両方とも元のまま (docs/AUTH.md §3)。連携情報の復元も同じ。再認可の成功 (`store_tokens` の初回リンク) も連携の世代を進める。
+1. **Client ID** の保存 (`POST /api/services/<id>/client`)。変更するとその Client ID に紐づく連携は解除される。refresh token の NVS レコードを消すことと Client ID を書くことは 1 回の `nvs_keep_save()` で行い (状態ロックを持ったまま)、どこで失敗・停電しても、両方とも変わるか、両方とも元のまま (例外も含めて docs/AUTH.md §3)。連携情報の復元も同じ。再認可の成功 (`store_tokens` の初回リンク) も連携の世代を進める。
 2. **認可の開始** (`.../auth/start`): `code_verifier` (乱数 64 バイトの base64url) / `state` を RAM に作り、`code_challenge = BASE64URL(SHA256(verifier))` 付きの認可 URL を返す。30 分で失効。
 3. **貼り付けて完了** (`.../auth/finish`): ブラウザが開けないリダイレクト先 (Spotify は `http://127.0.0.1:8888/callback`) の**URL 全体 (または `?code=…`、コードだけ)** を貼る。`state` を照合し (URL / クエリの形で貼った場合は `state` 必須、コード単体のみ照合なしで可: PKCE が結び付ける)、トークン交換は**アクションワーカー**で行う (httpd タスクで HTTPS しない)。
 4. **更新**: access token は期限の 60 秒前に refresh token で更新。応答に新しい refresh token があれば NVS を更新 (**ローテーション対応**)。API が 401 を返したら 1 回だけ更新して再試行 (`svc_api_call`)。
