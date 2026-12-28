@@ -66,6 +66,7 @@ static uint32_t s_op_ms[RUNS];    /* the last time */
 static uint32_t s_op_held;        /* bits: a finger is on the key */
 static uint32_t s_long;           /* bits: the name that the user gave does not fit */
 _Static_assert(RUNS <= 32, "a bit for each");
+#define OP_HELD_MAX_MS 60000      /* the event for the end of a touch may get lost */
 #define RUN_FRAME_MS 40           /* 2 px a step */
 static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 /* What the device was last told (ui task only): brightness and button colours are sent only when they change, since a
@@ -162,7 +163,7 @@ static void operated(int i, bool held)
     }
 }
 
-/* No finger is on a key any more: their names go on to their end from here. */
+/* A finger left the keys. Their names go on to their end from here (also that of a key under a second finger). */
 static void released(void)
 {
     const uint32_t held = __atomic_load_n(&s_op_held, __ATOMIC_ACQUIRE);
@@ -218,7 +219,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
                 break;
             }
         }
-        if (e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
+        if (e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
             operated(RUN_SIDE(e->id), false);
         }
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
@@ -392,10 +393,10 @@ static uint32_t run_first_ms(int i)
 /* Does the user operate key / knob i, or did they, and its name has not been shown to its end since? */
 static bool in_use(int i)
 {
-    if (__atomic_load_n(&s_op_held, __ATOMIC_ACQUIRE) >> i & 1) {
+    const uint32_t at = __atomic_load_n(&s_op_ms[i], __ATOMIC_ACQUIRE), ago = now_ms() - at;
+    if (__atomic_load_n(&s_op_held, __ATOMIC_ACQUIRE) >> i & 1 && ago < OP_HELD_MAX_MS) {
         return true;
     }
-    const uint32_t at = __atomic_load_n(&s_op_ms[i], __ATOMIC_ACQUIRE), ago = now_ms() - at;
     if (at && ago < RT_RUN_HOLD_MS) {
         return true;
     }

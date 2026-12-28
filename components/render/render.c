@@ -792,8 +792,9 @@ static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_ic
     put_line(root, sf, st, WORDS, on ? contrast : sf->dimmed ? DIM_GREY : grey, x, sf->h - 2 * lh - 8, w, LV_TEXT_ALIGN_LEFT);
     const lv_color_t color = on ? contrast : sf->dimmed ? DIM_GREY : text_rgb(sf);
     const int y = sf->h - lh - 7;
-    if (!put_long(sf, label, &(place_t){ RT_14, color, on ? fill : behind(sf, false), x, y, w, lh, CONFIG_LABEL_CENTER, .own = true })) {
-        put_line(root, sf, label, NAME, color, x, y, w, LV_TEXT_ALIGN_LEFT);
+    const place_t at = { RT_14, color, on ? fill : behind(sf, false), x, y, w, lh, CONFIG_LABEL_CENTER, .own = true };
+    if (sf->notice || !put_long(sf, label, &at)) {
+        put_line(root, sf, label, sf->notice ? WORDS : NAME, color, x, y, w, LV_TEXT_ALIGN_LEFT);
     }
 }
 
@@ -1001,7 +1002,7 @@ static bool draw_run(int surface_h, render_run_t *r)
     const place_t *at = &s_run.at;
     const lv_font_t *font = font_for(at->size);
     const int h = at->h, len = text_width(s_run.text, font);
-    if (at->y < 0 || at->y + h > surface_h || len <= at->w) {
+    if (at->y < 0 || at->y + h > surface_h || len <= 0 || (len <= at->w && !at->own)) {
         return false;
     }
     uint16_t *px = heap_caps_malloc((size_t)len * h * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1029,9 +1030,9 @@ static bool draw_run(int surface_h, render_run_t *r)
     }
     r->px = px;
     r->len = len;
-    r->x = at->x;
+    r->w = len < at->w ? len : at->w;   /* lines of the user's that fit when they are one: shown at rest */
+    r->x = at->x + (at->w - r->w) / 2;
     r->y = at->y;
-    r->w = at->w;
     r->h = h;
     r->own = at->own;
     const int place[5] = { r->x, r->y, r->w, r->h, at->size };
