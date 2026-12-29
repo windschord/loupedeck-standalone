@@ -393,7 +393,8 @@ static int small_h(void)
 #define KEY_EDGE 7
 #define SIDE_EDGE 7        /* left and right */
 #define SIDE_EDGE_Y 8
-/* Smallest size (rt_fit()): a name, of the user's or from a service, keeps its size and loses its end; the words and numbers of the device itself
+/* Smallest size (rt_fit()): a name, of the user's or from a service, keeps its size, is broken inside a word where it must be, and loses its end when
+ * that is not enough; the words and numbers of the device itself
  * get as small as it takes to be whole. */
 #define NAME RT_SIZES
 #define WORDS RT_10
@@ -411,6 +412,15 @@ static lv_obj_t *put_text(lv_obj_t *root, const surface_t *sf, const char *text,
     return lb;
 }
 
+/* Height of `text` as put_text() draws a name of this size into w x h px. */
+static int name_h(const char *text, int size, int w, int h)
+{
+    char out[128];
+    int lines;
+    rt_fit(text, size, NAME, w, h, &s_fonts, out, sizeof(out), &lines);
+    return lines * lv_font_get_line_height(font_for(size));
+}
+
 static int label_size(const surface_t *sf)
 {
     return sf->size < sizeof(s_label_size) ? s_label_size[sf->size] : RT_20;
@@ -418,7 +428,8 @@ static int label_size(const surface_t *sf)
 
 /*
  * Side screen text (no value): lines are separated by '\n'. A single line is a plain label. Several lines: line 1 is the head (a symbol line
- * from a service dial is drawn large: mode icon), the rest is the text, in the space below. See rt_fit() for the sizes and the breaks.
+ * from a service dial is drawn large: mode icon), the rest is the text, in the space below. A label of the user whose parts do not fit there is one
+ * text. See rt_fit() for the sizes and the breaks.
  */
 static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text, bool readable)
 {
@@ -435,9 +446,9 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
     }
     memcpy(head, text, hl);
     head[hl] = 0;
-    const int hsz = rt_is_symbol_line(head) ? RT_28 : label_size(sf);
-    const int hh = lv_font_get_line_height(font_for(hsz));
-    put_text(root, sf, head, hsz, NAME, SIDE_EDGE, SIDE_EDGE_Y, w, hh, CONFIG_LABEL_CENTER, readable);
+    const bool service = rt_is_symbol_line(head);
+    const int hsz = service ? RT_28 : label_size(sf);
+    const int hh = lv_font_get_line_height(font_for(hsz)), top = SIDE_EDGE_Y + hh + 2;
     char rest[64];
     snprintf(rest, sizeof(rest), "%s", nl + 1);
     for (char *c = rest; *c; c++) {
@@ -445,12 +456,15 @@ static void draw_side_text(lv_obj_t *root, const surface_t *sf, const char *text
             *c = ' ';
         }
     }
+    if (!service && !(rt_whole(head, hsz, w, hh, &s_fonts) && rt_whole(rest, hsz, w, bottom - top, &s_fonts))) {
+        put_text(root, sf, text, hsz, NAME, SIDE_EDGE, SIDE_EDGE_Y, w, bottom - SIDE_EDGE_Y, CONFIG_LABEL_CENTER, readable);
+        return;
+    }
+    put_text(root, sf, head, hsz, NAME, SIDE_EDGE, SIDE_EDGE_Y, w, hh, CONFIG_LABEL_CENTER, readable);
     if (rest[0]) {
-        const int top = SIDE_EDGE_Y + hh + 2;
-        const bool service = rt_is_symbol_line(head);
         char two[sizeof(rest) + 1];
         put_text(root, sf, service ? rt_break_slash(rest, w, &s_fonts, two, sizeof(two)) : rest,
-                 !service ? label_size(sf) : sf->name ? RT_14 : RT_20, service && !sf->name ? WORDS : NAME,
+                 !service ? hsz : sf->name ? RT_14 : RT_20, service && !sf->name ? WORDS : NAME,
                  SIDE_EDGE, top, w, bottom - top, CONFIG_LABEL_CENTER, readable);
     }
 }
@@ -473,6 +487,7 @@ static int fit_number(char *num, size_t cap, double value, int start, int w)
 /*
  * Value layout of a side screen (60x90). horizontal: label on top, number in the middle, bar along the bottom.
  * vertical: bar down the right edge, label/number in the remaining 37px on the left.
+ * A label of several lines moves the number down; it has as many as leave room for the number.
  */
 static void draw_value(lv_obj_t *scr, const surface_t *sf, const char *label, bool has_icon)
 {
@@ -499,13 +514,10 @@ static void draw_value(lv_obj_t *scr, const surface_t *sf, const char *label, bo
     const int nsz = fit_number(num, sizeof(num), sf->value, sf->bar == CONFIG_BAR_VERTICAL ? RT_14 : RT_20, text_w);
     lv_obj_t *nl = new_label(scr, sf, text_w, nsz < 0 ? 0 : nsz, num, has_icon);
     lv_label_set_long_mode(nl, LV_LABEL_LONG_CLIP);
-    if (sf->bar == CONFIG_BAR_VERTICAL) {
-        lv_obj_align(nl, LV_ALIGN_LEFT_MID, SIDE_EDGE, 0);
-    } else {
-        lv_obj_align(nl, LV_ALIGN_CENTER, 0, sf->bar == CONFIG_BAR_HORIZONTAL ? -6 : 0);
-    }
+    const int nh = lv_font_get_line_height(font_for(nsz < 0 ? 0 : nsz)), bottom = sf->bar == CONFIG_BAR_HORIZONTAL ? sf->h - 16 : sf->h - SIDE_EDGE_Y;
+    int ny = (sf->h - nh) / 2 - (sf->bar == CONFIG_BAR_HORIZONTAL ? 6 : 0);
     if (sf->label[0]) {
-        /* One line, at most 16 px: a taller or wrapped label would overlap the number/bar below it. */
+        /* at most 16 px */
         char head[48];   /* first line only (a service dial may send "icon\ntext"; value screens have no room for more) */
         size_t hl = rt_first_line_len(label);
         if (hl >= sizeof(head)) {
@@ -513,9 +525,15 @@ static void draw_value(lv_obj_t *scr, const surface_t *sf, const char *label, bo
         }
         memcpy(head, label, hl);
         head[hl] = 0;
-        const int sz = label_size(sf) < RT_16 ? label_size(sf) : RT_16;
-        put_text(scr, sf, head, sz, NAME, SIDE_EDGE, SIDE_EDGE_Y, text_w, lv_font_get_line_height(font_for(sz)), CONFIG_LABEL_TOP, has_icon);
+        const int sz = label_size(sf) < RT_16 ? label_size(sf) : RT_16, lh = lv_font_get_line_height(font_for(sz));
+        const int room = bottom - nh - SIDE_EDGE_Y > lh ? bottom - nh - SIDE_EDGE_Y : lh;
+        put_text(scr, sf, head, sz, NAME, SIDE_EDGE, SIDE_EDGE_Y, text_w, room, CONFIG_LABEL_TOP, has_icon);
+        const int th = name_h(head, sz, text_w, room);
+        if (th > lh && ny < SIDE_EDGE_Y + th) {
+            ny = SIDE_EDGE_Y + th;
+        }
     }
+    lv_obj_set_pos(nl, SIDE_EDGE, ny);
 }
 
 /*
@@ -645,13 +663,18 @@ static void put_icon(lv_obj_t *root, const builtin_icon_t *ic, int size, lv_colo
     lv_obj_set_pos(img, x, y);
 }
 
-/* One line in `color`, at most small, in a line of the small font at x, y. */
-static lv_obj_t *put_line(lv_obj_t *root, const surface_t *sf, const char *text, int min, lv_color_t color, int x, int y, int w, lv_text_align_t align)
+/* Text in `color`, at most small, in the middle of the box. */
+static void put_small(lv_obj_t *root, const surface_t *sf, const char *text, int min, lv_color_t color, int x, int y, int w, int h, lv_text_align_t align)
 {
-    lv_obj_t *lb = put_text(root, sf, text, RT_14, min, x, y, w, small_h(), CONFIG_LABEL_CENTER, false);
+    lv_obj_t *lb = put_text(root, sf, text, RT_14, min, x, y, w, h, CONFIG_LABEL_CENTER, false);
     lv_obj_set_style_text_color(lb, color, 0);
     lv_obj_set_style_text_align(lb, align, 0);
-    return lb;
+}
+
+/* One line of it, in a line of the small font at x, y. */
+static void put_line(lv_obj_t *root, const surface_t *sf, const char *text, int min, lv_color_t color, int x, int y, int w, lv_text_align_t align)
+{
+    put_small(root, sf, text, min, color, x, y, w, small_h(), align);
 }
 
 /* A number from fit_number() in a line of the small font at x, y. */
@@ -667,20 +690,26 @@ static void put_number(lv_obj_t *root, const surface_t *sf, const char *num, int
     lv_obj_set_pos(lb, x, y + (small_h() - lv_font_get_line_height(font_for(size))) / 2);
 }
 
-/* REQ-0040: built-in icon with the label in one small line below it */
+/* REQ-0040: built-in icon with the label below it, small: in one line, or in the room below an icon that stands at the top */
 static void draw_icon_key(lv_obj_t *root, const surface_t *sf, const builtin_icon_t *ic, const char *label)
 {
     const lv_color_t color = sf->dimmed ? DIM_GREY : lv_color_make(sf->ir, sf->ig, sf->ib);
     const lv_color_t text = sf->dimmed ? DIM_GREY : lv_color_make(sf->r, sf->g, sf->b);
-    const int lh = small_h();
-    const int x = (sf->w - BUILTIN_ICON_LARGE) / 2;
+    const int lh = small_h(), x = (sf->w - BUILTIN_ICON_LARGE) / 2, w = sf->w - 2 * KEY_EDGE;
+    const int below = KEY_EDGE + BUILTIN_ICON_LARGE, room = sf->h - KEY_EDGE - below;
+    if (room >= 2 * lh && name_h(label, RT_14, w, room) > lh) {
+        put_icon(root, ic, BUILTIN_ICON_LARGE, color, x, KEY_EDGE);
+        put_small(root, sf, label, NAME, text, KEY_EDGE, below, w, room, LV_TEXT_ALIGN_CENTER);
+        return;
+    }
     put_icon(root, ic, BUILTIN_ICON_LARGE, color, x, label[0] ? (sf->h - lh - 8 - BUILTIN_ICON_LARGE) / 2 + 3 : (sf->h - BUILTIN_ICON_LARGE) / 2);
     if (label[0]) {
-        put_line(root, sf, label, NAME, text, KEY_EDGE, sf->h - lh - 8, sf->w - 2 * KEY_EDGE, LV_TEXT_ALIGN_CENTER);
+        put_line(root, sf, label, NAME, text, KEY_EDGE, sf->h - lh - 8, w, LV_TEXT_ALIGN_CENTER);
     }
 }
 
-/* REQ-0042: on = filled with the icon colour, off = the key's own background, both with a dot and a text; not known = "--", no dot */
+/* REQ-0042: on = filled with the icon colour, off = the key's own background, both with a dot and a text; not known = "--", no dot. A label of two
+ * lines moves the state and the icon up. */
 static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_icon_t *ic, const char *label)
 {
     const bool on = sf->state == CONFIG_STATE_ON;
@@ -689,11 +718,13 @@ static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_ic
     const lv_color_t grey = lv_color_make(0x9c, 0xa3, 0xaf);
     const int lh = small_h();
     const int x = 10, w = sf->w - x - KEY_EDGE;
+    const bool two = !sf->notice && sf->h - 2 * KEY_EDGE - BUILTIN_ICON_SMALL >= 3 * lh && name_h(label, RT_14, w, 2 * lh) > lh;
+    const int ly = two ? sf->h - KEY_EDGE - 2 * lh : sf->h - lh - 7;
     if (on) {
         new_rect(root, 0, 0, sf->w, sf->h, fill);
     }
     if (ic) {
-        put_icon(root, ic, BUILTIN_ICON_SMALL, on ? contrast : sf->dimmed ? DIM_GREY : fill, x + 1, 11);
+        put_icon(root, ic, BUILTIN_ICON_SMALL, on ? contrast : sf->dimmed ? DIM_GREY : fill, x + 1, two ? KEY_EDGE : 11);
     }
     if (sf->state != CONFIG_STATE_UNKNOWN) {
         lv_obj_t *dot = new_rect(root, sf->w - 18, 10, 9, 9, on ? contrast : lv_color_make(0x4b, 0x4f, 0x59));
@@ -702,9 +733,9 @@ static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_ic
     char st[32];
     rt_sanitize(st, sizeof(st), sf->state_text[0] ? sf->state_text : on ? "On" : sf->state == CONFIG_STATE_OFF ? "Off" : "--", glyph_cb,
                 (void *)font_for(RT_14), NULL);
-    put_line(root, sf, st, WORDS, on ? contrast : sf->dimmed ? DIM_GREY : grey, x, sf->h - 2 * lh - 8, w, LV_TEXT_ALIGN_LEFT);
-    put_line(root, sf, label, sf->notice ? WORDS : NAME, on ? contrast : sf->dimmed ? DIM_GREY : lv_color_make(sf->r, sf->g, sf->b), x, sf->h - lh - 7, w,
-             LV_TEXT_ALIGN_LEFT);
+    put_line(root, sf, st, WORDS, on ? contrast : sf->dimmed ? DIM_GREY : grey, x, two ? ly - lh : ly - lh - 1, w, LV_TEXT_ALIGN_LEFT);
+    put_small(root, sf, label, sf->notice ? WORDS : NAME, on ? contrast : sf->dimmed ? DIM_GREY : lv_color_make(sf->r, sf->g, sf->b), x, ly, w,
+              two ? 2 * lh : lh, LV_TEXT_ALIGN_LEFT);
 }
 
 /* "Press to choose": a bar of `h` px that ends at `bottom`. The candidate above it is not chosen yet. */
@@ -842,7 +873,11 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
     }
     char head[48];
     snprintf(head, sizeof(head), "%.*s", (int)rt_first_line_len(text), text);
-    put_line(root, sf, head, text == num || (service && !sf->name) ? WORDS : NAME, text_color, SIDE_EDGE, 47, w, LV_TEXT_ALIGN_CENTER);
+    if (text == num || (service && !sf->name)) {
+        put_line(root, sf, head, WORDS, text_color, SIDE_EDGE, 47, w, LV_TEXT_ALIGN_CENTER);
+    } else {   /* one line at the same place, or two between the icon and the bar */
+        put_small(root, sf, head, NAME, text_color, SIDE_EDGE, 47 - (44 - lh) / 2, w, 44, LV_TEXT_ALIGN_CENTER);
+    }
     if (sf->bar == CONFIG_BAR_HORIZONTAL) {
         const int n = ld_bar_fill(sf->value, sf->vmin, sf->vmax, w);
         new_rect(root, SIDE_EDGE, sf->h - 15, w, 7, track);

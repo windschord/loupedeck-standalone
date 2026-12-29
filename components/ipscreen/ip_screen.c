@@ -108,7 +108,7 @@ void ip_screen_tick(ip_screen_t *m, uint64_t now_ms)
 
 /* ------------------------------------------------------------------ content */
 
-/* One part of the host name in lines of at most HOST_CHARS: a key breaks a text only at spaces (REQ-0056), and a host name has none. */
+/* One part of the host name in lines of at most HOST_CHARS: a key breaks a notice only at spaces (REQ-0056), and a host name has none. */
 static void host_lines(const char *s, size_t len, char *out, size_t cap)
 {
     size_t o = 0;

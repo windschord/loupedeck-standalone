@@ -65,19 +65,33 @@ for (const k of [undefined, {}, { label: '' }]) assert.deepStrictEqual(draw(k, f
 const two = draw({ label: 'Vol\nDesk' }, true);
 assert.deepStrictEqual(two.map(s => [s.t, s.size, s.top]), [['Vol', 14, SIDE_EDGE_Y], ['Desk', 14, SIDE_EDGE_Y + 16 + 2 + Math.trunc((90 - 2 * SIDE_EDGE_Y - 18 - 16) / 2)]]);
 assert.strictEqual(draw({ label: 'Vol\nDesk' }, false)[0].t, 'Vol\nDesk', 'a key: one text');
+/* a part that is not whole there: one text in the middle */
+assert.deepStrictEqual(draw({ label: 'Volume\nDesk', label_pos: 'top' }, true).map(s => [s.t, s.top]), [['Volu\nme\nDesk', SIDE_EDGE_Y + Math.trunc((74 - 48) / 2)]]);
 /* runs of spaces: the device keeps them only on a key */
 assert.deepStrictEqual([draw({ label: 'A  B', label_size: 'small' }, true)[0].t, draw({ label: 'A  B' }, false)[0].t], ['A B', 'A  B']);
 /* with a built-in icon (draw_icon_key, draw_state_key, draw_icon_side) */
 const texts = (label, size, toggle) => builtinView({ icon: 'builtin:play', label }, size, toggle).kids.map(num);
 assert(/static void draw_icon_key\([^)]*\)\n\{(?:(?!\n\}).|\n(?!\}))*sf->w - 2 \* KEY_EDGE/.test(render) && /const int x = 10, w = sf->w - x - KEY_EDGE;/.test(render), 'the widths below are those of the device');
-const icon1 = (label, w) => { const f = fits(label, 2, w, 16); return { t: f.t, size: f.size, lh: 16 }; };
+assert(/const int below = KEY_EDGE \+ BUILTIN_ICON_LARGE, room = sf->h - KEY_EDGE - below;/.test(render) && /name_h\(label, RT_14, w, 2 \* lh\) > lh/.test(render), 'and the heights');
+const icon1 = (label, w, h) => { const f = fits(label, 2, w, h); return { t: f.t, size: f.size, lh: 16 }; };
 for (const label of ['Play', 'Desk light', 'Living Room', 'Conversation', 'Conversations about it']) {
-  assert.deepStrictEqual(texts(label, 40, false), [icon1(label, 90 - 2 * KEY_EDGE)]);
-  assert.deepStrictEqual(texts(label, 26, true), [icon1('--', 73), icon1(label, 90 - 10 - KEY_EDGE)]);
+  assert.deepStrictEqual(texts(label, 40, false), [icon1(label, 90 - 2 * KEY_EDGE, 90 - 2 * KEY_EDGE - 40)]);
+  assert.deepStrictEqual(texts(label, 26, true), [icon1('--', 73, 16), icon1(label, 90 - 10 - KEY_EDGE, 32)]);
 }
 assert.deepStrictEqual(texts('', 40, false), []);
+/* two lines stand closer: the class moves the icon up */
+const cls = (label, toggle) => builtinView({ icon: 'builtin:play', label }, toggle ? 26 : 40, toggle).className;
+assert.deepStrictEqual([cls('Play', false), cls('SmartHome', false), cls('Play', true), cls('SmartHome', true)], ['bi nm', 'bi nm l2', 'bi tg', 'bi tg l2']);
+/* names of one word are whole wherever the device puts them: box of the text, size (render.c) */
+for (const name of ['Volume', 'Dimmer', 'Repeat', 'Speaker', 'Shuffle', 'Playlist', 'SmartHome', 'Brightness'])
+  for (const [what, size, w, h] of [['key', 5, 76, 76], ['key, icon', 2, 76, 36], ['key, on/off', 2, 73, 32], ['side', 2, 46, 74], ['side, medium', 5, 46, 74], ['side, icon', 2, 46, 48],
+    ['side, icon and value', 2, 46, 44], ['side, value and bar', 2, 46, 44], ['side, value and bar, medium', 3, 46, 44], ['side, value and upright bar', 2, 37, 58]]) {
+    if (what === 'side, value and bar, medium' && name.length > 8) continue;   /* longer ones of that size move while the knob is used (REQ-0058) */
+    const f = labelFit(name, size, w, h);
+    assert(f.whole && f.lines.join('') === name && (what === 'side, medium' || f.lines.every(l => l.length > 1)), what + ': ' + JSON.stringify(f.lines));
+  }
 const sideText = label => texts(label, 26, false).map(o => [o.t, o.size, o.lh]);
-assert.deepStrictEqual(sideText('Volume'), [['Volu...', 14, 16]]);
+assert.deepStrictEqual(sideText('Volume'), [['Volu\nme', 14, 16]]);
 for (const [label, t] of [['Play/Pause', 'Play/\nPause'], ['Up/Down', 'Up/\nDown'], ['On/Off', 'On/\nOff']]) assert.deepStrictEqual(sideText(label), [[t, 14, 16]], label + ': broken after the "/"');
 assert.deepStrictEqual(sideText('Left room/Right side'), [['Left\nroom/\nRigh...', 14, 16]], 'three lines, the rest is cut');
 assert.deepStrictEqual(sideText('A/B'), [['A/B', 14, 16]], 'short enough for one line');

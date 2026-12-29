@@ -37,14 +37,20 @@ typedef struct {
 } rt_fonts_t;
 
 /**
- * REQ-0056: lay `text` out inside w x h px, broken only between words ('\n' and spaces) and, where that is not enough, between Japanese
- * characters. Words of the device itself: at the largest size <= start at which they are whole (from RT_14 down also with breaks between
- * Japanese characters). At `min` what still does not fit is replaced by "...": the end of a word that is too wide, or of the last line.
- * A name keeps its size: min = RT_SIZES.
+ * REQ-0056: lay `text` out inside w x h px, broken between words ('\n' and spaces) and, where that is not enough, between Japanese characters.
+ * Words of the device itself: at the largest size <= start at which they are whole (from RT_14 down also with breaks between Japanese
+ * characters). At `min` what still does not fit is replaced by "...": the end of a word that is too wide, or of the last line.
+ * A name (min = RT_SIZES) keeps its size and is broken inside a word instead: first only in words that are wider than a line, then, if it is
+ * whole that way, in any word. What still does not fit is replaced by "...", at the end of the last line.
  * Writes the lines to out (cap bytes, separated by '\n', never wider than w) and their number to *lines (0 for an empty text).
  * Returns the size. The Web UI does the same: labelFit() in components/webui/www/index.html.
  */
 int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
+
+/**
+ * Is all of the name `text` visible inside w x h px at this size, with the breaks that rt_fit() makes?
+ */
+bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f);
 
 /**
  * "1:23/3:45" or "Prev/Next" that is wider than w px at RT_14, with a line break after the first "/" (in buf); otherwise text itself. For the
