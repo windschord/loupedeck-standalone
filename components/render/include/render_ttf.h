@@ -14,16 +14,19 @@ extern "C" {
  * sfnt directory and every table record; cmap header, all encoding records and the Unicode subtable
  * stb will choose (formats 0/4/6/12 only, with their internal counts and glyphIdArray reach; every
  * reachable glyph id < numGlyphs); maxp numGlyphs; head indexToLocFormat in {0,1}; loca size,
- * monotonic offsets <= glyf length; hhea numberOfHMetrics <= numGlyphs and hmtx size; GPOS lookup
- * list header. OpenType-CFF ('OTTO', CFF/CFF2) is rejected: TrueType outlines only.
+ * monotonic offsets <= glyf length; hhea numberOfHMetrics <= numGlyphs and hmtx size.
+ * A broken GPOS lookup list header is refused too. OpenType-CFF ('OTTO', CFF/CFF2) is rejected: TrueType outlines only.
  *
  * Residual risk: the contents of individual glyf records (contour counts, flags, coordinates) are not
  * parsed, so a hostile font can still make stb_truetype read out of bounds while rasterising. Only
- * upload fonts you trust. Kerning is disabled in the renderer so kern/GPOS are never walked.
+ * upload fonts you trust.
+ *
+ * Changes the image in memory: the renderer uses no kerning, so its tables (GPOS, kern) are taken out of the
+ * directory. Hand exactly these bytes to LVGL, not a fresh copy of the file.
  *
  * Returns NULL when acceptable, otherwise a static human-readable reason.
  */
-const char *render_ttf_check(const uint8_t *d, size_t size);
+const char *render_ttf_check(uint8_t *d, size_t size);
 
 #ifdef __cplusplus
 }
