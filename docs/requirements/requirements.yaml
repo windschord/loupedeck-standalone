@@ -1133,7 +1133,7 @@ requirements:
       - kind: test
         ref: components/render/test/test_render_text.c::test_fit
       - kind: acceptance
-        ref: 実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、ノブに「Volume」を、文字だけ、内蔵アイコン付き、値のバー付きで設定して、普段座る位置から見る
+        ref: 実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、ノブに大きさ「小」で「Volume」を、文字だけ、内蔵アイコン付き、値のバー付きで設定して、普段座る位置から見る。日本語のフォントを入れて、もう一度見る
         observable: どの文字も端が欠けない。「Meeting」と「Speaker」は1行に、「Smart Home」は2行に全部出る。「SmartHome」と「Volume」は大きさが変わらず、2行に全部出て、最後の1文字だけが次の行に落ちることはない。値の数字やバーと重ならない
         method: device
   - id: REQ-0058
