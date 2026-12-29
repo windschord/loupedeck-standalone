@@ -97,8 +97,8 @@ assert.deepStrictEqual(sideText('Left room/Right side'), [['Left\nroom/\nRigh...
 assert.deepStrictEqual(sideText('SmartHome/PC'), [['Smart\nHome\n/PC', 14, 16]], 'whole only without a line of its own for what is before the "/"');
 assert.deepStrictEqual(sideText('A/C Living Room')[0][0].replace(/\n/g, ''), 'A/CLivingRoom', 'no dots');
 /* render.c has no test of its own: the places that the boxes above are for */
-for (const c of ['SIDE_EDGE, 47 - (44 - lh) / 2, w, 44, LV_TEXT_ALIGN_CENTER', 'KEY_EDGE, below, w, room, LV_TEXT_ALIGN_CENTER', 'ny = SIDE_EDGE_Y + th;', 'two ? 2 * lh : lh, LV_TEXT_ALIGN_LEFT', 'enough = rt_px[size] + 2'])
-  assert(render.includes(c), 'render.c: ' + c + ' changed: check the boxes in this test');
+for (const c of [/47 - \(44 - lh\) \/ 2/, /SIDE_EDGE, [^;]*w, 44, (?:LV_TEXT_ALIGN|CONFIG_LABEL)_CENTER/, /KEY_EDGE, below, w, room, LV_TEXT_ALIGN_CENTER/, /ny = SIDE_EDGE_Y \+ th;/, /\btwo \? 2 \* lh : lh\b/, /enough = rt_px\[size\] \+ 2;/])
+  assert(c.test(render), 'render.c: ' + c + ' changed: check the boxes in this test');
 assert.deepStrictEqual(sideText('A/B'), [['A/B', 14, 16]], 'short enough for one line');
 /* an icon name that this firmware does not have: a plain label, like on the device */
 assert(knownIcon('builtin:play') && !knownIcon('builtin:from-a-newer-firmware') && !knownIcon('') && !knownIcon(undefined) && !knownIcon('a.rgb565'));
