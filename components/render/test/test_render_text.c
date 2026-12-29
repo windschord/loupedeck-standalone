@@ -72,7 +72,8 @@ static void test_service(void)
 /* REQ-0056 */
 static void test_fit(void)
 {
-    /* a word is never broken: the size goes down until it fits, by one step at a time */
+    static const rt_fonts_t fonts = { fw, fh, NULL };
+    /* a word of the device itself is never broken: the size goes down until it fits, by one step at a time */
     fit("Music", RT_20, RT_10, 76, 76, RT_20, "Music");
     fit("Speaker", RT_20, RT_10, 70, 76, RT_20, "Speaker");      /* exactly as wide as the box */
     fit("Speaker", RT_20, RT_10, 69, 76, RT_18, "Speaker");
@@ -117,13 +118,28 @@ static void test_fit(void)
     fit("曲曲曲曲曲曲曲曲", RT_14, RT_14, 46, 34, RT_14, "曲曲曲\n曲...");
     /* a name keeps its size, whatever it is */
     fit("Speaker", RT_20, RT_SIZES, 70, 76, RT_20, "Speaker");
-    fit("Speaker", RT_20, RT_SIZES, 69, 76, RT_20, "Spe...");
+    fit("Speaker", RT_20, RT_SIZES, 69, 76, RT_20, "Speak\ner");   /* not one character alone in the last line */
     fit("Smart Home", RT_20, RT_SIZES, 76, 76, RT_20, "Smart\nHome");
-    fit("SmartHome Light", RT_20, RT_SIZES, 76, 76, RT_20, "Smar...\nLight");
+    fit("SmartHome Light", RT_20, RT_SIZES, 76, 76, RT_20, "SmartHo\nme\nLight");   /* only the word that is too wide is broken */
+    fit("My SmartHome", RT_20, RT_SIZES, 76, 76, RT_20, "My\nSmartHo\nme");
+    fit("Living Room Light", RT_14, RT_SIZES, 63, 32, RT_14, "Living Ro\nom Light");   /* any word, when it is whole that way */
+    fit("Living Room Lights!", RT_14, RT_SIZES, 63, 32, RT_14, "Living\nRoom L...");   /* and not when it is not */
+    fit("abc", RT_20, RT_SIZES, 20, 76, RT_20, "ab\nc");   /* a head of one character would not be better */
+    fit("abcd", RT_20, RT_SIZES, 30, 76, RT_20, "ab\ncd");
+    fit("ab", RT_20, RT_SIZES, 10, 76, RT_20, "a\nb");
+    fit("abcdefg", RT_20, RT_SIZES, 30, 44, RT_20, "abc\n...");
+    fit("W", RT_20, RT_SIZES, 3, 76, RT_20, "...");   /* not even one character */
+    fit("ァァァァ", RT_20, RT_SIZES, 40, 76, RT_20, "ァァ\nァァ");
     fit("a b c d", RT_28, RT_SIZES, 40, 60, RT_28, "a\n...");
     fit("リビングの照明", RT_20, RT_SIZES, 76, 76, RT_20, "リビン\nグの照\n明");   /* whole, with breaks between characters */
     fit("リビングの照明とテレビ", RT_20, RT_SIZES, 76, 76, RT_20, "リビン\nグの照\n明と...");
-    fit("Unbelievable", RT_10, RT_SIZES, 46, 74, RT_10, "Unbeli...");
+    fit("Unbelievable", RT_10, RT_SIZES, 46, 74, RT_10, "Unbelieva\nble");
+    fit("Unbelievable", RT_10, RT_SIZES, 46, 12, RT_10, "Unbeli...");
+    /* whole: the same breaks */
+    CHECK(rt_whole("SmartHome Light", RT_20, 76, 76, &fonts) && !rt_whole("SmartHome Light", RT_20, 76, 60, &fonts), "a wide word");
+    CHECK(rt_whole("Living Room Light", RT_14, 63, 32, &fonts) && !rt_whole("Living Room Lights!", RT_14, 63, 32, &fonts), "any word");
+    CHECK(rt_whole("Jazz", RT_14, 46, 16, &fonts) && rt_whole("Living Room", RT_14, 46, 32, &fonts) && !rt_whole("Living Room", RT_14, 46, 16, &fonts), "lines");
+    CHECK(rt_whole("", RT_14, 46, 16, &fonts) && !rt_whole("W", RT_14, 3, 76, &fonts) && !rt_whole("W", RT_14, 46, 3, &fonts), "no room");
     /* bytes that are not UTF-8 end the text neither early nor late */
     fit("a\xE3\x81", RT_14, RT_10, 76, 76, RT_14, "a\xE3\x81");
     fit("\xFF\xFE", RT_14, RT_10, 76, 76, RT_14, "\xFF\xFE");
