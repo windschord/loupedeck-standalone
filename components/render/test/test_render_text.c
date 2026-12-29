@@ -129,7 +129,9 @@ static void test_fit(void)
     fit("ab", RT_20, RT_SIZES, 10, 76, RT_20, "a\nb");
     fit("abcdefg", RT_20, RT_SIZES, 30, 44, RT_20, "abc\n...");
     fit("W", RT_20, RT_SIZES, 3, 76, RT_20, "...");   /* not even one character */
-    fit("あいう、えお", RT_14, RT_SIZES, 46, 32, RT_14, "あい\nう...");   /* no line starts with a comma */
+    fit("あいう、えお", RT_14, RT_SIZES, 46, 32, RT_14, "あいう\n、えお");   /* the comma starts a line, as nothing else shows it all */
+    fit("スーパーマーケット", RT_20, RT_SIZES, 76, 72, RT_20, "スーパ\nーマー\nケット");
+    fit("ボリューム", RT_14, RT_SIZES, 46, 32, RT_14, "ボリュ\nーム");
     fit("aあい、", RT_14, RT_SIZES, 30, 32, RT_14, "aあ\nい、");
     fit("ab cdあ、", RT_14, RT_SIZES, 36, 32, RT_14, "ab cd\nあ、");
     fit("ァァァァ", RT_20, RT_SIZES, 40, 76, RT_20, "ァァ\nァァ");
