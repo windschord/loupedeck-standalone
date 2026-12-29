@@ -183,10 +183,18 @@ static size_t char_len(const char *s, uint32_t *cp)
     return (size_t)l;
 }
 
-/* End of the piece that starts at s and may not be broken: a word, or with `jp` the characters up to the next place for a break. */
-static const char *piece_end(const char *s, bool jp)
+/* Where a line may end, each one also where those before it say: between words, between Japanese characters, in a word that is too wide for a line of
+ * its own, in every word. */
+enum { AT_WORDS, AT_JAPANESE, IN_WIDE_WORDS, ANYWHERE };
+
+/* End of the piece that starts at s and may not be broken: a word, with AT_JAPANESE the characters up to the next place for a break, or one character. */
+static const char *piece_end(const char *s, int at)
 {
+    const bool jp = at >= AT_JAPANESE;
     uint32_t c, n;
+    if (at == ANYWHERE && *s && *s != ' ' && *s != '\n') {
+        return s + char_len(s, &c);
+    }
     while (*s && *s != ' ' && *s != '\n') {
         s += char_len(s, &c);
         if (jp && *s && *s != ' ' && *s != '\n') {
@@ -229,6 +237,23 @@ static size_t cut(const rt_fonts_t *f, int size, const char *s, size_t n, int w)
     return best;
 }
 
+/* As much of the word s[0..n), which is wider than w px, as a line holds. A single character is not left for the next line: two are. */
+static size_t head(const rt_fonts_t *f, int size, const char *s, size_t n, int w)
+{
+    size_t best = 0, before = 0;
+    int chars = 0;
+    uint32_t c;
+    for (size_t i = 0; i < n; chars++) {
+        i += char_len(s + i, &c);
+        if (line_width(f, size, s, i, "") > w) {
+            break;
+        }
+        before = best;
+        best = i;
+    }
+    return chars > 2 && best + char_len(s + best, &c) == n ? before : best;
+}
+
 typedef struct {
     char *out;
     size_t cap, len;
@@ -243,9 +268,9 @@ static void add(rt_out_t *o, const char *s, size_t n)
     }
 }
 
-/* Break the text into lines of at most w px. Returns their number, or -1 when a piece is too wide. With max > 0 everything is made to
- * fit instead: such a piece and the line that would be followed by line max + 1 end in "...". */
-static int wrap(const char *p, int size, int w, bool jp, int max, const rt_fonts_t *f, rt_out_t *o)
+/* Break the text into at most `max` lines of at most w px. Returns their number, or -1 when a piece is too wide or there are more lines. With
+ * `dotted` everything is made to fit instead: such a piece and the last line end in "...". */
+static int wrap(const char *p, int size, int w, int at, int max, bool dotted, const rt_fonts_t *f, rt_out_t *o)
 {
     int lines = 0;
     o->len = 0;
@@ -257,15 +282,23 @@ static int wrap(const char *p, int size, int w, bool jp, int max, const rt_fonts
         if (!*p) {
             return lines;
         }
+        if (!dotted && lines >= max) {
+            return -1;
+        }
         const char *end = p, *next = p;   /* the line is p..end, the next one starts at `next` */
         bool dots = false;
         while (*next && *next != '\n') {
-            const char *e = piece_end(next, jp);
+            const char *e = piece_end(next, at);
             if (line_width(f, size, p, (size_t)(e - p), "") > w) {
                 if (end > p) {
                     break;
                 }
-                if (max <= 0) {
+                const size_t part = at >= IN_WIDE_WORDS ? head(f, size, p, (size_t)(e - p), w) : 0;
+                if (part) {
+                    end = next = p + part;
+                    break;
+                }
+                if (!dotted) {
                     return -1;
                 }
                 end = p + cut(f, size, p, (size_t)(e - p), w);
@@ -288,7 +321,7 @@ static int wrap(const char *p, int size, int w, bool jp, int max, const rt_fonts
             add(o, "\n", 1);
         }
         lines++;
-        if (lines == max && !dots && next[strspn(next, " \n")]) {
+        if (dotted && lines == max && !dots && next[strspn(next, " \n")]) {
             const char *all = p + strcspn(p, "\n");   /* as much of the rest as this line holds, also the start of a word that did not fit */
             end = p + cut(f, size, p, (size_t)(all - p), w);
             dots = true;
@@ -297,7 +330,7 @@ static int wrap(const char *p, int size, int w, bool jp, int max, const rt_fonts
         if (dots) {
             add(o, DOTS, sizeof(DOTS) - 1);
         }
-        if (lines == max) {
+        if (dotted && lines == max) {
             return lines;
         }
         p = next;
@@ -307,11 +340,13 @@ static int wrap(const char *p, int size, int w, bool jp, int max, const rt_fonts
 int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines)
 {
     rt_out_t o = { .out = out, .cap = cap };
+    const bool name = min >= RT_SIZES;
     int size = start < 0 ? 0 : start >= RT_SIZES ? RT_SIZES - 1 : start;
     for (;; size--) {
-        for (int jp = 0; jp <= (size <= RT_14); jp++) {
-            const int n = wrap(text, size, w, jp, 0, f, &o);
-            if (n >= 0 && n * f->line_h(f->ctx, size) <= h) {
+        const int last = name ? ANYWHERE : size <= RT_14 ? AT_JAPANESE : AT_WORDS;
+        for (int at = AT_WORDS; at <= last; at++) {
+            const int n = wrap(text, size, w, at, h / f->line_h(f->ctx, size), false, f, &o);
+            if (n >= 0) {
                 *lines = n;
                 return size;
             }
@@ -321,7 +356,7 @@ int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t 
         }
     }
     const int max = h / f->line_h(f->ctx, size);
-    *lines = wrap(text, size, w, true, max > 1 ? max : 1, f, &o);
+    *lines = wrap(text, size, w, name ? IN_WIDE_WORDS : AT_JAPANESE, max > 1 ? max : 1, true, f, &o);
     return size;
 }
 
@@ -329,9 +364,8 @@ bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f)
 {
     char out[LINE_MAX_BYTES];
     rt_out_t o = { .out = out, .cap = sizeof(out) };
-    for (int jp = 0; jp <= 1; jp++) {
-        const int n = wrap(text, size, w, jp, 0, f, &o);
-        if (n >= 0 && n * f->line_h(f->ctx, size) <= h) {
+    for (int at = AT_WORDS; at <= ANYWHERE; at++) {
+        if (wrap(text, size, w, at, h / f->line_h(f->ctx, size), false, f, &o) >= 0) {
             return true;
         }
     }
