@@ -57,6 +57,8 @@ jobs:
             echo "::error::libc stub linked (unimplemented syscall)"
             exit 1
           fi
+      - name: The labels of the Web UI must be measured like those of the device (REQ-0057)
+        run: python3 scripts/check_label_font.py managed_components/lvgl__lvgl/src/font
       - name: Flashing must not touch the stored settings (NVS, littlefs)
         run: python3 scripts/check_flash_layout.py build
       - name: The version must be that of git, not version.txt (a development build must not count as a release, REQ-0051)
