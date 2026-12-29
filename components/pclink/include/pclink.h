@@ -47,6 +47,7 @@ typedef struct {
     char mute[4];                   /* last `state` push for key "mute": "1" / "0" / "" (unknown) */
     uint32_t overlays;              /* active display overrides */
     uint32_t rx_dropped;            /* messages from the agent that failed validation (forged / stale / malformed) */
+    esp_err_t unpair_err;           /* what the last pclink_unpair() returned, until a new pairing or a restart (REQ-0055) */
 } pclink_status_t;
 
 typedef struct {

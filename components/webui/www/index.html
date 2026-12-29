@@ -49,6 +49,8 @@
  .knob span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
  .bk{border:1px solid #333;border-radius:4px;padding:8px 10px;margin:8px 0;background:#202328}
  .bk label.inl{display:inline-block;margin:4px 12px 4px 0}
+ .bk.danger{border-color:#a44}
+ .cols{display:flex;gap:6px 28px;flex-wrap:wrap;margin:6px 0} .cols ul{margin:2px 0;padding-left:20px}
  .bk .warn{color:#fb4;font-size:12px;margin:4px 0}
  #bkLog{list-style:none;padding:0;margin:6px 0;font-size:13px} #bkLog li.err{color:#f88} #bkLog li.ok{color:#8f8} #bkLog li.skip{color:#999}
  .af{border:1px solid #333;border-radius:4px;padding:6px;margin:4px 0;background:#202328}
@@ -218,6 +220,13 @@
  <h3 style="margin-top:0">外部サービスとの連携</h3>
  <p style="color:#888;margin-top:0">この機器から操作するサービスの認証をここで行います。トークンはこの機器の NVS にだけ保存され、config.json や API には出力されません。キー・ダイヤルへの割り当ては「キー設定」タブの action 種類「サービス」とダイヤル設定から (docs/SERVICES.md)。</p>
  <div id="svcList">...</div>
+ <h3>PC アプリとの連携</h3>
+ <div class="panel" id="pcBox">
+  <p class="hint" style="margin-top:0">この本体に登録した PC アプリ (この本体から PC を操作するために、PC で動かすアプリ) との連携です。登録は本体の SD カードにあります。</p>
+  <p id="pcState">...</p>
+  <p id="pcWarn" class="err"></p>
+  <p><button id="pcUnlink" style="display:none"></button></p>
+ </div>
 </section>
 <section id="mainBk" style="display:none;padding:12px;max-width:760px">
  <h3 style="margin-top:0">設定のバックアップと復元</h3>
@@ -256,6 +265,18 @@
   <b>既定に戻す</b>
   <p class="hint" style="margin:4px 0">キー設定だけをファームウェアの初期設定に戻します。スクリプト・アイコン・フォント・連携情報・パスワードはそのままです。今のキー設定は「設定の履歴」に残ります。先にバックアップを取っておくと安心です。</p>
   <p><button id="bkReset">既定に戻す</button></p>
+ </div>
+ <div class="bk danger">
+  <b>全消去 (この本体の SD カードにある設定とデータ)</b>
+  <p class="hint" style="margin:4px 0">この本体の SD カードにある設定とデータを全て消し、初期設定に戻します。<b>元に戻せません。</b>画面で編集中のキー設定も消えます。</p>
+  <div class="cols">
+   <div><b class="err">消えるもの</b> <span class="hint">(本体の SD カード)</span>
+    <ul><li>キー設定と「設定の履歴」</li><li>スクリプトと、スクリプトが残した値</li><li>追加したアイコンと、ラベル用フォント</li><li>落ちた記録の詳細</li><li>PC アプリとの連携の登録</li></ul></div>
+   <div><b class="ok">残るもの</b> <span class="hint">(本体の内蔵フラッシュなど)</span>
+    <ul><li>パスワードと API トークン</li><li>外部サービス (Spotify など) との連携</li><li>落ちた記録の要点</li><li>ファームウェア</li><li>PC に入っているアプリと、PC のデータ</li><li>SD カードにある、この本体が使っていないファイル</li></ul></div>
+  </div>
+  <p class="hint" style="margin:4px 0">残したいものがある時は、先に上の「バックアップ」で PC に保存してください。履歴・フォント・スクリプトが残した値・落ちた記録・PC アプリとの連携は、バックアップに入りません。 <button id="fmtBackup">先にバックアップする</button></p>
+  <div class="row"><label for="fmtWord">消す時は「全消去」と入力</label><input id="fmtWord" size="10" autocomplete="off"><button id="fmtRun" disabled>全消去する</button></div>
  </div>
  <div id="bkMsg" class="hint"></div>
  <ul id="bkLog"></ul>
@@ -831,6 +852,14 @@ async function spLoad(){const box=$('svcList');
    card.append(h('div',{className:'row'},...tests.map(o=>h('button',{textContent:o.label,onclick:async()=>{try{await api('/api/actions/test',{method:'POST',body:JSON.stringify({type:'service',service:s.id,op:o.id})});msg('実行OK');}catch(e){msg('失敗: '+e.message,1);}spLoad();}}))));}
   box.append(card);}
 }
+/* PC app: state and unlink. The warning (REQ-0055) comes from the device, so it is also there after a reload of the page. */
+async function pcLoad(){const s=$('pcState'),w=$('pcWarn'),b=$('pcUnlink');let p;
+ try{p=await api('/api/pc');}catch(e){s.textContent='PC アプリとの連携を確かめられませんでした: '+e.message;s.style.color='#f88';w.textContent='';b.style.display='none';return;}
+ const m=pcMsg(p);s.textContent=m.text;s.style.color=m.ok?'#8f8':p.paired?'#fc8':'';w.textContent=p.warning||'';
+ b.textContent=p.paired?'PC アプリとの連携を解除':'もう一度解除する';b.style.display=p.paired||p.warning?'':'none';b.disabled=false;
+ b.onclick=async()=>{if(p.paired&&!confirm(pcAsk(p)))return;b.disabled=true;
+  try{const r=await api('/api/pc',{method:'DELETE'});msg(r.warning||'PC アプリとの連携を解除しました',!!r.warning);}catch(e){msg(e.message,1);}
+  await pcLoad();};}
 /* ---- scripts tab ---- */
 /* scrLoaded = the file whose text is in the editor (null: none), scrClean = that text as loaded/saved. Saving always
  * targets scrLoaded, never the select box, and every response is checked against scrGen so a slow GET for a file the
@@ -842,7 +871,7 @@ function scrOption(n){const o=document.createElement('option');o.value=n;o.textC
 function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
  $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainAcc').style.display=t==='acc'?'':'none';$('mainSp').style.display=t==='sp'?'':'none';$('mainBk').style.display=t==='bk'?'':'none';
- if(t==='acc'){loadAccount();loadApiAuth();}if(t==='sp')spLoad();
+ if(t==='acc'){loadAccount();loadApiAuth();}if(t==='sp'){spLoad();pcLoad();}$('fmtWord').value='';fmtUi();
  if(t==='scr'){loadScripts();loadCrashes();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
 $('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabAcc').onclick=()=>showTab('acc');$('tabSp').onclick=()=>showTab('sp');$('tabBk').onclick=()=>showTab('bk');
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
@@ -926,6 +955,11 @@ function linkMsg(st){
  if(st.unlink_pending)return '連携の解除を本体に保存できていません。再起動すると連携が戻るので、もう一度「連携を解除」を押してください。';
  if(st.not_saved)return '新しい連携情報を本体に保存できていません。連携を使うたびに自動で保存し直します。再起動の後に使えなくなった時は、もう一度連携してください。';
  return '';}
+/* GET /api/pc: the PC app that is registered on this device */
+function pcMsg(p){if(!p.paired)return{text:'登録している PC アプリはありません。',ok:0};
+ const st={waiting:p.time_synced?'ネットワークを待っています':'時刻が合うのを待っています',connecting:'PC アプリを探しています',connected:'接続中',auth_failed:'PC アプリが、この本体の登録を受け付けません',disabled:'暗号の自己診断に失敗したため、止めています'}[p.state]||p.state;
+ return{text:'連携済み: '+(p.agent_name||p.agent_id||'名前なし')+(p.host?' ('+p.host+')':'')+' / '+st+(p.error&&p.state!=='connected'?' ('+p.error+')':''),ok:p.state==='connected'};}
+const pcAsk=p=>'この本体から、PC アプリ「'+(p.agent_name||p.agent_id||'名前なし')+'」の登録を消します。\n\n・この本体のキーとダイヤルから、その PC を操作できなくなります\n・PC に入っているアプリと、この本体のキー設定は消えません\n・もう一度使うには、登録し直します\n\n解除しますか?';
 /* ==STORAGE-MSG-END== */
 const told={};
 async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');if(!s.authenticated){checkAuth();return;}/* the API may be open without a login, this page is not */const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);
@@ -1180,6 +1214,19 @@ $('bkReset').onclick=async()=>{if(!confirm('キー設定をファームウェア
  try{const r=await bkJson('/api/config/reset','POST',{confirm:'RESET'});await bkRefreshUi();bkNote(r.changed===false?'今の設定が既定と同じなので、書き込みませんでした':'キー設定を既定に戻しました'+noHist(r),r.history===false);}
  catch(e){bkNote((e.done?'':'既定に戻せませんでした: ')+e.message,1);}
  finally{$('bkReset').disabled=false;}};
+/* everything on the SD card (POST /api/storage/format): only after the word is typed */
+const fmtUi=()=>{$('fmtRun').disabled=$('fmtWord').value.trim()!=='全消去';};
+$('fmtWord').oninput=fmtUi;
+$('fmtBackup').onclick=()=>{$('bkBackup').scrollIntoView({block:'center'});$('bkBackup').focus();};
+$('fmtRun').onclick=async()=>{if($('fmtWord').value.trim()!=='全消去')return;
+ bkClear();$('fmtWord').value='';fmtUi();$('fmtWord').disabled=true;bkNote('全消去中…');
+ let bad='',warn='';
+ try{warn=(await bkJson('/api/storage/format','POST',{confirm:'FORMAT'})).warning||'';}catch(e){bad=e.message;}
+ /* the scripts that are gone must not go on running (503: there are none) */
+ try{const r=await api('/api/scripts/reload',{method:'POST'});if(r&&r.ok===false)throw new Error(r.error);}catch(e){if(e.status!==503)warn+=(warn?' ':'')+'スクリプトを止められませんでした: '+e.message;}
+ try{await bkRefreshUi();}catch(e){warn+=(warn?' ':'')+'画面の更新に失敗しました。ページを再読み込みしてください: '+e.message;}
+ bkNote(bad?'全消去を終えられませんでした: '+bad:'SD カードの設定とデータを全て消し、初期設定に戻しました'+(warn?'。'+warn:''),!!(bad||warn));
+ $('fmtWord').disabled=false;};
 async function startApp(){msg('');const first=!appStarted;appStarted=true;if(!first)showTab('cfg');
  /* also after a new login: showAuth() has emptied cfg, and saving that would replace the settings */
  try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
