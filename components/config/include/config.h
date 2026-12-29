@@ -91,6 +91,7 @@ typedef struct {
     uint8_t state;              /* config_key_state_t */
     char state_text[16];        /* shown instead of "On" / "Off"; "" = none */
     bool dimmed;                /* built-in icon and label in grey: the key cannot do anything at the moment */
+    bool notice;                /* the label is not a name but what the device itself has to say: as small as it takes to be whole */
     /* RAM image drawn instead of `icon` (PC agent overlay, docs/PC_AGENT_PROTOCOL.md section 10): RGB565 LE, 90x90 for a key.
      * NULL = none. Only valid for the duration of the render call; image_gen changes whenever the pixels do (signature). */
     const uint16_t *image565;
@@ -119,6 +120,7 @@ typedef struct {
     /* a service dial: filled just before drawing (main.c) */
     bool choosing;              /* a candidate that a press of the knob chooses */
     bool art;                   /* picture above the text; art565 NULL = not there (yet) */
+    bool name;                  /* the text of the service is a name (REQ-0056) */
     bool art_tag;               /* the symbol of the label stands before the text */
     const uint16_t *art565;     /* RENDER_SIDE_ART square, RGB565 LE; valid during the render call */
     uint32_t art_gen;           /* changes whenever the picture does */

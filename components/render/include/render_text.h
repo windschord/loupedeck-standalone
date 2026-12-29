@@ -13,8 +13,6 @@ extern "C" {
 
 /** Does the font in use (including its fallback chain) have a glyph for this code point? */
 typedef bool (*rt_glyph_fn)(void *ctx, uint32_t cp);
-/** Pixel width of one single-line string in the font/size selected by the caller. */
-typedef int (*rt_width_fn)(void *ctx, const char *s);
 
 /**
  * Copy src to dst (cap bytes) replacing what the font cannot draw so no tofu box appears:
@@ -26,8 +24,39 @@ typedef int (*rt_width_fn)(void *ctx, const char *s);
  */
 size_t rt_sanitize(char *dst, size_t cap, const char *src, rt_glyph_fn has, void *ctx, int *dropped);
 
-/** true when every word (separated by space or newline) is at most max_w px wide with the given width function. */
-bool rt_words_fit(const char *text, int max_w, rt_width_fn width, void *ctx);
+/* Font sizes of the labels, smallest first: index into the pixel sizes 10, 12, 14, 16, 18, 20, 28 (rt_px). 14, 20 and 28 are what
+ * "small", "medium" and "large" stand for; the others are only used to make a text fit. */
+enum { RT_10, RT_12, RT_14, RT_16, RT_18, RT_20, RT_28, RT_SIZES };
+extern const uint8_t rt_px[RT_SIZES];
+
+/** The fonts: pixel width of one line of text, and the line height, at one of the sizes above. */
+typedef struct {
+    int (*width)(void *ctx, int size, const char *s);
+    int (*line_h)(void *ctx, int size);
+    void *ctx;
+} rt_fonts_t;
+
+/**
+ * REQ-0056: lay `text` out inside w x h px, broken between words ('\n' and spaces) and, where that is not enough, between Japanese characters.
+ * Words of the device itself: at the largest size <= start at which they are whole (from RT_14 down also with breaks between Japanese
+ * characters). At `min` what still does not fit is replaced by "...": the end of a word that is too wide, or of the last line.
+ * A name (min = RT_SIZES) keeps its size and is broken inside a word instead: first only in words that are wider than a line, then, if it is
+ * whole that way, in any word. What still does not fit is replaced by "...", at the end of the last line.
+ * Writes the lines to out (cap bytes, separated by '\n', never wider than w) and their number to *lines (0 for an empty text).
+ * Returns the size. The Web UI does the same: labelFit() in components/webui/www/index.html.
+ */
+int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t *f, char *out, size_t cap, int *lines);
+
+/**
+ * Is all of the name `text` visible inside w x h px at this size, with the breaks that rt_fit() makes?
+ */
+bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f);
+
+/**
+ * "1:23/3:45" or "Prev/Next" that is wider than w px at RT_14, with a line break after the first "/" (in buf); otherwise text itself. For the
+ * narrow side screens, where such a text would get very small to stay on one line.
+ */
+const char *rt_break_slash(const char *text, int w, const rt_fonts_t *f, char *buf, size_t cap);
 
 /** true when the line is non-empty and made only of symbol glyphs (private-use U+E000..F8FF, e.g. LV_SYMBOL_*) and spaces. */
 bool rt_is_symbol_line(const char *s);

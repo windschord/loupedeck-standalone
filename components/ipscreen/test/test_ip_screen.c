@@ -223,7 +223,7 @@ static void test_no_address(void)
 
 static void test_host_names(void)
 {
-    static const char *const hosts[] = { "a.local", "loupedeck-standalone-2.local", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.local",
+    static const char *const hosts[] = { "a.local", "loupedeck-standalone-2.local", "loupedeck-standalone-livingroom.local", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.local",
                                          "a-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.local", "" };
     for (size_t h = 0; h < sizeof(hosts) / sizeof(hosts[0]); h++) {
         ip_view_t v = view();
@@ -232,7 +232,10 @@ static void test_host_names(void)
         for (int i = 9; i < 12; i++) {
             ip_cell_t c;
             CHECK(ip_view_cell(&v, i, 4, 3, &c));
-            strcat(all, c.text);
+            for (const char *line = strtok(c.text, "\n"); line; line = strtok(NULL, "\n")) {
+                CHECK(strlen(line) <= 11);      /* a key breaks a notice only at spaces and cuts a longer line (REQ-0056) */
+                strcat(all, line);
+            }
         }
         CHECK(!strcmp(all, hosts[h]));
     }
