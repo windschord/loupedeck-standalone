@@ -184,20 +184,20 @@ static size_t char_len(const char *s, uint32_t *cp)
 }
 
 /* Where a line may end, each one also where those before it say: between words, between Japanese characters, in a word that is too wide for a line of
- * its own, in every word. */
-enum { AT_WORDS, AT_JAPANESE, IN_WIDE_WORDS, ANYWHERE };
+ * its own, in every word, and also before a character that should start no line. */
+enum { AT_WORDS, AT_JAPANESE, IN_WIDE_WORDS, IN_ALL_WORDS, ANYWHERE };
 
 /* End of the piece that starts at s and may not be broken: a word, with AT_JAPANESE the characters up to the next place for a break,
- * or one character and those after it that start no line. */
+ * from IN_ALL_WORDS one character and those after it that start no line, with ANYWHERE one character. */
 static const char *piece_end(const char *s, int at)
 {
     const bool jp = at >= AT_JAPANESE;
     uint32_t c, n;
-    if (at == ANYWHERE && *s && *s != ' ' && *s != '\n') {
+    if (at >= IN_ALL_WORDS && *s && *s != ' ' && *s != '\n') {
         do {
             s += char_len(s, &c);
             char_len(s, &n);
-        } while (*s && not_first(n));
+        } while (at == IN_ALL_WORDS && *s && not_first(n));
         return s;
     }
     while (*s && *s != ' ' && *s != '\n') {
