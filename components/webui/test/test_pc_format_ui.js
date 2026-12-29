@@ -110,7 +110,7 @@ t('erase: what the device could not store, or what failed after it, is said', as
     [{ [FORMAT]: { ok: true, warning: 'W' } }, /戻しました。W。$/, true],
     [{ [FORMAT]: err('E。', 500) }, /^全消去を終えられませんでした: E。$/, true],
     [{ [RELOAD]: err('S', 500) }, /戻しました。スクリプトを止められたか確かめられませんでした \(S\)。本体を再起動すると止まります。$/, true],
-    [{ [FORMAT]: err('Failed to fetch') }, /^全消去が終わったか確かめられませんでした \(Failed to fetch\)。ページを再読み込みして/, true],
+    [{ [FORMAT]: err('Failed to fetch') }, /^全消去が終わったか確かめられませんでした \(Failed to fetch\)。つながったら、もう一度全消去してください。$/, true],
     [{ [RELOAD]: { ok: false, error: 'S。' } }, /戻しました。S。$/, true],
     [{ [RELOAD]: err('reload timed out (script busy)', 503) }, /確かめられませんでした \(reload timed out/, true],
     [{ [RELOAD]: err('off', 503), 'GET /api/scripts': err('off', 503) }, /戻しました。$/, false],
@@ -163,10 +163,11 @@ t('firmware: the words for what was not stored say what to do next, in the statu
   for (const x of texts) assert(/^PC 連携(は解除しましたが|の機能が動いていないため)、/.test(x) && /もう一度解除してください。$/.test(x), x);
   assert(/if \(pc_warning\(&st\)\) \{\s+cJSON_AddStringToObject\(j, "warning", pc_warning\(&st\)\)/.test(webui.slice(webui.indexOf('h_pc_status(')).split('\n}')[0]));
   const pw = webui.slice(webui.indexOf('*pc_warning(')).split('\n}')[0];
-  assert(/unpair_warning\(st->unpair_err\)/.test(pw) && /st->unreadable\) \{\s+w = st->state == PCLINK_DISABLED\s+\? "起動時の自己診断.*解除して.*\s+: "SD カードにある.*解除して/.test(pw));
+  assert(/unpair_warning\(st->unpair_err\)/.test(pw) && /st->unreadable\) \{\s+w = st->state == PCLINK_DISABLED\s+\? "起動時の自己診断.*解除して.*\s+: "SD カードにある.*再起動すると、読めて連携が戻ることがあります。.*解除して/.test(pw));
   const fmt = webui.slice(webui.indexOf('h_storage_format(')).split('\n}')[0];
   assert.strictEqual((fmt.match(/もう一度全消去してください。/g) || []).length, 2);
   assert(/erased \? "[^"]*今は初期設定で動いていて、"\s+"動いていたスクリプトは止まっていません。再起動すると、[^"]*戻ることがあります。/.test(fmt));   /* REQ-0055: what a restart brings back */
+  assert(/pclink_old_pairing_gone\(\) \? ESP_OK : ESP_ERR_NOT_FINISHED/.test(fmt));
   const pc = read('pclink/pclink.c');
   assert(/s_unpair_err = r;/.test(pc) && /o->unpair_err = s_unpair_err;/.test(pc) && /s_paired = true;\s+s_unpair_err = ESP_OK;\s+s_unreadable = false;/.test(pc));
   assert(/if \(!s_lock\) \{\s+o->state = PCLINK_DISABLED;.*\s+o->unpair_err = ESP_ERR_INVALID_STATE;/.test(pc) && /r < 0\) \{\s+s_unreadable = true;/.test(pc) && /s_state = PCLINK_DISABLED;\s+s_unreadable = true;/.test(pc) && /o->unreadable = s_unreadable;/.test(pc) && /s_unreadable = s_unreadable && r == ESP_FAIL;/.test(pc));

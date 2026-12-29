@@ -1226,7 +1226,7 @@ $('fmtRun').onclick=async()=>{if(bkBusy||$('fmtWord').value.trim()!=='全消去'
  bkClear();$('fmtWord').value='';bkHold(true);bkNote('全消去中…');
  const said=[];let bad=false;
  try{const w=(await bkJson('/api/storage/format','POST',{confirm:'FORMAT'})).warning;said.push('SD カードの設定とデータを全て消し、初期設定に戻しました');if(w)said.push(w);}
- catch(e){bad=true;said.push(e.status?'全消去を終えられませんでした: '+e.message:'全消去が終わったか確かめられませんでした ('+e.message+')。ページを再読み込みして、設定が初期設定に戻ったか確かめてください');}
+ catch(e){bad=true;said.push(e.status?'全消去を終えられませんでした: '+e.message:'全消去が終わったか確かめられませんでした ('+e.message+')。つながったら、もう一度全消去してください');}
  /* the scripts that are gone must not go on running. Not after a failure: a main.be that is left would start again */
  if(!bad)try{const r=await api('/api/scripts/reload',{method:'POST'});if(r&&r.ok===false)said.push(r.error||'スクリプトエラー');}   /* safe mode could not be ended */
  catch(e){if(!await scrOff(e))said.push('スクリプトを止められたか確かめられませんでした ('+e.message+')。本体を再起動すると止まります');}

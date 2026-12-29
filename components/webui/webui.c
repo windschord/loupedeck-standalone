@@ -855,7 +855,7 @@ static const char *pc_warning(const pclink_status_t *st)
     if (!w && st->unreadable) {
         w = st->state == PCLINK_DISABLED
                 ? "起動時の自己診断に失敗したため、PC 連携を止めています。SD カードを人に渡す前には、解除して登録を消してください。"
-                : "SD カードにある PC 連携の登録を読めないため、連携していません。再起動しても同じで、もう使わない時は、解除して登録を消してください。";
+                : "SD カードにある PC 連携の登録を読めないため、連携していません。再起動すると、読めて連携が戻ることがあります。もう使わない時は、解除して登録を消してください。";
     }
     return w;
 }
@@ -891,13 +891,12 @@ static esp_err_t h_storage_format(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
     bool erased = false;
-    esp_err_t unpaired = ESP_OK;
     storage_lock();
     esp_err_t r = config_storage_format(&erased);
     script_data_clear();        /* also after an error: what is gone must not come back */
     storage_unlock();
     if (erased) {               /* not with the storage locked: pclink takes its own lock first */
-        unpaired = pclink_unpair();     /* its record is gone: forget it in RAM as well */
+        pclink_unpair();        /* its record is gone: forget it in RAM as well */
         request_redraw();
     }
     if (r != ESP_OK) {
@@ -909,7 +908,8 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
     request_redraw();
-    return send_unpaired(req, unpaired == ESP_FAIL ? ESP_OK : unpaired);    /* the record on the card is gone */
+    /* the record on the card is gone; what can be left is one that an older firmware put in the flash */
+    return send_unpaired(req, pclink_old_pairing_gone() ? ESP_OK : ESP_ERR_NOT_FINISHED);
 }
 
 /* ---- scripts: /api/scripts, /api/scripts/{name}.be, /api/scripts/reload, /api/scripts/log ---- */
