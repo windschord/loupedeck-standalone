@@ -233,7 +233,7 @@ static void test_host_names(void)
             ip_cell_t c;
             CHECK(ip_view_cell(&v, i, 4, 3, &c));
             for (const char *line = strtok(c.text, "\n"); line; line = strtok(NULL, "\n")) {
-                CHECK(strlen(line) <= 11);      /* a key breaks a text only at spaces and cuts a longer line (REQ-0056) */
+                CHECK(strlen(line) <= 11);      /* a key breaks a notice only at spaces and cuts a longer line (REQ-0056) */
                 strcat(all, line);
             }
         }
