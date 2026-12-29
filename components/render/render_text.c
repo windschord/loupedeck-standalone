@@ -187,13 +187,18 @@ static size_t char_len(const char *s, uint32_t *cp)
  * its own, in every word. */
 enum { AT_WORDS, AT_JAPANESE, IN_WIDE_WORDS, ANYWHERE };
 
-/* End of the piece that starts at s and may not be broken: a word, with AT_JAPANESE the characters up to the next place for a break, or one character. */
+/* End of the piece that starts at s and may not be broken: a word, with AT_JAPANESE the characters up to the next place for a break,
+ * or one character and those after it that start no line. */
 static const char *piece_end(const char *s, int at)
 {
     const bool jp = at >= AT_JAPANESE;
     uint32_t c, n;
     if (at == ANYWHERE && *s && *s != ' ' && *s != '\n') {
-        return s + char_len(s, &c);
+        do {
+            s += char_len(s, &c);
+            char_len(s, &n);
+        } while (*s && not_first(n));
+        return s;
     }
     while (*s && *s != ' ' && *s != '\n') {
         s += char_len(s, &c);
