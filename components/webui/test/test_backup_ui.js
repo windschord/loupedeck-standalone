@@ -140,7 +140,7 @@ t('config of the SD card firmware ("saved_at", "history") survives the round tri
   for (const x of ['config larger than 32768 bytes', 'my format 3 is newer than this firmware', undefined, null, 5]) assert.strictEqual(F.newerMsg(x), '');
   const calls = [], notes = [], $ = () => ({ checked: false, value: '' });
   const make = (status, body) => new Function('fetch', 'ldHeaders', 'checkAuth', '$', 'bkNote', 'bkLogClear', ERR + between('const NAME_CLASH=', '/* ==ICON-PURE-BEGIN==') +
-    'let bkState={summary:{secrets:"none"},bundle:{config:{}}};' + between('const bkJson=', '\n') + between('async function bkApply()', "$('bkApply').onclick") + '\nreturn {api,bkApply};')(
+    'let bkBusy=false;const bkHold=b=>{bkBusy=b;};let bkState={summary:{secrets:"none"},bundle:{config:{}}};' + between('const bkJson=', '\n') + between('async function bkApply()', "$('bkApply').onclick") + '\nreturn {api,bkApply};')(
     async (url, opt) => { calls.push((opt.method || 'GET') + ' ' + url); return { ok: false, status, text: async () => JSON.stringify(body) }; }, () => ({}), () => {}, $, (x, bad) => notes.push([x, bad]), () => {});
   await assert.rejects(make(400, { error }).api('/api/config/history/9/restore', { method: 'POST' }), e => says.test(e.message) && e.newer === true && e.status === 400);
   await assert.rejects(make(400, { error: 'x' }).api('/a'), e => e.message === 'x' && e.newer === false);

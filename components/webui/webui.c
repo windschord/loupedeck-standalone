@@ -842,10 +842,22 @@ static const char *unpair_warning(esp_err_t e)
     case ESP_ERR_NOT_FINISHED:      /* only what an older firmware left in the flash could come back */
         return "PC 連携は解除しましたが、そのことを本体に保存できませんでした。別の SD カードを挿すと、以前のファームウェアの時の PC 連携が戻ることがあります。その時はもう一度解除してください。";
     case ESP_ERR_INVALID_STATE:     /* pclink_init() failed: nothing was done */
-        return "PC 連携の機能が動いていないため、解除できませんでした。再起動した後に、もう一度解除してください。";
+        return "PC 連携の機能が動いていないため、登録があるかを確かめられず、解除もできません。再起動した後に、もう一度解除してください。";
     default:
         return "PC 連携は解除しましたが、SD カードから登録を消せませんでした。再起動すると連携が戻るので、もう一度解除してください。";
     }
+}
+
+/* what the "連携" tab says about the PC app besides its state; NULL: nothing */
+static const char *pc_warning(const pclink_status_t *st)
+{
+    const char *w = unpair_warning(st->unpair_err);
+    if (!w && st->unreadable) {
+        w = "SD カードにある PC 連携の登録を読めないため、連携していません。もう使わない時は、解除して登録を消してください。";
+    } else if (!w && st->state == PCLINK_DISABLED) {
+        w = "起動時の自己診断に失敗したため、PC 連携を止めています。SD カードを人に渡す前には、解除して登録を消してください。";
+    }
+    return w;
 }
 
 static esp_err_t send_unpaired(httpd_req_t *req, esp_err_t unpaired)
@@ -891,7 +903,8 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (r != ESP_OK) {
         ESP_LOGE(TAG, "format: %s", esp_err_to_name(r));
         return send_error(req, "500 Internal Server Error",
-                          erased ? "SD カードに消せないものが残ったか、初期設定を書き込めませんでした。もう一度全消去してください。"
+                          erased ? "SD カードに消せないものが残ったか、初期設定を書き込めませんでした。今は初期設定で動いていますが、"
+                                   "再起動すると、残っている設定や PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
                                  : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。もう一度全消去してください。");
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
@@ -1082,8 +1095,8 @@ static esp_err_t h_pc_status(httpd_req_t *req)
     cJSON_AddStringToObject(j, "mute", st.mute);
     cJSON_AddNumberToObject(j, "overlays", st.overlays);
     cJSON_AddNumberToObject(j, "rx_dropped", st.rx_dropped);
-    if (unpair_warning(st.unpair_err)) {
-        cJSON_AddStringToObject(j, "warning", unpair_warning(st.unpair_err));
+    if (pc_warning(&st)) {
+        cJSON_AddStringToObject(j, "warning", pc_warning(&st));
     }
     return send_cjson(req, j);
 }
