@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host test of nvs_keep.c with the real NVS library of ESP-IDF on a flash in RAM (power cuts and write errors at every step).
+# Host test of nvs_keep.c and nvs_save.c with the real NVS library of ESP-IDF on a flash in RAM (power cuts and write errors at every step).
 # It needs the ESP-IDF sources, so it runs in the firmware job of CI. Usage: IDF_PATH=... run_host_test.sh [outdir]; SANITIZE=1.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -21,12 +21,16 @@ done
 # shellcheck disable=SC2086
 cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -Dcalloc=test_calloc -c "$here/../nvs_keep.c" -o "$out/nvs_keep.o"
 # shellcheck disable=SC2086
-cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -c "$here/test_nvs_keep.c" -o "$out/test.o"
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -Dcalloc=test_calloc -c "$here/../nvs_save.c" -o "$out/nvs_save.o"
 # shellcheck disable=SC2086
-c++ $flags "$out/test.o" "$out/nvs_keep.o" $objs -o "$out/test_nvs_keep"
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/stubs" -I"$here/../include" -I"$nvs/include" -c "$here/test_nvs_keep.c" -o "$out/test.o"
+wrap=
+for f in read read_raw write write_raw erase_range; do wrap="$wrap -Wl,--wrap=esp_partition_$f"; done     # as in CMakeLists.txt
+# shellcheck disable=SC2086
+c++ $flags $wrap "$out/test.o" "$out/nvs_keep.o" "$out/nvs_save.o" $objs -o "$out/test_nvs_keep"
 n=0
 pids=""
-while [ $n -lt 16 ]; do     # the tests of main()
+while [ $n -lt 26 ]; do     # the tests of main()
     "$out/test_nvs_keep" $n > "$out/$n.log" 2>&1 &
     pids="$pids $!"
     n=$((n + 1))
