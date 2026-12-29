@@ -329,7 +329,7 @@ const fitAnywhere=c=>c>=0x3000&&c<=0x9fff||c>=0xf900&&c<=0xfaff||c>=0xff01&&c<=0
 const fitNotFirst='、。」』】ァィゥェォッャュョぁぃぅぇぉっゃゅょー・！），．：；？';
 /* at: where a line may end: 0 between words, 1 also between Japanese characters, 2 also in a word wider than a line, 3 anywhere */
 function fitWrap(t,size,w,at,max,dotted){const s=[...t],out=[],n=s.length,W=(a,b,tail)=>fitWidth(size,s.slice(a,b).join('')+tail),sp=i=>{while(i<n&&s[i]===' ')i++;return i;},stop=i=>i>=n||s[i]===' '||s[i]==='\n';
- const piece=i=>{if(at===3&&!stop(i)){do i++;while(!stop(i)&&fitNotFirst.includes(s[i]));return i;}while(!stop(i)){const c=s[i++].codePointAt(0);if(at&&!stop(i)&&(fitAnywhere(c)||fitAnywhere(s[i].codePointAt(0)))&&!fitNotFirst.includes(s[i]))break;}return i;};
+ const piece=i=>{if(at>2&&!stop(i)){do i++;while(at===3&&!stop(i)&&fitNotFirst.includes(s[i]));return i;}while(!stop(i)){const c=s[i++].codePointAt(0);if(at&&!stop(i)&&(fitAnywhere(c)||fitAnywhere(s[i].codePointAt(0)))&&!fitNotFirst.includes(s[i]))break;}return i;};
  const cut=(a,b)=>{let best=a;for(let i=a;i<b;i++)if(s[i]!==' '&&W(a,i+1,'...')<=w)best=i+1;return best;};
  const head=(a,b)=>{let i=a;while(i<b&&W(a,i+1,'')<=w)i++;return i-a>2&&i+1===b?i-1:i;};
  for(let p=0;;){p=sp(p);if(p>=n)return out;if(!dotted&&out.length>=max)return null;
@@ -343,7 +343,7 @@ function fitWrap(t,size,w,at,max,dotted){const s=[...t],out=[],n=s.length,W=(a,b
   if(dotted&&out.length===max)return out;
   p=next;}}
 /* size: index in FIT_PX; w, h: the box in px. A label of the user keeps its size, what does not fit is cut (NAME in render.c). whole: nothing was. */
-function labelFit(t,size,w,h){const lh=FIT_LH[size],max=Math.floor(h/lh);let l=null;for(let at=0;at<4&&!l;at++)l=fitWrap(t,size,w,at,max,false);
+function labelFit(t,size,w,h){const lh=FIT_LH[size],max=Math.floor(h/lh);let l=null;for(let at=0;at<5&&!l;at++)l=fitWrap(t,size,w,at,max,false);
  return {px:FIT_PX[size],lh,whole:!!l,lines:l||fitWrap(t,size,w,2,Math.max(1,max),true)};}
 /* spaces as rt_sanitize() leaves them: the device calls it for everything but the plain label of a key */
 const fitClean=t=>t.split('\n').map(l=>l.trim().replace(/[ \u3000]+/g,' ')).join('\n');
