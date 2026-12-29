@@ -58,7 +58,7 @@
 | 未確認 | REQ-0053 | acceptance(実機で、四辺に模様か文字のあるジャケットのプレイリストを、ラベルのあるキーと、上・中・下のノブに割り当てる。正面と、普段座る位置から見る, device) 未確認 |
 | 未確認 | REQ-0054 | acceptance(Web UI で、ラベルもアイコンも付けずに、キーに「次の曲」、ノブに Spotify のプレイリストを割り当てて「反映」を押す, manual) 未確認 |
 | 未確認 | REQ-0055 | manual(docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にすることが読める形で出ることを確認する, device) 未確認 |
-| 未確認 | REQ-0056 | acceptance(実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、ノブに「Volume」を、文字だけ、内蔵アイコン付き、値のバー付きで設定して、普段座る位置から見る, device) 未確認 |
+| 未確認 | REQ-0056 | acceptance(実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、ノブに大きさ「小」で「Volume」を、文字だけ、内蔵アイコン付き、値のバー付きで設定して、普段座る位置から見る。日本語のフォントを入れて、もう一度見る, device) 未確認 |
 | 検証手段の確認 | REQ-0057 | review(ファームウェアのビルドの CI（build.yml）で、scripts/check_label_font.py が、Web 画面の文字の幅と行の高さを、ファームウェアに入るフォントと比べる) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0057 | acceptance(ブラウザで Web 画面を開き、キーのラベルを「SmartHome」「Living Room Light」、ノブのラベルを「Dimmer」にして保存し、本体と見比べる, device) 未確認 |
 | 検証手段の確認 | REQ-0058 | review(main/main.c の in_use と components/render/render.c の put_run が、流す名前を、今の曲、選んでいる候補、操作しているキーとノブの名前だけに絞ることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
