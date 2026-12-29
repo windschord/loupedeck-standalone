@@ -18,7 +18,7 @@
  @font-face{font-family:LDLabel;font-weight:500;font-display:swap;src:url(label.woff2?v=7c53de6a) format("woff2")} /* the font of the firmware: Montserrat, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat), SIL Open Font License 1.1 (https://openfontlicense.org) */
  .bi div,.lf{white-space:pre;text-align:center;font-family:LDLabel,system-ui,sans-serif;font-weight:500;font-kerning:none;font-variant-ligatures:none}
  .bi.tg{align-items:flex-start;justify-content:flex-end;gap:1px;padding:0 2px 5px 8px} .bi.nm{gap:10px;padding-top:8px} .bi.sd{gap:5px}
- .bi.tg svg{position:absolute;left:9px;top:9px}
+ .bi.tg svg{position:absolute;left:9px;top:9px} /* a label of two lines */ .bi.nm.l2{gap:2px;padding-top:5px;justify-content:flex-start} .bi.tg.l2{gap:0} .bi.tg.l2 svg{top:5px}
  .key canvas{position:absolute;inset:0;width:100%;height:100%}
  .lf{position:absolute;text-shadow:0 0 3px #000,0 0 3px #000}
  .panel{min-width:300px;max-width:520px;flex:1}
@@ -303,8 +303,8 @@ function iconFields(icon,color,labelColor,toggle){const o={};if(icon)o.icon=icon
 /* ==ICON-PURE-END== */
 /* preview of a key / side screen with a built-in icon; toggle: laid out like an on/off key whose state is not known */
 function builtinView(k,size,toggle){const side=size===26&&!toggle,d=document.createElement('div');d.className='bi'+(toggle?' tg':side?' sd':k.label?' nm':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
- const line=t=>{const l=document.createElement('div'),f=side?iconSideFit(t):labelFit(fitClean(t),2,toggle?73:76,16);l.textContent=f.lines.join('\n');l.style.fontSize=f.px+'px';l.style.lineHeight=(side?f.lh:16)+'px';l.style.color=k.label_color||'#fff';d.appendChild(l);};
- if(toggle)line('--');if(k.label)line(k.label);return d;}
+ const line=(t,h)=>{const l=document.createElement('div'),f=side?iconSideFit(t):labelFit(fitClean(t),2,toggle?73:76,h);if(!side&&f.lines.length>1)d.className+=' l2';l.textContent=f.lines.join('\n');l.style.fontSize=f.px+'px';l.style.lineHeight=(side?f.lh:16)+'px';l.style.color=k.label_color||'#fff';d.appendChild(l);};
+ if(toggle)line('--',16);if(k.label)line(k.label,toggle?32:36);return d;}
 /* the icon list: none, the files on the card, the built-in icons */
 function iconOptions(s,files){const cur=s.value;s.innerHTML='<option value="">(なし)</option>';const add=(p,v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;p.appendChild(o);};
  files.forEach(n=>add(s,n,n));const g=document.createElement('optgroup');g.label='内蔵アイコン';Object.keys(BUILTIN_ICONS).forEach(n=>add(g,'builtin:'+n,n));s.appendChild(g);setIcon(s,cur);}
@@ -327,22 +327,24 @@ function fitWidth(size,s){let n=0;for(const ch of s){const c=ch.codePointAt(0),i
  n+=i>=0?parseInt(FIT_W[size][i],36):c>=0x2e80?FIT_PX[size]:Math.round(FIT_PX[size]*.6);}return n;}
 const fitAnywhere=c=>c>=0x3000&&c<=0x9fff||c>=0xf900&&c<=0xfaff||c>=0xff01&&c<=0xff60;
 const fitNotFirst='、。」』】ァィゥェォッャュョぁぃぅぇぉっゃゅょー・！），．：；？';
-function fitWrap(t,size,w,jp,max){const s=[...t],out=[],n=s.length,W=(a,b,tail)=>fitWidth(size,s.slice(a,b).join('')+tail),sp=i=>{while(i<n&&s[i]===' ')i++;return i;},stop=i=>i>=n||s[i]===' '||s[i]==='\n';
- const piece=i=>{while(!stop(i)){const c=s[i++].codePointAt(0);if(jp&&!stop(i)&&(fitAnywhere(c)||fitAnywhere(s[i].codePointAt(0)))&&!fitNotFirst.includes(s[i]))break;}return i;};
+/* at: where a line may end: 0 between words, 1 also between Japanese characters, 2 also in a word wider than a line, 3 anywhere */
+function fitWrap(t,size,w,at,max,dotted){const s=[...t],out=[],n=s.length,W=(a,b,tail)=>fitWidth(size,s.slice(a,b).join('')+tail),sp=i=>{while(i<n&&s[i]===' ')i++;return i;},stop=i=>i>=n||s[i]===' '||s[i]==='\n';
+ const piece=i=>{if(at===3&&!stop(i))return i+1;while(!stop(i)){const c=s[i++].codePointAt(0);if(at&&!stop(i)&&(fitAnywhere(c)||fitAnywhere(s[i].codePointAt(0)))&&!fitNotFirst.includes(s[i]))break;}return i;};
  const cut=(a,b)=>{let best=a;for(let i=a;i<b;i++)if(s[i]!==' '&&W(a,i+1,'...')<=w)best=i+1;return best;};
- for(let p=0;;){p=sp(p);if(p>=n)return out;
+ const head=(a,b)=>{let i=a;while(i<b&&W(a,i+1,'')<=w)i++;return i-a>2&&i+1===b?i-1:i;};
+ for(let p=0;;){p=sp(p);if(p>=n)return out;if(!dotted&&out.length>=max)return null;
   let end=p,next=p,dots=false;
   while(next<n&&s[next]!=='\n'){const e=piece(next);
-   if(W(p,e,'')>w){if(end>p)break;if(!max)return null;end=cut(p,e);dots=true;next=sp(e);break;}
+   if(W(p,e,'')>w){if(end>p)break;const part=at>1?head(p,e):p;if(part>p){end=next=part;break;}if(!dotted)return null;end=cut(p,e);dots=true;next=sp(e);break;}
    end=e;next=sp(e);}
   if(s[next]==='\n')next++;
-  if(out.length+1===max&&!dots&&s.slice(next).some(c=>c!==' '&&c!=='\n')){const eol=s.indexOf('\n',p);end=cut(p,eol<0?n:eol);dots=true;}
+  if(dotted&&out.length+1===max&&!dots&&s.slice(next).some(c=>c!==' '&&c!=='\n')){const eol=s.indexOf('\n',p);end=cut(p,eol<0?n:eol);dots=true;}
   out.push(s.slice(p,end).join('')+(dots?'...':''));
-  if(out.length===max)return out;
+  if(dotted&&out.length===max)return out;
   p=next;}}
-/* size: index in FIT_PX; w, h: the box in px. A label of the user keeps its size, what does not fit is cut (NAME in render.c). */
-function labelFit(t,size,w,h){const lh=FIT_LH[size];let l=fitWrap(t,size,w,false,0);
- if(!l||l.length*lh>h)l=fitWrap(t,size,w,true,Math.max(1,Math.floor(h/lh)));return {px:FIT_PX[size],lh,lines:l};}
+/* size: index in FIT_PX; w, h: the box in px. A label of the user keeps its size, what does not fit is cut (NAME in render.c). whole: nothing was. */
+function labelFit(t,size,w,h){const lh=FIT_LH[size],max=Math.floor(h/lh);let l=null;for(let at=0;at<4&&!l;at++)l=fitWrap(t,size,w,at,max,false);
+ return {px:FIT_PX[size],lh,whole:!!l,lines:l||fitWrap(t,size,w,2,Math.max(1,max),true)};}
 /* spaces as rt_sanitize() leaves them: the device calls it for everything but the plain label of a key */
 const fitClean=t=>t.split('\n').map(l=>l.trim().replace(/[ \u3000]+/g,' ')).join('\n');
 /* the text below the built-in icon of a side screen (draw_icon_side): "Prev/Next" that is too long for one line is broken after the "/" (rt_break_slash) */
@@ -350,13 +352,15 @@ function iconSideFit(t){t=fitClean(t);const i=t.indexOf('/'),two=i>=0&&Math.max(
  return labelFit(two?t.slice(0,i+1)+'\n'+t.slice(i+1):t,2,46,48);}
 /* ==LABELFIT-PURE-END== */
 /* The label where the device draws it: inside the part that its frame does not cover (KEY_EDGE, SIDE_EDGE in render.c). The box d has a
-   border of 2 px. A side screen shows the first line of several on its own, the rest below it (draw_side_text). */
+   border of 2 px. A side screen shows the first line of several on its own, the rest below it, or all as one text where that is not whole (draw_side_text). */
 function drawLabel(d,k,side){if(!k||!k.label)return;const x=7,y=side?8:7,w=(side?60:90)-2*x,h=90-2*y,size=FIT_SIZE[k.label_size||(side?'small':'medium')];
  const put=(t,size,y,h,pos)=>{const f=labelFit(t,size,w,h),th=f.lines.length*f.lh,s=document.createElement('span');s.className='lf';s.textContent=f.lines.join('\n');
   s.style.color=k.label_color||'#fff';s.style.fontSize=f.px+'px';s.style.lineHeight=f.lh+'px';s.style.left=x-2+'px';s.style.width=w+'px';
   s.style.top=y-2+(pos==='top'?0:pos==='bottom'?h-th:Math.trunc((h-th)/2))+'px';d.appendChild(s);};
  const t=side?fitClean(k.label):k.label,i=side?t.indexOf('\n'):-1;if(i<0){put(t,size,y,h,k.label_pos);return;}
- const top=y+FIT_LH[size]+2;put(t.slice(0,i),size,y,FIT_LH[size]);put(t.slice(i+1).replace(/\n/g,' '),size,top,90-y-top);}
+ const top=y+FIT_LH[size]+2,a=t.slice(0,i),b=t.slice(i+1).replace(/\n/g,' ');
+ if(!labelFit(a,size,w,FIT_LH[size]).whole||!labelFit(b,size,w,90-y-top).whole){put(t,size,y,h);return;}
+ put(a,size,y,FIT_LH[size]);put(b,size,top,90-y-top);}
 function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
