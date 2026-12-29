@@ -49,7 +49,7 @@ typedef struct {
     uint32_t rx_dropped;            /* messages from the agent that failed validation (forged / stale / malformed) */
     esp_err_t unpair_err;           /* what the last pclink_unpair() returned, until a new pairing or a restart (REQ-0055);
                                      * ESP_ERR_INVALID_STATE (with PCLINK_DISABLED): pclink_init() failed, nothing is known */
-    bool unreadable;                /* there is a pairing record on the card, but it could not be read: not used */
+    bool unreadable;                /* there may be a pairing record on the card that was not read (error, self-test failed): not used */
 } pclink_status_t;
 
 typedef struct {

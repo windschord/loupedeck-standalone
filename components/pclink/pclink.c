@@ -1158,6 +1158,7 @@ esp_err_t pclink_init(void)
     if (!pl_crypto_selftest()) {
         s_disabled = true;
         s_state = PCLINK_DISABLED;
+        s_unreadable = true;
         snprintf(s_error, sizeof(s_error), "crypto self-test failed");
         ESP_LOGE(TAG, "crypto self-test FAILED (X25519 / HKDF / HMAC known-answer): the PC agent link is disabled");
         return ESP_ERR_INVALID_RESPONSE;

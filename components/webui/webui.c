@@ -853,9 +853,9 @@ static const char *pc_warning(const pclink_status_t *st)
 {
     const char *w = unpair_warning(st->unpair_err);
     if (!w && st->unreadable) {
-        w = "SD カードにある PC 連携の登録を読めないため、連携していません。もう使わない時は、解除して登録を消してください。";
-    } else if (!w && st->state == PCLINK_DISABLED) {
-        w = "起動時の自己診断に失敗したため、PC 連携を止めています。SD カードを人に渡す前には、解除して登録を消してください。";
+        w = st->state == PCLINK_DISABLED
+                ? "起動時の自己診断に失敗したため、PC 連携を止めています。SD カードを人に渡す前には、解除して登録を消してください。"
+                : "SD カードにある PC 連携の登録を読めないため、連携していません。再起動しても同じで、もう使わない時は、解除して登録を消してください。";
     }
     return w;
 }
@@ -903,13 +903,13 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (r != ESP_OK) {
         ESP_LOGE(TAG, "format: %s", esp_err_to_name(r));
         return send_error(req, "500 Internal Server Error",
-                          erased ? "SD カードに消せないものが残ったか、初期設定を書き込めませんでした。今は初期設定で動いていますが、"
-                                   "再起動すると、残っている設定や PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
-                                 : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。もう一度全消去してください。");
+                          erased ? "SD カードに消せないものが残ったか、初期設定を書き込めませんでした。今は初期設定で動いていて、"
+                                   "動いていたスクリプトは止まっていません。再起動すると、残っている設定や PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
+                                 : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。もう一度全消去してください。続く時は、SD カードを確かめてください。");
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
     request_redraw();
-    return send_unpaired(req, unpaired == ESP_ERR_NOT_FINISHED ? unpaired : ESP_OK);    /* the record on the card is gone */
+    return send_unpaired(req, unpaired == ESP_FAIL ? ESP_OK : unpaired);    /* the record on the card is gone */
 }
 
 /* ---- scripts: /api/scripts, /api/scripts/{name}.be, /api/scripts/reload, /api/scripts/log ---- */

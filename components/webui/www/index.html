@@ -956,7 +956,7 @@ function linkMsg(st){
  if(st.not_saved)return '新しい連携情報を本体に保存できていません。連携を使うたびに自動で保存し直します。再起動の後に使えなくなった時は、もう一度連携してください。';
  return '';}
 /* GET /api/pc: the PC app that is registered on this device */
-function pcMsg(p){if(p.state==='disabled')return{text:'PC アプリとの連携は止まっています。登録があるかは確かめられません。',ok:0};
+function pcMsg(p){if(p.state==='disabled')return{text:p.warning?'PC アプリとの連携は止まっています。登録があるかは確かめられません。':'登録している PC アプリはありません。起動時の自己診断に失敗したため、連携は止まっています。',ok:0};
  if(!p.paired)return{text:p.warning?'PC アプリと連携していません。':'登録している PC アプリはありません。',ok:0};
  const st={waiting:p.time_synced?'ネットワークを待っています':'時刻が合うのを待っています',connecting:'PC アプリを探しています',connected:'接続中',auth_failed:'PC アプリが、この本体の登録を受け付けません'}[p.state]||p.state;
  return{text:'連携済み: '+(p.agent_name||p.agent_id||'名前なし')+(p.host?' ('+p.host+')':'')+' / '+st+(p.error&&p.state!=='connected'?' ('+p.error+')':''),ok:p.state==='connected'};}
@@ -1226,9 +1226,9 @@ $('fmtRun').onclick=async()=>{if(bkBusy||$('fmtWord').value.trim()!=='全消去'
  bkClear();$('fmtWord').value='';bkHold(true);bkNote('全消去中…');
  const said=[];let bad=false;
  try{const w=(await bkJson('/api/storage/format','POST',{confirm:'FORMAT'})).warning;said.push('SD カードの設定とデータを全て消し、初期設定に戻しました');if(w)said.push(w);}
- catch(e){bad=true;said.push('全消去を終えられませんでした: '+e.message);}
+ catch(e){bad=true;said.push(e.status?'全消去を終えられませんでした: '+e.message:'全消去が終わったか確かめられませんでした ('+e.message+')。ページを再読み込みして、設定が初期設定に戻ったか確かめてください');}
  /* the scripts that are gone must not go on running. Not after a failure: a main.be that is left would start again */
- if(!bad)try{const r=await api('/api/scripts/reload',{method:'POST'});if(r&&r.ok===false)throw new Error(r.error);}
+ if(!bad)try{const r=await api('/api/scripts/reload',{method:'POST'});if(r&&r.ok===false)said.push(r.error||'スクリプトエラー');}   /* safe mode could not be ended */
  catch(e){if(!await scrOff(e))said.push('スクリプトを止められたか確かめられませんでした ('+e.message+')。本体を再起動すると止まります');}
  try{await bkRefreshUi();}catch(e){said.push('画面の更新に失敗しました。ページを再読み込みしてください');}
  await fontInfo();

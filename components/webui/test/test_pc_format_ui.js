@@ -44,8 +44,8 @@ t('state: every state of the firmware has words', () => {
     assert(/連携済み: DESK-PC \(192\.168\.1\.20\)/.test(m.text) && !m.text.includes(state) && m.ok === (state === 'connected'), m.text);
   }
   assert(/登録している PC アプリはありません/.test(pcMsg(NONE).text));
-  for (const p of [{ ...NONE, state: 'disabled' }, { ...NONE, warning: 'W' }]) assert(!/登録している PC アプリはありません/.test(pcMsg(p).text), pcMsg(p).text);   /* there may be one */
-  assert(/止まっています。登録があるかは確かめられません/.test(pcMsg({ ...NONE, state: 'disabled' }).text));
+  for (const p of [{ ...NONE, state: 'disabled', warning: 'W' }, { ...NONE, warning: 'W' }]) assert(!/登録している PC アプリはありません/.test(pcMsg(p).text), pcMsg(p).text);   /* there may be one */
+  assert(/登録している PC アプリはありません。.*連携は止まっています/.test(pcMsg({ ...NONE, state: 'disabled' }).text));   /* unlinked: said so */
   assert(/時刻/.test(pcMsg({ ...PC, state: 'waiting', time_synced: false }).text) && /ネットワーク/.test(pcMsg({ ...PC, state: 'waiting' }).text));
   assert(/no route/.test(pcMsg({ ...PC, state: 'connecting', error: 'no route' }).text));
   assert(/連携済み: a1 /.test(pcMsg({ ...PC, agent_name: '' }).text) && /名前なし/.test(pcMsg({ paired: true, state: 'waiting' }).text));
@@ -110,7 +110,8 @@ t('erase: what the device could not store, or what failed after it, is said', as
     [{ [FORMAT]: { ok: true, warning: 'W' } }, /戻しました。W。$/, true],
     [{ [FORMAT]: err('E。', 500) }, /^全消去を終えられませんでした: E。$/, true],
     [{ [RELOAD]: err('S', 500) }, /戻しました。スクリプトを止められたか確かめられませんでした \(S\)。本体を再起動すると止まります。$/, true],
-    [{ [RELOAD]: { ok: false, error: 'S' } }, /確かめられませんでした \(S\)/, true],
+    [{ [FORMAT]: err('Failed to fetch') }, /^全消去が終わったか確かめられませんでした \(Failed to fetch\)。ページを再読み込みして/, true],
+    [{ [RELOAD]: { ok: false, error: 'S。' } }, /戻しました。S。$/, true],
     [{ [RELOAD]: err('reload timed out (script busy)', 503) }, /確かめられませんでした \(reload timed out/, true],
     [{ [RELOAD]: err('off', 503), 'GET /api/scripts': err('off', 503) }, /戻しました。$/, false],
     [{ [RELOAD]: err('off', 503), 'GET /api/scripts': err('gone') }, /確かめられませんでした \(off\)/, true]]) {
@@ -136,6 +137,9 @@ t('erase, backup, restore and defaults: one at a time', async () => {
   go({}); await Promise.all([running, ...more]);
   assert(!p.calls.some(c => c.startsWith('POST')) && p.calls.filter(c => c.startsWith('file: ')).join() === 'file: 1 icons', p.calls.join());
   for (const b of BTN) assert(!p.$(b).disabled, b);
+  const d = page({ confirms: [true] }), back = d.$('bkReset').onclick();
+  for (const b of BTN) assert(d.$(b).disabled, b);
+  await back; assert(d.calls[0].startsWith('POST /api/config/reset') && BTN.every(b => b === 'fmtRun' || !d.$(b).disabled));
   let end; const q = page({ answers: { ...LISTS, [FORMAT]: new Promise(r => { end = r; }) }, confirms: [true] });
   type(q, '全消去'); const erasing = q.$('fmtRun').onclick();
   for (const b of BTN) assert(q.$(b).disabled, b);
@@ -146,6 +150,7 @@ t('erase, backup, restore and defaults: one at a time', async () => {
   assert(/\$\('fmtWord'\)\.value='';fmtUi\(\);/.test(between('function showTab(', 'pollLog')));   /* a typed word does not wait in another tab */
 });
 t('erase: the way to a backup first', () => { const p = page(); p.$('fmtBackup').onclick(); assert(p.$('bkBackup').focused); });
+t('logout: the name of the PC does not stay in the page', () => assert(/\$\('pcState'\)\.textContent=\$\('pcWarn'\)\.textContent='';/.test(between('function clearSensitive()', 'function showAuth('))));
 t('the lists name what really goes and stays, and where it is', () => {
   const box = between('<b>全消去', '<button id="fmtRun"'), [gone, stays] = box.split('残るもの');
   assert(/この本体の SD カード/.test(box) && /元に戻せません/.test(box));
@@ -158,13 +163,13 @@ t('firmware: the words for what was not stored say what to do next, in the statu
   for (const x of texts) assert(/^PC 連携(は解除しましたが|の機能が動いていないため)、/.test(x) && /もう一度解除してください。$/.test(x), x);
   assert(/if \(pc_warning\(&st\)\) \{\s+cJSON_AddStringToObject\(j, "warning", pc_warning\(&st\)\)/.test(webui.slice(webui.indexOf('h_pc_status(')).split('\n}')[0]));
   const pw = webui.slice(webui.indexOf('*pc_warning(')).split('\n}')[0];
-  assert(/unpair_warning\(st->unpair_err\)/.test(pw) && /st->unreadable\) \{\s+w = "SD カードにある.*解除して/.test(pw) && /PCLINK_DISABLED\) \{\s+w = "起動時の自己診断.*解除して/.test(pw));
+  assert(/unpair_warning\(st->unpair_err\)/.test(pw) && /st->unreadable\) \{\s+w = st->state == PCLINK_DISABLED\s+\? "起動時の自己診断.*解除して.*\s+: "SD カードにある.*解除して/.test(pw));
   const fmt = webui.slice(webui.indexOf('h_storage_format(')).split('\n}')[0];
   assert.strictEqual((fmt.match(/もう一度全消去してください。/g) || []).length, 2);
-  assert(/erased \? "[^"]*今は初期設定で動いていますが、"\s+"再起動すると、[^"]*戻ることがあります。/.test(fmt));   /* REQ-0055: what a restart brings back */
+  assert(/erased \? "[^"]*今は初期設定で動いていて、"\s+"動いていたスクリプトは止まっていません。再起動すると、[^"]*戻ることがあります。/.test(fmt));   /* REQ-0055: what a restart brings back */
   const pc = read('pclink/pclink.c');
   assert(/s_unpair_err = r;/.test(pc) && /o->unpair_err = s_unpair_err;/.test(pc) && /s_paired = true;\s+s_unpair_err = ESP_OK;\s+s_unreadable = false;/.test(pc));
-  assert(/if \(!s_lock\) \{\s+o->state = PCLINK_DISABLED;.*\s+o->unpair_err = ESP_ERR_INVALID_STATE;/.test(pc) && /r < 0\) \{\s+s_unreadable = true;/.test(pc) && /o->unreadable = s_unreadable;/.test(pc) && /s_unreadable = s_unreadable && r == ESP_FAIL;/.test(pc));
+  assert(/if \(!s_lock\) \{\s+o->state = PCLINK_DISABLED;.*\s+o->unpair_err = ESP_ERR_INVALID_STATE;/.test(pc) && /r < 0\) \{\s+s_unreadable = true;/.test(pc) && /s_state = PCLINK_DISABLED;\s+s_unreadable = true;/.test(pc) && /o->unreadable = s_unreadable;/.test(pc) && /s_unreadable = s_unreadable && r == ESP_FAIL;/.test(pc));
 });
 process.exitCode = 1;   /* a test that never ends must not pass */
 (async () => { for (const [name, fn] of tests) { try { await fn(); } catch (e) { console.error('FAIL: ' + name); throw e; } } console.log('test_pc_format_ui: ' + tests.length + ' tests OK'); process.exitCode = 0; })().catch(e => { console.error(e); process.exit(1); });
