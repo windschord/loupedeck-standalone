@@ -366,8 +366,9 @@ static void run_stop(int i)
 }
 
 /* Surface i was drawn anew into buf (width px wide), with the start of the text of r (NULL px: at rest). The same text as before (its picture
- * came in, say) goes on where it was. Takes over r. When buf does not reach the device: run_stop(), or it would move over the old picture. */
-static void run_start(int i, const render_run_t *r, uint16_t *buf, int width)
+ * came in, say) goes on where it was. quick: the user made it appear, so it moves on soon. Takes over r. When buf does not reach the device:
+ * run_stop(), or it would move over the old picture. */
+static void run_start(int i, const render_run_t *r, bool quick, uint16_t *buf, int width)
 {
     run_t *o = &s_runs[i];
     const bool same = o->r.px && r->px && o->r.id == r->id;
@@ -378,7 +379,7 @@ static void run_start(int i, const render_run_t *r, uint16_t *buf, int width)
         o->off = run_offset(o);
         render_run_copy(&o->r, o->off, buf + (size_t)o->r.y * width + o->r.x, width);
     } else {
-        o->t0_us = esp_timer_get_time();
+        o->t0_us = esp_timer_get_time() - (quick ? RT_RUN_AHEAD_OP_MS * 1000LL : 0);
     }
 }
 
@@ -600,7 +601,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
         run_long(i, &run);
         s_sig_valid[i] = false; /* only trusted once the device accepted the frame */
-        run_start(i, &run, buf, LD_KEY_SIZE);
+        run_start(i, &run, touched, buf, LD_KEY_SIZE);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
             run_stop(i);
@@ -648,7 +649,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             }
             run_long(RUN_SIDE(id), &run);
             s_side_valid[id] = false;
-            run_start(RUN_SIDE(id), &run, buf, LD_SIDE_W);
+            run_start(RUN_SIDE(id), &run, touched || d.choosing, buf, LD_SIDE_W);
             if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
                 ESP_LOGW(TAG, "draw side %d failed", id);
                 run_stop(RUN_SIDE(id));
