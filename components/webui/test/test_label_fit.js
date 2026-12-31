@@ -59,6 +59,15 @@ for (const side of [false, true]) for (const label_pos of ['top', 'center', 'bot
     assert.deepStrictEqual(draw({ label, label_pos, label_size }, side), [{ t: f.t, size: f.size, lh: f.lh, left: x, w: W - 2 * x,
       top: y + ({ top: 0, bottom: h - th }[label_pos] ?? Math.trunc((h - th) / 2)), color: '#fff' }], JSON.stringify([side, label_pos, label_size, label]));
   }
+/* an on/off key without an icon: below the dot; as far from the bottom, for a label in the middle to stay there (render_surface) */
+const ROW = edge('STATE_ROW');
+assert(/const bool row = sf->state != CONFIG_STATE_NONE && !icon_src;/.test(render) && /end = row && sf->pos == CONFIG_LABEL_CENTER \? STATE_ROW : KEY_EDGE;/.test(render), 'the box of the label is that of the device');
+for (const label_pos of ['top', 'center', 'bottom', undefined]) for (const label of ['Shuffle', 'Living Room Ceiling Light']) {
+  const h = 90 - ROW - (/top|bottom/.test(label_pos) ? KEY_EDGE : ROW), f = fits(label, 5, 90 - 2 * KEY_EDGE, h), th = f.n * f.lh;
+  const at = { t: f.t, size: f.size, lh: f.lh, left: KEY_EDGE, w: 90 - 2 * KEY_EDGE, top: ROW + ({ top: 0, bottom: h - th }[label_pos] ?? Math.trunc((h - th) / 2)), color: '#fff' };
+  assert.deepStrictEqual(draw({ label, label_pos, toggle: true }, false), [at]);
+  assert.deepStrictEqual(draw({ label, label_pos, toggle: true, icon: 'a.rgb565' }, false), draw({ label, label_pos }, false), 'on a picture: like every other key');
+}
 assert.strictEqual(draw({ label: 'x', label_color: '#123456' }, true)[0].color, '#123456');
 for (const k of [undefined, {}, { label: '' }]) assert.deepStrictEqual(draw(k, false), [], 'nothing to show');
 /* a side screen: the first line on its own, the rest below it (draw_side_text) */
@@ -69,35 +78,33 @@ assert.strictEqual(draw({ label: 'Vol\nDesk' }, false)[0].t, 'Vol\nDesk', 'a key
 assert.deepStrictEqual(draw({ label: 'Volume\nDesk', label_pos: 'top' }, true).map(s => [s.t, s.top]), [['Volu\nme\nDesk', SIDE_EDGE_Y + Math.trunc((74 - 48) / 2)]]);
 /* runs of spaces: the device keeps them only on a key */
 assert.deepStrictEqual([draw({ label: 'A  B', label_size: 'small' }, true)[0].t, draw({ label: 'A  B' }, false)[0].t], ['A B', 'A  B']);
-/* with a built-in icon (draw_icon_key, draw_state_key, draw_icon_side) */
-const texts = (label, size, toggle) => builtinView({ icon: 'builtin:play', label }, size, toggle).kids.map(num);
-assert(/static void draw_icon_key\([^)]*\)\n\{(?:(?!\n\}).|\n(?!\}))*sf->w - 2 \* KEY_EDGE/.test(render) && /const int x = 10, w = sf->w - x - KEY_EDGE;/.test(render), 'the widths below are those of the device');
-assert(/const int below = KEY_EDGE \+ BUILTIN_ICON_LARGE, room = sf->h - KEY_EDGE - below;/.test(render) && /name_h\(label, RT_14, w, 2 \* lh\) > lh/.test(render), 'and the heights');
+/* with a built-in icon (draw_icon_key, draw_icon_side) */
+const texts = (label, size) => builtinView({ icon: 'builtin:play', label }, size).kids.map(num);
+assert(/static void draw_icon_key\([^)]*\)\n\{(?:(?!\n\}).|\n(?!\}))*sf->w - 2 \* KEY_EDGE/.test(render), 'the widths below are those of the device');
+assert(/const int below = KEY_EDGE \+ BUILTIN_ICON_LARGE, room = sf->h - KEY_EDGE - below;/.test(render) && /name_h\(label, RT_14, w, room\) > lh/.test(render), 'and the heights');
 const icon1 = (label, w, h) => { const f = fits(label, 2, w, h); return { t: f.t, size: f.size, lh: 16 }; };
-for (const label of ['Play', 'Desk light', 'Living Room', 'Conversation', 'Conversations about it']) {
-  assert.deepStrictEqual(texts(label, 40, false), [icon1(label, 90 - 2 * KEY_EDGE, 90 - 2 * KEY_EDGE - 40)]);
-  assert.deepStrictEqual(texts(label, 26, true), [icon1('--', 73, 16), icon1(label, 90 - 10 - KEY_EDGE, 32)]);
-}
-assert.deepStrictEqual(texts('', 40, false), []);
+for (const label of ['Play', 'Desk light', 'Living Room', 'Conversation', 'Conversations about it'])
+  assert.deepStrictEqual(texts(label, 40), [icon1(label, 90 - 2 * KEY_EDGE, 90 - 2 * KEY_EDGE - 40)]);
+assert.deepStrictEqual(texts('', 40), []);
 /* two lines stand closer: the class moves the icon up */
-const cls = (label, toggle) => builtinView({ icon: 'builtin:play', label }, toggle ? 26 : 40, toggle).className;
-assert.deepStrictEqual([cls('Play', false), cls('SmartHome', false), cls('Play', true), cls('SmartHome', true)], ['bi nm', 'bi nm l2', 'bi tg', 'bi tg l2']);
+const cls = label => builtinView({ icon: 'builtin:play', label }, 40).className;
+assert.deepStrictEqual([cls('Play'), cls('SmartHome')], ['bi nm', 'bi nm l2']);
 /* names of one word are whole wherever the device puts them: box of the text, size (render.c) */
 for (const name of ['Volume', 'Dimmer', 'Repeat', 'Speaker', 'Shuffle', 'Playlist', 'SmartHome', 'Brightness'])
-  for (const [what, size, w, h] of [['key', 5, 76, 76], ['key, icon', 2, 76, 36], ['key, on/off', 2, 73, 32], ['side', 2, 46, 74], ['side, medium', 5, 46, 74], ['side, icon', 2, 46, 48],
-    ['side, icon and value', 2, 46, 44], ['side, value and bar', 2, 46, 44], ['side, value and bar, medium', 3, 46, 44], ['side, value and upright bar', 2, 37, 58]]) {
+  for (const [what, size, w, h] of [['key', 5, 76, 76], ['key, icon', 2, 76, 36], ['side', 2, 46, 74], ['side, medium', 5, 46, 74], ['side, icon', 2, 46, 48],
+    ['side, value and bar', 2, 46, 44], ['side, value and bar, medium', 3, 46, 44], ['side, value and upright bar', 2, 37, 52]]) {
     if (what === 'side, value and bar, medium' && name.length > 8) continue;   /* longer ones of that size move while the knob is used (REQ-0058) */
     const f = labelFit(name, size, w, h);
     assert(f.whole && f.lines.join('') === name && (what === 'side, medium' || f.lines.every(l => l.length > 1)), what + ': ' + JSON.stringify(f.lines));
   }
-const sideText = label => texts(label, 26, false).map(o => [o.t, o.size, o.lh]);
+const sideText = label => texts(label, 26).map(o => [o.t, o.size, o.lh]);
 assert.deepStrictEqual(sideText('Volume'), [['Volu\nme', 14, 16]]);
 for (const [label, t] of [['Play/Pause', 'Play/\nPause'], ['Up/Down', 'Up/\nDown'], ['On/Off', 'On/\nOff']]) assert.deepStrictEqual(sideText(label), [[t, 14, 16]], label + ': broken after the "/"');
 assert.deepStrictEqual(sideText('Left room/Right side'), [['Left\nroom/\nRigh...', 14, 16]], 'three lines, the rest is cut');
 assert.deepStrictEqual(sideText('SmartHome/PC'), [['Smart\nHome\n/PC', 14, 16]], 'whole only without a line of its own for what is before the "/"');
 assert.deepStrictEqual(sideText('A/C Living Room')[0][0].replace(/\n/g, ''), 'A/CLivingRoom', 'no dots');
 /* render.c has no test of its own: the places that the boxes above are for */
-for (const c of [/47 - \(44 - lh\) \/ 2/, /SIDE_EDGE, [^;]*w, 44, (?:LV_TEXT_ALIGN|CONFIG_LABEL)_CENTER/, /KEY_EDGE, below, w, room, LV_TEXT_ALIGN_CENTER/, /ny = SIDE_EDGE_Y \+ th;/, /\btwo \? 2 \* lh : lh\b/, /enough = rt_px\[size\] \+ 2;/])
+for (const c of [/room = bottom - line_h\(nsz\) - SIDE_EDGE_Y;/, /nsz <= RT_20 \|\|/, /KEY_EDGE, below, w, room, LV_TEXT_ALIGN_CENTER/, /enough = rt_px\[size\] \+ 2;/])
   assert(c.test(render), 'render.c: ' + c + ' changed: check the boxes in this test');
 assert.deepStrictEqual(sideText('A/B'), [['A/B', 14, 16]], 'short enough for one line');
 /* an icon name that this firmware does not have: a plain label, like on the device */

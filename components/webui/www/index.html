@@ -374,7 +374,7 @@ function iconSideFit(t){t=fitClean(t);const i=t.indexOf('/'),two=i>=0&&Math.max(
 /* ==LABELFIT-PURE-END== */
 /* The label where the device draws it: inside the part that its frame does not cover (KEY_EDGE, SIDE_EDGE in render.c). The box d has a
    border of 2 px. A side screen shows the first line of several on its own, the rest below it, or all as one text where that is not whole (draw_side_text). */
-function drawLabel(d,k,side){if(!k||!k.label)return;const x=7,y=side?8:7,w=(side?60:90)-2*x,h=90-2*y,size=FIT_SIZE[k.label_size||(side?'small':'medium')];
+function drawLabel(d,k,side){if(!k||!k.label)return;const row=!side&&k.toggle&&(!k.icon||builtinName(k.icon)),x=7,y=side?8:row?21:7/* below the dot of the state */,w=(side?60:90)-2*x,h=90-y-(row&&/top|bottom/.test(k.label_pos)?7:y),size=FIT_SIZE[k.label_size||(side?'small':'medium')];
  const put=(t,size,y,h,pos)=>{const f=labelFit(t,size,w,h),th=f.lines.length*f.lh,s=document.createElement('span');s.className='lf';s.textContent=f.lines.join('\n');
   s.style.color=k.label_color||'#fff';s.style.fontSize=f.px+'px';s.style.lineHeight=f.lh+'px';s.style.left=x-2+'px';s.style.width=w+'px';
   s.style.top=y-2+(pos==='top'?0:pos==='bottom'?h-th:Math.trunc((h-th)/2))+'px';d.appendChild(s);};
