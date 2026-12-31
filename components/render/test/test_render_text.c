@@ -202,8 +202,12 @@ static void test_run(void)
     CHECK(rt_run_ended(2500, 0, 0), "nothing to move");
     CHECK(rt_run_offset(2500, 0) == 0 && rt_run_offset(2500, -5) == 0, "nothing to move");
     /* the user made it appear: 0.3 s at the start, only the first time */
-    CHECK(rt_run_offset(RT_RUN_AHEAD_OP_MS + 299, over) == 0 && rt_run_offset(RT_RUN_AHEAD_OP_MS + 320, over) == 1, "moves on soon");
-    CHECK(rt_run_ms(over) - RT_RUN_AHEAD_OP_MS == 3300, "the first round is shorter, the next one is not");
+    const uint32_t ahead = rt_run_ahead(true, over);
+    CHECK(rt_run_ahead(false, over) == 0, "a name that is always there rests as long as in every round");
+    CHECK(rt_run_ahead(true, 0) == 0 && rt_run_ahead(true, -3) == 0, "nothing to move: shown as long as ever");
+    CHECK(rt_run_offset(ahead + 299, over) == 0 && rt_run_offset(ahead + 320, over) == 1, "moves on soon");
+    CHECK(!rt_run_ended(4499, ahead, over) && rt_run_ended(4500, ahead, over), "touched when it appeared: once");
+    CHECK(rt_run_ms(over) - ahead == 3300, "the first round is shorter, the next one is not");
     int last = 0, step = 0;
     for (uint32_t t = 0; t < rt_run_ms(over); t += 40) {   /* a frame of the UI task */
         const int o = rt_run_offset(t, over);

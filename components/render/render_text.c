@@ -382,6 +382,11 @@ uint32_t rt_run_ms(int over)
     return RT_RUN_HOLD_MS + (over > 0 ? (uint32_t)over * 1000u / RT_RUN_PX_S : 0) + RT_RUN_END_MS;
 }
 
+uint32_t rt_run_ahead(bool quick, int over)
+{
+    return quick && over > 0 ? RT_RUN_AHEAD_OP_MS : 0;   /* a name that does not move keeps its full time to be read */
+}
+
 int rt_run_offset(uint32_t ms, int over)
 {
     if (over <= 0) {
