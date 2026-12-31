@@ -81,8 +81,9 @@ svc_card_result_t svc_card_scan(const char *path, const svc_card_secret_t *k, sv
             }
         }
         head_t h;
-        if (!seek_to(fd, i) || read(fd, &h, sizeof(h)) != (ssize_t)sizeof(h)) {
-            r = SVC_CARD_FAILED;
+        const ssize_t n = seek_to(fd, i) ? read(fd, &h, sizeof(h)) : -1;
+        if (n != (ssize_t)sizeof(h)) {
+            r = n < 0 ? SVC_CARD_FAILED : SVC_CARD_NONE;   /* short: the power failed while it was made */
         } else if (ours(&h, k)) {
             s[i] = (svc_card_slot_t){ h.key, h.at };
         }

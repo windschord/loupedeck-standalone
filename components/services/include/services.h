@@ -72,7 +72,7 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
 #define SVC_HTTP_LIMITED_MAX (256 * 1024)
 /** GET without credentials for a binary download (cover art): same helper task, certificate bundle and hard deadline as
  *  svc_http(), but the body may be up to max_bytes (<= SVC_HTTP_LIMITED_MAX; a longer one fails with ESP_ERR_INVALID_SIZE).
- *  deadline_us: absolute esp_timer time (0 = the standard 15 s). The caller holds the io lock of the service it works for. */
+ *  deadline_us: absolute esp_timer time (0 = the standard 15 s). For an API, hold the io lock of its service. */
 esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadline_us, svc_resp_t *r);
 
 /* ---- images (cover art): fetch + JPEG decode + fit to a key + cache in PSRAM and on the SD card (REQ-0059), shared by all services ---- */
@@ -83,8 +83,8 @@ esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadli
 bool svc_image_get(const char *url, uint16_t *out);
 /** svc_image_get() for the picture of a candidate that knob (> 0) is choosing: fetched before all others that wait, once the knob rests. */
 bool svc_image_get_choosing(const char *url, uint16_t *out, int knob);
-/** The account behind the pictures changed: drop them, those on the card too. */
-void svc_image_forget(void);
+/** The account behind the pictures changed: drop them, those on the card too. linked false: until the next call no picture is fetched. */
+void svc_image_forget(bool linked);
 /** In the memory? (no copy, no fetch) */
 bool svc_image_cached(const char *url);
 

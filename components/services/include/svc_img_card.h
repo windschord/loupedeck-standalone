@@ -42,7 +42,7 @@ int svc_card_find(const svc_card_slot_t *s, int n, uint64_t key, uint32_t now);
 /** Place for a new picture: a free one, else the oldest. */
 int svc_card_victim(const svc_card_slot_t *s, int n);
 
-/** Read which pictures the file holds into s[SVC_CARD_SLOTS]. NONE: there is no file. */
+/** Read which pictures the file holds into s[SVC_CARD_SLOTS]. NONE: there is no (complete) file. */
 svc_card_result_t svc_card_scan(const char *path, const svc_card_secret_t *k, svc_card_slot_t *s);
 /** Allocate the file (its directory exists). FAILED: the card is full or refuses it; nothing is left behind. */
 svc_card_result_t svc_card_create(const char *path);

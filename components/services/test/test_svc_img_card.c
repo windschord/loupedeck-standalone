@@ -129,7 +129,8 @@ static void test_file(void)
 
     CHECK(svc_card_wipe(PATH, SVC_CARD_SLOTS - 1) == SVC_CARD_OK && svc_card_read(PATH, &k, SVC_CARD_SLOTS - 1, 22, got) == SVC_CARD_NONE &&
           svc_card_scan(PATH, &k, s) == SVC_CARD_OK && s[SVC_CARD_SLOTS - 1].key == 0, "wiped");
-    CHECK(truncate(PATH, SVC_CARD_SLOT_BYTES * 3) == 0 && svc_card_scan(PATH, &k, s) == SVC_CARD_FAILED && s[0].key == 0, "a cut file is not used");
+    CHECK(truncate(PATH, SVC_CARD_SLOT_BYTES * 3) == 0 && svc_card_scan(PATH, &k, s) == SVC_CARD_NONE && s[0].key == 0, "a cut file is made anew");
+    CHECK(truncate(PATH, 0) == 0 && svc_card_scan(PATH, &k, s) == SVC_CARD_NONE, "an empty one, too");
     svc_card_delete(PATH);
     CHECK(access(PATH, F_OK) != 0, "deleted");
     svc_card_delete(PATH);

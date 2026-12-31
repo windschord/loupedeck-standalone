@@ -317,18 +317,23 @@ static portMUX_TYPE s_keep_mux = portMUX_INITIALIZER_UNLOCKED;
 /* An open connection to host for the caller alone, or NULL. */
 static esp_http_client_handle_t keep_take(const char *host)
 {
-    esp_http_client_handle_t c = NULL, old = NULL;
+    esp_http_client_handle_t c = NULL, old[KEEP_MAX] = { 0 };   /* old: of any host, nobody used them for a while */
     const int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_keep_mux);
-    for (int i = 0; i < KEEP_MAX && !c && !old; i++) {
-        if (s_keep[i].c && !strcmp(s_keep[i].host, host)) {
-            *(now - s_keep[i].since_us < KEEP_IDLE_US ? &c : &old) = s_keep[i].c;
+    for (int i = 0; i < KEEP_MAX; i++) {
+        if (s_keep[i].c && now - s_keep[i].since_us >= KEEP_IDLE_US) {
+            old[i] = s_keep[i].c;
+            s_keep[i].c = NULL;
+        } else if (!c && s_keep[i].c && !strcmp(s_keep[i].host, host)) {
+            c = s_keep[i].c;
             s_keep[i].c = NULL;
         }
     }
     portEXIT_CRITICAL(&s_keep_mux);
-    if (old) {
-        esp_http_client_cleanup(old);
+    for (int i = 0; i < KEEP_MAX; i++) {
+        if (old[i]) {
+            esp_http_client_cleanup(old[i]);
+        }
     }
     return c;
 }
