@@ -733,6 +733,9 @@ static void test_agent_messages(void)
     CHECK(rx(c, ag_state(&e, 101, "mute", "1", 0)) == PL_OK && e.n_state == 4);
     CHECK(e.nsent == 0);       /* events without a seq are never acked */
     e.ag.n = 101;
+    /* REQ-0064: an empty value is a value (the volume is not known any more) and has to arrive */
+    CHECK(rx(c, ag_state(&e, 0, "volume", "42", 0)) == PL_OK && !strcmp(e.st_key, "volume") && !strcmp(e.st_val, "42"));
+    CHECK(rx(c, ag_state(&e, 0, "volume", "", 0)) == PL_OK && e.n_state == 6 && !strcmp(e.st_key, "volume") && !e.st_val[0]);
 
     uis_t t1 = { .id = 3, .seq = 1, .label = "MUTED", .fg = WHITE, .bg = RED };
     CHECK(rx(c, ag_ui(&e, 0, &t1, 0)) == PL_OK && e.n_ui == 1 && e.last.target.id == 3 && !e.last.target.is_knob &&

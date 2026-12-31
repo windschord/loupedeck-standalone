@@ -205,6 +205,12 @@ static void test_validators(void)
     big[1025] = 0;
     CHECK(!pl_valid_launch(big));
     CHECK(pl_valid_media("mute") && pl_valid_media("play_pause") && !pl_valid_media("Mute") && !pl_valid_media("") && !pl_valid_media(NULL));
+    /* REQ-0064: what the agent says about the volume. Anything else than a whole 0..100 shows no number */
+    static const char *const vol_bad[] = { "", " ", "-1", "+5", "101", "1000", "007", "00", "5%", "4.5", " 5", "5 ", "x", "0x1", "99999999999999999999" };
+    for (size_t i = 0; i < sizeof(vol_bad) / sizeof(vol_bad[0]); i++) {
+        CHECK(pl_volume(vol_bad[i]) == -1);
+    }
+    CHECK(pl_volume("0") == 0 && pl_volume("7") == 7 && pl_volume("42") == 42 && pl_volume("100") == 100);
     CHECK(pl_valid_run_id("lock.screen_1-x") && !pl_valid_run_id("") && !pl_valid_run_id("a b") && !pl_valid_run_id("../x") && !pl_valid_run_id(NULL));
     memset(big, 'a', 65);
     big[65] = 0;
@@ -771,6 +777,50 @@ static void test_reasm_overlay(void)
     free(img);
 }
 
+/* REQ-0064: the knobs whose number is the volume of the PC */
+static void test_volume_knob(void)
+{
+    static const struct { const char *cw, *ccw; bool volume; } T[] = {
+        { "{'type':'pc','cmd':'media','action':'vol_up'}", "{'type':'pc','cmd':'media','action':'vol_down'}", true },
+        { "{'type':'pc','cmd':'media','action':'vol_down'}", "{'type':'pc','cmd':'media','action':'vol_up'}", true },
+        { "{'type':'pc','cmd':'media','action':'vol_up','target':'desk'}", NULL, true },
+        { "{'type':'delay'}", "{'type':'pc','cmd':'media','action':'vol_down'}", true },
+        { "{'type':'pc','cmd':'media','action':'next'}", "{'type':'pc','cmd':'media','action':'prev'}", false },
+        { "{'type':'pc','cmd':'media','action':'mute'}", "{'type':'pc','cmd':'media','action':'mute'}", false },
+        { "{'type':'pc','cmd':'run','action':'vol_up'}", "{'type':'mqtt','cmd':'media','action':'vol_down'}", false },
+        { "{'type':'pc','cmd':'media','action':1}", "{'cmd':'media','action':'vol_up'}", false },
+        { NULL, NULL, false },
+    };
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        cJSON *a[2];
+        for (int j = 0; j < 2; j++) {
+            char s[128];
+            snprintf(s, sizeof(s), "%s", (j ? T[i].ccw : T[i].cw) ? (j ? T[i].ccw : T[i].cw) : "");
+            for (char *p = s; *p; p++) {
+                *p = *p == '\'' ? '"' : *p;
+            }
+            a[j] = cJSON_Parse(s);
+        }
+        CHECK(pl_turns_volume(a[0], a[1]) == T[i].volume);
+        cJSON_Delete(a[0]);
+        cJSON_Delete(a[1]);
+    }
+    /* of the settings the firmware starts with: the "PC vol" knob and no other */
+    cJSON *dc = cJSON_Parse(DEFAULT_CONFIG);
+    const cJSON *page, *knob;
+    int found = 0;
+    cJSON_ArrayForEach(page, cJSON_GetObjectItem(dc, "pages")) {
+        cJSON_ArrayForEach(knob, cJSON_GetObjectItem(page, "knobs")) {
+            if (pl_turns_volume(cJSON_GetObjectItem(knob, "cw"), cJSON_GetObjectItem(knob, "ccw"))) {
+                found++;
+                CHECK(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(knob, "label")), "PC vol"));
+            }
+        }
+    }
+    CHECK(found == 1);
+    cJSON_Delete(dc);
+}
+
 /* review hardening: hotkey names per spec section 6, UTF-8 cutting, agent name / id handling */
 static void test_review_hardening(void)
 {
@@ -1026,6 +1076,7 @@ void run_basic_tests(void)
     test_sha1_b64_hex();
     test_utf8();
     test_validators();
+    test_volume_knob();
     test_review_hardening();
     test_review_round2();
     test_ws_handshake();

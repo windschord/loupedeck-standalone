@@ -47,7 +47,7 @@ static const char *TAG = "pclink";
 #define PAIR_TIMEOUT_MS    10000
 #define PING_EVERY_MS      60000                 /* the agent drops a silent connection after 300 s (section 1) */
 #define PING_TIMEOUT_MS    15000
-#define BACKOFF_MAX_MS     10000                 /* REQ-0607: reconnect within 30 s of the agent coming back */
+#define BACKOFF_MAX_MS     10000                 /* #24: reconnect within 30 s of the agent coming back */
 #define AUTH_RETRY_MS      60000
 #define TASK_STACK         10240
 #define MDNS_SCAN_MS       2000
@@ -75,6 +75,7 @@ static char s_error[48];
 static pclink_pair_state_t s_pair_state;
 static char s_pair_error[40];
 static char s_mute[4];
+static int s_volume = -1;               /* 0..100, -1 = not known */
 static uint32_t s_dropped;
 static uint32_t s_generation;           /* bumped by unpair / a new pairing: ends the running session */
 static volatile int s_fd = -1;
@@ -350,6 +351,15 @@ static void on_state(void *ctx, const char *key, const char *value)
         UNLOCK(s_lock);
         ESP_LOGI(TAG, "state mute=%s", value);
         request_redraw();   /* an on/off key may show it */
+    } else if (strcmp(key, "volume") == 0) {
+        const int v = pl_volume(value);
+        LOCK(s_lock);
+        const bool changed = v != s_volume;
+        s_volume = v;
+        UNLOCK(s_lock);
+        if (changed) {
+            request_redraw();
+        }
     }
 }
 
@@ -601,6 +611,7 @@ static void revert_display(void)
     LOCK(s_lock);
     size_t n = pl_ov_clear_all(&s_ov);
     s_mute[0] = 0;
+    s_volume = -1;
     UNLOCK(s_lock);
     LOCK(s_core_lock);
     if (s_core) {
@@ -1407,6 +1418,19 @@ static bool knob_is_pc_only(int knob_id)
     return pc && !other;
 }
 
+/* Turning the knob changes the volume of the PC, and nothing else says what its side screen shows */
+static bool knob_is_volume(int knob_id)
+{
+    cJSON *dial = config_dup_knob_dial(-1, knob_id);
+    cJSON *cw = dial ? NULL : config_dup_knob_action(-1, knob_id, CONFIG_KNOB_CW);
+    cJSON *ccw = dial ? NULL : config_dup_knob_action(-1, knob_id, CONFIG_KNOB_CCW);
+    const bool r = pl_turns_volume(cw, ccw);
+    cJSON_Delete(dial);
+    cJSON_Delete(cw);
+    cJSON_Delete(ccw);
+    return r;
+}
+
 void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
 {
     if (!s_lock || idx < 0) {
@@ -1446,7 +1470,7 @@ void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
     } else if (config_icon_builtin(k->icon)) {
         k->dimmed = true;   /* the icon still tells which key it is; grey tells that it does nothing */
     } else {
-        /* REQ-0607 / #24: a key that talks to the agent says so while the agent cannot be reached, in the same grey as any other that does nothing (REQ-0063) */
+        /* #24: a key that talks to the agent says so while the agent cannot be reached, in the same grey as any other that does nothing (REQ-0063) */
         k->present = k->dimmed = k->notice = true;
         k->state = k->state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;
         snprintf(k->label, sizeof(k->label), "%s", paired ? "OFFLINE" : "NOT PAIRED");
@@ -1463,8 +1487,15 @@ void pclink_apply_side(int knob_id, config_knob_disp_t *d, uint16_t *scratch)
     /* the agent numbers the slots 0..5, the hardware ids are 1..6 (1 TL, 2 CL, 3 BL, 4 TR, 5 CR, 6 BR) */
     bool got = pl_ov_get(&s_ov, true, (uint32_t)(knob_id - 1), &v, (uint8_t *)scratch, CONFIG_SIDE_ICON_BYTES);
     const bool reachable = s_state == PCLINK_CONNECTED;
+    const int volume = s_volume;
     UNLOCK(s_lock);
     if (!got) {
+        if (reachable && volume >= 0 && !d->has_value && knob_is_volume(knob_id)) {   /* REQ-0064; a value of the user's script stays */
+            d->present = d->has_value = true;
+            d->value = volume;
+            d->vmin = 0;
+            d->vmax = 100;
+        }
         if (!reachable && config_icon_builtin(d->icon)) {
             d->dimmed = knob_is_pc_only(knob_id);
         }

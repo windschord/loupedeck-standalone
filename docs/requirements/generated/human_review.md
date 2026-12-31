@@ -64,3 +64,5 @@
 | 未確認 | REQ-0062 | acceptance(実機で、Spotify をどの機器でも開いていない状態にして、Music のページを見る。音量のノブを回し、シャッフルのキーを押す。次に、スマホで Spotify を開いて、Player のノブで選ぶ, device) 未確認 |
 | 検証手段の確認 | REQ-0063 | review(components/render/render.c の render_key_face が、サービスのアイコンを、設定した内蔵アイコンと同じ draw_icon_key で描くことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0063 | acceptance(実機で、ラベルもアイコンもない Spotify のキー（再生、シャッフル、曲の一覧）と、アイコンのない音量のノブを設定し、最初から入っている設定のページと見比べる。シャッフルを切り替え、曲の一覧を開く, device) 未確認 |
+| 検証手段の確認 | REQ-0064 | review(components/pclink/pclink.c の pclink_apply_side が、つながっていて音量が分かる時だけ値を入れることと、つながりが切れた時に revert_display が音量を忘れることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0064 | acceptance(実機と PC エージェントをつなぎ、最初から入っている設定の PC の音量のノブを回す。次に、PC のキーボードで音量を変える。次に、PC エージェントを終える, device) 未確認 |
