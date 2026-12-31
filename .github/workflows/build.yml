@@ -73,20 +73,28 @@ jobs:
           scripts/build_flash_encryption.sh /tmp/flashenc
       - name: TEMPORARY measurements
         if: always()
-        shell: bash
+        shell: bash {0}
         run: |
-          . $IDF_PATH/export.sh
-          for m in DEVELOPMENT RELEASE; do
-            mkdir -p /tmp/i$m; echo "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_$m=y" > /tmp/i$m/m
-            idf.py -B /tmp/i$m -DIDF_TARGET=esp32p4 -DSDKCONFIG=/tmp/i$m/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.flashenc.info;/tmp/i$m/m" bootloader > /tmp/i$m/log 2>&1 || true
-            echo "INFO $m"; grep -iE "binary size|too large|overflow" /tmp/i$m/log | head -5
-          done
-          grep -E "SECURE|NVS_|SPIRAM_ENC|BOOTLOADER_LOG|XTS|EFUSE" /tmp/flashenc/RELEASE/sdkconfig || true
-          echo ==; grep -E "SECURE|NVS_" /tmp/iDEVELOPMENT/sdkconfig || true
-          echo "== what the NVS library does with entries it cannot decrypt"; grep -n "calculateCrc32\|eraseEntryAndSpan\|NVS_CONST_DATA\|read_raw\|write_raw" $IDF_PATH/components/nvs_flash/src/nvs_page.cpp | head -60
-          grep -n "CONFIG_NVS_ENCRYPTION" -A 45 $IDF_PATH/components/nvs_flash/src/nvs_api.cpp | sed -n 1,140p
-          echo "== first start"; grep -n "encrypt_\|ESP_LOG\|efuse" $IDF_PATH/components/bootloader_support/src/flash_encryption/flash_encrypt.c | head -90
-          echo "== partition checks"; grep -rn "DIS_DOWNLOAD\|DIS_PAD_JTAG\|DIS_USB_JTAG\|write_efuse_bit\|SECURITY_DOWNLOAD" $IDF_PATH/components/bootloader_support/src/esp32p4/*.c | head -40
+          . $IDF_PATH/export.sh > /dev/null 2>&1
+          sed 's/, *0x9000, .*/, 0x710000, 0x10000,/; /^phy_init/d; s/^littlefs,.*/littlefs,  data, littlefs, 0x310000, 4M,/' partitions_flashenc.csv > partitions_moved.csv; cat partitions_moved.csv
+          m() {  # name mode log extra
+            d=/tmp/x$1; mkdir -p $d; printf 'CONFIG_SECURE_FLASH_ENCRYPTION_MODE_%s=y\nCONFIG_BOOTLOADER_LOG_LEVEL_%s=y\n%b' "$2" "$3" "$4" > $d/m
+            idf.py -B $d -DIDF_TARGET=esp32p4 -DSDKCONFIG=$d/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.flashenc.info;$d/m" bootloader partition-table > $d/log 2>&1
+            echo "MEASURE $1 $2 $3: $(grep -iE 'binary size|too large' $d/log | head -2) $(ls -l $d/bootloader/bootloader.bin 2>/dev/null | awk '{print $5}') $(grep -iE 'csv error|overlap|Partition table is|CMake Error|FAILED' $d/log | head -3)"
+          }
+          m a RELEASE NONE "" & m b RELEASE WARN "" & wait
+          m c RELEASE INFO "" & m d DEVELOPMENT NONE "" & wait
+          V='CONFIG_PARTITION_TABLE_OFFSET=0xf000\nCONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_moved.csv"\nCONFIG_PARTITION_TABLE_FILENAME="partitions_moved.csv"\n'
+          m e RELEASE INFO "$V" & m f DEVELOPMENT INFO "$V" & wait
+          m g RELEASE NONE "CONFIG_PARTITION_TABLE_OFFSET=0xf000\n"
+          tail -25 /tmp/xe/log
+          echo "SDK"; grep -E "SECURE|NVS_|SPIRAM_ENC|XTS|EFUSE|BOOTLOADER_" /tmp/xc/sdkconfig
+          echo "SDKDEV"; grep -E "SECURE|NVS_" /tmp/xd/sdkconfig
+          N=$IDF_PATH/components/nvs_flash; echo "NVSPAGE"; sed -n '/Error Page::mLoadEntryTable/,/^}/p' $N/src/nvs_page.cpp
+          echo "NVSINIT"; grep -n "nvs_flash_init\|nvs_flash_read_security\|nvs_flash_generate" $N/src/*.cpp; sed -n '/esp_err_t nvs_flash_init(void)/,/^}/p' $N/src/nvs_api.cpp
+          B=$IDF_PATH/components/bootloader_support; echo "FENC"; sed -n '/esp_flash_encrypt_check_and_update/,$p' $B/src/flash_encryption/flash_encrypt.c | head -330
+          echo "SECF"; cat $B/src/esp32p4/flash_encryption_secure_features.c | sed -n 1,140p
+          true
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt
