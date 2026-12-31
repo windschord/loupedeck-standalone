@@ -1377,7 +1377,7 @@ int services_key_state(const cJSON *action, char *text, size_t cap)
     return s && s->key_state ? s->key_state(s, op, text, cap) : -1;
 }
 
-/* REQ-0061 */
+/* REQ-0062 */
 const char *services_key_blocked(const cJSON *action)
 {
     const char *op = NULL;

@@ -583,7 +583,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                 }
                 has_face = act && !k.image565 && services_key_face(act, own, img, &f);
                 const char *why = act && !k.image565 && !strcmp(label, k.label) ? services_key_blocked(act) : NULL;   /* not over what the PC shows */
-                if (why) {   /* REQ-0061: the icon still tells which key it is */
+                if (why) {   /* REQ-0062: the icon still tells which key it is */
                     k.dimmed = k.notice = true;
                     k.state = k.state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;
                     strlcpy(k.label, why, sizeof(k.label));
@@ -646,7 +646,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             if (!strcmp(own, d.label)) {
                 d.name = services_side_name(id, run_text, sizeof(run_text), &candidate);
                 d.run = run_text[0] ? run_text : NULL;
-                if (services_side_blocked(id)) {   /* REQ-0061 */
+                if (services_side_blocked(id)) {   /* REQ-0062 */
                     d.dimmed = d.notice = true;
                 }
             }

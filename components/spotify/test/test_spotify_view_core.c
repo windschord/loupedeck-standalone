@@ -66,7 +66,7 @@ static void test_icons(void)
     CHECK(!spotify_op_needs_state("transfer_device") && !spotify_op_needs_state(NULL), "stateless ops");
 }
 
-/* REQ-0061 */
+/* REQ-0062 */
 static void test_needs_device(void)
 {
     int without = 0;

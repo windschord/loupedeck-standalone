@@ -199,7 +199,7 @@ struct svc_service {
     /* Optional: is what `op` switches on (1), off (0) or not known (-1)? text (cap bytes, "" before the call): up to 2 ASCII
      * characters shown in the place of the dot that tells on or off. Called on the UI task: must not block on the network. */
     int (*key_state)(const svc_service_t *s, const char *op, char *text, size_t cap);
-    /* Optional: why can this key / this dial not do anything now (REQ-0061)? A short ASCII text, NULL = it can, or it is not known. The key and the
+    /* Optional: why can this key / this dial not do anything now (REQ-0062)? A short ASCII text, NULL = it can, or it is not known. The key and the
      * dial are shown in grey with it. failed: 0, or what the hook that has just failed returned: the reason to show instead of "ERR". Must not block on
      * the network. */
     const char *(*key_blocked)(const svc_service_t *s, const char *op, const cJSON *action);

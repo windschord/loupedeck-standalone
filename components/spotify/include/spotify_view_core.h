@@ -29,7 +29,7 @@ bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spot
 /** What an on/off key for `op` shows: 1 on, 0 off, -1 not known (no player state) or not an op that switches something. text (cap
  *  bytes) gets the mark beside it: "1" while one track is repeated, else "". */
 int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char *text, size_t cap);
-/** REQ-0061: only works while Spotify has a player that it controls (an "active device"). Not: choosing the player itself, and the page of a list
+/** REQ-0062: only works while Spotify has a player that it controls (an "active device"). Not: choosing the player itself, and the page of a list
  *  that the key names (has_uri). */
 bool spotify_op_needs_device(const char *op, bool has_uri);
 /** The same for a dial. failed: after something failed; else only the modes that act on the player with every step. A list can be looked through

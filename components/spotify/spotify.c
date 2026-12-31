@@ -72,7 +72,7 @@ static void forget_active(void)
     }
 }
 
-/* REQ-0061: Spotify said that there is no player to control. Known at once, without asking for the state. */
+/* REQ-0062: Spotify said that there is no player to control. Known at once, without asking for the state. */
 static void set_noactive(void)
 {
     const uint32_t gen = services_link_gen(&SPOTIFY);
@@ -1123,7 +1123,7 @@ static bool np_recent(void)
     return false;
 }
 
-/* REQ-0061: is it known that there is no player to control? No while the state is not known or too old. CACHE_LOCK held. */
+/* REQ-0062: is it known that there is no player to control? No while the state is not known or too old. CACHE_LOCK held. */
 static bool none_active(void)
 {
     const bool recent = np_recent();

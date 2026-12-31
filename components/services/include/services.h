@@ -115,7 +115,7 @@ void services_dial_reading(int knob, const char *run, uint32_t ms);
 /** State of a configured key action for an on/off key: 1 on, 0 off, -1 not known or not something a service switches. text (cap bytes)
  *  gets what to show in the place of the dot, up to 2 ASCII characters ("" = the dot). */
 int services_key_state(const cJSON *action, char *text, size_t cap);
-/** Why the action of this key cannot do anything now, a short ASCII text; NULL = it can, or it is not known (REQ-0061). */
+/** Why the action of this key cannot do anything now, a short ASCII text; NULL = it can, or it is not known (REQ-0062). */
 const char *services_key_blocked(const cJSON *action);
 /** The same for the service dial on knob (1..6) of the active page: is what its side screen shows such a reason? */
 bool services_side_blocked(int knob);
