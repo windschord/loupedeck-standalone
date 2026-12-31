@@ -18,7 +18,6 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "nvs.h"
 #include "nvs_keep.h"
 #include "psa/crypto.h"
 #include "actions.h"
@@ -160,52 +159,29 @@ void svc_io_unlock(const svc_service_t *s)
 
 /* ---------------------------------------------------------------- NVS */
 
-static esp_err_t nvs_put(const rt_t *r, const char *key, const char *val)
+/* Saves both or nothing, also after a restart. client_id NULL: stays; refresh "": removed.
+ * The refresh token is stored bound to the client id that issued it ("1:<client_id>:<token>", see svc_refresh_pack): it is never
+ * used with another one. */
+static esp_err_t link_save(const rt_t *r, const char *client_id, const char *refresh)
 {
-    nvs_handle_t h;
-    esp_err_t e = nvs_open(r->ns, NVS_READWRITE, &h);
-    if (e != ESP_OK) {
-        return e;
-    }
-    e = (val && val[0]) ? nvs_set_str(h, key, val) : nvs_erase_key(h, key);
-    if (e == ESP_ERR_NVS_NOT_FOUND) {
-        e = ESP_OK;
-    }
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
-    return e;
-}
-
-/* The refresh token is stored bound to the client id that issued it ("1:<client_id>:<token>", see svc_refresh_pack): NVS cannot
- * commit two keys atomically, so a crash between a client id change and the token erase must not leave a usable stale token. */
-static esp_err_t refresh_put(const rt_t *r, const char *token)
-{
-    if (!token || !token[0]) {
-        return nvs_put(r, NVS_KEY_REFRESH, NULL);
-    }
     char rec[SVC_CLIENT_ID_MAX + 2 + REFRESH_MAX + 1];
-    if (!svc_refresh_pack(r->client_id, token, rec, sizeof(rec))) {
+    if (refresh[0] && !svc_refresh_pack(client_id ? client_id : r->client_id, refresh, rec, sizeof(rec))) {
         return ESP_ERR_INVALID_SIZE;
     }
-    esp_err_t e = nvs_put(r, NVS_KEY_REFRESH, rec);
+    const nvs_keep_item_t item[] = {
+        { .ns = r->ns, .key = NVS_KEY_REFRESH, .kind = NVS_KEEP_STR, .value = refresh[0] ? rec : NULL },
+        { .ns = r->ns, .key = NVS_KEY_CLIENT, .kind = NVS_KEEP_STR, .value = client_id && client_id[0] ? client_id : NULL },
+    };
+    const esp_err_t e = nvs_keep_save(item, client_id ? 2 : 1);
     memset(rec, 0, sizeof(rec));
     return e;
 }
 
 static void nvs_load(const rt_t *r, const char *key, char *out, size_t cap)
 {
-    out[0] = 0;
-    nvs_handle_t h;
-    if (nvs_open(r->ns, NVS_READONLY, &h) != ESP_OK) {
-        return;
-    }
-    size_t n = cap;
-    if (nvs_get_str(h, key, out, &n) != ESP_OK) {
+    if (nvs_keep_get(r->ns, key, NVS_KEEP_STR, out, &cap) != ESP_OK) {
         out[0] = 0;
     }
-    nvs_close(h);
 }
 
 /* ---------------------------------------------------------------- crypto (PSA; mbedtls 3.6 and 4.x) */
@@ -517,7 +493,7 @@ static esp_err_t store_tokens(rt_t *r, const char *access, const char *refresh, 
         return ESP_ERR_INVALID_STATE;
     }
     if (refresh && refresh[0] && (linking || strcmp(refresh, r->refresh) != 0)) {   /* new link or refresh-token rotation */
-        e = refresh_put(r, refresh);
+        e = link_save(r, NULL, refresh);
         if (e != ESP_OK) {
             ESP_LOGE(TAG, "storing the refresh token failed: %s", esp_err_to_name(e));
         }
@@ -584,7 +560,7 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
 {
     char cid[SVC_CLIENT_ID_MAX + 1];
     ST_LOCK(r);
-    if (r->refresh_dirty && r->refresh[0] && refresh_put(r, r->refresh) == ESP_OK) {
+    if (r->refresh_dirty && r->refresh[0] && link_save(r, NULL, r->refresh) == ESP_OK) {
         r->refresh_dirty = false;   /* a rotated token that could not be written earlier is persisted now */
     }
     if (!force && r->access[0] && esp_timer_get_time() + ACCESS_MARGIN_US < r->access_exp_us) {
@@ -1004,7 +980,7 @@ esp_err_t services_unlink(const svc_service_t *s)
     ST_LOCK(r);
     forget_link_locked(r);
     r->unlink_pending = true;
-    esp_err_t e = nvs_put(r, NVS_KEY_REFRESH, NULL);
+    esp_err_t e = link_save(r, NULL, "");
     r->unlink_pending = e != ESP_OK;
     ST_UNLOCK(r);
     return e;
@@ -1028,21 +1004,10 @@ esp_err_t services_set_client_id(const svc_service_t *s, const char *id, char *e
     if (!changed) {
         return ESP_OK;
     }
-    /* The client id is ONE key write: on failure the old client id and its link stay exactly as they were. The refresh token record
-     * is bound to its client id, so even if the erase below never happens (crash / NVS error) the old token is not used again. */
-    /* Order: erase the refresh record FIRST, then write the client id (all under one st hold, so a rotation cannot write a record in
-     * between). No stale record bound to the old id can then survive a client id write, even when the id is later changed back
-     * (a crash in between only loses the link). Any failure leaves the old client id and link as they were. */
+    /* The link belongs to the old client id. Both go in one save under one st hold (no rotation can write a record in between): on
+     * failure the old client id and its link stay exactly as they were. */
     ST_LOCK(r);
-    esp_err_t e = nvs_put(r, NVS_KEY_REFRESH, NULL);
-    if (e == ESP_OK) {
-        e = nvs_put(r, NVS_KEY_CLIENT, id);
-        if (e != ESP_OK && r->refresh[0]) {
-            /* best effort: put the record of the unchanged link back. If that fails too the link lives in RAM only: remember
-             * to write it again (token_get retries refresh_dirty), so a later successful call persists it. */
-            r->refresh_dirty = refresh_put(r, r->refresh) != ESP_OK;
-        }
-    }
+    esp_err_t e = link_save(r, id, "");
     if (e != ESP_OK) {
         ST_UNLOCK(r);
         if (err && err_len) {
@@ -1087,17 +1052,8 @@ esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *i
     if (!svc_secrets_check(in, err, err_len)) {
         return ESP_ERR_INVALID_ARG;
     }
-    /* Same order as services_set_client_id(): erase the token record FIRST, then write the client id, all under one st hold (no
-     * rotation can write a record in between), then the new token under the new client id. A failure before the client id write
-     * keeps the old state (the old token record is put back best effort). */
     ST_LOCK(r);
-    esp_err_t e = nvs_put(r, NVS_KEY_REFRESH, NULL);
-    if (e == ESP_OK) {
-        e = nvs_put(r, NVS_KEY_CLIENT, in->client_id);
-        if (e != ESP_OK && r->refresh[0]) {
-            r->refresh_dirty = refresh_put(r, r->refresh) != ESP_OK;    /* as in services_set_client_id() */
-        }
-    }
+    esp_err_t e = link_save(r, in->client_id, in->refresh_token);     /* on failure everything stays as it was */
     if (e != ESP_OK) {
         ST_UNLOCK(r);
         if (err && err_len) {
@@ -1108,16 +1064,9 @@ esp_err_t services_import_secrets(const svc_service_t *s, const svc_secrets_t *i
     forget_link_locked(r);   /* gen++: whatever the service cached for the old link (access token, lists) is stale */
     r->unlink_pending = false;
     strlcpy(r->client_id, in->client_id, sizeof(r->client_id));
-    if (in->refresh_token[0]) {
-        e = refresh_put(r, in->refresh_token);   /* uses the client id just set */
-        if (e == ESP_OK) {
-            strlcpy(r->refresh, in->refresh_token, sizeof(r->refresh));
-        } else if (err && err_len) {
-            strlcpy(err, "連携情報を保存できませんでした (Client ID だけ復元しました。連携は「連携」タブでやり直してください)。" NVS_KEEP_ADVICE, err_len);
-        }
-    }
+    strlcpy(r->refresh, in->refresh_token, sizeof(r->refresh));
     ST_UNLOCK(r);
-    return e;
+    return ESP_OK;
 }
 
 void services_status(const svc_service_t *s, svc_status_t *out)

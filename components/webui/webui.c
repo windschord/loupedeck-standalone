@@ -844,8 +844,42 @@ static esp_err_t h_press(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-/* the PC link is gone, but the record of that in the flash is missing: only what an older firmware left there could come back */
-#define UNPAIR_NOT_SAVED "{\"ok\":true,\"warning\":\"PC 連携は解除しましたが、そのことを本体に保存できませんでした。別の SD カードを挿すと、以前のファームウェアの時の PC 連携が戻ることがあります。その時はもう一度解除してください\"}"
+/* REQ-0055: what the last unpair could not store, and what to do; NULL: nothing */
+static const char *unpair_warning(esp_err_t e)
+{
+    switch (e) {
+    case ESP_OK:
+        return NULL;
+    case ESP_ERR_NOT_FINISHED:      /* only what an older firmware left in the flash could come back */
+        return "PC 連携は解除しましたが、そのことを本体に保存できませんでした。別の SD カードを挿すと、以前のファームウェアの時の PC 連携が戻ることがあります。その時はもう一度解除してください。";
+    case ESP_ERR_INVALID_STATE:     /* pclink_init() failed: nothing was done */
+        return "PC 連携の機能が動いていないため、登録があるかを確かめられず、解除もできません。再起動した後に、もう一度解除してください。";
+    default:
+        return "PC 連携は解除しましたが、SD カードから登録を消せませんでした。再起動すると連携が戻ることがあるので、もう一度解除してください。";
+    }
+}
+
+/* what the "連携" tab says about the PC app besides its state; NULL: nothing */
+static const char *pc_warning(const pclink_status_t *st)
+{
+    const char *w = unpair_warning(st->unpair_err);
+    if (!w && st->unreadable) {
+        w = st->state == PCLINK_DISABLED
+                ? "起動時の自己診断に失敗したため、PC 連携を止めています。SD カードを人に渡す前には、解除して登録を消してください。"
+                : "SD カードにある PC 連携の登録を読めないため、連携していません。再起動すると、読めて連携が戻ることがあります。もう使わない時は、解除して登録を消してください。";
+    }
+    return w;
+}
+
+static esp_err_t send_unpaired(httpd_req_t *req, esp_err_t unpaired)
+{
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "ok", true);
+    if (unpair_warning(unpaired)) {
+        cJSON_AddStringToObject(j, "warning", unpair_warning(unpaired));
+    }
+    return send_cjson(req, j);
+}
 
 /* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts and their saved
  * values, crash reports and the PC pairing record. Destructive like pair / unpair, so password session only (an API token must
@@ -868,21 +902,25 @@ static esp_err_t h_storage_format(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
     bool erased = false;
-    esp_err_t unpaired = ESP_OK;
     storage_lock();
     esp_err_t r = config_storage_format(&erased);
     script_data_clear();        /* also after an error: what is gone must not come back */
     storage_unlock();
     if (erased) {               /* not with the storage locked: pclink takes its own lock first */
-        unpaired = pclink_unpair();     /* its record is gone: forget it in RAM as well */
+        pclink_unpair();        /* its record is gone: forget it in RAM as well */
         request_redraw();
     }
     if (r != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", esp_err_to_name(r));
+        ESP_LOGE(TAG, "format: %s", esp_err_to_name(r));
+        return send_error(req, "500 Internal Server Error",
+                          erased ? "SD カードに消せないものが残ったか、初期設定を用意できませんでした。"
+                                   "動いていたスクリプトは止まっていません。再起動すると、残っている設定や PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
+                                 : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。もう一度全消去してください。続く時は、SD カードを確かめてください。");
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
     request_redraw();
-    return send_json(req, "200 OK", unpaired == ESP_ERR_NOT_FINISHED ? UNPAIR_NOT_SAVED : "{\"ok\":true}");
+    /* the record on the card is gone; what can be left is one that an older firmware put in the flash */
+    return send_unpaired(req, pclink_old_pairing_gone() ? ESP_OK : ESP_ERR_NOT_FINISHED);
 }
 
 /* ---- scripts: /api/scripts, /api/scripts/{name}.be, /api/scripts/reload, /api/scripts/log ---- */
@@ -1068,6 +1106,9 @@ static esp_err_t h_pc_status(httpd_req_t *req)
     cJSON_AddStringToObject(j, "mute", st.mute);
     cJSON_AddNumberToObject(j, "overlays", st.overlays);
     cJSON_AddNumberToObject(j, "rx_dropped", st.rx_dropped);
+    if (pc_warning(&st)) {
+        cJSON_AddStringToObject(j, "warning", pc_warning(&st));
+    }
     return send_cjson(req, j);
 }
 
@@ -1135,9 +1176,8 @@ static esp_err_t h_pc_unpair(httpd_req_t *req)
     AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
     esp_err_t r = pclink_unpair();
     request_redraw();
-    return r == ESP_OK ? send_json(req, "200 OK", "{\"ok\":true}")
-           : r == ESP_ERR_NOT_FINISHED ? send_json(req, "200 OK", UNPAIR_NOT_SAVED)
-                                       : send_error(req, "500 Internal Server Error", "could not delete the pairing record");
+    return r == ESP_OK || r == ESP_ERR_NOT_FINISHED ? send_unpaired(req, r)
+                                                    : send_error(req, "500 Internal Server Error", unpair_warning(r));
 }
 
 /* ---- /api/auth/ endpoints: login, setup, logout, password, tokens ---- */

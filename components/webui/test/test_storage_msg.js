@@ -46,7 +46,7 @@ const refused = f => [...src(f).matchAll(/"([^"\n]*保存できませんでし�
 assert.deepStrictEqual(refused('webui/webui.c'), ['パスワードを保存できませんでした。', 'API の認証の変更を保存できませんでした。',
   'API トークンを保存できませんでした。', 'API トークンの無効化を保存できませんでした。']);
 assert.deepStrictEqual(refused('services/services.c'), ['連携を保存できませんでした。', 'Client ID を保存できませんでした。',
-  '連携情報を保存できませんでした。', '連携情報を保存できませんでした (Client ID だけ復元しました。連携は「連携」タブでやり直してください)。']);
+  '連携情報を保存できませんでした。']);
 assert.deepStrictEqual(refused('script/script_task.c'), ['セーフモードの終了を保存できませんでした。']);
 // ... and what works now, but not after a restart, says so (REQ-0055)
 for (const [f, re] of [['webui/webui.c', /認証は必須に戻りましたが、保存できませんでした。再起動するとオフに戻るので/], ['webui/webui.c', /解除を本体に保存できませんでした。再起動すると連携が戻るので/],
