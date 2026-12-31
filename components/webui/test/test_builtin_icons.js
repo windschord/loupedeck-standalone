@@ -35,6 +35,7 @@ const builtinView = new Function('document', 'builtinSvg', html.match(/function 
 const key = { icon: 'builtin:play', label: 'Play', icon_color: '#4ADE80' };
 assert.deepStrictEqual(JSON.stringify(builtinView({ ...key, toggle: true }, 40)), JSON.stringify(builtinView(key, 40)));
 assert.deepStrictEqual(builtinView(key, 40).kids.map(l => l.textContent), ['Play']);
+assert(!/「--」/.test(html), 'the state is never told by a text');
 assert(/if\(k&&builtinName\(k\.icon\)\)\{d\.appendChild\(builtinView\(k,40\)\)/.test(html), 'one size for every key');
 
 // setIcon(): a name that is not in the list is kept (a <select> ignores such a value)
