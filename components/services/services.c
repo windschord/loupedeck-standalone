@@ -301,11 +301,13 @@ static esp_err_t resp_event(esp_http_client_event_t *ev)
     return ESP_OK;
 }
 
-/* Connections that stay open for the next GET of the same host. Connecting (DNS, TCP, TLS with its certificate) takes several times as long
- * as a small answer, and a list that nobody looked at yet needs up to three requests until its picture is there. Only GET: when the server has
- * closed the connection meanwhile, the request is simply sent again, which a "next track" must never be. */
+/* Connections that stay open for the next request to the same host. Connecting (DNS, TCP, TLS with its certificate) takes several times as long
+ * as a small answer, and a list that nobody looked at yet needs up to three requests until its picture is there. When the server has closed the
+ * connection meanwhile, a GET or PUT is simply sent again. A POST ("next track") must never be: it only takes a connection that was just used,
+ * and fails when that one is gone after all. */
 #define KEEP_MAX     4             /* the API, oEmbed and the two or three hosts of the pictures */
-#define KEEP_IDLE_US (30 * 1000000LL)
+#define KEEP_IDLE_US (40 * 1000000LL)          /* longer than the state of a paused player is not asked for (SPOTIFY_POLL_IDLE_MS) */
+#define KEEP_IDLE_POST_US (10 * 1000000LL)
 typedef struct {
     esp_http_client_handle_t c;    /* NULL = free */
     char host[SVC_HOST_MAX];
@@ -314,8 +316,8 @@ typedef struct {
 static keep_t s_keep[KEEP_MAX];
 static portMUX_TYPE s_keep_mux = portMUX_INITIALIZER_UNLOCKED;
 
-/* An open connection to host for the caller alone, or NULL. */
-static esp_http_client_handle_t keep_take(const char *host)
+/* An open connection to host for the caller alone, or NULL. max_idle_us: not one that rests longer. */
+static esp_http_client_handle_t keep_take(const char *host, int64_t max_idle_us)
 {
     esp_http_client_handle_t c = NULL, old[KEEP_MAX] = { 0 };   /* old: of any host, nobody used them for a while */
     const int64_t now = esp_timer_get_time();
@@ -324,7 +326,7 @@ static esp_http_client_handle_t keep_take(const char *host)
         if (s_keep[i].c && now - s_keep[i].since_us >= KEEP_IDLE_US) {
             old[i] = s_keep[i].c;
             s_keep[i].c = NULL;
-        } else if (!c && s_keep[i].c && !strcmp(s_keep[i].host, host)) {
+        } else if (!c && s_keep[i].c && !strcmp(s_keep[i].host, host) && now - s_keep[i].since_us < max_idle_us) {
             c = s_keep[i].c;
             s_keep[i].c = NULL;
         }
@@ -342,6 +344,7 @@ static void keep_put(const char *host, esp_http_client_handle_t c)
 {
     esp_http_client_set_user_data(c, NULL);
     esp_http_client_delete_header(c, "Authorization");
+    esp_http_client_delete_header(c, "Content-Type");
     portENTER_CRITICAL(&s_keep_mux);
     keep_t *k = &s_keep[0];
     for (int i = 0; i < KEEP_MAX && k->c; i++) {
@@ -376,13 +379,14 @@ static esp_err_t http_exchange(hjob_t *j, esp_http_client_handle_t c, bool kept)
             e = ESP_ERR_TIMEOUT;
         } else {
             esp_http_client_set_timeout_ms(c, left);
+            /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
             if (kept) {   /* esp_http_client_open() would connect again */
                 e = esp_http_client_prepare(c);
-                e = e == ESP_OK ? esp_http_client_request_send(c, 0) : e;
+                e = e == ESP_OK ? esp_http_client_request_send(c, blen) : e;
                 j->connect_ms = -1;
             } else {
                 const int64_t t0 = esp_timer_get_time();
-                e = esp_http_client_open(c, blen);   /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
+                e = esp_http_client_open(c, blen);
                 j->connect_ms = (int)((esp_timer_get_time() - t0) / 1000);
             }
         }
@@ -454,17 +458,19 @@ static esp_err_t http_exchange(hjob_t *j, esp_http_client_handle_t c, bool kept)
 static void http_run(hjob_t *j)
 {
     char host[SVC_HOST_MAX];
-    const bool keep = j->method == HTTP_METHOD_GET && svc_url_host(j->url, host, sizeof(host));
-    esp_http_client_handle_t c = keep ? keep_take(host) : NULL;
+    const bool post = j->method == HTTP_METHOD_POST;
+    const bool keep = !(post && !j->auth) && svc_url_host(j->url, host, sizeof(host));   /* not for the tokens: once an hour */
+    esp_http_client_handle_t c = keep ? keep_take(host, post ? KEEP_IDLE_POST_US : KEEP_IDLE_US) : NULL;
     if (c) {
         esp_http_client_set_user_data(c, j);
+        esp_http_client_set_method(c, j->method);
         j->e = esp_http_client_set_url(c, j->url);
         j->e = j->e == ESP_OK ? http_exchange(j, c, true) : j->e;
         if (j->e != ESP_OK) {
             esp_http_client_cleanup(c);
             c = NULL;
-            if (j->status) {
-                return;   /* it was answered: not the connection's fault */
+            if (j->status || post) {
+                return;   /* it was answered: not the connection's fault. post: it may have been carried out */
             }
         }
     }
@@ -1269,6 +1275,9 @@ static esp_err_t run_op_until(const svc_service_t *s, const char *op, const cJSO
         int64_t left_ms = (deadline_us - esp_timer_get_time()) / 1000;
         wait_ms = left_ms <= 0 ? 0 : (left_ms < (int64_t)wait_ms ? (uint32_t)left_ms : wait_ms);
     }
+    if (s->running) {
+        s->running(s, op, true);
+    }
     esp_err_t e = svc_io_lock(s, wait_ms);
     if (e == ESP_OK) {
         rt_t *r = rt_of(s);
@@ -1285,6 +1294,9 @@ static esp_err_t run_op_until(const svc_service_t *s, const char *op, const cJSO
         svc_io_unlock(s);
     } else if (err && err_len) {
         strlcpy(err, "別のリクエストを処理中です (しばらくして再試行してください)", err_len);
+    }
+    if (s->running) {
+        s->running(s, op, false);
     }
     return e;
 }

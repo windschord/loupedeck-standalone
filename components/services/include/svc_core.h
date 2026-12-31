@@ -172,6 +172,9 @@ struct svc_service {
     uint8_t nmodes;
     /* run one operation; the services layer holds the service's io lock and has validated the parameters */
     int (*exec)(const svc_service_t *s, const char *op, const cJSON *params);
+    /* Optional: exec(op) is about to be called (on), or it is over or could not be called. Without the io lock, so that the keys can show at
+     * once what the operation will do; must not block on the network. */
+    void (*running)(const svc_service_t *s, const char *op, bool on);
     /* dial hooks; knob = the binding key SVC_DIAL_KEY(page, hardware id 1..6) (unique per page and knob), cfg = this mode's entry of the knob config (options) */
     int (*dial_enter)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_step)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int net);

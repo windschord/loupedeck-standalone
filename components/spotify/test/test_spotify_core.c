@@ -95,6 +95,7 @@ static void test_tables(void)
     }
     CHECK(svc_find_mode(&sp, "volume")->kind == SVC_MODE_DELTA && svc_find_mode(&sp, "playlist")->kind == SVC_MODE_SELECT &&
           svc_find_mode(&sp, "device")->kind == SVC_MODE_SELECT && svc_find_mode(&sp, "seek")->kind == SVC_MODE_DELTA, "kinds");
+    CHECK(svc_find_mode(&sp, "volume")->flush_ms >= 500 && svc_find_mode(&sp, "seek")->flush_ms >= 500, "a knob that is turned fast does not send a burst of requests");
     CHECK(svc_find_mode(&sp, "playlist")->flush_ms == SVC_DIAL_CANCEL_MS && svc_find_mode(&sp, "song")->flush_ms == SVC_DIAL_CANCEL_MS && svc_find_mode(&sp, "device")->flush_ms == SVC_DIAL_CANCEL_MS,
           "lists drop an unchosen candidate after 5 s (REQ-0046)");
     CHECK(svc_find_mode(&sp, "song")->kind == SVC_MODE_SELECT && svc_find_mode(&sp, "song")->browse == SVC_BROWSE_CHILD &&

@@ -241,7 +241,7 @@ static void test_songs(void)
     CHECK(l.n == 17 && l.next_offset == 20 && l.more, "the next page starts after the places read, not after the songs kept");
     CHECK(!spotify_songs_near_end(&l, 6, false) && !l.want && spotify_songs_near_end(&l, 7, false) && l.want, "read on 10 before the end");
     CHECK(!spotify_songs_near_end(&l, 16, true) && !l.want, "not right after a failure");
-    CHECK(spotify_retry_ms(0) == 3000 && spotify_retry_ms(-1) == 30000 && spotify_retry_ms(1) == 3000 && spotify_retry_ms(45) == 45000 && spotify_retry_ms(86400) == 300000, "pause after a failure");
+    CHECK(spotify_retry_ms(0) == 3000 && spotify_retry_ms(-1) == 30000 && spotify_retry_ms(1) == 3000 && spotify_retry_ms(45) == 45000 && spotify_retry_ms(7200) == 7200000 && spotify_retry_ms(100000) == 86400000, "pause after a failure");
     CHECK(spotify_songs_find(&l, "spotify:track:16") == 16 && spotify_songs_find(&l, "spotify:track:17") == -1 && spotify_songs_find(&l, "") == -1 &&
           spotify_songs_find(&l, NULL) == -1, "find");
     spotify_songs_add(&l, page, 20, SPOTIFY_SONGS_PAGE, 45);
@@ -261,6 +261,22 @@ static void test_songs(void)
     l.unavailable = true;
     CHECK(spotify_songs_count(&l) == 1 && !spotify_songs_near_end(&l, 0, false), "only as a whole");
     CHECK(spotify_songs_missing("{\"total\":3}") && !spotify_songs_missing("{\"items\":[]}") && !spotify_songs_missing("x") && !spotify_songs_missing(NULL), "no items field");
+}
+
+/* REQ-0060: what a key shows while its operation still runs */
+static void test_op_expect(void)
+{
+    spotify_np_t np = { .active = true, .is_playing = true, .volume = 40, .repeat = "off" };
+    spotify_np_t was = np;
+    CHECK(spotify_op_expect("pause", &np) && !np.is_playing && spotify_op_expect("play", &np) && np.is_playing, "play, pause");
+    CHECK(spotify_op_expect("play_pause", &np) && !np.is_playing && spotify_op_expect("play_pause", &np) && np.is_playing, "toggled");
+    CHECK(spotify_op_expect("shuffle", &np) && np.shuffle && spotify_op_expect("shuffle", &np) && !np.shuffle, "shuffle");
+    CHECK(spotify_op_expect("repeat", &np) && !strcmp(np.repeat, spotify_repeat_next("off")) && np.is_playing && !np.shuffle, "repeat: %s", np.repeat);
+    was = np;
+    CHECK(!spotify_op_expect("next", &np) && !spotify_op_expect("volume_up", &np) && !spotify_op_expect("", &np) && !spotify_op_expect(NULL, &np) &&
+          !memcmp(&np, &was, sizeof(np)), "nothing to switch: unchanged");
+    np.active = false;
+    CHECK(!spotify_op_expect("play_pause", &np) && np.is_playing, "no player: nothing is promised");
 }
 
 static void test_poll(void)
@@ -313,6 +329,29 @@ static void test_poll(void)
         spotify_poll_done(&p, now, false, 0);
     }
     CHECK(p.fails == 30, "fail counter is capped");
+    /* nothing plays: asked much less often, but not right after a command, and at once when it plays again */
+    memset(&p, 0, sizeof(p));
+    p.idle = true;
+    spotify_poll_done(&p, 100000, true, -1);
+    CHECK(!spotify_poll_due(&p, 100000 + SPOTIFY_POLL_IDLE_MS - 1, true) && spotify_poll_due(&p, 100000 + SPOTIFY_POLL_IDLE_MS, true), "30 s while nothing plays");
+    CHECK(SPOTIFY_POLL_IDLE_MS <= SPOTIFY_STATE_MAX_AGE_MS, "the state on the keys does not get too old in between");
+    spotify_poll_awake(&p, 110000);
+    CHECK(spotify_poll_due(&p, 110000, true), "a page that shows the state appears: the long interval is over");
+    spotify_poll_kick(&p, 200000, SPOTIFY_POLL_KICK_MS);
+    CHECK(!spotify_poll_due(&p, 200000 + SPOTIFY_POLL_KICK_MS - 1, true) && spotify_poll_due(&p, 200000 + SPOTIFY_POLL_KICK_MS, true), "after a command as fast as ever");
+    spotify_poll_begin(&p);
+    p.idle = true;
+    spotify_poll_done(&p, 201000, true, -1);
+    CHECK(!spotify_poll_due(&p, 201000 + SPOTIFY_POLL_MS - 1, true) && spotify_poll_due(&p, 201000 + SPOTIFY_POLL_MS, true), "and every 5 s for a while after it");
+    p.idle = true;
+    spotify_poll_done(&p, 200000 + SPOTIFY_POLL_AWAKE_MS, true, -1);
+    CHECK(!spotify_poll_due(&p, 200000 + SPOTIFY_POLL_AWAKE_MS + SPOTIFY_POLL_IDLE_MS - 1, true), "then the long interval again");
+    p.idle = false;
+    spotify_poll_done(&p, 300000, true, -1);
+    CHECK(spotify_poll_due(&p, 300000 + SPOTIFY_POLL_MS, true), "it plays: 5 s");
+    p.idle = true;
+    spotify_poll_done(&p, 400000, false, -1);
+    CHECK(spotify_poll_due(&p, 400000 + 2 * SPOTIFY_POLL_MS, true), "a failure is not the answer that nothing plays");
     /* 429: Retry-After wins over the normal interval, is capped, and a kick cannot break it */
     memset(&p, 0, sizeof(p));
     spotify_poll_done(&p, 50000, false, 20);
@@ -428,6 +467,7 @@ int main(void)
     test_urls();
     test_tracks();
     test_songs();
+    test_op_expect();
     test_poll();
     printf("spotify_view_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

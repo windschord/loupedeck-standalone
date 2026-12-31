@@ -77,6 +77,27 @@ int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char
     return on;
 }
 
+bool spotify_op_expect(const char *op, spotify_np_t *np)
+{
+    if (!op || !np->active) {
+        return false;
+    }
+    if (!strcmp(op, "play")) {
+        np->is_playing = true;
+    } else if (!strcmp(op, "pause")) {
+        np->is_playing = false;
+    } else if (!strcmp(op, "play_pause")) {
+        np->is_playing = !np->is_playing;
+    } else if (!strcmp(op, "shuffle")) {
+        np->shuffle = !np->shuffle;
+    } else if (!strcmp(op, "repeat")) {
+        snprintf(np->repeat, sizeof(np->repeat), "%s", spotify_repeat_next(np->repeat));
+    } else {
+        return false;
+    }
+    return true;
+}
+
 void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which, char *out, size_t cap)
 {
     if (!out || cap == 0) {
@@ -502,10 +523,13 @@ bool spotify_songs_missing(const char *json)
 
 /* ---------------------------------------------------------------- poll schedule */
 
-static int64_t interval_ms(int fails)
+static int64_t interval_ms(const spotify_poll_t *p)
 {
+    if (p->idle && !p->fails && p->last_ms >= p->awake_until_ms) {
+        return SPOTIFY_POLL_IDLE_MS;
+    }
     int64_t iv = SPOTIFY_POLL_MS;
-    for (int i = 0; i < fails && iv < SPOTIFY_POLL_MAX_MS; i++) {
+    for (int i = 0; i < p->fails && iv < SPOTIFY_POLL_MAX_MS; i++) {
         iv *= 2;
     }
     return iv > SPOTIFY_POLL_MAX_MS ? SPOTIFY_POLL_MAX_MS : iv;
@@ -520,7 +544,7 @@ static int64_t until_due(const spotify_poll_t *p, int64_t now)
     } else if (p->last_ms == 0) {
         at = now;
     } else {
-        at = p->last_ms + interval_ms(p->fails);
+        at = p->last_ms + interval_ms(p);
     }
     if (p->backoff_until_ms && at < p->backoff_until_ms) {
         at = p->backoff_until_ms;
@@ -578,12 +602,18 @@ void spotify_poll_begin(spotify_poll_t *p)
     }
 }
 
+void spotify_poll_awake(spotify_poll_t *p, int64_t now_ms)
+{
+    p->awake_until_ms = now_ms + SPOTIFY_POLL_AWAKE_MS;   /* also ends the long wait that has begun */
+}
+
 void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms)
 {
     if (!p) {
         return;
     }
     p->kick_seq++;
+    spotify_poll_awake(p, now_ms);
     int64_t at = now_ms + (delay_ms > 0 ? delay_ms : 0);
     if (!p->force_ms || at < p->force_ms) {
         p->force_ms = at > 0 ? at : 1;

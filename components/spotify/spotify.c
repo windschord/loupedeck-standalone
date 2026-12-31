@@ -74,12 +74,28 @@ static void err_noactive(void)
 /* Map an HTTP status to a result (and a Japanese message). 2xx -> ESP_OK. */
 static int s_ra429 = -2;   /* Retry-After of the last 429 answer (-1: header absent / unknown), -2: the last request was no 429 */
 
+static spotify_poll_t s_poll;      /* s_cache_lock */
+static int64_t s_back_off_ms;      /* s_cache_lock: neither the lists nor the pictures are asked for before this */
+
+/* Spotify asked for a pause, whoever sent the request: nothing is asked for in the background until then. What the user does is still sent. */
+static void back_off(int retry_after)
+{
+    const int64_t until = esp_timer_get_time() / 1000 + spotify_retry_ms(retry_after > 0 ? retry_after : -1);
+    CACHE_LOCK();
+    s_back_off_ms = until > s_back_off_ms ? until : s_back_off_ms;
+    s_poll.backoff_until_ms = until > s_poll.backoff_until_ms ? until : s_poll.backoff_until_ms;
+    CACHE_UNLOCK();
+}
+
 static int s_http_status;   /* HTTP status of the last request, 0 = no answer (read with the io lock held) */
 
 static esp_err_t status_to_err(const svc_resp_t *r)
 {
     __atomic_store_n(&s_http_status, r->status, __ATOMIC_RELEASE);
     __atomic_store_n(&s_ra429, r->status == 429 ? r->retry_after : -2, __ATOMIC_RELEASE);
+    if (r->status == 429) {
+        back_off(r->retry_after);
+    }
     if (r->status >= 200 && r->status < 300) {
         svc_clear_error(&SPOTIFY);
         return ESP_OK;
@@ -347,6 +363,7 @@ static int fetch_cover(const char *uri, char *name, size_t name_cap, char *art, 
         }
         svc_resp_free(&r);
         if (status == 429) {
+            back_off(after);
             return spotify_retry_ms(after > 0 ? after : -1);
         }
         if (art[0]) {
@@ -407,6 +424,17 @@ static esp_err_t transfer_to(const spotify_device_t *d)
     return e;
 }
 
+/* The state that a toggle starts from: what the keys show, when that was read a moment ago, else Spotify is asked. */
+static esp_err_t state_to_toggle(spotify_np_t *np)
+{
+    CACHE_LOCK();
+    const bool fresh = s_np_valid && s_np.active && s_np_gen == services_link_gen(&SPOTIFY) &&
+                       esp_timer_get_time() - s_np_read_us < (SPOTIFY_POLL_MS + 1000) * 1000LL;   /* + the poll that is on its way */
+    *np = s_np;
+    CACHE_UNLOCK();
+    return fresh ? ESP_OK : fetch_state(np);
+}
+
 static int exec_op(const svc_service_t *s, const char *op, const cJSON *p)
 {
     (void)s;
@@ -425,7 +453,7 @@ static int exec_op(const svc_service_t *s, const char *op, const cJSON *p)
         return player(SVC_HTTP_POST, "/previous", NULL);
     }
     if (!strcmp(op, "play_pause")) {
-        e = fetch_state(&np);
+        e = state_to_toggle(&np);
         if (e != ESP_OK) {
             return e;
         }
@@ -451,7 +479,7 @@ static int exec_op(const svc_service_t *s, const char *op, const cJSON *p)
         return volume_put(next);
     }
     if (!strcmp(op, "shuffle") || !strcmp(op, "repeat")) {
-        e = fetch_state(&np);
+        e = state_to_toggle(&np);
         if (e != ESP_OK) {
             return e;
         }
@@ -529,7 +557,6 @@ esp_err_t spotify_now_playing(spotify_np_t *np, char *err, size_t err_len)
 
 /* ---------------------------------------------------------------- now-playing poll, key faces, track list page */
 
-static spotify_poll_t s_poll;                  /* s_cache_lock */
 static spotify_np_t s_np_shown;                /* the player state the last redraw was requested for (worker only, under s_cache_lock) */
 static bool s_np_shown_valid;
 static uint32_t s_cand_gen[SVC_DIAL_KEYS];     /* services_link_gen() when the candidate of that binding was shown (s_cache_lock) */
@@ -580,22 +607,45 @@ void spotify_network_ready(void)
     poll_kick();   /* the first poll waited for the IP: do it now */
 }
 
-/* After a successful command: show the expected state at once (the poll confirms it), then poll again soon. */
+/* REQ-0060: the operation that runs, if it switches something: the keys show at once what it will do (s_cache_lock). */
+static char s_running[16];
+
+/* s_np as the keys show it (s_cache_lock held). */
+static spotify_np_t np_pressed(void)
+{
+    spotify_np_t np = s_np;
+    spotify_op_expect(s_running, &np);
+    return np;
+}
+
+static const char *op_of_key(const char *op)
+{
+    return !strcmp(op, "now_playing") ? "play_pause" : op;   /* the cover key: a tap toggles play / pause */
+}
+
+static void sp_running(const svc_service_t *s, const char *op, bool on)
+{
+    (void)s;
+    op = op_of_key(op);
+    CACHE_LOCK();
+    spotify_np_t np = s_np;
+    const bool shown = on ? np_recent() && strlen(op) < sizeof(s_running) && spotify_op_expect(op, &np) : s_running[0] && !strcmp(s_running, op);
+    if (shown) {
+        strlcpy(s_running, on ? op : "", sizeof(s_running));
+    }
+    CACHE_UNLOCK();
+    if (shown) {
+        ui_changed();   /* at the end: it failed, so the old state is back */
+    }
+}
+
+/* After a successful command: the state is what the keys show already (the poll confirms it), then poll again soon. */
 static void optimistic(const char *op)
 {
     CACHE_LOCK();
-    if (s_np_valid && s_np.active) {
-        if (!strcmp(op, "play")) {
-            s_np.is_playing = true;
-        } else if (!strcmp(op, "pause")) {
-            s_np.is_playing = false;
-        } else if (!strcmp(op, "play_pause")) {
-            s_np.is_playing = !s_np.is_playing;   /* exec fetched the state just before: this is the state it acted on */
-        } else if (!strcmp(op, "shuffle")) {
-            s_np.shuffle = !s_np.shuffle;
-        } else if (!strcmp(op, "repeat")) {
-            strlcpy(s_np.repeat, spotify_repeat_next(s_np.repeat), sizeof(s_np.repeat));
-        }
+    s_running[0] = 0;
+    if (s_np_valid && spotify_op_expect(op, &s_np)) {   /* from the state that exec_op() acted on */
+        s_np_read_us = esp_timer_get_time();
     }
     CACHE_UNLOCK();
     poll_kick();
@@ -1028,7 +1078,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     spotify_np_t np;
     bool valid;
     CACHE_LOCK();
-    np = s_np;
+    np = np_pressed();
     valid = s_np_valid && s_np_gen == services_link_gen(&SPOTIFY);
     CACHE_UNLOCK();
     uint32_t h = 2166136261u;
@@ -1094,7 +1144,7 @@ static int sp_key_state(const svc_service_t *s, const char *op, char *text, size
 {
     (void)s;
     CACHE_LOCK();
-    const spotify_np_t np = s_np;
+    const spotify_np_t np = np_pressed();
     const bool valid = np_recent();
     CACHE_UNLOCK();
     return spotify_op_state(op, valid, &np, text, cap);
@@ -1418,6 +1468,7 @@ static void poll_once(void)
     services_status(&SPOTIFY, &st);
     if (!services_network_ready()) {
         CACHE_LOCK();
+        s_poll.idle = false;
         spotify_poll_done(&s_poll, mono_ms(), true, 0);   /* no IP yet: not a failure; spotify_network_ready() kicks the poll */
         CACHE_UNLOCK();
         state_lost();
@@ -1425,6 +1476,7 @@ static void poll_once(void)
     }
     if (!st.linked || !st.client_id_set) {
         CACHE_LOCK();
+        s_poll.idle = false;
         spotify_poll_done(&s_poll, mono_ms(), true, 0);   /* nothing to ask: look again at the normal interval */
         CACHE_UNLOCK();
         return;
@@ -1450,6 +1502,7 @@ static void poll_once(void)
     int ra = __atomic_load_n(&s_ra429, __ATOMIC_ACQUIRE);
     svc_io_unlock(&SPOTIFY);
     CACHE_LOCK();
+    s_poll.idle = e == ESP_OK && !(after.active && after.is_playing);
     spotify_poll_done(&s_poll, mono_ms(), e == ESP_OK, ra == -2 ? 0 : (ra > 0 ? ra : 30));   /* 429 without a usable header: 30 s */
     had = had && s_np_shown_valid;   /* a redraw during the request may have found the old state too old, and shown "--" */
     bool changed = e == ESP_OK && (!had || np_changed(&before, &after));
@@ -1469,13 +1522,15 @@ static void poll_once(void)
 /* ---- pictures that are always shown (REQ-0053): the lists they come from are read again before the addresses expire ---- */
 
 static int64_t s_lists_retry_ms;   /* worker only */
-static int64_t s_back_off_ms;      /* worker only: Spotify asked for a pause: neither the lists nor the pictures are asked for before this */
 
 static bool may_ask(void)
 {
     svc_status_t st;
     services_status(&SPOTIFY, &st);
-    return st.linked && st.client_id_set && services_network_ready() && mono_ms() >= s_back_off_ms;
+    CACHE_LOCK();
+    const bool paused = mono_ms() < s_back_off_ms;
+    CACHE_UNLOCK();
+    return st.linked && st.client_id_set && services_network_ready() && !paused;
 }
 
 /* The playlists of the user: a knob shows the first one before anything was chosen, also when the knob could not load them itself. */
@@ -1493,13 +1548,8 @@ static void lists_work(void)
         return;
     }
     const uint32_t gen = services_link_gen(&SPOTIFY);
-    __atomic_store_n(&s_ra429, -2, __ATOMIC_RELEASE);
     const esp_err_t e = fetch_playlists(true);
-    const int ra = __atomic_load_n(&s_ra429, __ATOMIC_ACQUIRE);
     svc_io_unlock(&SPOTIFY);
-    if (ra != -2) {
-        s_back_off_ms = mono_ms() + spotify_retry_ms(ra > 0 ? ra : -1);
-    }
     s_lists_retry_ms = e == ESP_OK ? 0 : mono_ms() + LISTS_RETRY_MS;
     if (gen != services_link_gen(&SPOTIFY)) {
         CACHE_LOCK();
@@ -1512,6 +1562,7 @@ static void lists_work(void)
 }
 
 /* One picture per call; true = more are waiting. */
+#define COVER_GAP_MS 300   /* a page of new playlists must not be one burst of requests */
 static bool covers_work(void)
 {
     char uri[SPOTIFY_URI_MAX] = "", name[48], art[SVC_IMG_URL_MAX];
@@ -1534,13 +1585,13 @@ static bool covers_work(void)
     const uint32_t gen = services_link_gen(&SPOTIFY);
     const int retry = fetch_cover(uri, name, sizeof(name), art, sizeof(art));
     svc_io_unlock(&SPOTIFY);
-    if (retry > 0) {
+    CACHE_LOCK();
+    if (retry > 0 && mono_ms() + retry > s_back_off_ms) {
         s_back_off_ms = mono_ms() + retry;
     }
-    CACHE_LOCK();
     const bool changed = gen == services_link_gen(&SPOTIFY) && spotify_cover_set(s_covers, SPOTIFY_COVERS_MAX, uri, name, art, mono_ms());
     if (retry > 0) {
-        spotify_cover_put_off(s_covers, SPOTIFY_COVERS_MAX, uri, s_back_off_ms + 2 * retry);
+        spotify_cover_put_off(s_covers, SPOTIFY_COVERS_MAX, uri, s_back_off_ms + 2 * (retry < SPOTIFY_POLL_MAX_MS ? retry : SPOTIFY_POLL_MAX_MS));
     }
     i = spotify_cover_due(s_covers, SPOTIFY_COVERS_MAX);
     CACHE_UNLOCK();
@@ -1604,7 +1655,13 @@ static void worker(void *arg)
         link_changed();
         int64_t now = mono_ms();
         if (now - last_scan >= NEEDS_SCAN_MS) {
+            const bool was = needed;
             needed = display_needs_state();
+            if (needed && !was) {
+                CACHE_LOCK();
+                spotify_poll_awake(&s_poll, mono_ms());
+                CACHE_UNLOCK();
+            }
             last_scan = mono_ms();
         }
         tl_work();
@@ -1632,8 +1689,11 @@ static void worker(void *arg)
         if (s_redraw_dirty) {
             wait = 100;
         }
-        if ((tl_wait || more) && wait > 100) {
+        if (tl_wait && wait > 100) {
             wait = 100;
+        }
+        if (more && wait > COVER_GAP_MS) {
+            wait = COVER_GAP_MS;
         }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait > 0 ? wait : 20));
     }
@@ -1645,9 +1705,12 @@ static int sp_exec(const svc_service_t *s, const char *op, const cJSON *p)
     if (!strcmp(op, "track_list_page")) {
         return (int)tl_open(p);
     }
-    rc = exec_op(s, !strcmp(op, "now_playing") ? "play_pause" : op, p);   /* the cover key: a tap toggles play / pause */
+    op = op_of_key(op);
+    rc = exec_op(s, op, p);
     if (rc == 0) {
-        optimistic(!strcmp(op, "now_playing") ? "play_pause" : op);
+        optimistic(op);
+    } else {
+        poll_kick();   /* perhaps the state was not what the keys showed */
     }
     return rc;
 }
@@ -2035,6 +2098,7 @@ static const svc_service_t SPOTIFY = {
     .modes = SPOTIFY_MODES,
     .nmodes = SPOTIFY_NMODES,
     .exec = sp_exec,
+    .running = sp_running,
     .dial_enter = sp_dial_enter,
     .dial_step = sp_dial_step,
     .dial_prepare = sp_dial_prepare,

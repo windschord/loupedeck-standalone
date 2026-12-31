@@ -1382,9 +1382,7 @@ int svc_parse_retry_after(const char *v)
     long n = 0;
     while (isdigit((unsigned char)*v)) {
         n = n * 10 + (*v++ - '0');
-        if (n > 86400) {
-            return -1;
-        }
+        n = n > 86400 ? 86400 : n;   /* a day: longer than anybody waits, and not "unknown", which means a short pause */
     }
     while (*v == ' ' || *v == '\t') {
         v++;
