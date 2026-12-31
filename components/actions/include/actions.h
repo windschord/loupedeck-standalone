@@ -49,8 +49,9 @@ esp_err_t actions_mqtt_init(void);
 
 /** (Re)configure the shared MQTT client; empty/NULL uri disables it. Safe to call repeatedly. */
 esp_err_t actions_mqtt_set_uri(const char *uri);
-/** Subscribe to the topics the knobs of every page show (knobs[].value, REQ-0065). Call it when the config changed. With new topics it can
- *  wait for the network (up to the client's timeout, 10 s); s_lock keeps actions_mqtt_publish() waiting as long. */
+/** Subscribe to the topics the knobs of every page show (knobs[].value, REQ-0065). Call it when the config changed. With new topics it
+ *  can wait for the network: 10 s for a request, and before that for what the MQTT task is sending or receiving. s_lock keeps
+ *  actions_mqtt_publish() waiting as long. */
 esp_err_t actions_mqtt_watch_config(void);
 /** The latest number that arrived; false = not known (nothing arrived yet, not a number, or no connection to the server). */
 bool actions_mqtt_value(const char *topic, const char *field, double *out);
