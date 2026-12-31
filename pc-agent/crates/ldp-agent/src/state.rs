@@ -62,7 +62,7 @@ impl StatePoller {
         }
     }
 
-    /// Handle to the probe (to run it on a blocking thread).
+    /// The function that reads the state (to run it on a blocking thread).
     pub fn reader(&self) -> ReadState {
         self.read.clone()
     }

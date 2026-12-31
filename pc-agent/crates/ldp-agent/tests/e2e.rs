@@ -681,6 +681,74 @@ async fn mute_change_is_not_lost_in_a_flood_of_volume_changes() {
     let _ = stop.send(true);
 }
 
+/// Catching up after a flood does not repeat the rules of an unchanged state:
+/// they would draw over what `ui set` put on the same key meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flood_of_volume_changes_does_not_repeat_mute_rules() {
+    let rec = Rec::default();
+    let cfg = Config::parse(
+        "id = \"e2e\"\n[[rules]]\ntrigger = \"mute\"\ntarget = { kind = \"key\", id = 3 }\nlabel = \"MUTED\"\n",
+    )
+    .unwrap();
+    let core = Arc::new(Core::new(
+        cfg,
+        None,
+        Arc::new(MemoryStore::default()),
+        Executor::new(Box::new(rec.clone()), Box::new(rec.clone())),
+    ));
+    let (url, stop) = start(&core).await;
+    core.publish_state("mute", "1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    pair_over_ws(&mut ws, &core, 2).await;
+    for want in ["mute=1", "ui"] {
+        assert_eq!(next_event_text(&mut ws).await, want);
+    }
+    for i in 0..4000 {
+        core.publish_state("volume", &(i % 100).to_string());
+    }
+    core.publish_state("volume", "100");
+    loop {
+        let e = next_event_text(&mut ws).await;
+        if e == "volume=100" {
+            break;
+        }
+        assert!(e.starts_with("volume="), "{e}");
+    }
+    let _ = stop.send(true);
+}
+
+/// A known volume is taken back when the OS stops answering: the number on the
+/// device may be wrong by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn volume_is_unknown_while_the_probe_hangs() {
+    /// Answers with what the test sends, blocks until then.
+    struct Slow(Mutex<std::sync::mpsc::Receiver<u8>>);
+    impl VolumeProbe for Slow {
+        fn volume(&self) -> Option<u8> {
+            self.0.lock().unwrap().recv().ok()
+        }
+    }
+    let core = test_core(&Rec::default());
+    let (url, stop) = start(&core).await;
+    let (answer, rx) = std::sync::mpsc::channel();
+    tokio::spawn(server::run_state_poller(
+        core.clone(),
+        StatePoller::volume(Arc::new(Slow(Mutex::new(rx)))),
+        std::time::Duration::from_millis(20),
+    ));
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    pair_over_ws(&mut ws, &core, 2).await;
+    answer.send(40).unwrap();
+    assert_eq!(next_event_text(&mut ws).await, "volume=40");
+    assert_eq!(next_event_text(&mut ws).await, "volume=");
+    assert_eq!(core.state_snapshot(), [("volume".into(), "".into())]);
+    // it answers after all
+    answer.send(40).unwrap();
+    assert_eq!(next_event_text(&mut ws).await, "volume=40");
+    drop(answer);
+    let _ = stop.send(true);
+}
+
 /// An OS call that never returns must not stop the mute state or the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hanging_volume_probe_stops_only_the_volume() {
