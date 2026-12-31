@@ -13,5 +13,5 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_flashenc.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions_flashenc.csv"
 
 # The bootloader has 0x6000 bytes in front of the partition table, and nvs is right behind that: neither can move. With its messages the
-# bootloader is too large (31104 bytes with warnings, 35520 with everything, ESP-IDF v6.0.1), without them it is 23008.
+# bootloader is too large (35520 bytes as in the normal build, 31104 with warnings, 30400 with errors only, ESP-IDF v6.0.1), without them it is 23008.
 CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y

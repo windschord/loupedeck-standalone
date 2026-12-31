@@ -66,11 +66,6 @@ jobs:
           [ -n "$v" ] && [ "$v" != unknown ] && [ "$v" != "$(cat version.txt)" ]
       - name: NVS repair test with the NVS library of this ESP-IDF (power cuts and write errors at every step)
         run: SANITIZE=1 components/nvskeep/test/run_host_test.sh /tmp/nvskeep
-      - name: Build with flash encryption (does it fit? The result is not kept and must not be flashed)
-        shell: bash
-        run: |
-          . $IDF_PATH/export.sh
-          scripts/build_flash_encryption.sh /tmp/flashenc
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt
@@ -87,6 +82,11 @@ jobs:
             build/*.elf
             build/bootloader/bootloader.bin
             build/partition_table/partition-table.bin
+      - name: Build with flash encryption (does it fit? Last, because it shares dependencies.lock; the result is not kept and must not be flashed)
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          scripts/build_flash_encryption.sh /tmp/flashenc
 
   host-tests:
     runs-on: ubuntu-latest
