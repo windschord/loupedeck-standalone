@@ -94,7 +94,10 @@ int64_t esp_timer_get_time(void)
 time_t env_time(time_t *t)
 {
     (void)t;
-    return (time_t)(g_boot + esp_timer_get_time() / 1000000);
+    pthread_mutex_lock(&g_mx);
+    const int64_t now = g_boot + g_us / 1000000;
+    pthread_mutex_unlock(&g_mx);
+    return (time_t)now;
 }
 /* Until every task sleeps with nothing to do (or waits for the server, when that is held). */
 static void settle(void)
@@ -277,6 +280,29 @@ static int on_card(void)   /* how many pictures somebody who has the device coul
     }
     return n;
 }
+static void set_clock(int64_t at)
+{
+    pthread_mutex_lock(&g_mx);
+    g_boot = at - g_us / 1000000;
+    pthread_mutex_unlock(&g_mx);
+}
+static void let_go(void)   /* the server answers again */
+{
+    pthread_mutex_lock(&g_mx);
+    g_hold = g_held = false;
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mx);
+    settle();
+}
+#define MANY 12
+static void ask_many(int from)
+{
+    char url[40];
+    for (int i = 0; i < MANY; i++) {
+        snprintf(url, sizeof(url), "https://i.scdn.co/image/%04d", from + i);
+        svc_image_get(url, g_out);
+    }
+}
 static bool nothing_left(void)
 {
     return access(CARD_PATH, F_OK) != 0 && access(NVS_FILE, F_OK) != 0;
@@ -304,9 +330,34 @@ static void next_day(void)
 }
 static void unused_for_long(void)
 {
-    boot(T0 + 100 * DAY_S);
-    pass(2 * 3600, 60);
+    boot(0);   /* no time yet */
+    pass(90, 30);
+    CHECK(on_card() == MANY, "nothing is too old before the clock is set (%d)", on_card());
+    set_clock(T0 + 100 * DAY_S);
+    pass(60, 30);
     CHECK(g_fetches == 0 && on_card() == 0, "too old, and nobody asks for a picture: deleted all the same (%d)", on_card());
+}
+/* the hour of the sweep, and somebody waits for pictures */
+static void sweep_gives_way(void)
+{
+    boot(0);
+    g_hold = true;
+    ask_many(MANY);
+    settle();
+    set_clock(T0 + 100 * DAY_S);
+    pass(60, 30);
+    CHECK(on_card() == MANY, "not while a picture is fetched (%d)", on_card());
+    let_go();
+    CHECK(g_fetches == MANY && on_card() == MANY, "%d fetched; the old ones are gone, the new ones are kept (%d)", g_fetches, on_card());
+    pass(2 * 3600, 600);
+    CHECK(on_card() == MANY, "nothing else is deleted (%d)", on_card());
+}
+static void keep_many(void)
+{
+    boot(T0);
+    ask_many(0);
+    settle();
+    CHECK(on_card() == MANY, "%d kept", on_card());
 }
 static void unlink_while_fetching(void)
 {
@@ -316,11 +367,7 @@ static void unlink_while_fetching(void)
     settle();
     CHECK(g_fetches == 1, "on its way");
     svc_image_forget(false);
-    pthread_mutex_lock(&g_mx);
-    g_hold = g_held = false;
-    pthread_cond_broadcast(&g_cv);
-    pthread_mutex_unlock(&g_mx);
-    settle();
+    let_go();
     CHECK(!svc_image_cached(URL_A) && nothing_left(), "the picture of the account that is gone is not kept");
     svc_image_get(URL_A, g_out);
     settle();
@@ -343,13 +390,14 @@ static void unlink_while_creating(void)
 
 int main(void)
 {
-    void (*const starts[])(void) = { first_start, next_day, unused_for_long, unlink_while_fetching, unlink_while_creating };
+    void (*const starts[])(void) = { first_start, next_day, unlink_while_fetching, unlink_while_creating, keep_many, unused_for_long,
+                                        keep_many, sweep_gives_way };
     unlink(NVS_FILE);
     unlink(CARD_PATH);
     mkdir(STORAGE_DATA_DIR, 0755);
     int bad = 0;
     for (size_t i = 0; i < sizeof(starts) / sizeof(starts[0]); i++) {
-        if (i == 3) {   /* these two begin with an empty card */
+        if (i == 2 || i == 4 || i == 6) {   /* begins with an empty card */
             unlink(NVS_FILE);
             unlink(CARD_PATH);
         }
@@ -360,7 +408,7 @@ int main(void)
             starts[i]();
             printf("svc_img start %d: %d checks, %d failed\n", (int)i, g_checks, g_fail);
             fflush(stdout);
-            _exit(g_fail || !g_checks);
+            exit(g_fail || !g_checks);   /* not _exit(): the coverage is written */
         }
         int st = 1;
         waitpid(p, &st, 0);

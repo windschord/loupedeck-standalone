@@ -1948,7 +1948,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             strlcpy(out->text, "--", sizeof(out->text));
         }
     } else if (is_mode(m, "track") || is_mode(m, "song")) {
-        if (s_np_valid && s_np.active && s_np.title[0]) {
+        if (s_np_valid && s_np_gen == services_link_gen(&SPOTIFY) && s_np.active && s_np.title[0]) {
             char both[200];
             snprintf(both, sizeof(both), s_np.artist[0] ? "%s - %s" : "%s", s_np.title, s_np.artist);
             svc_utf8_copy(out->text, sizeof(out->text), both);

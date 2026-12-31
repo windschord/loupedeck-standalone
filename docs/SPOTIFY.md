@@ -236,7 +236,7 @@ Spotify の許可は、許可した時から **6 か月**で切れ、使い続�
 
 ### 制限
 
-* 実機・実際の Spotify での表示は未確認 (ホストでは純粋なロジックだけをテスト: ジャケット URL の選択、JSON、レイアウト・ページ送り、アイコンの選択、キャッシュのキー、縮小、ポーリングの間隔・Retry-After)。tjpgd の RGB565 の並びは `swap_color_bytes = 0` (リトルエンディアンの RGB565) を想定している。色が赤青反転して見えたら `components/services/svc_img.c` の `esp_jpeg_image_cfg_t.flags.swap_color_bytes` の問題。
+* 実機・実際の Spotify での表示は未確認 (ホストでテストしているのは、純粋なロジックと、画像の寿命: ジャケット URL の選択、JSON、レイアウト・ページ送り、アイコンの選択、キャッシュのキー、縮小、ポーリングの間隔・Retry-After)。tjpgd の RGB565 の並びは `swap_color_bytes = 0` (リトルエンディアンの RGB565) を想定している。色が赤青反転して見えたら `components/services/svc_img.c` の `esp_jpeg_image_cfg_t.flags.swap_color_bytes` の問題。
 * 曲リストは 1 ページ 11 曲固定。プレイリストの途中のローカルファイル・削除された曲は飛ばす (そのページの曲数が減る)。同じ曲が複数回あるプレイリストでは、押した曲の最初の出現位置から再生される (`offset.uri` の仕様)。
 * PSRAM に置く画像は最大 96 枚。ジャケットのダウンロードは 1 枚ずつ。
 * キーのラベルを日本語にするには従来どおりユーザー TTF が必要 (曲名のキャプションも、描けない文字は取り除かれる)。
@@ -402,8 +402,8 @@ refresh()
 
 * `components/spotify/test/run_host_test.sh` (ASan+UBSan、`-Wall -Wextra -Werror`): URI / URL の正規化 (各形式、クエリ、地域、旧形式、不正な ID)、音量・リピート・シークの計算、リクエスト本文、応答 JSON の解析 (再生状態の null の音量・エピソード・UTF-8 の切り詰め、プレイリスト一覧、デバイス一覧とデバイス検索)、スキーマ表の整合 (`svc_def_check`)。
 * `components/spotify/test/test_spotify_view_core.c` (同じスクリプト、ASan+UBSan): コントロールキーのアイコン選択 (状態追従、シャッフル / リピートの色)、キャプション、曲リストのレイアウトとページ送り (キーの役割、ページ数、輪)、トラック一覧 JSON の解析 (`track` / `item`、削除・ローカル、エピソード、アルバム)、リクエスト URL と `context_uri + offset.uri` の本文、ポーリングの間隔・失敗時の延長・`Retry-After`・操作後の追加ポーリング。`test_spotify_core.c` はジャケット画像の選択 (幅 90px 以上で最小 / 無ければ最大) と `GET /me/player` の `item.album.images` / `context.uri` の解析も検証する。
-* ジャケットのキャッシュキー・LRU・縮小 (全体を収める + 箱型フィルタ)・デコード縮小率の選択は `components/services/test/test_svc_img_core.c`。
+* ジャケットのキャッシュキー・LRU・縮小 (全体を収める + 箱型フィルタ)・デコード縮小率の選択は `components/services/test/test_svc_img_core.c`、カードのファイルは `test_svc_img_card.c`、画像をいつ取得し、いつ消すかは `test_svc_img.c` (タスク・時計・通信・暗号・JPEG は代わりの部品)。
 * PKCE / OAuth ヘルパ (RFC 7636 付録 B のベクタ等) とダイヤル状態機械は共通側の `components/services/test` で検証する。
 * Berry の `spotify` モジュールはスタブのホストで `host_smoke` / `host_hardening` が検証する。Web UI のフォームとダイヤルエディタの変換は `components/webui/test/test_action_form.js`。
 
-`spotify.c` / `services.c` / `svc_task.c` / `svc_img.c` (NVS、`esp_http_client`、PSA、`esp_jpeg`、FreeRTOS) と Web UI のハンドラはホストでは実行できず、ファームウェアのビルド (`-Werror`) と実機で確認する。**実際の Spotify との通信は未検証** (開発環境から Spotify に到達できないため)。既知の割り切り: プレイリストモードの現在位置は再生中のコンテキストからは決めず先頭から始まる / 取得するプレイリストは先頭 50 件。
+`spotify.c` / `services.c` / `svc_task.c` と、`svc_img.c` の PSA・`esp_jpeg` の部分 (NVS、`esp_http_client`、FreeRTOS)、Web UI のハンドラはホストでは実行できず、ファームウェアのビルド (`-Werror`) と実機で確認する。**実際の Spotify との通信は未検証** (開発環境から Spotify に到達できないため)。既知の割り切り: プレイリストモードの現在位置は再生中のコンテキストからは決めず先頭から始まる / 取得するプレイリストは先頭 50 件。
