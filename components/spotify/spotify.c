@@ -1059,6 +1059,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     CACHE_LOCK();
     np = s_np;
     valid = s_np_valid && s_np_gen == services_link_gen(&SPOTIFY);
+    const bool recent = np_recent();
     CACHE_UNLOCK();
     uint32_t h = 2166136261u;
     if (!strcmp(op, "now_playing")) {
@@ -1070,6 +1071,8 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         if (active) {
             out->cover = true;
             out->has_image = np.art[0] && svc_image_get(s, np.art, img);   /* false: it has none, or it is not loaded (yet) */
+        } else if (own & SVC_OWN_ICON) {
+            return false;
         } else {
             out->icon = "music";   /* nothing playing */
         }
@@ -1085,7 +1088,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         return true;
     }
     spotify_icon_t ic;
-    if (own || !spotify_op_icon(op, valid, &np, &ic)) {
+    if (own || !spotify_op_icon(op, recent, &np, &ic)) {   /* an old state is not shown as the one of now (REQ-0042) */
         return false;   /* an explicit label / icon of the key always wins */
     }
     out->icon = ic.icon;

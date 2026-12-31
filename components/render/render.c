@@ -582,6 +582,21 @@ static int fit_number(char *num, size_t cap, double value, int start, int w)
     return -1;
 }
 
+/* fit_number() for the value of the surface, at the size at which the ends of its range fit, too: it does not change while the knob is turned.
+ * A wide range alone does not make a short number small: then the size changes with the number. */
+static int fit_value(char *num, size_t cap, const surface_t *sf, int start, int w)
+{
+    const double ends[] = { sf->vmin, sf->vmax };
+    const int least = start < RT_20 ? start : RT_20;
+    int size = start;
+    for (int i = 0; i < 2; i++) {
+        const int fit = fit_number(num, cap, ends[i], size, w);
+        size = fit > least ? fit : least;
+    }
+    size = fit_number(num, cap, sf->value, size, w);
+    return size < 0 ? 0 : size;
+}
+
 /*
  * Value layout of a side screen (60x90). horizontal: label on top, number in the middle, bar along the bottom.
  * vertical: bar down the right edge, label/number in the remaining 37px on the left.
@@ -614,7 +629,7 @@ static void draw_value(lv_obj_t *scr, const surface_t *sf, const char *label, bo
     }
     const int bottom = sf->bar == CONFIG_BAR_HORIZONTAL ? sf->h - 16 : sf->h - SIDE_EDGE_Y;
     const int sz = label_size(sf) < RT_16 ? label_size(sf) : RT_16, lh = line_h(sz);   /* the label: at most 16 px */
-    /* As large as the ends of the range fit, too (it does not change while the knob is turned), but no lines of the label are lost for it. */
+    /* The largest size of the number for which no lines of the label are lost. */
     int nsz = RT_28, room, th;
     for (;; nsz--) {
         room = bottom - line_h(nsz) - SIDE_EDGE_Y;
@@ -626,11 +641,9 @@ static void draw_value(lv_obj_t *scr, const surface_t *sf, const char *label, bo
     }
     const int nh = line_h(nsz);
     char num[16];
-    const int nw = text_w + 2 * (SIDE_EDGE - SIDE_VISIBLE);   /* the outer digits keep their own distance */
-    nsz = fit_number(num, sizeof(num), sf->vmin, nsz, nw);
-    nsz = fit_number(num, sizeof(num), sf->vmax, nsz < 0 ? 0 : nsz, nw);
-    nsz = fit_number(num, sizeof(num), sf->value, nsz < 0 ? 0 : nsz, nw);
-    nsz = nsz < 0 ? 0 : nsz;
+    /* the outer digits keep their own distance; the one beside the bar the same as the label */
+    const int nw = text_w + (SIDE_EDGE - SIDE_VISIBLE) * (sf->bar == CONFIG_BAR_VERTICAL ? 1 : 2);
+    nsz = fit_value(num, sizeof(num), sf, nsz, nw);
     lv_obj_t *nl = new_label(scr, sf, nw, nsz, num, has_icon);
     lv_label_set_long_mode(nl, LV_LABEL_LONG_CLIP);
     if (head[0]) {
@@ -995,11 +1008,7 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         bottom -= bh;
     }
     char num[16];
-    /* the size at which the ends of the range fit, too: it does not change while the knob is turned */
-    int size = fit_number(num, sizeof(num), sf->vmin, RT_28, nw);
-    size = fit_number(num, sizeof(num), sf->vmax, size < 0 ? 0 : size, nw);
-    size = fit_number(num, sizeof(num), sf->value, size < 0 ? 0 : size, nw);
-    size = size < 0 ? 0 : size;
+    const int size = fit_value(num, sizeof(num), sf, RT_28, nw);
     /* a line of the large font under the icon, whatever the size: neither moves when a digit more makes the number smaller */
     const int nh = line_h(RT_28), space = (bottom - top - BUILTIN_ICON_SMALL - nh) / 3;   /* above, between and below */
     put_icon(root, ic, BUILTIN_ICON_SMALL, color, nx + (nw - BUILTIN_ICON_SMALL) / 2, top + space);

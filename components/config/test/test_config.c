@@ -104,6 +104,11 @@ static void test_builtin_icon_refs(void)
 static void test_key_state(void)
 {
     config_key_t k;
+    memset(&k, 0x5a, sizeof(k));
+    config_key_text(&k, "192.", CONFIG_LABEL_LARGE, 0x1234);
+    CHECK(k.present && !strcmp(k.label, "192.") && k.label_size == CONFIG_LABEL_LARGE && k.label_pos == CONFIG_LABEL_CENTER && k.bg565 == 0x1234 && !k.icon[0] &&
+          k.state == CONFIG_STATE_NONE && !k.dimmed && !k.notice, "a key of the device itself");
+    CHECK((k.label_r & k.label_g & k.label_b & k.icon_r & k.icon_g & k.icon_b) == 0xff, "its text and its icon are white");
     config_key_from_json(NULL, &k);
     CHECK(!k.present && k.state == CONFIG_STATE_NONE, "no entry");
     cJSON *j = cJSON_Parse("{\"index\":1,\"bg\":\"#102030\",\"label\":\"Light\",\"icon\":\"builtin:lightbulb\",\"label_size\":\"large\",\"label_pos\":\"top\"}");

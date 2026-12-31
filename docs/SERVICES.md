@@ -25,7 +25,7 @@ Web UI ─ GET /api/services, POST /api/services/<id>/… ─ 認証モジュー
 | `components/services/svc_task.c` | サービスタスク (ダイヤルの実行と側画面の描画) |
 | `components/services/svc_img.c`, `svc_img_core.c` | 画像ヘルパ (ジャケット): URL → HTTPS 取得 → JPEG デコード → キーに合わせて縮小 → PSRAM キャッシュ。純粋部分 (URL 検査、縮小率の選択、全体を収める箱型縮小、キャッシュのキーと LRU) は `svc_img_core.c` でホストテスト |
 
-側画面 (60x90) の表示: 1 行目はモードの **シンボル** (`svc_mode_t.icon` = LVGL 内蔵シンボルの UTF-8、`SVC_SYM_*`。日本語の `label` は Web UI 用で側画面には出さない)、2 行目以降が値 (数値ありは数値とバー)。描画 (`components/render/render.c` の `draw_side_text`) は、名前 (`svc_view_t.name` を立てた文字) を 14px で縁に隠れない範囲に出し、1 行に入らなければ折り返し、それでも入りきらなければ終わりを `...` で省略する (流す時は、下の「長い名前を流す」)。名前でない文字 (時間、案内) は、収まる最大のサイズ (20 → 10px) で出す。折り返すのは、単語の間、日本語の文字の間、長い「1:23/3:45」の `/` の後で、名前はほかに、必要な時だけ単語の途中でも折り返す (REQ-0056)。フォントに無い文字 (TTF 未アップロード時の日本語の曲名など) は `rt_sanitize` が取り除き、取り除いた結果が空の行は `~` になる (豆腐 □ を出さない)。ユーザー TTF があれば内蔵フォントへのフォールバックを含めて描画可能な文字だけが残る。キーとノブのラベルも、設定した大きさのまま同じ決まりで出す。
+側画面 (60x90) の表示: 上にモードの**内蔵アイコン** (`svc_mode_t.builtin`。ノブに `icon` があればそれ)、下に値 (数値ありは大きな数値とバー)。画像のアイコンを設定したノブでは、内蔵アイコンの代わりに 1 行目にモードのシンボル (`svc_mode_t.icon` = LVGL 内蔵シンボルの UTF-8、`SVC_SYM_*`) を出す。日本語の `label` は Web UI 用で側画面には出さない。描画 (`components/render/render.c` の `draw_icon_side` と `draw_side_text`) は、名前 (`svc_view_t.name` を立てた文字) を 14px で縁に隠れない範囲に出し、1 行に入らなければ折り返し、それでも入りきらなければ終わりを `...` で省略する (流す時は、下の「長い名前を流す」)。名前でない文字 (時間、案内) は、収まる最大のサイズ (20 → 10px) で出す。折り返すのは、単語の間、日本語の文字の間、長い「1:23/3:45」の `/` の後で、名前はほかに、必要な時だけ単語の途中でも折り返す (REQ-0056)。フォントに無い文字 (TTF 未アップロード時の日本語の曲名など) は `rt_sanitize` が取り除き、取り除いた結果が空の行は `~` になる (豆腐 □ を出さない)。ユーザー TTF があれば内蔵フォントへのフォールバックを含めて描画可能な文字だけが残る。キーとノブのラベルも、設定した大きさのまま同じ決まりで出す。
 | `components/spotify/` | Spotify サービス (`spotify_core.c` が純粋部分、`spotify.c` がフック) |
 | `components/webui/webui.c`, `www/index.html` | `/api/services*` とスキーマ駆動のフォーム |
 
@@ -42,8 +42,8 @@ static const svc_op_t OPS[] = {
     ...
 };
 static const svc_mode_t MODES[] = {
-    { "volume", "音量", SVC_MODE_DELTA, 250 /* flush_ms */, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX, SVC_BROWSE_NONE },
-    { "device", "デバイス", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_LIST, SVC_BROWSE_NONE },   /* 末尾 = icon (SVC_SYM_* または NULL)、組になるモード */
+    { "volume", "音量", SVC_MODE_DELTA, 250 /* flush_ms */, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX, SVC_BROWSE_NONE, "volume-2" },
+    { "device", "デバイス", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_WIFI, SVC_BROWSE_NONE, "monitor-speaker" },   /* 末尾 = icon (SVC_SYM_* または NULL)、組になるモード、内蔵アイコンの名前 */
 };
 ```
 
@@ -63,7 +63,7 @@ static const svc_mode_t MODES[] = {
 * 画像ヘルパ `svc_image_get(owner, url, out)`: キャッシュにあれば 90x90 の画像をコピーして `true`、なければ `false` を返してバックグラウンド取得を 1 回だけ予約する (同じ URL を重複して並べない、失敗した URL は 1 分休む)。取得は専用タスク (`svc_img`) が `owner` の io ロックを取って `svc_http_get_limited()` (最大 64 KB、トークン無し、15 秒) で行い、届いたら `config_request_redraw()` で再描画を要求する。デコードは managed component `espressif/esp_jpeg` (tjpgd、ベースライン JPEG)。
 * `services_dial_redraw()`: サービスの状態が変わったとき、表示中のページのダイヤルの側画面を描き直させる (ポーリングで曲が変わった時など)。
 
-メイン (`main.c`) の描画ループは、キーごとに `vpage` → `key_face` の順に尋ね、返れば `render_key_face()` (背景 + 画像 + 大きいシンボル + 下部のキャプション帯)、無ければ従来の `render_key()` で描く。署名 (`render_key_face_sig`) が同じキーは再描画も USB 転送もしない。
+メイン (`main.c`) の描画ループは、キーごとに `vpage` → `key_face` の順に尋ね、返れば `render_key_face()` (内蔵アイコンとラベル、ジャケットと名前、または画像と下部のキャプション帯)、無ければ従来の `render_key()` で描く。署名 (`render_key_face_sig`) が同じキーは再描画も USB 転送もしない。
 
 ## ダイヤルモード
 
