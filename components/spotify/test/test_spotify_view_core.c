@@ -279,6 +279,45 @@ static void test_op_expect(void)
     CHECK(!spotify_op_expect("play_pause", &np) && np.is_playing, "no player: nothing is promised");
 }
 
+/* REQ-0060: keys that are pressed before Spotify answered to the last one */
+static void test_asked(void)
+{
+    static spotify_asked_t q;
+    spotify_np_t np = { .active = true, .is_playing = true, .volume = 40, .repeat = "off" }, v = np;
+    CHECK(!spotify_asked(&q, "next", true) && !spotify_asked(&q, NULL, true) && q.n == 0, "nothing to show for a skip");
+    CHECK(spotify_asked(&q, "shuffle", true) && spotify_asked(&q, "play_pause", true) && spotify_asked(&q, "shuffle", true) && q.n == 3, "three keys");
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && !v.is_playing, "all of them at once: twice shuffle is none");
+    spotify_asked_done(&q, "shuffle");   /* Spotify did the first: np shows it */
+    np.shuffle = true;
+    v = np;
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && !v.is_playing, "the same picture as before");
+    CHECK(spotify_asked(&q, "shuffle", false) && q.n == 2 && !q.a[0].done, "over");
+    v = np;
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && !v.is_playing, "still the same");
+    CHECK(spotify_asked(&q, "play_pause", false) && q.n == 1, "failed");
+    v = np;
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && v.is_playing, "the old state is back");
+    CHECK(spotify_asked(&q, "shuffle", false) && !spotify_asked(&q, "shuffle", false) && q.n == 0, "all over");
+    spotify_asked_done(&q, "shuffle");
+    for (int i = 0; i < SPOTIFY_ASKED_MAX; i++) {
+        CHECK(spotify_asked(&q, "play_pause", true), "room for %d", i);
+    }
+    CHECK(!spotify_asked(&q, "play_pause", true) && q.n == SPOTIFY_ASKED_MAX, "full: only not shown");
+    for (int i = 0; i < SPOTIFY_ASKED_MAX; i++) {
+        CHECK(spotify_asked(&q, "play_pause", false), "over %d", i);
+    }
+    CHECK(q.n == 0, "empty");
+    spotify_asked(&q, "shuffle", true);
+    spotify_asked(&q, "shuffle", true);
+    spotify_asked_done(&q, "shuffle");
+    spotify_asked_done(&q, "shuffle");   /* a script was faster than the end of the first */
+    CHECK(q.a[0].done && q.a[1].done, "each of them once");
+}
+
 static void test_poll(void)
 {
     spotify_poll_t p;
@@ -363,6 +402,21 @@ static void test_poll(void)
     CHECK(p.backoff_until_ms == 80000 + (int64_t)SPOTIFY_RETRY_AFTER_MAX_S * 1000, "retry-after capped");
     spotify_poll_done(&p, 90000, true, 5);   /* a success ends any back-off */
     CHECK(p.backoff_until_ms == 0, "success clears back-off");
+    /* the pause that another request was told of: what is shown gets too old meanwhile, although no poll failed */
+    memset(&p, 0, sizeof(p));
+    spotify_poll_done(&p, 100000, true, -1);
+    CHECK(!spotify_poll_lost(&p, 101000), "all is well");
+    spotify_poll_back_off(&p, 101000, 10);
+    CHECK(p.backoff_until_ms == 111000 && !spotify_poll_due(&p, 110999, true) && !spotify_poll_lost(&p, 101000), "a short pause");
+    spotify_poll_back_off(&p, 102000, 3600);
+    CHECK(spotify_poll_lost(&p, 102000) && !spotify_poll_due(&p, 200000, true), "a long one: the state is not known any more");
+    spotify_poll_back_off(&p, 103000, -1);
+    CHECK(p.backoff_until_ms == 102000 + 3600000, "never shorter");
+    spotify_poll_kick(&p, 104000, 0);
+    p.idle = true;
+    spotify_poll_reset(&p);
+    CHECK(spotify_poll_due(&p, 105000, true) && !spotify_poll_lost(&p, 105000) && !p.idle, "a new account does not wait for the old one");
+    memset(&p, 0, sizeof(p));
     spotify_poll_done(&p, 0, false, 0);
     CHECK(p.last_ms == 1, "time 0 never means never");
     spotify_poll_done(NULL, 0, true, 0);
@@ -468,6 +522,7 @@ int main(void)
     test_tracks();
     test_songs();
     test_op_expect();
+    test_asked();
     test_poll();
     printf("spotify_view_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -98,6 +98,49 @@ bool spotify_op_expect(const char *op, spotify_np_t *np)
     return true;
 }
 
+bool spotify_asked(spotify_asked_t *q, const char *op, bool on)
+{
+    spotify_np_t np = { .active = true };
+    if (!spotify_op_expect(op, &np)) {
+        return false;
+    }
+    if (on) {
+        if (q->n >= SPOTIFY_ASKED_MAX) {
+            return false;
+        }
+        snprintf(q->a[q->n].op, sizeof(q->a[0].op), "%s", op);
+        q->a[q->n++].done = false;
+        return true;
+    }
+    for (int i = 0; i < q->n; i++) {
+        if (!strcmp(q->a[i].op, op)) {
+            q->n--;
+            memmove(&q->a[i], &q->a[i + 1], sizeof(q->a[0]) * (size_t)(q->n - i));
+            return true;
+        }
+    }
+    return false;
+}
+
+void spotify_asked_done(spotify_asked_t *q, const char *op)
+{
+    for (int i = 0; i < q->n; i++) {
+        if (!q->a[i].done && !strcmp(q->a[i].op, op)) {
+            q->a[i].done = true;
+            return;
+        }
+    }
+}
+
+void spotify_asked_apply(const spotify_asked_t *q, spotify_np_t *np)
+{
+    for (int i = 0; i < q->n; i++) {
+        if (!q->a[i].done) {
+            spotify_op_expect(q->a[i].op, np);
+        }
+    }
+}
+
 void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which, char *out, size_t cap)
 {
     if (!out || cap == 0) {
@@ -559,7 +602,7 @@ bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed)
 
 bool spotify_poll_lost(const spotify_poll_t *p, int64_t now_ms)
 {
-    if (!p || !p->fails) {
+    if (!p || (!p->fails && !p->backoff_until_ms)) {
         return false;
     }
     const int64_t wait = until_due(p, now_ms);
@@ -600,6 +643,17 @@ void spotify_poll_begin(spotify_poll_t *p)
         p->begun = true;
         p->seen_seq = p->kick_seq;
     }
+}
+
+void spotify_poll_reset(spotify_poll_t *p)
+{
+    memset(p, 0, sizeof(*p));
+}
+
+void spotify_poll_back_off(spotify_poll_t *p, int64_t now_ms, int retry_after_s)
+{
+    const int64_t until = now_ms + spotify_retry_ms(retry_after_s > 0 ? retry_after_s : -1);
+    p->backoff_until_ms = until > p->backoff_until_ms ? until : p->backoff_until_ms;
 }
 
 void spotify_poll_awake(spotify_poll_t *p, int64_t now_ms)

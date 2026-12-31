@@ -23,6 +23,8 @@ typedef struct {
     esp_err_t (*validate)(const cJSON *action, char *err, size_t err_len);
     /** Perform the action (runs on the worker task and may block). */
     esp_err_t (*execute)(const cJSON *action);
+    /** Optional: the action was queued (on; in the caller's task, must not block), and it is over or was dropped (off). */
+    void (*queued)(const cJSON *action, bool on);
 } action_type_t;
 
 /** Create the worker task/queue and register built-in types: http, mqtt, wol, page, pc.

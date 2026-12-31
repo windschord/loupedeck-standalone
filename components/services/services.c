@@ -303,8 +303,8 @@ static esp_err_t resp_event(esp_http_client_event_t *ev)
 
 /* Connections that stay open for the next request to the same host. Connecting (DNS, TCP, TLS with its certificate) takes several times as long
  * as a small answer, and a list that nobody looked at yet needs up to three requests until its picture is there. When the server has closed the
- * connection meanwhile, a GET or PUT is simply sent again. A POST ("next track") must never be: it only takes a connection that was just used,
- * and fails when that one is gone after all. */
+ * connection meanwhile, a GET or PUT is simply sent again (svc_http_again()). A POST ("next track") must never be: it only takes a connection
+ * that was just used, and fails when that one is gone after all. */
 #define KEEP_MAX     4             /* the API, oEmbed and the two or three hosts of the pictures */
 #define KEEP_IDLE_US (40 * 1000000LL)          /* longer than the state of a paused player is not asked for (SPOTIFY_POLL_IDLE_MS) */
 #define KEEP_IDLE_POST_US (10 * 1000000LL)
@@ -345,6 +345,7 @@ static void keep_put(const char *host, esp_http_client_handle_t c)
     esp_http_client_set_user_data(c, NULL);
     esp_http_client_delete_header(c, "Authorization");
     esp_http_client_delete_header(c, "Content-Type");
+    esp_http_client_delete_header(c, "Content-Length");
     portENTER_CRITICAL(&s_keep_mux);
     keep_t *k = &s_keep[0];
     for (int i = 0; i < KEEP_MAX && k->c; i++) {
@@ -462,6 +463,7 @@ static void http_run(hjob_t *j)
     const bool keep = !(post && !j->auth) && svc_url_host(j->url, host, sizeof(host));   /* not for the tokens: once an hour */
     esp_http_client_handle_t c = keep ? keep_take(host, post ? KEEP_IDLE_POST_US : KEEP_IDLE_US) : NULL;
     if (c) {
+        const int64_t t0 = esp_timer_get_time();
         esp_http_client_set_user_data(c, j);
         esp_http_client_set_method(c, j->method);
         j->e = esp_http_client_set_url(c, j->url);
@@ -469,8 +471,8 @@ static void http_run(hjob_t *j)
         if (j->e != ESP_OK) {
             esp_http_client_cleanup(c);
             c = NULL;
-            if (j->status || post) {
-                return;   /* it was answered: not the connection's fault. post: it may have been carried out */
+            if (!svc_http_again(post, j->body != NULL, j->status, (int)((esp_timer_get_time() - t0) / 1000), HTTP_TIMEOUT_MS)) {
+                return;
             }
         }
     }
@@ -678,7 +680,8 @@ static void tokbuf_free(tokbuf_t *t)
 }
 
 /* Copy a valid access token into bearer, refreshing it first when needed (or when force). io lock held. */
-static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t cap, bool force, int64_t deadline_us)
+static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t cap, bool force, int64_t deadline_us,
+                           int *paused)
 {
     char cid[SVC_CLIENT_ID_MAX + 1];
     ST_LOCK(r);
@@ -736,6 +739,9 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
     if (resp.status != 200 || !svc_parse_token(resp.body, t->access, sizeof(t->access), t->refresh_new, sizeof(t->refresh_new), &expires)) {
         token_error(s, &resp, false);
         e = resp.status == 429 ? ESP_FAIL : ESP_ERR_INVALID_STATE;
+        if (resp.status == 429) {
+            *paused = resp.retry_after;
+        }
         svc_resp_free(&resp);
         goto out;
     }
@@ -770,7 +776,8 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
     if (op_dl && op_dl < deadline_us) {
         deadline_us = op_dl;
     }
-    esp_err_t e = token_get(s, r, bearer, sizeof(bearer), false, deadline_us);
+    int paused = -2;   /* Retry-After of the server that gives out the tokens */
+    esp_err_t e = token_get(s, r, bearer, sizeof(bearer), false, deadline_us, &paused);
     for (int attempt = 0; e == ESP_OK; attempt++) {
         e = http_do(m, url, bearer, ctype, body, resp, deadline_us);
         if (e != ESP_OK) {
@@ -780,12 +787,15 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
         }
         if (resp->status == 401 && attempt == 0) {   /* access token expired early / revoked: refresh once */
             svc_resp_free(resp);
-            e = token_get(s, r, bearer, sizeof(bearer), true, deadline_us);
+            e = token_get(s, r, bearer, sizeof(bearer), true, deadline_us, &paused);
             continue;
         }
         break;
     }
     memset(bearer, 0, sizeof(bearer));
+    if (e != ESP_OK && paused != -2) {
+        *resp = (svc_resp_t){ .status = 429, .retry_after = paused };   /* no body */
+    }
     return e;
 }
 
@@ -1275,9 +1285,6 @@ static esp_err_t run_op_until(const svc_service_t *s, const char *op, const cJSO
         int64_t left_ms = (deadline_us - esp_timer_get_time()) / 1000;
         wait_ms = left_ms <= 0 ? 0 : (left_ms < (int64_t)wait_ms ? (uint32_t)left_ms : wait_ms);
     }
-    if (s->running) {
-        s->running(s, op, true);
-    }
     esp_err_t e = svc_io_lock(s, wait_ms);
     if (e == ESP_OK) {
         rt_t *r = rt_of(s);
@@ -1294,9 +1301,6 @@ static esp_err_t run_op_until(const svc_service_t *s, const char *op, const cJSO
         svc_io_unlock(s);
     } else if (err && err_len) {
         strlcpy(err, "別のリクエストを処理中です (しばらくして再試行してください)", err_len);
-    }
-    if (s->running) {
-        s->running(s, op, false);
     }
     return e;
 }
@@ -1336,7 +1340,13 @@ esp_err_t services_call_until(const char *service, const char *op, const cJSON *
         return e;
     }
     const svc_service_t *s = svc_find(service);
+    if (s->queued) {
+        s->queued(s, op, true);
+    }
     e = run_op_until(s, op, a, 10000, deadline_us, err, err_len);
+    if (s->queued) {
+        s->queued(s, op, false);
+    }
     cJSON_Delete(a);
     return e;
 }
@@ -1408,7 +1418,17 @@ static esp_err_t dial_execute(const cJSON *a)
     return ESP_ERR_NOT_SUPPORTED;   /* a "dial" only belongs under a knob; it is not an action */
 }
 
-static const action_type_t ACTION_TYPE_SERVICE = { .type = "service", .validate = act_validate, .execute = act_execute };
+/* REQ-0060: not when it is run: the operations before it may wait for their answers for a while. */
+static void act_queued(const cJSON *a, bool on)
+{
+    const cJSON *id = cJSON_GetObjectItem(a, "service"), *op = cJSON_GetObjectItem(a, "op");
+    const svc_service_t *s = cJSON_IsString(id) ? svc_find(id->valuestring) : NULL;
+    if (s && s->queued && cJSON_IsString(op)) {
+        s->queued(s, op->valuestring, on);
+    }
+}
+
+static const action_type_t ACTION_TYPE_SERVICE = { .type = "service", .validate = act_validate, .execute = act_execute, .queued = act_queued };
 static const action_type_t ACTION_TYPE_SERVICE_DIAL = { .type = "service_dial", .validate = dial_validate, .execute = dial_execute };
 
 bool services_available(void)

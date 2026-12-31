@@ -74,6 +74,14 @@ esp_err_t actions_execute_sync(const cJSON *a)
     return t->execute(a);
 }
 
+static void tell_queued(const cJSON *a, bool on)
+{
+    const action_type_t *t = find_type(a);
+    if (t && t->queued) {
+        t->queued(a, on);
+    }
+}
+
 /*
  * Queue item. Fire-and-forget actions own their cJSON (done == NULL, refs == 1). A bounded-wait caller
  * (actions_execute_bounded) shares the job with the worker (refs == 2): whoever releases last frees it, so a
@@ -109,8 +117,10 @@ esp_err_t actions_submit(cJSON *a)
     }
     j->a = a;
     j->refs = 1;
+    tell_queued(a, true);   /* before the worker can be done with it */
     if (!s_queue || xQueueSend(s_queue, &j, 0) != pdTRUE) {
         ESP_LOGW(TAG, "queue full, action dropped");
+        tell_queued(a, false);
         job_release(j);
         return ESP_ERR_NO_MEM;
     }
@@ -134,7 +144,9 @@ esp_err_t actions_execute_bounded(const cJSON *a, uint32_t wait_ms)
         job_release(j);
         return ESP_ERR_NO_MEM;
     }
+    tell_queued(j->a, true);
     if (xQueueSend(s_queue, &j, 0) != pdTRUE) {
+        tell_queued(j->a, false);
         j->refs = 1;
         job_release(j);
         return ESP_ERR_NO_MEM;
@@ -154,6 +166,7 @@ static void worker(void *arg)
         job_t *j = NULL;
         if (xQueueReceive(s_queue, &j, portMAX_DELAY) == pdTRUE && j) {
             esp_err_t r = actions_execute_sync(j->a);
+            tell_queued(j->a, false);
             if (r != ESP_OK) {
                 const cJSON *t = cJSON_GetObjectItem(j->a, "type");
                 ESP_LOGW(TAG, "action '%s' failed: %s", cJSON_IsString(t) ? t->valuestring : "?", esp_err_to_name(r));

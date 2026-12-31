@@ -1164,7 +1164,7 @@ requirements: [
 	{
 		id:         "REQ-0060"
 		title:      "押した瞬間に操作の結果を見せる"
-		statement:  "再生・一時停止・シャッフル・リピートを切り替えるキーを押した時、システムは、Spotify の返事を待たずに、操作した後の状態をキーに表示しなければならない。操作が失敗した時は、押す前の状態の表示に戻さなければならない。今の状態が分からない間と、再生中の機器がない時は、返事の前に結果を表示してはならない"
+		statement:  "再生・一時停止・シャッフル・リピートを切り替えるキーを押した時、システムは、その操作と、前にした操作への Spotify の返事を待たずに、操作した後の状態をキーに表示しなければならない。操作が失敗した時は、押す前の状態の表示に戻さなければならない。今の状態が分からない間と、再生中の機器がない時は、返事の前に結果を表示してはならない"
 		type:       "functional"
 		status:     "active"
 		priority:   "must"
@@ -1180,8 +1180,11 @@ requirements: [
 			kind: "test"
 			ref:  "components/spotify/test/test_spotify_view_core.c::test_op_expect"
 		}, {
+			kind: "test"
+			ref:  "components/spotify/test/test_spotify_view_core.c::test_asked"
+		}, {
 			kind: "review"
-			ref:  "components/services/services.c の run_op_until が、io ロックを待つ前に running(on) を、終わる時はどの道でも running(off) を呼び、components/spotify/spotify.c の sp_running と optimistic が、失敗した時に元の状態へ戻すことを、コードで確認する"
+			ref:  "components/actions/actions.c が、キューに入れる前に queued(on) を、実行し終わった時と入れられなかった時に queued(off) を呼び、components/spotify/spotify.c の sp_queued と optimistic が、失敗した時に元の状態へ戻すことを、コードで確認する"
 		}, {
 			kind:       "acceptance"
 			ref:        "実機で、オン・オフを切り替えるキーにしたシャッフルと再生を押す。次に、ルーターの電源を抜いて、30 秒以内にもう一度押す"
@@ -1209,7 +1212,7 @@ requirements: [
 			ref:  "components/spotify/test/test_spotify_view_core.c::test_poll"
 		}, {
 			kind: "review"
-			ref:  "components/spotify/spotify.c の status_to_err が、429 の答えのたびに back_off を呼び、poll_once、lists_work、covers_work が、その時刻まで要求を送らないことを、コードで確認する"
+			ref:  "components/spotify/spotify.c で、Spotify への要求がどれも api か fetch_cover を通り、トークンの更新と oEmbed を含む 429 の答えのたびに back_off を呼び、poll_once、lists_work、songs_work、covers_work が、その時刻まで要求を送らないことを、コードで確認する"
 		}]
 	},
 	{

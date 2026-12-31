@@ -31,6 +31,15 @@ bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spot
 int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char *text, size_t cap);
 /** Change np to what `op` makes of it (play, pause, play_pause, shuffle, repeat). false: another op, or nothing plays: np stays. */
 bool spotify_op_expect(const char *op, spotify_np_t *np);
+/** REQ-0060: the operations that were asked for and are not over, the first one first. */
+#define SPOTIFY_ASKED_MAX 20   /* more than wait in the queue of the actions */
+typedef struct { struct { char op[12]; bool done; } a[SPOTIFY_ASKED_MAX]; int n; } spotify_asked_t;
+/** Only operations that spotify_op_expect() knows are noted. on: asked for; else over: the first of these goes. true = noted / gone. */
+bool spotify_asked(spotify_asked_t *q, const char *op, bool on);
+/** Spotify carried out the first `op` that is not done: np shows it from now on, so it does not change np any more. */
+void spotify_asked_done(spotify_asked_t *q, const char *op);
+/** np as it will be when everything that was asked for is carried out. */
+void spotify_asked_apply(const spotify_asked_t *q, spotify_np_t *np);
 /** The op's face depends on the player state (the poll must run while such a key is displayed). */
 bool spotify_op_needs_state(const char *op);
 /** caption: "none" | "title" | "artist" (anything else = none). */
@@ -172,6 +181,10 @@ void spotify_poll_done(spotify_poll_t *p, int64_t now_ms, bool ok, int retry_aft
 #define SPOTIFY_STATE_MAX_AGE_MS 30000
 /** The last poll failed, and the last answer is too old to be shown, or will be before the next poll (back-off, a long Retry-After). */
 bool spotify_poll_lost(const spotify_poll_t *p, int64_t now_ms);
+/** A new account: no back-off, no failures, ask now. A poll that runs is not known any more. */
+void spotify_poll_reset(spotify_poll_t *p);
+/** Spotify asked for a pause (retry_after_s < 0: did not say for how long): no poll before that. Never shortens one. */
+void spotify_poll_back_off(spotify_poll_t *p, int64_t now_ms, int retry_after_s);
 /** Something that shows the state has just appeared: it need not wait for the long interval. */
 void spotify_poll_awake(spotify_poll_t *p, int64_t now_ms);
 /** A command was sent: poll again after delay_ms (earlier forces stay). */
