@@ -64,6 +64,29 @@ void spotify_last_error(char *out, size_t len)
     svc_last_error(&SPOTIFY, out, len);
 }
 
+/* The list of the players was read before: none of them is the one that plays now. CACHE_LOCK held. */
+static void forget_active(void)
+{
+    for (int i = 0; i < s_ndev; i++) {
+        s_dev[i].active = false;
+    }
+}
+
+/* REQ-0062: Spotify said that there is no player to control. Known at once, without asking for the state. */
+static void set_noactive(void)
+{
+    const uint32_t gen = services_link_gen(&SPOTIFY);
+    CACHE_LOCK();
+    memset(&s_np, 0, sizeof(s_np));
+    s_np.volume = -1;
+    s_np.progress_ms = s_np.duration_ms = -1;
+    s_np_valid = true;
+    s_np_us = s_np_read_us = esp_timer_get_time();
+    s_np_gen = gen;
+    forget_active();
+    CACHE_UNLOCK();
+}
+
 static void err_noactive(void)
 {
     svc_set_error(&SPOTIFY, "再生中のデバイスがありません (Spotify アプリで一度再生してください: NO_ACTIVE_DEVICE)");
@@ -99,6 +122,9 @@ static esp_err_t status_to_err(const svc_resp_t *r)
         break;
     case 404:
         if (!strcmp(reason, "NO_ACTIVE_DEVICE") || !reason[0]) {
+            if (reason[0]) {
+                set_noactive();
+            }
             err_noactive();
             return ESP_ERR_NOT_FOUND;
         }
@@ -177,6 +203,9 @@ static esp_err_t fetch_state(spotify_np_t *out)
     s_np_valid = true;
     s_np_us = s_np_read_us = esp_timer_get_time();
     s_np_gen = gen;
+    if (!np.active) {
+        forget_active();
+    }
     CACHE_UNLOCK();
     if (out) {
         *out = np;
@@ -206,7 +235,7 @@ static esp_err_t volume_put(int v)
         cache_volume(v, gen);
     } else {
         CACHE_LOCK();
-        s_np_valid = false;   /* unknown now: re-read next time */
+        s_np_valid = s_np_valid && !s_np.active;   /* unknown now: re-read next time; or known: no player (set_noactive()) */
         CACHE_UNLOCK();
     }
     return e;
@@ -1094,6 +1123,42 @@ static bool np_recent(void)
     return false;
 }
 
+/* REQ-0062: is it known that there is no player to control? No while the state is not known or too old. CACHE_LOCK held. */
+static bool none_active(void)
+{
+    const bool recent = np_recent();
+    if (recent && s_np_shown_valid && s_np_shown.active != s_np.active) {
+        s_np_shown_valid = false;   /* an operation, not the poll, found that out: the next poll redraws even if it reads the same as the last one */
+    }
+    return recent && !s_np.active;
+}
+
+static bool no_device(void)
+{
+    CACHE_LOCK();
+    const bool none = none_active();
+    CACHE_UNLOCK();
+    return none;
+}
+
+#define NO_DEVICE "No device"
+
+static const char *sp_key_blocked(const svc_service_t *s, const char *op, const cJSON *action)
+{
+    (void)s;
+    const char *uri = svc_param_str(action, "uri");
+    return spotify_op_needs_device(op, uri && uri[0]) && no_device() ? NO_DEVICE : NULL;
+}
+
+static const char *sp_dial_blocked(const svc_service_t *s, const svc_mode_t *m, int failed)
+{
+    (void)s;
+    if (failed && failed != ESP_ERR_NOT_FOUND) {
+        return NULL;   /* for another reason */
+    }
+    return spotify_mode_needs_device(m->id, failed) && no_device() ? NO_DEVICE : NULL;
+}
+
 static int sp_key_state(const svc_service_t *s, const char *op, char *text, size_t cap)
 {
     (void)s;
@@ -1384,8 +1449,7 @@ static bool display_needs_state(void)
         const cJSON *m;
         cJSON_ArrayForEach(m, cJSON_GetObjectItem(d, "modes")) {
             const cJSON *id = cJSON_GetObjectItem(m, "mode");
-            need = need || (cJSON_IsString(id) && (!strcmp(id->valuestring, "track") || !strcmp(id->valuestring, "song") ||
-                                                       !strcmp(id->valuestring, "volume") || !strcmp(id->valuestring, "playlist")));
+            need = need || cJSON_IsString(id);
             lists = lists || (cJSON_IsString(id) && !strcmp(id->valuestring, "playlist") && !cJSON_GetObjectItem(m, "uris"));
         }
         cJSON_Delete(d);
@@ -1595,9 +1659,14 @@ static void worker(void *arg)
 {
     (void)arg;
     int64_t last_scan = -NEEDS_SCAN_MS;
-    bool needed = false;
+    bool needed = false, dark = false;
     for (;;) {
         link_changed();
+        const bool was_dark = dark;
+        dark = no_device();
+        if (was_dark && !dark) {   /* also when it is only not known any more, while the poll waits (429) */
+            ui_changed();
+        }
         int64_t now = mono_ms();
         if (now - last_scan >= NEEDS_SCAN_MS) {
             needed = display_needs_state();
@@ -1644,6 +1713,9 @@ static int sp_exec(const svc_service_t *s, const char *op, const cJSON *p)
     rc = exec_op(s, !strcmp(op, "now_playing") ? "play_pause" : op, p);   /* the cover key: a tap toggles play / pause */
     if (rc == 0) {
         optimistic(!strcmp(op, "now_playing") ? "play_pause" : op);
+    } else if (no_device()) {
+        ui_changed();   /* the reason, at once */
+        poll_kick();
     }
     return rc;
 }
@@ -1730,6 +1802,9 @@ static int sp_dial_step(const svc_service_t *s, int knob, const svc_mode_t *m, c
     }
     if (e == ESP_OK) {
         poll_kick();   /* the state shown on a key / side screen changed (volume, position, track) */
+    } else if (no_device()) {   /* the others show the reason, too, at once */
+        ui_changed();
+        poll_kick();
     }
     return e == ESP_OK ? 0 : (int)e;
 }
@@ -1917,7 +1992,7 @@ static void idle_playlist(const cJSON *cfg, svc_view_t *out)
     }
     const char *uri = spotify_idle_list(playing, listed, s_applied_ctx, first);
     if (!uri[0]) {
-        strlcpy(out->text, "Turn knob", sizeof(out->text));   /* the list is not there (yet) */
+        out->idle = "Playlist";   /* the list is not there (yet) */
         return;
     }
     view_list(out, uri, uri == first && fixed_list(cfg) ? 1 : 0, uri == s_applied_ctx ? s_applied : "");
@@ -2015,11 +2090,11 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         } else if (s_np_valid && s_np.active && s_np.device[0]) {
             view_name(out, s_np.device);
         } else {
-            int a = spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
+            const int a = spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
             if (a >= 0) {
                 view_name(out, s_dev[a].name);
             } else {
-                strlcpy(out->text, "Turn knob", sizeof(out->text));
+                out->idle = "Device";
             }
         }
     }
@@ -2052,6 +2127,8 @@ static const svc_service_t SPOTIFY = {
     .dial_view = sp_dial_view,
     .key_face = sp_key_face,
     .key_state = sp_key_state,
+    .key_blocked = sp_key_blocked,
+    .dial_blocked = sp_dial_blocked,
     .vpage = &TL_VPAGE,
 };
 

@@ -60,3 +60,5 @@
 | 未確認 | REQ-0056 | acceptance(実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、ノブに大きさ「小」で「Volume」を、文字だけ、内蔵アイコン付き、値のバー付きで設定して、普段座る位置から見る。日本語のフォントを入れて、もう一度見る, device) 未確認 |
 | 検証手段の確認 | REQ-0058 | review(main/main.c の in_use と components/render/render.c の put_run が、流す名前を、今の曲、選んでいる候補、操作しているキーとノブの名前だけに絞ることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0058 | acceptance(実機で、収まらない長さの日本語と英語の曲を再生し、ノブの横と、再生中の曲のキーを見る。次に、プレイリストのノブを回して長い名前の候補で止める。最後に、大きさ「中」で「Living Room Ceiling Light Switch」と付けたキーに触れて、すぐ離す。流れている間に、音量のノブを回し、別のキーを押す, device) 未確認 |
+| 検証手段の確認 | REQ-0062 | review(components/spotify/spotify.c の no_device が、状態を読めていない時と古い時に偽になることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0062 | acceptance(実機で、Spotify をどの機器でも開いていない状態にして、Music のページを見る。音量のノブを回し、シャッフルのキーを押す。次に、スマホで Spotify を開いて、Device のノブで選ぶ, device) 未確認 |
