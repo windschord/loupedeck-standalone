@@ -107,6 +107,9 @@ bool ld_has_side_screens(void);
  * ESP_ERR_INVALID_ARG for another id or a device without side screens, ESP_ERR_INVALID_STATE when not connected.
  */
 esp_err_t ld_draw_side_ex(uint8_t knob_id, const uint16_t *rgb565_60x90, bool refresh);
+/** A part of a key / side screen: w x h pixels at x, y of it (inside it). Without refresh: call ld_refresh() afterwards. */
+esp_err_t ld_draw_key_part(uint8_t index, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *rgb565);
+esp_err_t ld_draw_side_part(uint8_t knob_id, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *rgb565);
 esp_err_t ld_draw_side(uint8_t knob_id, const uint16_t *rgb565_60x90);
 
 #ifdef __cplusplus

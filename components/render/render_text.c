@@ -377,6 +377,35 @@ bool rt_whole(const char *text, int size, int w, int h, const rt_fonts_t *f)
     return false;
 }
 
+uint32_t rt_run_ms(int over)
+{
+    return RT_RUN_HOLD_MS + (over > 0 ? (uint32_t)over * 1000u / RT_RUN_PX_S : 0) + RT_RUN_END_MS;
+}
+
+uint32_t rt_run_ahead(bool quick, int over)
+{
+    return quick && over > 0 ? RT_RUN_AHEAD_OP_MS : 0;   /* a name that does not move keeps its full time to be read */
+}
+
+int rt_run_offset(uint32_t ms, int over)
+{
+    if (over <= 0) {
+        return 0;
+    }
+    const uint32_t t = ms % rt_run_ms(over);
+    if (t < RT_RUN_HOLD_MS) {
+        return 0;
+    }
+    const uint32_t px = (t - RT_RUN_HOLD_MS) * RT_RUN_PX_S / 1000;
+    return px < (uint32_t)over ? (int)px : over;
+}
+
+bool rt_run_ended(uint32_t ms, uint32_t op_ms, int over)
+{
+    const uint32_t once = rt_run_ms(over);
+    return ms / once > op_ms / once;
+}
+
 const char *rt_break_slash(const char *text, int w, const rt_fonts_t *f, char *buf, size_t cap)
 {
     const char *slash = strchr(text, '/');

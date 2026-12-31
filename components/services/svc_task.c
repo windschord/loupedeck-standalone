@@ -100,6 +100,7 @@ typedef struct {
     const svc_service_t *svc;
     bool choosing, art, name, tag;
     char url[SVC_IMG_URL_MAX];
+    svc_read_t run;                /* see services_side_name(); until: services_dial_reading() */
 } side_t;
 static side_t s_side[KNOBS];
 static SemaphoreHandle_t s_side_mx;
@@ -124,6 +125,7 @@ static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
     o->name = v->name;
     o->tag = v->art && !choosing && d->st.n > 1;
     strlcpy(o->url, o->art ? v->art_url : "", sizeof(o->url));
+    svc_read_show(&o->run, (choosing || v->playing) && !v->has_value ? v->text : "", choosing);
     xSemaphoreGive(s_side_mx);
 }
 
@@ -143,13 +145,20 @@ void services_fit_art(const uint16_t *face, uint16_t *out, int size, uint16_t bg
     }
 }
 
-bool services_side_name(int knob)
+bool services_side_name(int knob, char *run, size_t cap, bool *candidate)
 {
+    run[0] = 0;
+    *candidate = false;
     if (knob < 1 || knob >= KNOBS || !s_side_mx) {
         return false;
     }
+    bool name = false;
     xSemaphoreTake(s_side_mx, portMAX_DELAY);
-    const bool name = s_side[knob].name && s_side[knob].page == config_active_page();
+    if (s_side[knob].page >= 0 && s_side[knob].page == config_active_page()) {
+        name = s_side[knob].name;
+        *candidate = s_side[knob].choosing;
+        strlcpy(run, s_side[knob].run.text, cap);
+    }
     xSemaphoreGive(s_side_mx);
     return name;
 }
@@ -181,6 +190,19 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
         services_fit_art(work, img, SVC_SIDE_ART, bg565);
     }
     return true;
+}
+
+void services_dial_reading(int knob, const char *run, uint32_t ms)
+{
+    if (knob < 1 || knob >= KNOBS || !s_side_mx || !s_task) {
+        return;
+    }
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    const bool fresh = s_side[knob].choosing && svc_read_start(&s_side[knob].run, run, ms, now_ms());
+    xSemaphoreGive(s_side_mx);
+    if (fresh) {
+        xTaskNotifyGive(s_task);
+    }
 }
 
 static void show(dial_t *d)
@@ -497,6 +519,29 @@ static void relate(dial_t *d, bool committed)
     }
 }
 
+/* Keep a candidate whose long name is on its way across the side screen, and the ones it belongs to: without its playlist a song goes too. */
+static void hold_read(void)
+{
+    const int page = config_active_page();
+    for (int k = 1; page >= 0 && page < CONFIG_MAX_PAGES && k < KNOBS; k++) {
+        xSemaphoreTake(s_side_mx, portMAX_DELAY);
+        const uint64_t until = s_side[k].page == page && s_side[k].choosing ? s_side[k].run.until : 0;   /* kept: turning back to the same one counts */
+        xSemaphoreGive(s_side_mx);
+        dial_t *d = &s_dials[page][k];
+        if (until <= now_ms() || !d->bound || !d->st.cand_pending) {
+            continue;
+        }
+        svc_dial_hold(&d->st, until);
+        for (int j = 1; j < KNOBS; j++) {
+            dial_t *o = &s_dials[page][j];
+            if (o != d && o->bound && o->svc == d->svc &&
+                svc_dial_relation(d->modes[d->st.cur], o->modes[o->st.cur], false) == SVC_REL_TOUCH) {
+                svc_dial_hold(&o->st, until);
+            }
+        }
+    }
+}
+
 static void task(void *arg)
 {
     (void)arg;
@@ -588,6 +633,7 @@ static void task(void *arg)
                 }
             }
         }
+        hold_read();   /* always between the input and svc_dial_tick(): touching a dial ends what it was held for */
         now = now_ms();
         for (int p = 0; p < CONFIG_MAX_PAGES; p++) {
             for (int k = 1; k < KNOBS; k++) {

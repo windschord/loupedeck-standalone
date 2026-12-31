@@ -174,8 +174,53 @@ static void san(const char *in, const char *want, int want_dropped, rt_glyph_fn 
     CHECK(d == want_dropped, "sanitize(\"%s\") dropped %d, want %d", in, d, want_dropped);
 }
 
+/* REQ-0058: a long name in motion */
+static void test_run(void)
+{
+    static const rt_fonts_t f = { fw, fh, NULL };
+    CHECK(rt_whole("Jazz", RT_14, 46, 16, &f), "fits in one line");
+    CHECK(rt_whole("Living Room", RT_14, 46, 32, &f), "fits in two lines");
+    CHECK(!rt_whole("Living Room", RT_14, 46, 16, &f), "not in one");
+    CHECK(!rt_whole("Discover Weekly", RT_14, 46, 32, &f), "a word that is too wide is not whole");
+    CHECK(rt_whole("日本語の", RT_14, 46, 32, &f) && !rt_whole("日本語の長い曲名", RT_14, 46, 32, &f), "Japanese breaks anywhere");
+    CHECK(rt_whole("リビングの照明", RT_20, 76, 76, &f) && !rt_whole("リビングの照明とテレビ", RT_20, 76, 76, &f), "also when it is large, like rt_fit() for a name");
+    char big[400];
+    memset(big, 'i', sizeof(big) - 1);
+    big[sizeof(big) - 1] = 0;
+    CHECK(!rt_whole(big, RT_14, 46, 32, &f), "longer than any line");
+
+    const int over = 100;   /* 1.5 s at the start, 2 s on its way, 1 s at the end */
+    CHECK(rt_run_ms(over) == 4500 && rt_run_ms(0) == 2500, "%u", (unsigned)rt_run_ms(over));
+    CHECK(rt_run_offset(0, over) == 0 && rt_run_offset(1499, over) == 0, "rests at the start");
+    CHECK(rt_run_offset(1520, over) == 1 && rt_run_offset(2500, over) == 50, "moves 50 px a second");
+    CHECK(rt_run_offset(3500, over) == over && rt_run_offset(4499, over) == over, "the end is shown and rests");
+    CHECK(rt_run_offset(4500, over) == 0 && rt_run_offset(4500 + 2500, over) == 50, "starts over");
+    /* operated before it appeared: once; again on the way: the round goes on; in the second round: that one too */
+    CHECK(!rt_run_ended(0, 0, over) && !rt_run_ended(4499, 0, over) && rt_run_ended(4500, 0, over), "one round");
+    CHECK(!rt_run_ended(4499, 4400, over) && rt_run_ended(4500, 4400, over), "still the first");
+    CHECK(!rt_run_ended(4500, 4500, over) && !rt_run_ended(8999, 6000, over) && rt_run_ended(9000, 6000, over), "the second");
+    CHECK(rt_run_ended(2500, 0, 0), "nothing to move");
+    CHECK(rt_run_offset(2500, 0) == 0 && rt_run_offset(2500, -5) == 0, "nothing to move");
+    /* the user made it appear: 0.3 s at the start, only the first time */
+    const uint32_t ahead = rt_run_ahead(true, over);
+    CHECK(rt_run_ahead(false, over) == 0, "a name that is always there rests as long as in every round");
+    CHECK(rt_run_ahead(true, 0) == 0 && rt_run_ahead(true, -3) == 0, "nothing to move: shown as long as ever");
+    CHECK(rt_run_offset(ahead + 299, over) == 0 && rt_run_offset(ahead + 320, over) == 1, "moves on soon");
+    CHECK(!rt_run_ended(4499, ahead, over) && rt_run_ended(4500, ahead, over), "touched when it appeared: once");
+    CHECK(rt_run_ms(over) - ahead == 3300, "the first round is shorter, the next one is not");
+    int last = 0, step = 0;
+    for (uint32_t t = 0; t < rt_run_ms(over); t += 40) {   /* a frame of the UI task */
+        const int o = rt_run_offset(t, over);
+        CHECK(o >= last && o <= over, "%d after %d", o, last);
+        step = o - last > step ? o - last : step;
+        last = o;
+    }
+    CHECK(last == over && step == 2, "steps of %d px, ends at %d", step, last);
+}
+
 int main(void)
 {
+    test_run();
     test_fit();
     test_service();
     san("Changes", "Changes", 0, ascii_sym);
