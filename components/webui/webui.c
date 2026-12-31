@@ -923,7 +923,7 @@ static esp_err_t h_storage_format(httpd_req_t *req)
                         : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。",
                  stopped ? "動いていたスクリプトは止めました。" : "動いていたスクリプトを止められたかは確かめられませんでした。",
                  erased ? "再起動すると、残っている設定・スクリプトや PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
-                        : "もう一度全消去してください。続く時は、SD カードを確かめてください。");
+                        : "再起動すると、残っているスクリプトがまた動くことがあります。もう一度全消去してください。続く時は、SD カードを確かめてください。");
         return send_error(req, "500 Internal Server Error", text);
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */

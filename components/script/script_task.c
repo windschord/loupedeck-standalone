@@ -534,8 +534,8 @@ static bool fresh_vm(void)
     return true;
 }
 
-/* script_stop(): before the next event is handled, whatever became of its own. Loads nothing and leaves safe mode alone: deleting the scripts
- * is not a wish to run one. */
+/* script_stop(): before the next event is handled, whatever became of its own. Loads nothing and leaves safe mode alone:
+ * deleting the scripts is not a wish to run one. */
 static bool stop_if_wanted(void)
 {
     portENTER_CRITICAL(&s_rl_mux);
@@ -544,7 +544,7 @@ static bool stop_if_wanted(void)
     if (stop) {
         s_streak.count = 0;
         (void)fresh_vm();       /* without memory for an empty VM the old one is closed all the same */
-        script_log("scripts stopped: the data on the SD card was deleted");
+        script_log("scripts stopped: all stored data was to be deleted");
     }
     return stop;
 }

@@ -169,7 +169,7 @@ t('firmware: the words for what was not stored say what to do next, in the statu
   assert(/unpair_warning\(st->unpair_err\)/.test(pw) && /st->unreadable\) \{\s+w = st->state == PCLINK_DISABLED\s+\? "起動時の自己診断.*解除して.*\s+: "SD カードにある.*再起動すると、読めて連携が戻ることがあります。.*解除して/.test(pw));
   const fmt = webui.slice(webui.indexOf('h_storage_format(')).split('\n}')[0];
   assert.strictEqual((fmt.match(/もう一度全消去してください。/g) || []).length, 2);
-  assert(/erased \? "[^"]*初期設定を用意できませんでした。"\s+: "SD カードに書き込めません。[^"]*",\s+stopped \? "動いていたスクリプトは止めました。" : "[^"]*確かめられませんでした。",\s+erased \? "再起動すると、[^"]*戻ることがあります。もう一度全消去してください。"\s+: "もう一度全消去してください。[^"]*"/.test(fmt));   /* REQ-0055: what a restart brings back */
+  assert(/erased \? "[^"]*初期設定を用意できませんでした。"\s+: "SD カードに書き込めません。[^"]*",\s+stopped \? "動いていたスクリプトは止めました。" : "[^"]*確かめられませんでした。",\s+erased \? "再起動すると、[^"]*戻ることがあります。もう一度全消去してください。"\s+: "再起動すると、残っているスクリプトがまた動くことがあります。もう一度全消去してください。[^"]*"/.test(fmt));   /* REQ-0055: what a restart brings back */
   assert(/pclink_old_pairing_gone\(\) \? ESP_OK : ESP_ERR_NOT_FINISHED/.test(fmt));
   const pc = read('pclink/pclink.c');
   assert(/s_unpair_err = r;/.test(pc) && /o->unpair_err = s_unpair_err;/.test(pc) && /s_paired = true;\s+s_unpair_err = ESP_OK;\s+s_unreadable = false;/.test(pc));
@@ -178,7 +178,7 @@ t('firmware: the words for what was not stored say what to do next, in the statu
 t('firmware: an erase ends the script itself, whoever asked for it, and what was erased has another number', () => {
   const fmt = webui.slice(webui.indexOf('h_storage_format(')).split('\n}')[0], at = x => { assert(fmt.includes(x), x); return fmt.indexOf(x); };
   assert(at('s_data_id++;') < at('config_storage_format(&erased)') && at('storage_unlock();') < at('script_stop(') && at('script_stop(') < at('if (r != ESP_OK)'));
-  assert(/if \(erased\) \{\s+pclink_unpair\(\);[^}]*\}[^{}]*const bool stopped = script_stop\(8000\) == ESP_OK;/.test(fmt) && !fmt.includes('script_reload('));      /* not only if (erased): the script files go first */
+  assert(/if \(erased\) \{\s+pclink_unpair\(\);[^}]*\}[^{}]*const bool stopped = script_stop\(8000\) == ESP_OK;\s+request_redraw\(\);/.test(fmt) && !fmt.includes('script_reload('));      /* not only if (erased): the script files go first */
   const cfg = read('config/config.c'), del = cfg.slice(cfg.indexOf('esp_err_t config_storage_format(')).split('\n}')[0];
   assert(del.indexOf('storage_clear_dir(CONFIG_SCRIPT_DIR') < del.indexOf('return err;'));
   assert(/s_data_id = esp_random\(\);\s+httpd_handle_t srv/.test(webui) && /if \(known\) \{\s+cJSON_AddNumberToObject\(st, "data_id", s_data_id\);/.test(webui));
