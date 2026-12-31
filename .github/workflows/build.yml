@@ -76,24 +76,14 @@ jobs:
         shell: bash {0}
         run: |
           . $IDF_PATH/export.sh > /dev/null 2>&1
-          sed 's/, *0x9000, .*/, 0x710000, 0x10000,/; /^phy_init/d; s/^littlefs,.*/littlefs,  data, littlefs, 0x310000, 4M,/' partitions_flashenc.csv > partitions_moved.csv; cat partitions_moved.csv
-          m() {  # name mode log extra
-            d=/tmp/x$1; mkdir -p $d; printf 'CONFIG_SECURE_FLASH_ENCRYPTION_MODE_%s=y\nCONFIG_BOOTLOADER_LOG_LEVEL_%s=y\n%b' "$2" "$3" "$4" > $d/m
-            idf.py -B $d -DIDF_TARGET=esp32p4 -DSDKCONFIG=$d/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.flashenc.info;$d/m" bootloader partition-table > $d/log 2>&1
-            echo "MEASURE $1 $2 $3: $(grep -iE 'binary size|too large' $d/log | head -2) $(ls -l $d/bootloader/bootloader.bin 2>/dev/null | awk '{print $5}') $(grep -iE 'csv error|overlap|Partition table is|CMake Error|FAILED' $d/log | head -3)"
-          }
-          m a RELEASE NONE "" & m b RELEASE WARN "" & wait
-          m c RELEASE INFO "" & m d DEVELOPMENT NONE "" & wait
-          V='CONFIG_PARTITION_TABLE_OFFSET=0xf000\nCONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_moved.csv"\nCONFIG_PARTITION_TABLE_FILENAME="partitions_moved.csv"\n'
-          m e RELEASE INFO "$V" & m f DEVELOPMENT INFO "$V" & wait
-          m g RELEASE NONE "CONFIG_PARTITION_TABLE_OFFSET=0xf000\n"
-          tail -25 /tmp/xe/log
-          echo "SDK"; grep -E "SECURE|NVS_|SPIRAM_ENC|XTS|EFUSE|BOOTLOADER_" /tmp/xc/sdkconfig
-          echo "SDKDEV"; grep -E "SECURE|NVS_" /tmp/xd/sdkconfig
-          N=$IDF_PATH/components/nvs_flash; echo "NVSPAGE"; sed -n '/Error Page::mLoadEntryTable/,/^}/p' $N/src/nvs_page.cpp
-          echo "NVSINIT"; grep -n "nvs_flash_init\|nvs_flash_read_security\|nvs_flash_generate" $N/src/*.cpp; sed -n '/esp_err_t nvs_flash_init(void)/,/^}/p' $N/src/nvs_api.cpp
-          B=$IDF_PATH/components/bootloader_support; echo "FENC"; sed -n '/esp_flash_encrypt_check_and_update/,$p' $B/src/flash_encryption/flash_encrypt.c | head -330
-          echo "SECF"; cat $B/src/esp32p4/flash_encryption_secure_features.c | sed -n 1,140p
+          d=/tmp/xe; mkdir -p $d; printf 'CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y\nCONFIG_BOOTLOADER_LOG_LEVEL_ERROR=y\n' > $d/m
+          idf.py -B $d -DIDF_TARGET=esp32p4 -DSDKCONFIG=$d/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.flashenc;$d/m" bootloader > /tmp/xe.txt 2>&1
+          echo "MEASURE ERROR $(grep -c LOG_LEVEL_ERROR=y $d/sdkconfig) $(ls -l $d/bootloader/bootloader.bin | awk '{print $5}')"
+          N=$IDF_PATH/components/nvs_flash; echo "NVSPAGE"; sed -n '/Page::mLoadEntryTable/,/^}/p' $N/src/nvs_page.cpp; echo "NVSREAD"; sed -n '/Page::readEntry(/,/^}/p' $N/src/nvs_page.cpp; echo "ENCPART"; sed -n '/NVSEncryptedPartition::read/,/^}/p' $N/src/nvs_encrypted_partition.cpp
+          echo "KCONFIG"; grep -rn -A14 "config SECURE_FLASH_REQUIRE_ALREADY_ENABLED\|config SPIRAM_ENC_EXEMPT\|config SECURE_FLASH_ENCRYPT_ONLY_IMAGE" $IDF_PATH/components --include=Kconfig* | cut -c1-220
+          echo "PSRAMENC"; grep -rln "spiram.*encrypt\|psram.*encrypt\|SPIRAM_ENC" $IDF_PATH/components/esp_psram $IDF_PATH/components/esp_mm $IDF_PATH/components/bootloader_support/src | head; grep -rn "encrypt" $IDF_PATH/components/esp_psram/*.c $IDF_PATH/components/esp_psram/system_layer/*.c | head -20
+          echo "CONTENTS"; sed -n '/^esp_err_t esp_flash_encrypt_contents/,/^}/p;/^static esp_err_t encrypt_bootloader/,/^}/p;/^static esp_err_t encrypt_partition(/,/^}/p;/^esp_err_t esp_flash_encrypt_enable/,/^}/p' $IDF_PATH/components/bootloader_support/src/flash_encryption/flash_encrypt.c
+          grep -n "esp_flash_encryption_set_release_mode" -A60 $IDF_PATH/components/bootloader_support/src/flash_encrypt.c | head -90
           true
       - name: Collect dependency lock (resolved versions)
         if: always()
