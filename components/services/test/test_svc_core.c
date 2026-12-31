@@ -950,9 +950,11 @@ static void test_deadline_and_tail(void)
 
 static void test_retry_after_and_refresh_record(void)
 {
+    CHECK(svc_http_again(false, false, 0, 3, 5000) && svc_http_again(false, true, 0, 3, 5000) && svc_http_again(false, false, 0, 5000, 5000), "a kept connection was gone: sent again");
+    CHECK(!svc_http_again(true, false, 0, 3, 5000) && !svc_http_again(false, false, 500, 3, 5000) && !svc_http_again(false, true, 0, 5000, 5000), "not what may have been carried out");
     CHECK(svc_parse_retry_after("30") == 30 && svc_parse_retry_after("0") == 0 && svc_parse_retry_after("86400") == 86400, "retry-after digits");
     CHECK(svc_parse_retry_after("  5 \t") == 5 && svc_parse_retry_after("007") == 7, "retry-after blanks / leading zeros");
-    CHECK(svc_parse_retry_after("86401") == -1 && svc_parse_retry_after("99999999999999999999") == -1, "retry-after out of range");
+    CHECK(svc_parse_retry_after("86401") == 86400 && svc_parse_retry_after("99999999999999999999") == 86400, "a very long pause stays a long one");
     CHECK(svc_parse_retry_after(NULL) == -1 && svc_parse_retry_after("") == -1 && svc_parse_retry_after("  ") == -1, "retry-after missing / empty");
     CHECK(svc_parse_retry_after("30abc") == -1 && svc_parse_retry_after("-5") == -1 && svc_parse_retry_after("+5") == -1 &&
           svc_parse_retry_after("1 2") == -1 && svc_parse_retry_after("1.5") == -1, "retry-after junk");

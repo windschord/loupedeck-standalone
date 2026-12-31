@@ -1162,6 +1162,60 @@ requirements: [
 		}]
 	},
 	{
+		id:         "REQ-0060"
+		title:      "押した瞬間に操作の結果を見せる"
+		statement:  "再生・一時停止・シャッフル・リピートを切り替えるキーを押した時、システムは、その操作と、前にした操作への Spotify の返事を待たずに、操作した後の状態をキーに表示しなければならない。操作が失敗した時は、押す前の状態の表示に戻さなければならない。今の状態が分からない間と、再生中の機器がない時は、返事の前に結果を表示してはならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-009"]
+		depends_on: ["REQ-0042"]
+		rationale: {
+			why:        "押したのに何も変わらないと、押せたかどうかが分からず、もう一度押してしまうため。押したことは、その場で分かるべき"
+			source:     "2026-12-31 の所有者の決定（キーを押した瞬間に色を変え、失敗したら元に戻す）。状態が分からない間は出さないことは、REQ-0042 に合わせた開発側の案"
+			decided_at: "2026-12-31"
+			tradeoff:   "Spotify が操作を断った時は、一度変わった表示が戻る"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/spotify/test/test_spotify_view_core.c::test_op_expect"
+		}, {
+			kind: "test"
+			ref:  "components/spotify/test/test_spotify_view_core.c::test_asked"
+		}, {
+			kind: "review"
+			ref:  "components/actions/actions.c が、キューに入れる前に queued(on) を、実行し終わった時と入れられなかった時に queued(off) を呼び、components/spotify/spotify.c の sp_queued と optimistic が、失敗した時に元の状態へ戻すことを、コードで確認する"
+		}, {
+			kind:       "acceptance"
+			ref:        "実機で、オン・オフを切り替えるキーにしたシャッフルと再生を押す。次に、ルーターの電源を抜いて、30 秒以内にもう一度押す"
+			observable: "押すとすぐに色と文字が変わる。通信できない時は、変わった後に元へ戻る"
+			method:     "device"
+		}]
+	},
+	{
+		id:         "REQ-0061"
+		title:      "Spotify に送る回数を抑える"
+		statement:  "システムは、Spotify の再生の状態を、それを表示している間だけ、再生中は5秒、再生していない間は30秒より短い間隔で繰り返し聞いてはならない。ただし、利用者の操作の後と、状態を表示するページに変わった後の15秒は、再生していなくても5秒の間隔で聞いてよく、操作の直後には1回足して聞いてよい。Spotify が待つ時間を指定した時は、その時間が過ぎるまで、利用者の操作による要求のほかは送ってはならない"
+		type:       "constraint"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-009"]
+		depends_on: ["REQ-0041"]
+		rationale: {
+			why:        "Spotify の API には回数の上限があり、短い間に続けて送ると、少ない回数でも断られることがある。断られると、操作もできなくなる。止まっている間の状態は、変わってもすぐに見る必要がない"
+			source:     "2026-12-31 の所有者の決定（曲が止まっている間だけ、30秒ごとに聞く）、Spotify の開発者向けの文書（Rate limits、2026-12-31 に確認: 429 の時は Retry-After の秒数を待つ。割り当てを使い切った時の待ちは長いことがある）。15秒の間は5秒で聞くことは開発側の案"
+			decided_at: "2026-12-31"
+			tradeoff:   "止まっている間に、スマホなどほかの機器で再生を始めると、キーに出るまで最大で30秒ほどかかる"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/spotify/test/test_spotify_view_core.c::test_poll"
+		}, {
+			kind: "review"
+			ref:  "components/spotify/spotify.c で、Spotify への要求がどれも api か fetch_cover を通り、トークンの更新と oEmbed を含む 429 の答えのたびに back_off を呼び、poll_once、lists_work、songs_work、covers_work が、その時刻まで要求を送らないことを、コードで確認する"
+		}]
+	},
+	{
 		id: "REQ-0055"
 		title: "本体に保存できない時の知らせ"
 		statement: "利用者の操作や登録した情報を本体に保存できない時、システムは、保存できていないことと、次にすることを、本体の画面か Web UI で知らせなければならない。今は効いている変更が再起動で元に戻る時は、そのことも知らせなければならない"

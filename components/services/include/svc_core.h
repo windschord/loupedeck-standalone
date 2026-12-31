@@ -172,6 +172,9 @@ struct svc_service {
     uint8_t nmodes;
     /* run one operation; the services layer holds the service's io lock and has validated the parameters */
     int (*exec)(const svc_service_t *s, const char *op, const cJSON *params);
+    /* Optional: op was asked for (on), and it is over or could not be run (off). For a key: when it is pressed, although other operations may
+     * come first, so that the keys can show at once what it will do. From any task, without the io lock; must not block. */
+    void (*queued)(const svc_service_t *s, const char *op, bool on);
     /* dial hooks; knob = the binding key SVC_DIAL_KEY(page, hardware id 1..6) (unique per page and knob), cfg = this mode's entry of the knob config (options) */
     int (*dial_enter)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg);
     int (*dial_step)(const svc_service_t *s, int knob, const svc_mode_t *m, const cJSON *cfg, int net);
@@ -350,6 +353,9 @@ bool svc_url_host(const char *url, char *out, size_t cap);
 /** Time budget of the next socket operation of a request with an overall deadline: min(per_op_ms, time left of total_ms since
  *  start_us), 0 when the deadline has passed (the caller aborts). */
 int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_ms);
+/** A request on a connection that was kept open failed after elapsed_ms: may it be sent again on a new one? status: 0 = no answer came. Not a
+ *  POST, which may have been carried out; nor a PUT with a body (play this playlist) that nobody answered in time: it would start over. */
+bool svc_http_again(bool post, bool body, int status, int elapsed_ms, int timeout_ms);
 /** Result of the one extra read after the body buffer filled up: 0 = the body ended exactly there (accept), 1 = more data (too
  *  large), -1 = the read failed / timed out (the response is incomplete). */
 int svc_body_tail(int extra_read_result);
