@@ -1,4 +1,4 @@
-// Tests for the PC app card of the "連携" tab and "全消去" of the "バックアップ" tab in www/index.html (REQ-0055): what is shown and
+// Tests for the PC app card of the "連携" tab and "全消去" in "本体の設定" in www/index.html (REQ-0055): what is shown and
 // asked, that nothing is erased before the word is typed, and that what the device could not store is said, also after a reload.
 // No DOM library: small stand-ins. Usage: node test_pc_format_ui.js
 'use strict';
@@ -23,7 +23,7 @@ function page({ answers = {}, confirms = [], refresh } = {}) {
   const document = { createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } };
   const env = { $, api, document, setTimeout() {}, URL: { createObjectURL: () => '', revokeObjectURL() {} }, Blob: function () {}, bkLog() {}, bkLogClear() {}, bkNotSaved: () => null, noHist: () => '',
     bkBuild: o => { calls.push('file: ' + o.icons.length + ' icons'); return {}; }, bkFileName: () => 'f.json', bkGet: async u => { calls.push('GET ' + u); return ''; }, fontInfo: async () => { calls.push('font'); },
-    confirm: q => { asked.push(q); return confirms.shift(); }, msg: (t, bad) => said.push([t, !!bad]), bkClear() { calls.push('bkClear'); },
+    confirm: q => { asked.push(q); return confirms.shift(); }, showTab: (...a) => { calls.push('tab ' + a.join(' ')); }, msg: (t, bad) => said.push([t, !!bad]), bkClear() { calls.push('bkClear'); },
     bkNote: (t, bad) => { $('bkMsg').textContent = t; $('bkMsg').className = bad ? 'err' : 'hint'; }, bkRefreshUi: refresh || (async () => { calls.push('refresh'); }),
     bkJson: (url, method, o) => api(url, { method, body: JSON.stringify(o) }) };
   const names = Object.keys(env);
@@ -149,7 +149,7 @@ t('erase, backup, restore and defaults: one at a time', async () => {
   assert(/async function bkApply\(\)\{if\(!bkState\|\|bkBusy\)return;/.test(html) && between('async function bkApply()', "$('bkApply').onclick").includes('bkHold(true);'));
   assert(/\$\('fmtWord'\)\.value='';fmtUi\(\);/.test(between('function showTab(', 'pollLog')));   /* a typed word does not wait in another tab */
 });
-t('erase: the way to a backup first', () => { const p = page(); p.$('fmtBackup').onclick(); assert(p.$('bkBackup').focused); });
+t('erase: the way to a backup first', () => { const p = page(); p.$('fmtBackup').onclick(); assert(p.$('bkBackup').focused); assert.deepStrictEqual(p.calls, ['tab dev bk']); });
 t('logout: the name of the PC does not stay in the page', () => assert(/\$\('pcState'\)\.textContent=\$\('pcWarn'\)\.textContent='';/.test(between('function clearSensitive()', 'function showAuth('))));
 t('the lists name what really goes and stays, and where it is', () => {
   const box = between('<b>全消去', '<button id="fmtRun"'), [gone, stays] = box.split('残るもの');
