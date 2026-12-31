@@ -60,7 +60,8 @@ typedef struct {
 #define RUNS (RUN_SIDE(LD_KNOB_ID_LAST) + 1)
 static run_t s_runs[RUNS];
 static bool s_run_over;           /* a name of the user's was shown to its end: draw it at rest */
-static bool s_draw_again;         /* the device did not take what was drawn: nothing else may ask for it soon */
+static int64_t s_draw_again_us;   /* the device did not take what was drawn: draw it again at this time (0: no), nothing else may ask for it soon */
+#define DRAW_AGAIN_US (500 * 1000LL)
 /* When the user operates a key or knob (index as in s_runs), its own long name moves (REQ-0058). Accessed with __atomic_*: s_op_ms and s_op_held
  * are written by the event loop, s_long by the ui task. */
 static uint32_t s_op_ms[RUNS];    /* the last time */
@@ -356,6 +357,11 @@ static bool setup_pending(void)
 
 static bool s_auth_overlay;   /* see draw_auth_overlay(); ui task only */
 
+static void draw_again(void)
+{
+    s_draw_again_us = esp_timer_get_time() + DRAW_AGAIN_US;
+}
+
 static int run_offset(const run_t *o)
 {
     return rt_run_offset((uint32_t)((esp_timer_get_time() - o->t0_us) / 1000), o->r.len - o->r.w);
@@ -478,6 +484,9 @@ static int run_step(uint16_t *buf)
     }
     if (sent) {
         s_draw_pending = ld_refresh() != ESP_OK;
+        if (s_draw_pending) {
+            draw_again();
+        }
     }
     if (failed) {
         return 500;
@@ -605,7 +614,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         run_start(i, &run, touched, buf, LD_KEY_SIZE);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
-            s_draw_again = true;
+            draw_again();
             run_stop(i);
             memset(s_sig_valid, 0, sizeof(s_sig_valid)); /* unknown device state: redraw everything next time */
             return;
@@ -655,7 +664,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             run_start(RUN_SIDE(id), &run, touched || candidate, buf, LD_SIDE_W);
             if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
                 ESP_LOGW(TAG, "draw side %d failed", id);
-                s_draw_again = true;
+                draw_again();
                 run_stop(RUN_SIDE(id));
                 memset(s_sig_valid, 0, sizeof(s_sig_valid));
                 memset(s_side_valid, 0, sizeof(s_side_valid));
@@ -673,6 +682,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
     s_draw_pending = ld_refresh() != ESP_OK;
     if (s_draw_pending) {
+        draw_again();
         ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
     }
 }
@@ -734,7 +744,6 @@ static void ip_ui_notify(void)
     ui_notify(UI_REDRAW);
 }
 
-#define DRAW_AGAIN_MS 500
 static void ui_task(void *arg)
 {
     (void)arg;
@@ -759,8 +768,8 @@ static void ui_task(void *arg)
             s_run_over = false;
             bits |= UI_REDRAW;
         }
-        if (s_draw_again) {
-            s_draw_again = false;
+        if (s_draw_again_us && esp_timer_get_time() >= s_draw_again_us) {
+            s_draw_again_us = 0;
             bits |= UI_REDRAW;
         }
         if (bits & UI_MQTT) {
@@ -778,10 +787,12 @@ static void ui_task(void *arg)
             draw_auth_overlay(buf, img);
         }
         wait = run_step(buf);
-        if (s_draw_again && ld_is_connected()) {
-            wait = wait >= 0 && wait < DRAW_AGAIN_MS ? wait : DRAW_AGAIN_MS;
-        } else {
-            s_draw_again = false;   /* a new connection draws everything */
+        if (!ld_is_connected()) {
+            s_draw_again_us = 0;   /* a new connection draws everything */
+        } else if (s_draw_again_us) {
+            const int64_t left = (s_draw_again_us - esp_timer_get_time()) / 1000 + 1;
+            const int ms = left > 0 ? (int)left : 0;
+            wait = wait >= 0 && wait < ms ? wait : ms;
         }
     }
 }
