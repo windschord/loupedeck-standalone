@@ -128,7 +128,7 @@ t('erase: what the device could not store, or what failed after it, is said', as
 });
 t('erase, backup, restore and defaults: one at a time', async () => {
   const LISTS = { 'GET /api/state': { storage: { degraded: false } }, 'GET /api/scripts': Promise.resolve([{ name: 'a.be' }]), 'GET /api/icons': Promise.resolve([{ name: 'i' }]) };
-  let go; const wait = new Promise(r => { go = r; }), BTN = ['bkBackup', 'bkImport', 'bkApply', 'bkCancel', 'bkReset', 'fmtWord', 'fmtRun'];
+  let go; const wait = new Promise(r => { go = r; }), BTN = ['bkBackup', 'bkImport', 'bkApply', 'bkCancel', 'bkReset', 'save', 'fmtWord', 'fmtRun'];
   const p = page({ answers: { ...LISTS, 'GET /api/config': wait }, confirms: [true] });
   type(p, '全消去'); const running = p.bkBackup();
   for (const b of BTN) assert(p.$(b).disabled, b);
@@ -154,8 +154,8 @@ t('logout: the name of the PC does not stay in the page', () => assert(/\$\('pcS
 t('the lists name what really goes and stays, and where it is', () => {
   const box = between('<b>全消去', '<button id="fmtRun"'), [gone, stays] = box.split('残るもの');
   assert(/この本体の SD カード/.test(box) && /元に戻せません/.test(box));
-  for (const w of ['キー設定', '設定の履歴', 'スクリプト', 'アイコン', 'フォント', '落ちた記録の詳細', 'PC アプリとの連携']) assert(gone.includes(w), w);
-  for (const w of ['パスワード', 'API トークン', '外部サービス', '落ちた記録の要点', 'ファームウェア', 'PC に入っているアプリ', 'この本体が使っていないファイル']) assert(stays.includes(w), w);
+  for (const w of ['キー設定', '設定の履歴', 'スクリプト', 'アイコン', 'フォント', '落ちた記録の詳細', 'PC アプリとの連携', 'loupedeck フォルダの中の、ほかの全てのファイル']) assert(gone.includes(w), w);
+  for (const w of ['パスワード', 'API トークン', '外部サービス', '落ちた記録の要点', 'ファームウェア', 'PC に入っているアプリ', 'loupedeck フォルダの外にあるファイル']) assert(stays.includes(w), w);
 });
 t('firmware: the words for what was not stored say what to do next, in the status too', () => {
   const f = webui.slice(webui.indexOf('*unpair_warning(')).split('\n}')[0], texts = [...f.matchAll(/return "(.*)";/g)].map(x => x[1]);
@@ -166,7 +166,7 @@ t('firmware: the words for what was not stored say what to do next, in the statu
   assert(/unpair_warning\(st->unpair_err\)/.test(pw) && /st->unreadable\) \{\s+w = st->state == PCLINK_DISABLED\s+\? "起動時の自己診断.*解除して.*\s+: "SD カードにある.*再起動すると、読めて連携が戻ることがあります。.*解除して/.test(pw));
   const fmt = webui.slice(webui.indexOf('h_storage_format(')).split('\n}')[0];
   assert.strictEqual((fmt.match(/もう一度全消去してください。/g) || []).length, 2);
-  assert(/erased \? "[^"]*今は初期設定で動いていて、"\s+"動いていたスクリプトは止まっていません。再起動すると、[^"]*戻ることがあります。/.test(fmt));   /* REQ-0055: what a restart brings back */
+  assert(/erased \? "[^"]*初期設定を用意できませんでした。"\s+"動いていたスクリプトは止まっていません。再起動すると、[^"]*戻ることがあります。/.test(fmt));   /* REQ-0055: what a restart brings back */
   assert(/pclink_old_pairing_gone\(\) \? ESP_OK : ESP_ERR_NOT_FINISHED/.test(fmt));
   const pc = read('pclink/pclink.c');
   assert(/s_unpair_err = r;/.test(pc) && /o->unpair_err = s_unpair_err;/.test(pc) && /s_paired = true;\s+s_unpair_err = ESP_OK;\s+s_unreadable = false;/.test(pc));

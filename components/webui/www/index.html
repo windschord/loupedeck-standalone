@@ -271,11 +271,11 @@
   <p class="hint" style="margin:4px 0">この本体の SD カードにある設定とデータを全て消し、初期設定に戻します。<b>元に戻せません。</b>画面で編集中のキー設定も消えます。</p>
   <div class="cols">
    <div><b class="err">消えるもの</b> <span class="hint">(本体の SD カード)</span>
-    <ul><li>キー設定と「設定の履歴」</li><li>スクリプトと、スクリプトが残した値</li><li>追加したアイコンと、ラベル用フォント</li><li>落ちた記録の詳細</li><li>PC アプリとの連携の登録</li></ul></div>
+    <ul><li>キー設定と「設定の履歴」</li><li>スクリプトと、スクリプトが残した値</li><li>追加したアイコンと、ラベル用フォント</li><li>落ちた記録の詳細</li><li>PC アプリとの連携の登録</li><li>loupedeck フォルダの中の、ほかの全てのファイル (自分で置いたものも)</li></ul></div>
    <div><b class="ok">残るもの</b> <span class="hint">(本体の内蔵フラッシュなど)</span>
-    <ul><li>パスワードと API トークン</li><li>外部サービス (Spotify など) との連携</li><li>落ちた記録の要点</li><li>ファームウェア</li><li>PC に入っているアプリと、PC のデータ</li><li>SD カードにある、この本体が使っていないファイル</li></ul></div>
+    <ul><li>パスワードと API トークン</li><li>外部サービス (Spotify など) との連携</li><li>落ちた記録の要点</li><li>ファームウェア</li><li>PC に入っているアプリと、PC のデータ</li><li>SD カードの loupedeck フォルダの外にあるファイル</li></ul></div>
   </div>
-  <p class="hint" style="margin:4px 0">残したいものがある時は、先に上の「バックアップ」で PC に保存してください。履歴・フォント・スクリプトが残した値・落ちた記録・PC アプリとの連携は、バックアップに入りません。 <button id="fmtBackup">先にバックアップする</button></p>
+  <p class="hint" style="margin:4px 0">残したいものがある時は、先に上の「バックアップ」で PC に保存してください。履歴・フォント・スクリプトが残した値・落ちた記録・PC アプリとの連携は、バックアップに入りません。ファイルごと残したい時は、SD カードの loupedeck フォルダを PC に写してください。 <button id="fmtBackup">先にバックアップする</button></p>
   <div class="row"><label for="fmtWord">消す時は「全消去」と入力</label><input id="fmtWord" size="10" autocomplete="off"><button id="fmtRun" disabled>全消去する</button></div>
  </div>
  <div id="bkMsg" class="hint"></div>
@@ -1102,10 +1102,11 @@ $('pwChange').onclick=async()=>{const m=$('pwMsg');m.className='err';m.textConte
 
 /* ---- バックアップ / 復元 / 既定に戻す (docs/BACKUP.md) ---- */
 let bkState=null;   /* result of bkParse for the chosen file */
-/* one at a time: a backup must not read what is being erased, and an erase must not run into a restore */
+/* one at a time: a backup must not read what is being erased, and an erase must not run into a restore. "save" waits too: it would put
+ * the old settings back after an erase */
 let bkBusy=false;
 const fmtUi=()=>{$('fmtRun').disabled=bkBusy||$('fmtWord').value.trim()!=='全消去';};
-function bkHold(b){bkBusy=b;['bkBackup','bkImport','bkApply','bkCancel','bkReset','fmtWord'].forEach(i=>$(i).disabled=b);fmtUi();}
+function bkHold(b){bkBusy=b;['bkBackup','bkImport','bkApply','bkCancel','bkReset','fmtWord','save'].forEach(i=>$(i).disabled=b);fmtUi();}
 function bkLogClear(){$('bkLog').innerHTML='';$('bkMsg').textContent='';$('bkMsg').className='hint';}
 function bkLog(t,cls){const li=document.createElement('li');li.textContent=t;if(cls)li.className=cls;$('bkLog').appendChild(li);}
 function bkNote(t,err){$('bkMsg').textContent=t;$('bkMsg').className=err?'err':'hint';}

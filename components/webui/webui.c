@@ -844,7 +844,7 @@ static const char *unpair_warning(esp_err_t e)
     case ESP_ERR_INVALID_STATE:     /* pclink_init() failed: nothing was done */
         return "PC 連携の機能が動いていないため、登録があるかを確かめられず、解除もできません。再起動した後に、もう一度解除してください。";
     default:
-        return "PC 連携は解除しましたが、SD カードから登録を消せませんでした。再起動すると連携が戻るので、もう一度解除してください。";
+        return "PC 連携は解除しましたが、SD カードから登録を消せませんでした。再起動すると連携が戻ることがあるので、もう一度解除してください。";
     }
 }
 
@@ -902,7 +902,7 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     if (r != ESP_OK) {
         ESP_LOGE(TAG, "format: %s", esp_err_to_name(r));
         return send_error(req, "500 Internal Server Error",
-                          erased ? "SD カードに消せないものが残ったか、初期設定を書き込めませんでした。今は初期設定で動いていて、"
+                          erased ? "SD カードに消せないものが残ったか、初期設定を用意できませんでした。"
                                    "動いていたスクリプトは止まっていません。再起動すると、残っている設定や PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
                                  : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。もう一度全消去してください。続く時は、SD カードを確かめてください。");
     }
