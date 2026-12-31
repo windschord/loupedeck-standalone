@@ -6,7 +6,7 @@ use ldp_agent::handler::Core;
 use ldp_agent::input::{make_backend, BackendKind};
 use ldp_agent::state::StatePoller;
 use ldp_agent::tokens::LayeredStore;
-use ldp_agent::{autostart, ipc, mdns, mute, now_ms, server};
+use ldp_agent::{autostart, ipc, mdns, mute, now_ms, server, volume};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -205,10 +205,16 @@ fn run(cli: Cli, path: PathBuf) -> Result<()> {
         }
     };
     rt.spawn(server::serve(listener, core.clone(), stop_rx.clone()));
+    let poll = std::time::Duration::from_millis(cfg.mute.poll_ms);
     rt.spawn(server::run_state_poller(
         core.clone(),
         StatePoller::new(mute::make_probe(cfg.mute.target)),
-        std::time::Duration::from_millis(cfg.mute.poll_ms),
+        poll,
+    ));
+    rt.spawn(server::run_state_poller(
+        core.clone(),
+        StatePoller::volume(volume::make_probe()),
+        volume::poll_interval(poll),
     ));
 
     // local-only IPC for `ldp-agent ui set`

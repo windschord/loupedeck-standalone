@@ -71,7 +71,9 @@ pub enum MuteTarget {
 #[serde(deny_unknown_fields, default)]
 pub struct MuteConfig {
     pub target: MuteTarget,
-    /// Polling interval in milliseconds (100..=10000).
+    /// Polling interval in milliseconds (100..=10000). The volume is polled
+    /// at this interval too, but at least every 500 ms
+    /// ([`crate::volume::poll_interval`]).
     pub poll_ms: u64,
 }
 

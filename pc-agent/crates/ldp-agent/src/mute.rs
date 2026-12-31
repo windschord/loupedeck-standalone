@@ -30,29 +30,28 @@ pub fn parse_pactl_mute(out: &str) -> Option<bool> {
     None
 }
 
-/// `pactl` based probe.
-pub struct PactlProbe {
+/// One `pactl` query, repeated by a poller.
+pub(crate) struct Pactl {
+    /// What the query is for (log message).
+    what: &'static str,
     subcommand: &'static str,
     device: &'static str,
     warned: AtomicBool,
 }
 
-impl PactlProbe {
-    pub fn new(target: MuteTarget) -> Self {
-        let (subcommand, device) = match target {
-            MuteTarget::Mic => ("get-source-mute", "@DEFAULT_SOURCE@"),
-            MuteTarget::Speaker => ("get-sink-mute", "@DEFAULT_SINK@"),
-        };
+impl Pactl {
+    pub(crate) fn new(what: &'static str, subcommand: &'static str, device: &'static str) -> Self {
         Self {
+            what,
             subcommand,
             device,
             warned: AtomicBool::new(false),
         }
     }
-}
 
-impl MuteProbe for PactlProbe {
-    fn is_muted(&self) -> Option<bool> {
+    /// The output, `None` when `pactl` fails. A missing `pactl` is logged
+    /// once, not at every poll.
+    pub(crate) fn run(&self) -> Option<String> {
         let out = Command::new("pactl")
             // parse the English output regardless of the user's locale
             .env("LC_ALL", "C")
@@ -61,15 +60,34 @@ impl MuteProbe for PactlProbe {
             .stderr(Stdio::null())
             .output();
         match out {
-            Ok(o) if o.status.success() => parse_pactl_mute(&String::from_utf8_lossy(&o.stdout)),
+            Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).into_owned()),
             Ok(_) => None,
             Err(e) => {
                 if !self.warned.swap(true, Ordering::Relaxed) {
-                    tracing::warn!("mute state unavailable: cannot run pactl: {e}");
+                    tracing::warn!("{} state unavailable: cannot run pactl: {e}", self.what);
                 }
                 None
             }
         }
+    }
+}
+
+/// `pactl` based probe.
+pub struct PactlProbe(Pactl);
+
+impl PactlProbe {
+    pub fn new(target: MuteTarget) -> Self {
+        let (subcommand, device) = match target {
+            MuteTarget::Mic => ("get-source-mute", "@DEFAULT_SOURCE@"),
+            MuteTarget::Speaker => ("get-sink-mute", "@DEFAULT_SINK@"),
+        };
+        Self(Pactl::new("mute", subcommand, device))
+    }
+}
+
+impl MuteProbe for PactlProbe {
+    fn is_muted(&self) -> Option<bool> {
+        parse_pactl_mute(&self.0.run()?)
     }
 }
 
@@ -122,12 +140,12 @@ mod tests {
     fn pactl_arguments_follow_target() {
         let m = PactlProbe::new(MuteTarget::Mic);
         assert_eq!(
-            (m.subcommand, m.device),
+            (m.0.subcommand, m.0.device),
             ("get-source-mute", "@DEFAULT_SOURCE@")
         );
         let s = PactlProbe::new(MuteTarget::Speaker);
         assert_eq!(
-            (s.subcommand, s.device),
+            (s.0.subcommand, s.0.device),
             ("get-sink-mute", "@DEFAULT_SINK@")
         );
     }

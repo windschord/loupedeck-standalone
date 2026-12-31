@@ -2,7 +2,7 @@
 //!
 //! `unsafe_code = "forbid"` is enforced for this crate through
 //! `[workspace.lints.rust]`. The only `unsafe` in the workspace lives in the
-//! separate `ldp-audio` crate (OS mute probes), behind a safe API.
+//! separate `ldp-audio` crate (OS mute and volume probes), behind a safe API.
 
 pub mod actions;
 pub mod autostart;
@@ -21,6 +21,7 @@ pub mod state;
 pub mod tokens;
 pub mod ui_cli;
 pub mod updater;
+pub mod volume;
 
 #[cfg(feature = "tray")]
 pub mod tray;

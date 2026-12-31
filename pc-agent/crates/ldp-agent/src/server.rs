@@ -272,8 +272,9 @@ async fn push_state(
     Ok(())
 }
 
-/// Poll the mute probe every `interval` and publish changes. The probe runs
-/// on a blocking thread (it may spawn a process or call into the OS).
+/// Poll one probe every `interval` and publish changes. The probe runs on a
+/// blocking thread (it may spawn a process or call into the OS). Run one
+/// poller per state: a probe that hangs then stops only its own state.
 pub async fn run_state_poller(
     core: Arc<Core>,
     mut poller: crate::state::StatePoller,
@@ -283,12 +284,12 @@ pub async fn run_state_poller(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let probe = poller.probe();
-        let Ok(cur) = tokio::task::spawn_blocking(move || probe.is_muted()).await else {
+        let read = poller.reader();
+        let Ok(cur) = tokio::task::spawn_blocking(move || read()).await else {
             continue;
         };
         if let Some((k, v)) = poller.observe(cur) {
-            core.publish_state(k, v);
+            core.publish_state(k, &v);
         }
     }
 }
