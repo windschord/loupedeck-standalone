@@ -27,6 +27,7 @@
 #define KEY(i, icon, color, label, action)    KEY_(i, icon, color, label, "", action)
 #define TOGGLE(i, icon, color, label, action) KEY_(i, icon, color, label, "\"toggle\":true,", action)
 
+/* The labels of the knobs fit into one line beside the frame: 46 px at 14 px (REQ-0056). */
 /* ---- knobs (1 TL, 2 CL, 3 BL, 4 TR, 5 CR, 6 BR) ---- */
 #define KNOB_(i, icon, color, label, rest) \
     "{\"index\":" #i ",\"bg\":\"#0C0D10\",\"icon\":\"builtin:" icon "\",\"icon_color\":\"" color "\",\"label\":\"" label "\"," rest "}"
@@ -35,7 +36,7 @@
 #define DIAL(i, icon, label, mode) \
     KNOB_(i, icon, DEMO_GREEN, label, "\"dial\":{\"type\":\"service_dial\",\"service\":\"spotify\",\"modes\":[{\"mode\":\"" mode "\"}]}")
 
-#define DIAL_VOLUME(i) DIAL(i, "volume-2", "Volume", "volume")
+#define DIAL_VOLUME(i) DIAL(i, "volume-2", "Vol", "volume")
 #define DIAL_TRACK(i)  DIAL(i, "music", "Track", "track")
 #define KNOB_ZOOM(i)   KNOB(i, "zoom-in", DEMO_BLUE, "Zoom", HOTKEY("\"cmd\",\"=\""), HOTKEY("\"cmd\",\"-\""), HOTKEY("\"cmd\",\"0\""))
 #define KNOB_SCROLL(i) KNOB2(i, "arrow-up-down", DEMO_BLUE, "Scroll", HOTKEY("\"pagedown\""), HOTKEY("\"pageup\""))
@@ -65,14 +66,14 @@ static const char DEFAULT_CONFIG[] =
         DIAL_VOLUME(1) "," DIAL_TRACK(2) "," KNOB_ZOOM(3) "," KNOB_SCROLL(4) "," KNOB_TABS(5) "," KNOB_PAGE(6)
     "]},"
     "{\"name\":\"Music\",\"keys\":["
-        "{\"index\":0,\"action\":{\"type\":\"service\",\"service\":\"spotify\",\"op\":\"now_playing\",\"caption\":\"title\"}},"
+        "{\"index\":0,\"bg\":\"#181A20\",\"icon_color\":\"" DEMO_GREEN "\",\"action\":{\"type\":\"service\",\"service\":\"spotify\",\"op\":\"now_playing\",\"caption\":\"title\"}},"
         KEY_PREV(1) "," KEY_PLAY(2) "," KEY_NEXT(3) "," KEY_SHUFFLE(4) ","
         TOGGLE(5, "repeat", DEMO_GREEN, "Repeat", SPOTIFY("repeat")) ","
         KEY(6, "volume-1", DEMO_GREEN, "Vol -", SPOTIFY("volume_down")) "," KEY(7, "volume-2", DEMO_GREEN, "Vol +", SPOTIFY("volume_up")) ","
         KEY(8, "list-music", DEMO_GREEN, "Tracks", SPOTIFY("track_list_page"))
     "],\"knobs\":["
-        DIAL_VOLUME(1) "," DIAL_TRACK(2) "," DIAL(3, "list-music", "Playlist", "playlist") ","
-        DIAL(4, "timer", "Seek", "seek") "," DIAL(5, "monitor-speaker", "Device", "device") "," KNOB_PAGE(6)
+        DIAL_VOLUME(1) "," DIAL_TRACK(2) "," DIAL(3, "list-music", "Lists", "playlist") ","
+        DIAL(4, "timer", "Seek", "seek") "," DIAL(5, "monitor-speaker", "Player", "device") "," KNOB_PAGE(6)
     "]},"
     "{\"name\":\"PC\",\"keys\":["
         KEY_COPY(0) "," KEY_PASTE(1) "," KEY(2, "scissors", DEMO_BLUE, "Cut", HOTKEY("\"cmd\",\"x\"")) "," KEY_UNDO(3) ","

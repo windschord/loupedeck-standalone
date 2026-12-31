@@ -99,6 +99,7 @@ typedef struct {
     int page;                      /* -1 = nothing */
     const svc_service_t *svc;
     bool choosing, art, name, tag, blocked;
+    const char *builtin;           /* svc_mode_t.builtin of the current mode */
     char url[SVC_IMG_URL_MAX];
     svc_read_t run;                /* see services_side_name(); until: services_dial_reading() */
 } side_t;
@@ -120,6 +121,7 @@ static void side_set(const dial_t *d, const svc_view_t *v, bool choosing, bool b
     }
     o->page = d->page;
     o->svc = d->svc;
+    o->builtin = d->modes[d->st.cur]->builtin;
     o->choosing = choosing;
     o->blocked = blocked;
     o->art = v->art;
@@ -162,6 +164,17 @@ bool services_side_name(int knob, char *run, size_t cap, bool *candidate)
     }
     xSemaphoreGive(s_side_mx);
     return name;
+}
+
+const char *services_side_icon(int knob)
+{
+    if (knob < 1 || knob >= KNOBS || !s_side_mx) {
+        return NULL;
+    }
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    const char *icon = s_side[knob].page >= 0 && s_side[knob].page == config_active_page() ? s_side[knob].builtin : NULL;
+    xSemaphoreGive(s_side_mx);
+    return icon;
 }
 
 bool services_side_blocked(int knob)
@@ -245,7 +258,7 @@ static void show(dial_t *d)
     const char *why = d->st.loading || (d->st.cand_pending && !err) || !d->svc->dial_blocked ? NULL : d->svc->dial_blocked(d->svc, m, d->failed);
     if (err || d->st.loading || why) {
         memset(&v, 0, sizeof(v));
-        strlcpy(v.text, why ? why : err ? "ERR" : "Loading", sizeof(v.text));
+        strlcpy(v.text, why ? why : err ? "ERR" : "Wait", sizeof(v.text));
     } else if (v.idle) {
         view_idle(d, &v);
     }

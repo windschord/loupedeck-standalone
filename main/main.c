@@ -586,6 +586,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                 if (why) {   /* REQ-0062: the icon still tells which key it is */
                     k.dimmed = k.notice = true;
                     k.state = k.state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;
+                    f.state = 0;
                     strlcpy(k.label, why, sizeof(k.label));
                 }
                 cJSON_Delete(act);
@@ -595,7 +596,9 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         if (has_face) {
             rf.art = f.cover;
             rf.image = !f.has_image ? NULL : f.cover ? s_art : img;
-            rf.symbol = f.symbol;
+            rf.icon = f.icon;
+            rf.state = f.state > 0 ? CONFIG_STATE_ON : f.state < 0 ? CONFIG_STATE_OFF : CONFIG_STATE_NONE;
+            strlcpy(rf.mark, f.mark, sizeof(rf.mark));
             rf.has_fg = f.has_fg;
             memcpy(rf.fg, f.fg, sizeof(rf.fg));
             rf.has_bg = f.has_bg;
@@ -649,6 +652,10 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                 if (services_side_blocked(id)) {   /* REQ-0062 */
                     d.dimmed = d.notice = true;
                 }
+            }
+            const char *mode_icon;
+            if (!d.icon[0] && !d.image565 && !strcmp(own, d.label) && (mode_icon = services_side_icon(id))) {   /* REQ-0063: like a knob with an icon */
+                snprintf(d.icon, sizeof(d.icon), "builtin:%s", mode_icon);
             }
             svc_side_face_t sf;
             const bool builtin = config_icon_builtin(d.icon) != NULL;
