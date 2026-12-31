@@ -28,7 +28,7 @@ typedef enum {
     PCLINK_CONNECTING,      /* looking for the agent / handshake */
     PCLINK_CONNECTED,       /* authenticated ping answered */
     PCLINK_AUTH_FAILED,     /* the agent rejected our token: pair again */
-    PCLINK_DISABLED,        /* the boot-time crypto self-test failed: the link is off (fail closed) */
+    PCLINK_DISABLED,        /* the boot-time crypto self-test or pclink_init() failed: the link is off (fail closed), the record was not read */
 } pclink_state_t;
 
 typedef enum { PCLINK_PAIR_IDLE = 0, PCLINK_PAIR_RUNNING, PCLINK_PAIR_OK, PCLINK_PAIR_FAILED } pclink_pair_state_t;
@@ -47,6 +47,9 @@ typedef struct {
     char mute[4];                   /* last `state` push for key "mute": "1" / "0" / "" (unknown) */
     uint32_t overlays;              /* active display overrides */
     uint32_t rx_dropped;            /* messages from the agent that failed validation (forged / stale / malformed) */
+    esp_err_t unpair_err;           /* what the last pclink_unpair() returned, until a new pairing or a restart (REQ-0055);
+                                     * ESP_ERR_INVALID_STATE (with PCLINK_DISABLED): pclink_init() failed, nothing is known */
+    bool unreadable;                /* there may be a pairing record on the card that was not read (error, self-test failed): not used */
 } pclink_status_t;
 
 typedef struct {

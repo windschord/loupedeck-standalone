@@ -69,6 +69,8 @@ static pl_core_t *s_core;               /* valid only while a session runs (toke
 static pl_ov_t s_ov;
 static pl_pairing_t s_pair;
 static bool s_paired;
+static esp_err_t s_unpair_err;          /* pclink_status_t.unpair_err (s_lock) */
+static bool s_unreadable;               /* pclink_status_t.unreadable (s_lock) */
 static char s_dev_id[PL_ID_MAX + 1];
 static pclink_state_t s_state;
 static char s_error[48];
@@ -456,6 +458,7 @@ static void load_pairing(void)
         s_paired = true;
         s_state = PCLINK_WAITING;
     } else if (r < 0) {
+        s_unreadable = true;
         ESP_LOGW(TAG, "pairing record unreadable: ignored (pair again)");
     }
     UNLOCK(s_lock);
@@ -1001,6 +1004,8 @@ static void do_pair(void)
         LOCK(s_lock);
         s_pair = rec;
         s_paired = true;
+        s_unpair_err = ESP_OK;
+        s_unreadable = false;
         s_generation++;
         s_pair_state = PCLINK_PAIR_OK;
         s_pair_error[0] = 0;
@@ -1153,6 +1158,7 @@ esp_err_t pclink_init(void)
     if (!pl_crypto_selftest()) {
         s_disabled = true;
         s_state = PCLINK_DISABLED;
+        s_unreadable = true;
         snprintf(s_error, sizeof(s_error), "crypto self-test failed");
         ESP_LOGE(TAG, "crypto self-test FAILED (X25519 / HKDF / HMAC known-answer): the PC agent link is disabled");
         return ESP_ERR_INVALID_RESPONSE;
@@ -1181,6 +1187,8 @@ void pclink_get_status(pclink_status_t *o)
 {
     memset(o, 0, sizeof(*o));
     if (!s_lock) {
+        o->state = PCLINK_DISABLED;     /* not "no pairing record": there may be one */
+        o->unpair_err = ESP_ERR_INVALID_STATE;
         return;
     }
     LOCK(s_lock);
@@ -1197,6 +1205,8 @@ void pclink_get_status(pclink_status_t *o)
     snprintf(o->pair_error, sizeof(o->pair_error), "%s", s_pair_error);
     snprintf(o->mute, sizeof(o->mute), "%s", s_mute);
     o->rx_dropped = s_dropped;
+    o->unpair_err = s_unpair_err;
+    o->unreadable = s_unreadable;
     for (uint32_t i = 0; i < PL_KEY_COUNT; i++) {
         o->overlays += s_ov.key[i].active;
     }
@@ -1276,6 +1286,10 @@ esp_err_t pclink_unpair(void)
     UNLOCK(s_lock);
     const bool recorded = set_old_pairing_gone() == ESP_OK;
     esp_err_t r = pl_tokfile_delete(PCLINK_TOKEN_PATH) != 0 ? ESP_FAIL : recorded ? ESP_OK : ESP_ERR_NOT_FINISHED;
+    LOCK(s_lock);
+    s_unpair_err = r;
+    s_unreadable = s_unreadable && r == ESP_FAIL;
+    UNLOCK(s_lock);
     UNLOCK(s_pair_lock);
     kick();
     revert_display();
