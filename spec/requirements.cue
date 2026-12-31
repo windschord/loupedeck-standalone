@@ -356,7 +356,7 @@ requirements: [
 	{
 		id: "REQ-0020"
 		title: "Web UI と REST API の認証"
-		statement: "システムは Web UI と REST API の利用に、パスワードでのログインか API トークンによる認証を要求しなければならない。認証なしで受け付けるのは、ログイン画面の表示（GET /）、動作確認（GET /api/health）、認証状態の取得（GET /api/auth/status）、ログイン、ログアウト、パスワードが未設定の間の初回設定、REQ-0034 の設定で認証をオフにした API だけとしなければならない"
+		statement: "システムは Web UI と REST API の利用に、パスワードでのログインか API トークンによる認証を要求しなければならない。認証なしで受け付けるのは、ログイン画面の表示（GET / と、画面を作る部品のファイル）、動作確認（GET /api/health）、認証状態の取得（GET /api/auth/status）、ログイン、ログアウト、パスワードが未設定の間の初回設定、REQ-0034 の設定で認証をオフにした API だけとしなければならない"
 		type: "functional"
 		status: "active"
 		priority: "must"
@@ -1146,8 +1146,8 @@ requirements: [
 			ref:  "components/webui/test/test_preview.js"
 		}, {
 			kind:       "acceptance"
-			ref:        "Web UI で、ラベルもアイコンも付けずに、キーに「次の曲」、ノブに Spotify のプレイリストを割り当てて「反映」を押す"
-			observable: "押すとすぐに、キーの下に「Spotify: 次の曲」、ノブの下に「Spotify: プレイリスト」と出る。割り当ての無いキーとノブの下には何も出ない"
+			ref:        "Web UI で、機能の一覧から「再生中の曲のジャケット」をキーへ、「プレイリストを選ぶ」をノブへ引いて置く"
+			observable: "離すとすぐに、キーの下に「再生中の曲のジャケット」、ノブの下に「プレイリストを選ぶ」と出る。割り当ての無いキーとノブの下には何も出ない"
 			method:     "manual"
 		}]
 	},
@@ -1405,5 +1405,55 @@ requirements: [
 			{kind: "test", ref: "components/webui/test/test_storage_msg.js"},
 			{kind: "manual", ref: "docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にすることが読める形で出ることを確認する", method: "device"},
 		]
+	},
+	{
+		id:         "REQ-0070"
+		title:      "機能を引いて、または押して割り当てる"
+		statement:  "Web UI で、利用者が一覧の機能をマウスでキーかノブへ引いて離した時、システムは、その機能をその場所に割り当てなければならない。同じ割り当ては、場所を押してから一覧の機能を押す操作でも、できなければならない。引いている間は置ける場所を示し、置けない場所で離した時は、何も変えずに理由を示さなければならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-003"]
+		depends_on: ["REQ-0054"]
+		rationale: {
+			why:        "どの場所に何が入るかは、場所と機能を目で見て結び付けられるべきため。機能の種類を選んでから項目を埋める画面では、初めて使う人が何から始めるか分からない。引く操作は狭い画面と指ではしにくいので、押すだけの道も要る"
+			source:     "2027-01-01 の所有者の決定（引いて置く操作で割り当てられるなら、一覧から引いて置く形にする）、2026-12-31 の所有者の決定（実機と同じ形の絵で結果を見せる。Loupedeck の純正アプリを参考に、直感的に使えるようにする）。置けない理由を示すことは開発側の案"
+			decided_at: "2027-01-01"
+			alternatives: ["文で組み立てる形（引いて置く操作がブラウザで動かない時の代わり）", "押した場所の横に一覧を開く形", "順番に案内する形", "機能を持ったまま続けて置く形"]
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/webui/test/test_place.js"
+		}, {
+			kind: "review"
+			ref:  ".github/workflows/webui-browser.yml が、本物の Chrome と Safari で components/webui/test/browser/test_place_ui.js を動かし、一覧からキーとノブへマウスで引いて置けること、置けない所で何も変わらないこと、押すだけでも置けることを CI で確認する"
+		}, {
+			kind:       "acceptance"
+			ref:        "実機の Web UI を Mac の Safari と Chrome で開き、「次の曲」を空のキーへ、「音量」をノブへ引いて離し、「本体に保存」を押す。スマートフォンで、空のキーの「＋」を押して機能を選ぶ"
+			observable: "絵と本体の画面に同じものが出て、キーとノブがその通りに動く。スマートフォンでも、横にはみ出さずに置ける"
+			method:     "device"
+		}]
+	},
+	{
+		id:         "REQ-0071"
+		title:      "保存していない変更を示し、元に戻せる"
+		statement:  "Web UI で利用者が設定を変えた時、システムは、変更をすぐに画面の絵へ出し、保存していない変更があることとその中身を示し、変更を1つずつ元に戻せるようにしなければならない。本体の設定は、利用者が保存を指示した時だけ書き換えなければならない。本体が受け付けない項目がある時は、保存せずに、直す場所を示さなければならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "must"
+		stories:    ["US-003", "US-006"]
+		rationale: {
+			why:        "引いて置く操作は間違えて離すことがあるので、試して、見て、戻せるべきため。一方で SD カードの書き込みは寿命を縮めるので、書くのは利用者が決めた時だけであるべき。何がまだ本体に入っていないかが見えないと、保存を忘れるか、要らない変更まで保存してしまう"
+			source:     "2026-12-22 の所有者の決定（SD カードへの保存は、保存ボタンを押した時だけ）、2026-12-31 に所有者へ見せた見本（保存していない変更の数、元に戻す、やり直す）。中身を並べることと、直す場所を開くことは開発側の案"
+			decided_at: "2027-01-01"
+			tradeoff:   "保存していない変更は、画面を閉じると消える（閉じる前にブラウザが確かめる）。元に戻せるのは、その画面を開いてからの60回まで"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/webui/test/test_place.js"
+		}, {
+			kind: "review"
+			ref:  ".github/workflows/webui-browser.yml が、本物の Chrome と Safari で、置いても本体への書き込みが起きないこと、元に戻せること、足りない項目がある時に保存せずその場所を開くこと、直すと保存できることを CI で確認する"
+		}]
 	},
 ]

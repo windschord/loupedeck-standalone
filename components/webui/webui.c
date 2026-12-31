@@ -35,6 +35,10 @@ extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
 extern const char icons_js_start[] asm("_binary_icons_js_start");
 extern const char icons_js_end[] asm("_binary_icons_js_end");
+extern const char place_js_start[] asm("_binary_place_js_start");
+extern const char place_js_end[] asm("_binary_place_js_end");
+extern const char drag_js_start[] asm("_binary_drag_js_start");
+extern const char drag_js_end[] asm("_binary_drag_js_end");
 extern const char label_woff2_start[] asm("_binary_label_woff2_start");
 extern const char label_woff2_end[] asm("_binary_label_woff2_end");
 
@@ -251,12 +255,29 @@ static esp_err_t h_index(httpd_req_t *req)
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1); /* -1: appended NUL */
 }
 
-/* The built-in icons as SVG, for the page (nothing of the owner in it: public like the page itself). */
-static esp_err_t h_icons_js(httpd_req_t *req)
+/* A script of the page. Nothing of the owner is in these files: public like the page itself. */
+static esp_err_t send_script(httpd_req_t *req, const char *start, const char *end)
 {
     httpd_resp_set_type(req, "text/javascript; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, icons_js_start, icons_js_end - icons_js_start - 1); /* -1: appended NUL */
+    return httpd_resp_send(req, start, end - start - 1); /* -1: appended NUL */
+}
+
+/* the built-in icons as SVG */
+static esp_err_t h_icons_js(httpd_req_t *req)
+{
+    return send_script(req, icons_js_start, icons_js_end);
+}
+
+/* what can be assigned to a key or a knob (REQ-0070) */
+static esp_err_t h_place_js(httpd_req_t *req)
+{
+    return send_script(req, place_js_start, place_js_end);
+}
+
+static esp_err_t h_drag_js(httpd_req_t *req)
+{
+    return send_script(req, drag_js_start, drag_js_end);
 }
 
 /* The font of the labels for the page (Montserrat Medium like in the firmware, www/licenses). The browser may keep it and not ask again:
@@ -1921,6 +1942,8 @@ esp_err_t webui_start(void)
     const httpd_uri_t uris[] = {
         { .uri = "/",                   .method = HTTP_GET,    .handler = h_index },
         { .uri = "/icons.js",           .method = HTTP_GET,    .handler = h_icons_js },
+        { .uri = "/place.js",           .method = HTTP_GET,    .handler = h_place_js },
+        { .uri = "/drag.js",            .method = HTTP_GET,    .handler = h_drag_js },
         { .uri = "/label.woff2",        .method = HTTP_GET,    .handler = h_label_font },
         { .uri = "/api/health",         .method = HTTP_GET,    .handler = h_health },
         { .uri = "/api/auth/status",    .method = HTTP_GET,    .handler = h_auth_status },

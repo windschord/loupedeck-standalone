@@ -26,7 +26,7 @@ async function open(name, port = 9515) {
     // Safari on a machine without a screen gives an empty window; the picture of an element is drawn anew there
     shot: async () => name === 'safari' ? call('GET', sp + '/element/' + await d.find('body') + '/screenshot') : call('GET', sp + '/screenshot'),
     // the middle of what css names, where it can be seen
-    mid: css => d.js('const e=document.querySelector(arguments[0]);if(!e)throw new Error("no "+arguments[0]);e.scrollIntoView({block:"nearest"});const r=e.getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)];', css),
+    mid: css => d.js('const e=document.querySelector(arguments[0]);if(!e)throw new Error("no "+arguments[0]);const v=e.getBoundingClientRect(),o=document.elementFromPoint(v.x+v.width/2,v.y+v.height/2);if(!o||!e.contains(o))e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)];', css),
     mouse: list => act('pointer', 'mouse', list, { parameters: { pointerType: 'mouse' } }),
     touch: list => act('pointer', 'finger', list, { parameters: { pointerType: 'touch' } }),
     keys: list => act('key', 'keyboard', list),

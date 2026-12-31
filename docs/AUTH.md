@@ -22,7 +22,7 @@
 
 | 区分 | エンドポイント | 要件 |
 |---|---|---|
-| 公開 | `GET /` (ログイン/初回設定/エディタを含む単一 HTML)、`GET /api/health` (`{"ok":true}`)、`GET /api/auth/status` (`state`: unset/set/corrupt、`authenticated`、`via`、`api_auth_required`) | 認証不要 |
+| 公開 | `GET /` (ログイン/初回設定/エディタを含む HTML) と画面の部品 `/place.js`・`/drag.js`・`/icons.js`・`/label.woff2` (どれもファームウェアに入った決まった中身で、設定や秘密を含まない)、`GET /api/health` (`{"ok":true}`)、`GET /api/auth/status` (`state`: unset/set/corrupt、`authenticated`、`via`、`api_auth_required`) | 認証不要 |
 | ログイン系 | `POST /api/auth/login`、`POST /api/auth/logout` | CSRF 検査のみ |
 | 初回設定 | `POST /api/auth/setup` `{password, code}` | 未設定の間だけ + 本体画面のコード + CSRF 検査 |
 | 操作 | `GET /api/state`、`POST /api/press` | 認証必須 (セッション or Bearer)。§2.1 の設定で認証をオフにできる |
