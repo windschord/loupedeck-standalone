@@ -115,14 +115,18 @@ static void settle(void)
     }
     pthread_mutex_unlock(&g_mx);
 }
+static void pass_us(int64_t us)
+{
+    pthread_mutex_lock(&g_mx);
+    g_us += us;
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mx);
+    settle();
+}
 static void pass(int64_t seconds, int step)
 {
     for (int64_t s = 0; s < seconds; s += step) {
-        pthread_mutex_lock(&g_mx);
-        g_us += step * 1000000LL;
-        pthread_cond_broadcast(&g_cv);
-        pthread_mutex_unlock(&g_mx);
-        settle();
+        pass_us(step * 1000000LL);
     }
 }
 
@@ -351,6 +355,17 @@ static void sweep_gives_way(void)
     CHECK(g_fetches == MANY && on_card() == MANY, "%d fetched; the old ones are gone, the new ones are kept (%d)", g_fetches, on_card());
     pass(2 * 3600, 600);
     CHECK(on_card() == MANY, "nothing else is deleted (%d)", on_card());
+    /* 40 days later, the sweep is due while a knob rests on a picture that is not there: no matter how many are old, it does not wait */
+    set_clock(T0 + 140 * DAY_S);
+    pass_us(g_task[0].until - g_us - 100 * 1000);   /* the network worker was made first, and sleeps until its sweep */
+    svc_image_get_choosing(URL_A, g_out, 1);
+    settle();
+    pass_us(120 * 1000);
+    svc_image_get_choosing(URL_B, g_out, 2);        /* wakes it */
+    settle();
+    CHECK(on_card() == MANY && !svc_image_cached(URL_A), "first the pictures that are waited for (%d)", on_card());
+    pass_us(160 * 1000);
+    CHECK(got(URL_A) && got(URL_B) && on_card() == 2, "fetched, and then the old ones went (%d)", on_card());
 }
 static void keep_many(void)
 {
