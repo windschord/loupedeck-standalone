@@ -412,7 +412,15 @@ static void test_poll(void)
     CHECK(spotify_poll_lost(&p, 102000) && !spotify_poll_due(&p, 200000, true), "a long one: the state is not known any more");
     spotify_poll_back_off(&p, 103000, -1);
     CHECK(p.backoff_until_ms == 102000 + 3600000, "never shorter");
-    spotify_poll_kick(&p, 104000, 0);
+    memset(&p, 0, sizeof(p));
+    p.idle = true;
+    spotify_poll_done(&p, 100000, true, -1);
+    spotify_poll_back_off(&p, 110000, 3);
+    CHECK(!spotify_poll_lost(&p, 110000) && !spotify_poll_lost(&p, 120000) && !spotify_poll_lost(&p, 129999), "paused music and a pause that is over before the next poll");
+    spotify_poll_back_off(&p, 120000, 60);
+    CHECK(spotify_poll_lost(&p, 120000), "one that is not");
+    spotify_poll_kick(&p, 200000, SPOTIFY_POLL_KICK_MS);
+    CHECK(!spotify_poll_due(&p, 200100, true), "a command ended: not at once, when Spotify still reports the old state");
     p.idle = true;
     spotify_poll_reset(&p);
     CHECK(spotify_poll_due(&p, 105000, true) && !spotify_poll_lost(&p, 105000) && !p.idle, "a new account does not wait for the old one");

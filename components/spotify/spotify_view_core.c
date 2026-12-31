@@ -578,17 +578,19 @@ static int64_t interval_ms(const spotify_poll_t *p)
     return iv > SPOTIFY_POLL_MAX_MS ? SPOTIFY_POLL_MAX_MS : iv;
 }
 
+/* When the next poll is due, if there were no pause. */
+static int64_t planned(const spotify_poll_t *p, int64_t now)
+{
+    if (p->force_ms) {
+        return p->force_ms;
+    }
+    return p->last_ms == 0 ? now : p->last_ms + interval_ms(p);
+}
+
 /* Milliseconds until the next poll may start (<= 0: now), ignoring "needed". */
 static int64_t until_due(const spotify_poll_t *p, int64_t now)
 {
-    int64_t at;
-    if (p->force_ms) {
-        at = p->force_ms;
-    } else if (p->last_ms == 0) {
-        at = now;
-    } else {
-        at = p->last_ms + interval_ms(p);
-    }
+    int64_t at = planned(p, now);
     if (p->backoff_until_ms && at < p->backoff_until_ms) {
         at = p->backoff_until_ms;
     }
@@ -602,7 +604,7 @@ bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed)
 
 bool spotify_poll_lost(const spotify_poll_t *p, int64_t now_ms)
 {
-    if (!p || (!p->fails && !p->backoff_until_ms)) {
+    if (!p || (!p->fails && p->backoff_until_ms <= planned(p, now_ms))) {   /* neither a failure nor a pause that delays the next poll */
         return false;
     }
     const int64_t wait = until_due(p, now_ms);

@@ -368,9 +368,10 @@ static int fetch_cover(const char *uri, char *name, size_t name_cap, char *art, 
         spotify_album_art_url(id, url, sizeof(url));
     }
     svc_resp_t r;
-    if (url[0] && api(SVC_HTTP_GET, url, NULL, &r) == ESP_OK) {
+    if (url[0]) {
+        const esp_err_t e = api(SVC_HTTP_GET, url, NULL, &r);   /* with an error the status is 0, or 429: no token */
         const int status = r.status, after = r.retry_after;
-        if (status == 200) {
+        if (e == ESP_OK && status == 200) {
             spotify_parse_name(r.body, name, name_cap);
             spotify_parse_album_art(r.body, art, art_cap);   /* the same "images" */
         }
@@ -1512,6 +1513,12 @@ static void poll_once(void)
     CACHE_LOCK();
     before = s_np_shown;   /* compared with what the screen was last told about, not with the shared fetch cache (Berry may refresh that) */
     bool had = s_np_shown_valid;
+    const bool due = spotify_poll_due(&s_poll, mono_ms(), true);
+    if (!due) {   /* an operation ended while this waited for it: Spotify still reports the old state, so ask when it said */
+        CACHE_UNLOCK();
+        svc_io_unlock(&SPOTIFY);
+        return;
+    }
     spotify_poll_begin(&s_poll);   /* a command kicked while this runs still gets its own poll */
     CACHE_UNLOCK();
     __atomic_store_n(&s_ra429, -2, __ATOMIC_RELEASE);
