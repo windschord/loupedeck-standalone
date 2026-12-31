@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_random.h"
 #include "esp_app_desc.h"
 #include "cJSON.h"
 #include "config.h"
@@ -282,6 +283,10 @@ static time_t client_time(httpd_req_t *req)
     return t < CLIENT_TIME_MIN || t >= CLIENT_TIME_MAX ? 0 : (time_t)t;     /* e.g. milliseconds: better none than a wrong one */
 }
 
+/* Names the data on the card: another number after every start and every POST /api/storage/format. Who reads several parts of it (a
+ * backup) compares it at the end: one httpd task answers all requests, so a format lies between two of them, never inside one. */
+static uint32_t s_data_id;
+
 /* After a save or restore that worked: "history" is false if the previous version could not be kept, "changed" if there was
  * nothing new to write. */
 static esp_err_t send_saved(httpd_req_t *req)
@@ -401,6 +406,9 @@ static esp_err_t h_state(httpd_req_t *req)
     config_storage_info_t si;
     config_storage_info(&si);
     cJSON *st = cJSON_AddObjectToObject(j, "storage");
+    if (known) {
+        cJSON_AddNumberToObject(st, "data_id", s_data_id);
+    }
     cJSON_AddBoolToObject(st, "mounted", true);         /* there is no Web UI without a card */
     cJSON_AddBoolToObject(st, "degraded", si.degraded); /* true: running on RAM defaults that are not on the card */
     cJSON_AddBoolToObject(st, "config_recovered", si.config_recovered);
@@ -860,19 +868,23 @@ static const char *pc_warning(const pclink_status_t *st)
     return w;
 }
 
-static esp_err_t send_unpaired(httpd_req_t *req, esp_err_t unpaired)
+/* also: a second thing to say, "" if none */
+static esp_err_t send_unpaired(httpd_req_t *req, esp_err_t unpaired, const char *also)
 {
+    const char *w = unpair_warning(unpaired);
+    char text[512];
+    snprintf(text, sizeof(text), "%s%s", also, w ? w : "");
     cJSON *j = cJSON_CreateObject();
     cJSON_AddBoolToObject(j, "ok", true);
-    if (unpair_warning(unpaired)) {
-        cJSON_AddStringToObject(j, "warning", unpair_warning(unpaired));
+    if (text[0]) {
+        cJSON_AddStringToObject(j, "warning", text);
     }
     return send_cjson(req, j);
 }
 
 /* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts and their saved
- * values, crash reports and the PC pairing record. Destructive like pair / unpair, so password session only (an API token must
- * not be able to drop the PC link). */
+ * values, crash reports and the PC pairing record, and ends the running script (safe mode stays as it is). Destructive like pair /
+ * unpair, so password session only (an API token must not be able to drop the PC link). */
 static esp_err_t h_storage_format(httpd_req_t *req)
 {
     AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
@@ -891,25 +903,33 @@ static esp_err_t h_storage_format(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "body {\"confirm\":\"FORMAT\"} required");
     }
     bool erased = false;
+    s_data_id++;        /* also when it fails: some files may be gone */
     storage_lock();
     esp_err_t r = config_storage_format(&erased);
     script_data_clear();        /* also after an error: what is gone must not come back */
     storage_unlock();
-    if (erased) {               /* not with the storage locked: pclink takes its own lock first */
+    /* not with the storage locked: pclink takes its own lock first, the script task may wait for the card */
+    if (erased) {
         pclink_unpair();        /* its record is gone: forget it in RAM as well */
-        request_redraw();
     }
+    /* Whatever r says, the script files were the first to go. Here, not in the page: nobody may be there any more to ask for it. */
+    const bool stopped = script_stop(8000) == ESP_OK;
+    request_redraw();
     if (r != ESP_OK) {
         ESP_LOGE(TAG, "format: %s", esp_err_to_name(r));
-        return send_error(req, "500 Internal Server Error",
-                          erased ? "SD カードに消せないものが残ったか、初期設定を用意できませんでした。"
-                                   "動いていたスクリプトは止まっていません。再起動すると、残っている設定や PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
-                                 : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。もう一度全消去してください。続く時は、SD カードを確かめてください。");
+        char text[640];
+        snprintf(text, sizeof(text), "%s%s%s",
+                 erased ? "SD カードに消せないものが残ったか、初期設定を用意できませんでした。"
+                        : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。",
+                 stopped ? "動いていたスクリプトは止めました。" : "動いていたスクリプトを止められたかは確かめられませんでした。",
+                 erased ? "再起動すると、残っている設定・スクリプトや PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
+                        : "再起動すると、残っているスクリプトがまた動くことがあります。もう一度全消去してください。続く時は、SD カードを確かめてください。");
+        return send_error(req, "500 Internal Server Error", text);
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
-    request_redraw();
     /* the record on the card is gone; what can be left is one that an older firmware put in the flash */
-    return send_unpaired(req, pclink_old_pairing_gone() ? ESP_OK : ESP_ERR_NOT_FINISHED);
+    return send_unpaired(req, pclink_old_pairing_gone() ? ESP_OK : ESP_ERR_NOT_FINISHED,
+                         stopped ? "" : "スクリプトを止められたか確かめられませんでした。本体を再起動すると止まります。");
 }
 
 /* ---- scripts: /api/scripts, /api/scripts/{name}.be, /api/scripts/reload, /api/scripts/log ---- */
@@ -1080,6 +1100,7 @@ static esp_err_t h_pc_status(httpd_req_t *req)
     cJSON *j = cJSON_CreateObject();
     cJSON_AddStringToObject(j, "state", pc_state_name(st.state));
     cJSON_AddBoolToObject(j, "paired", st.paired);
+    cJSON_AddNumberToObject(j, "pairing", st.pairing);  /* for DELETE /api/pc?pairing=N */
     cJSON_AddBoolToObject(j, "time_synced", st.time_synced);
     if (st.paired) {
         cJSON_AddStringToObject(j, "agent_id", st.agent_id);
@@ -1163,9 +1184,17 @@ static esp_err_t h_pc_pair(httpd_req_t *req)
 static esp_err_t h_pc_unpair(httpd_req_t *req)
 {
     AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
-    esp_err_t r = pclink_unpair();
+    uint32_t pairing = 0;
+    const int only = webui_query_u32(req->uri, "pairing", &pairing);
+    if (only < 0) {
+        return send_error(req, "400 Bad Request", "the query must be ?pairing=N, N from GET /api/pc (or none)");
+    }
+    esp_err_t r = only ? pclink_unpair_only(pairing) : pclink_unpair();
+    if (r == ESP_ERR_INVALID_VERSION) {
+        return send_error(req, "409 Conflict", "PC アプリの登録が、画面で確かめた後に変わったため、解除しませんでした。今の相手を確かめてから、もう一度解除してください。");
+    }
     request_redraw();
-    return r == ESP_OK || r == ESP_ERR_NOT_FINISHED ? send_unpaired(req, r)
+    return r == ESP_OK || r == ESP_ERR_NOT_FINISHED ? send_unpaired(req, r, "")
                                                     : send_error(req, "500 Internal Server Error", unpair_warning(r));
 }
 
@@ -1901,6 +1930,7 @@ esp_err_t webui_start(void)
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
 
+    s_data_id = esp_random();
     httpd_handle_t srv = NULL;
     esp_err_t err = httpd_start(&srv, &cfg);
     if (err != ESP_OK) {

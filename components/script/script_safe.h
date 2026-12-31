@@ -42,6 +42,7 @@ typedef struct {
     uint32_t req_gen;       /* last generation handed out */
     uint32_t cancelled;     /* requests with generation <= this are dropped unrun (cancel only helps before they start) */
     uint32_t done_gen;      /* generation of the last published result */
+    bool stop;              /* the running script must end: not a request in the queue, so it is neither cancelled nor lost */
 } script_rl_t;
 
 uint32_t script_rl_request(script_rl_t *rl);                       /* next generation (never 0) */
@@ -49,6 +50,8 @@ bool script_rl_should_run(const script_rl_t *rl, uint32_t gen);    /* false: its
 bool script_rl_publish(script_rl_t *rl, uint32_t gen);             /* false for gen 0 (boot): nothing to publish */
 bool script_rl_is_done(const script_rl_t *rl, uint32_t gen);
 void script_rl_cancel(script_rl_t *rl, uint32_t gen);
+void script_rl_want_stop(script_rl_t *rl);
+bool script_rl_take_stop(script_rl_t *rl);                         /* true once after script_rl_want_stop() */
 
 /* ---- hard-stop streak ----
  * Consecutive hard stops count towards safe mode. Only the handler that was stopped returning normally later ends the

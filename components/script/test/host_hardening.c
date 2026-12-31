@@ -970,6 +970,12 @@ static void test_safe_mode(void)
     expect("a cancelled request does not run, the boot request always does", !script_rl_should_run(&rl, g2) && script_rl_should_run(&rl, 0));
     uint32_t g3 = script_rl_request(&rl);
     expect("a newer request runs after a cancellation", script_rl_should_run(&rl, g3) && !script_rl_is_done(&rl, g2));
+    expect("nobody asked for a stop", !script_rl_take_stop(&rl));
+    script_rl_want_stop(&rl);
+    uint32_t g4 = script_rl_request(&rl);           /* its event: its waiter gives up, then that of a reload behind it */
+    script_rl_cancel(&rl, g4);
+    script_rl_cancel(&rl, script_rl_request(&rl));
+    expect("a stop outlives the requests that were given up, and runs once", !script_rl_should_run(&rl, g4) && script_rl_take_stop(&rl) && !script_rl_take_stop(&rl));
     rl.req_gen = 0xffffffffu;
     expect("generation wraps past 0", script_rl_request(&rl) == 1);
 }

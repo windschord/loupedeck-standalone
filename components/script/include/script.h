@@ -28,7 +28,7 @@ bool script_available(void);
 /** Read what scripts have saved with ld.save(). Call after config_init(), before anything can run a script. */
 void script_data_load(void);
 /** After an attempt to delete all stored data, with storage_lock() held: if script-data.json is gone, forget the values and
- *  refuse ld.save() until the scripts are loaded again. */
+ *  refuse ld.save() until the running script is ended (script_stop()) or the scripts are loaded again. */
 void script_data_clear(void);
 /** Load main.be from SCRIPT_DIR (asynchronously). Call after config_init(). */
 esp_err_t script_start(void);
@@ -36,6 +36,10 @@ esp_err_t script_start(void);
 void script_skip_start(const char *why);
 /** Fresh VM + overlay reset (not of the saved data) + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms);
+/** The stored scripts were deleted: end the running script (fresh VM + overlay reset) and load nothing, not even a main.be that was
+ *  written meanwhile. Safe mode stays as it is. ESP_OK: nothing runs any more. ESP_ERR_TIMEOUT, ESP_ERR_NO_MEM (too many events are
+ *  waiting): the running handler has not returned yet; the script is ended when it does, before the next event. */
+esp_err_t script_stop(uint32_t timeout_ms);
 
 /* Event feed (non-blocking). id: round button 0..7 / knob hardware id 1..6. */
 void script_on_button(uint8_t button, bool pressed);
