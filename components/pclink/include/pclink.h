@@ -36,6 +36,7 @@ typedef enum { PCLINK_PAIR_IDLE = 0, PCLINK_PAIR_RUNNING, PCLINK_PAIR_OK, PCLINK
 typedef struct {
     pclink_state_t state;
     bool paired;
+    uint32_t pairing;               /* names this record for pclink_unpair_only(): another one after every pairing, unpair and restart */
     char agent_id[33];
     char agent_name[33];
     char host[64];                  /* last known address of the agent */
@@ -77,6 +78,9 @@ esp_err_t pclink_pair_start(const char *code, const char *host, uint16_t port, c
 /** Forget the pairing: disconnect, drop overlays, delete the token file. ESP_ERR_NOT_FINISHED: done, but not recorded in NVS, so that the
  *  pairing of an older firmware (pclink_old_pairing_gone()) can come back with a blank card. ESP_FAIL: the file is still there. */
 esp_err_t pclink_unpair(void);
+/** The same, but only while the record is still the one that pclink_status_t.pairing named; ESP_ERR_INVALID_VERSION: it is not, nothing was
+ *  done. */
+esp_err_t pclink_unpair_only(uint32_t pairing);
 /** mDNS scan for _ldpagent._tcp. Blocks at most min(timeout_ms, 2 s) in total; a scan younger than 5 s is answered from the
  *  cache. Returns the number of agents written to out (names are valid labels or ""). */
 size_t pclink_discover(pclink_agent_t *out, size_t max, uint32_t timeout_ms);

@@ -184,8 +184,25 @@ static void test_host_is_local(void)
     }
 }
 
+/* DELETE /api/pc?pairing=N: a condition that cannot be read must not become "no condition" */
+static void test_query_u32(void)
+{
+    static const struct { const char *uri; int r; uint32_t v; } t[] = {
+        { "/api/pc", 0, 7 }, { "/api/pc?pairing=0", 1, 0 }, { "/api/pc?pairing=42", 1, 42 }, { "/api/pc?pairing=4294967295", 1, UINT32_MAX },
+        { "/api/pc?pairing=4294967296", -1, 7 }, { "/api/pc?pairing=99999999999999999999", -1, 7 }, { "/api/pc?pairing=", -1, 7 },
+        { "/api/pc?", -1, 7 }, { "/api/pc?pairing", -1, 7 }, { "/api/pc?pairings=1", -1, 7 }, { "/api/pc?other=1", -1, 7 },
+        { "/api/pc?pairing=-1", -1, 7 }, { "/api/pc?pairing=1x", -1, 7 }, { "/api/pc?pairing=1&pairing=2", -1, 7 },
+        { "/api/pc?pairing=undefined", -1, 7 },
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        uint32_t v = 7;
+        CHECK(webui_query_u32(t[i].uri, "pairing", &v) == t[i].r && v == t[i].v, "query: %s", t[i].uri);
+    }
+}
+
 int main(void)
 {
+    test_query_u32();
     test_read();
     test_overdelivery();
     test_csrf();

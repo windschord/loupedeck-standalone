@@ -41,7 +41,7 @@
 
 | API | 内容 | 認証なしの時の違い |
 |---|---|---|
-| `GET /api/state` | IP、版、稼働時間、空きメモリ、ページ番号とページ数、保存日時、Loupedeck の接続・機種・ファームウェアの版、SD カードの状態 | シリアル番号と `storage.note` (設定の内容を引用し得る) を含めない。`authenticated` が `false` |
+| `GET /api/state` | IP、版、稼働時間、空きメモリ、ページ番号とページ数、保存日時、Loupedeck の接続・機種・ファームウェアの版、SD カードの状態 | シリアル番号、`storage.note` (設定の内容を引用し得る)、`storage.data_id` を含めない。`authenticated` が `false` |
 | `POST /api/press` | `{"key":0〜14}` か `{"button":0〜7}`。今のページでそのキー・丸ボタンに割り当て済みの動作 (アクション、スクリプトの `on_touch` / `on_button`、表示中の Spotify の曲リスト) だけを実行する | なし |
 
 * **`POST /api/actions/test` は開けない**: 実行する内容を呼び出し側が決められるので、任意の HTTP リクエスト、MQTT の送信、PC へのキー入力ができてしまう。`/api/press` は番号しか受け取らない。

@@ -31,8 +31,8 @@ function page({ answers = {}, confirms = [], refresh } = {}) {
   return { ...f, $, calls, asked, said };
 }
 const err = (m, status) => Object.assign(new Error(m), { status });
-const PC = { state: 'connected', paired: true, time_synced: true, agent_id: 'a1', agent_name: 'DESK-PC', host: '192.168.1.20', port: 47800, error: '' };
-const NONE = { state: 'unpaired', paired: false, time_synced: true, error: '' };
+const PC = { state: 'connected', paired: true, pairing: 7, time_synced: true, agent_id: 'a1', agent_name: 'DESK-PC', host: '192.168.1.20', port: 47800, error: '' };
+const NONE = { state: 'unpaired', paired: false, pairing: 8, time_synced: true, error: '' };
 const tests = [], t = (name, fn) => tests.push([name, fn]);
 
 t('state: every state of the firmware has words', () => {
@@ -62,17 +62,17 @@ t('unlink: asked first with the name of the PC and what stays; no means nothing 
   assert.strictEqual(p.$('pcUnlink').style.display, '');
   await p.$('pcUnlink').onclick();
   assert(/この本体の SD カードから、PC アプリ「DESK-PC」の登録/.test(p.asked[0]) && /PC に入っているアプリと、この本体のキー設定は消えません/.test(p.asked[0]));
-  assert(!p.calls.includes('DELETE /api/pc') && !p.$('pcUnlink').disabled);
+  assert(!p.calls.some(c => c.startsWith('DELETE')) && !p.$('pcUnlink').disabled);
 });
 t('unlink: done, and the card follows', async () => {
-  const p = page({ answers: { 'GET /api/pc': [PC, NONE], 'DELETE /api/pc': { ok: true } }, confirms: [true] });
+  const p = page({ answers: { 'GET /api/pc': [PC, NONE], 'DELETE /api/pc?pairing=7': { ok: true } }, confirms: [true] });
   await p.pcLoad(); await p.$('pcUnlink').onclick();
   assert.deepStrictEqual(p.said, [['PC アプリとの連携を解除しました', false]]);
   assert(/ありません/.test(p.$('pcState').textContent) && p.$('pcUnlink').style.display === 'none');
 });
 for (const [name, del] of [['not recorded (200)', { ok: true, warning: 'W' }], ['still on the card (500)', err('W', 500)]]) {
   t('unlink ' + name + ': said, stays in the card, and can be tried again', async () => {
-    const p = page({ answers: { 'GET /api/pc': [PC, { ...NONE, warning: 'W' }, NONE], 'DELETE /api/pc': [del, { ok: true }] }, confirms: [true, false, true] });
+    const p = page({ answers: { 'GET /api/pc': [PC, { ...NONE, warning: 'W' }, NONE], 'DELETE /api/pc?pairing=7': del, 'DELETE /api/pc?pairing=8': { ok: true } }, confirms: [true, false, true] });
     await p.pcLoad(); await p.$('pcUnlink').onclick();
     assert.deepStrictEqual(p.said, [['W', true]]);
     assert(p.$('pcWarn').textContent === 'W' && p.$('pcUnlink').style.display === '' && p.$('pcUnlink').textContent === '解除して登録を消す');
@@ -82,6 +82,15 @@ for (const [name, del] of [['not recorded (200)', { ok: true, warning: 'W' }], [
     assert( p.$('pcWarn').textContent === '' && p.$('pcUnlink').style.display === 'none');
   });
 }
+t('unlink: another PC was registered after the question: nothing is removed, and the next question names the new one', async () => {
+  const NEW = { ...PC, pairing: 9, agent_name: 'NEW-PC' };
+  const p = page({ answers: { 'GET /api/pc': [PC, NEW, NONE], 'DELETE /api/pc?pairing=7': err('変わったため', 409), 'DELETE /api/pc?pairing=9': { ok: true } }, confirms: [true, true] });
+  await p.pcLoad(); await p.$('pcUnlink').onclick();
+  assert.deepStrictEqual(p.said, [['変わったため', true]]);
+  assert(/NEW-PC/.test(p.$('pcState').textContent) && !p.$('pcUnlink').disabled);
+  await p.$('pcUnlink').onclick();
+  assert(/「NEW-PC」/.test(p.asked[1]) && p.calls.filter(c => c.startsWith('DELETE')).join() === 'DELETE /api/pc?pairing=7,DELETE /api/pc?pairing=9');
+});
 t('state cannot be read: not shown as "nothing registered"', async () => {
   const p = page({ answers: { 'GET /api/pc': err('offline') } });
   await p.pcLoad();
@@ -89,7 +98,6 @@ t('state cannot be read: not shown as "nothing registered"', async () => {
 });
 
 const FORMAT = 'POST /api/storage/format', SENT = FORMAT + ' {"confirm":"FORMAT"}';
-const RELOAD = 'POST /api/scripts/reload';
 const type = (p, w) => { p.$('fmtWord').value = w; p.$('fmtWord').oninput(); };
 t('erase: only after the word', async () => {
   const p = page();
@@ -98,10 +106,10 @@ t('erase: only after the word', async () => {
   type(p, ' 全消去 '); assert(!p.$('fmtRun').disabled);
   assert(/<button id="fmtRun" disabled>/.test(html));
 });
-t('erase: sent once, then the scripts are stopped and the page shows the defaults; the word is gone', async () => {
+t('erase: sent once, nothing else is asked of the device, and the page shows the defaults; the word is gone', async () => {
   const p = page({ answers: { [FORMAT]: { ok: true } } });
   type(p, '全消去'); await p.$('fmtRun').onclick();
-  assert.deepStrictEqual(p.calls, ['bkClear', SENT, 'POST /api/scripts/reload', 'refresh', 'font']);
+  assert.deepStrictEqual(p.calls, ['bkClear', SENT, 'refresh', 'font']);      /* no reload: it would end safe mode and run a main.be written meanwhile */
   assert(/全て消し、初期設定に戻しました。$/.test(p.$('bkMsg').textContent) && p.$('bkMsg').className === 'hint');
   assert(p.$('fmtWord').value === '' && !p.$('fmtWord').disabled && p.$('fmtRun').disabled);
 });
@@ -109,25 +117,20 @@ t('erase: what the device could not store, or what failed after it, is said', as
   for (const [answers, re, bad] of [
     [{ [FORMAT]: { ok: true, warning: 'W' } }, /戻しました。W。$/, true],
     [{ [FORMAT]: err('E。', 500) }, /^全消去を終えられませんでした: E。$/, true],
-    [{ [RELOAD]: err('S', 500) }, /戻しました。スクリプトを止められたか確かめられませんでした \(S\)。本体を再起動すると止まります。$/, true],
-    [{ [FORMAT]: err('Failed to fetch') }, /^全消去が終わったか確かめられませんでした \(Failed to fetch\)。つながったら、もう一度全消去してください。$/, true],
-    [{ [RELOAD]: { ok: false, error: 'S。' } }, /戻しました。S。$/, true],
-    [{ [RELOAD]: err('reload timed out (script busy)', 503) }, /確かめられませんでした \(reload timed out/, true],
-    [{ [RELOAD]: err('off', 503), 'GET /api/scripts': err('off', 503) }, /戻しました。$/, false],
-    [{ [RELOAD]: err('off', 503), 'GET /api/scripts': err('gone') }, /確かめられませんでした \(off\)/, true]]) {
+    [{ [FORMAT]: err('Failed to fetch') }, /^全消去が終わったか確かめられませんでした \(Failed to fetch\)。つながったら、もう一度全消去してください。$/, true]]) {
     const p = page({ answers });
     type(p, '全消去'); await p.$('fmtRun').onclick();
     assert(re.test(p.$('bkMsg').textContent), p.$('bkMsg').textContent);
     assert.strictEqual(p.$('bkMsg').className, bad ? 'err' : 'hint');
     assert(p.calls.includes('refresh') && p.calls.includes('font') && !p.$('fmtWord').disabled);
-    assert.strictEqual(p.calls.includes(RELOAD), !answers[FORMAT] || !(answers[FORMAT] instanceof Error));   /* a main.be that is left must not start */
+    assert(!p.calls.some(c => c.includes('/api/scripts')));
   }
   const p = page({ refresh: async () => { throw new Error('R'); } });
   type(p, '全消去'); await p.$('fmtRun').onclick();
   assert(/戻しました。画面の更新に失敗しました。ページを再読み込みしてください。$/.test(p.$('bkMsg').textContent));
 });
 t('erase, backup, restore and defaults: one at a time', async () => {
-  const LISTS = { 'GET /api/state': { storage: { degraded: false } }, 'GET /api/scripts': Promise.resolve([{ name: 'a.be' }]), 'GET /api/icons': Promise.resolve([{ name: 'i' }]) };
+  const LISTS = { 'GET /api/state': { storage: { degraded: false, data_id: 1 } }, 'GET /api/scripts': Promise.resolve([{ name: 'a.be' }]), 'GET /api/icons': Promise.resolve([{ name: 'i' }]) };
   let go; const wait = new Promise(r => { go = r; }), BTN = ['bkBackup', 'bkImport', 'bkApply', 'bkCancel', 'bkReset', 'save', 'fmtWord', 'fmtRun'];
   const p = page({ answers: { ...LISTS, 'GET /api/config': wait }, confirms: [true] });
   type(p, '全消去'); const running = p.bkBackup();
@@ -145,7 +148,7 @@ t('erase, backup, restore and defaults: one at a time', async () => {
   for (const b of BTN) assert(q.$(b).disabled, b);
   type(q, '全消去'); const others = [q.$('fmtRun').onclick(), q.bkBackup(), q.$('bkReset').onclick()];
   end({ ok: true }); await Promise.all([erasing, ...others]);
-  assert.deepStrictEqual(q.calls, ['bkClear', SENT, RELOAD, 'refresh', 'font']);
+  assert.deepStrictEqual(q.calls, ['bkClear', SENT, 'refresh', 'font']);
   assert(/async function bkApply\(\)\{if\(!bkState\|\|bkBusy\)return;/.test(html) && between('async function bkApply()', "$('bkApply').onclick").includes('bkHold(true);'));
   assert(/\$\('fmtWord'\)\.value='';fmtUi\(\);/.test(between('function showTab(', 'pollLog')));   /* a typed word does not wait in another tab */
 });
@@ -165,12 +168,31 @@ t('firmware: the words for what was not stored say what to do next, in the statu
   const pw = webui.slice(webui.indexOf('*pc_warning(')).split('\n}')[0];
   assert(/unpair_warning\(st->unpair_err\)/.test(pw) && /st->unreadable\) \{\s+w = st->state == PCLINK_DISABLED\s+\? "起動時の自己診断.*解除して.*\s+: "SD カードにある.*再起動すると、読めて連携が戻ることがあります。.*解除して/.test(pw));
   const fmt = webui.slice(webui.indexOf('h_storage_format(')).split('\n}')[0];
-  assert.strictEqual((fmt.match(/もう一度全消去してください。/g) || []).length, 2);
-  assert(/erased \? "[^"]*初期設定を用意できませんでした。"\s+"動いていたスクリプトは止まっていません。再起動すると、[^"]*戻ることがあります。/.test(fmt));   /* REQ-0055: what a restart brings back */
+  assert.strictEqual((fmt.match(/もう一度全消去してください。/g) || []).length, 1);
+  assert(/#define FORMAT_LEFT "再起動すると、[^"]*戻ることがあります。もう一度全消去してください。"/.test(webui) && (fmt.match(/初期設定を用意できませんでした。[^"]*" FORMAT_LEFT/g) || []).length === 2);   /* REQ-0055: what a restart brings back */
   assert(/pclink_old_pairing_gone\(\) \? ESP_OK : ESP_ERR_NOT_FINISHED/.test(fmt));
   const pc = read('pclink/pclink.c');
   assert(/s_unpair_err = r;/.test(pc) && /o->unpair_err = s_unpair_err;/.test(pc) && /s_paired = true;\s+s_unpair_err = ESP_OK;\s+s_unreadable = false;/.test(pc));
   assert(/if \(!s_lock\) \{\s+o->state = PCLINK_DISABLED;.*\s+o->unpair_err = ESP_ERR_INVALID_STATE;/.test(pc) && /r < 0\) \{\s+s_unreadable = true;/.test(pc) && /s_state = PCLINK_DISABLED;\s+s_unreadable = true;/.test(pc) && /o->unreadable = s_unreadable;/.test(pc) && /s_unreadable = s_unreadable && r == ESP_FAIL;/.test(pc));
+});
+t('firmware: an erase ends the script itself, whoever asked for it, and what was erased has another number', () => {
+  const fmt = webui.slice(webui.indexOf('h_storage_format(')).split('\n}')[0], at = x => { assert(fmt.includes(x), x); return fmt.indexOf(x); };
+  assert(at('s_data_id++;') < at('config_storage_format(&erased)') && at('storage_unlock();') < at('script_stop(') && at('script_stop(') < at('if (r != ESP_OK)'));
+  assert(/if \(erased\) \{[^}]*stopped = script_stop\(8000\) == ESP_OK;/.test(fmt) && !fmt.includes('script_reload('));
+  assert(/s_data_id = esp_random\(\);\s+httpd_handle_t srv/.test(webui) && /if \(known\) \{\s+cJSON_AddNumberToObject\(st, "data_id", s_data_id\);/.test(webui));
+  const task = read('script/script_task.c'), run = task.slice(task.indexOf('case EV_RELOAD:'), task.indexOf('case EV_CALL: {'));
+  assert(/if \(ev->a == RELOAD_STOP\) \{\s+\(void\)fresh_vm\(\);[^}]*\} else \{/.test(run));       /* neither do_reload() nor script_safe_mode_clear() */
+  const fresh = task.slice(task.indexOf('static bool fresh_vm(void)\n{')).split('\n}')[0];
+  assert(fresh.includes('script_vm_open()') && !/script_store_read|script_vm_run|safe_mode_clear/.test(fresh));
+  assert(/if \(what != RELOAD_STOP\) \{\s+portENTER_CRITICAL\(&s_rl_mux\);\s+script_rl_cancel/.test(task));
+});
+t('firmware: unlink with ?pairing=N removes only that record', () => {
+  const del = webui.slice(webui.indexOf('h_pc_unpair(')).split('\n}')[0];
+  assert(/only < 0\) \{\s+return send_error\(req, "400/.test(del) && /only \? pclink_unpair_only\(pairing\) : pclink_unpair\(\)/.test(del));
+  assert(/ESP_ERR_INVALID_VERSION\) \{\s+return send_error\(req, "409[^"]*", "[^"]*解除しませんでした。[^"]*もう一度解除してください。"/.test(del));
+  const pc = read('pclink/pclink.c'), un = pc.slice(pc.indexOf('static esp_err_t unpair(')).split('\n}')[0];
+  assert(/LOCK\(s_pair_lock\);\s+LOCK\(s_lock\);\s+if \(only && \*only != s_generation\) \{[^}]*return ESP_ERR_INVALID_VERSION;\s+\}\s+pl_wipe\(&s_pair/.test(un));
+  assert(/s_generation = esp_random\(\);\s+s_lock = lock;/.test(pc) && /o->pairing = s_generation;/.test(pc) && /s_paired = true;[\s\S]{0,160}s_generation\+\+;/.test(pc));
 });
 process.exitCode = 1;   /* a test that never ends must not pass */
 (async () => { for (const [name, fn] of tests) { try { await fn(); } catch (e) { console.error('FAIL: ' + name); throw e; } } console.log('test_pc_format_ui: ' + tests.length + ' tests OK'); process.exitCode = 0; })().catch(e => { console.error(e); process.exit(1); });

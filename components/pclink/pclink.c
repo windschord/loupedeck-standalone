@@ -78,7 +78,8 @@ static pclink_pair_state_t s_pair_state;
 static char s_pair_error[40];
 static char s_mute[4];
 static uint32_t s_dropped;
-static uint32_t s_generation;           /* bumped by unpair / a new pairing: ends the running session */
+static uint32_t s_generation;           /* bumped by unpair / a new pairing: ends the running session. Starts anywhere, so that a number from
+                                         * before a restart (pclink_status_t.pairing) names no later record */
 static volatile int s_fd = -1;
 static int s_pair_fd = -1;              /* socket of the running pairing job (protected by s_lock): unpair shuts it down */
 static uint32_t s_run_gen;              /* generation the running pairing job started under (link task only) */
@@ -1153,6 +1154,7 @@ esp_err_t pclink_init(void)
         }
         return ESP_ERR_NO_MEM;
     }
+    s_generation = esp_random();
     s_lock = lock;          /* published last: s_lock != NULL means every object exists */
     pl_ov_init(&s_ov);
     if (!pl_crypto_selftest()) {
@@ -1194,6 +1196,7 @@ void pclink_get_status(pclink_status_t *o)
     LOCK(s_lock);
     o->state = s_state;
     o->paired = s_paired;
+    o->pairing = s_generation;
     if (s_paired) {
         snprintf(o->agent_id, sizeof(o->agent_id), "%s", s_pair.agent_id);
         snprintf(o->agent_name, sizeof(o->agent_name), "%s", s_pair.agent_name);
@@ -1261,7 +1264,7 @@ esp_err_t pclink_pair_start(const char *code, const char *host, uint16_t port, c
     return ESP_OK;
 }
 
-esp_err_t pclink_unpair(void)
+static esp_err_t unpair(const uint32_t *only)
 {
     if (!s_lock) {
         return ESP_ERR_INVALID_STATE;
@@ -1270,6 +1273,11 @@ esp_err_t pclink_unpair(void)
      * the running one is cut off (its socket) and, because the generation moved, can neither commit nor report. */
     LOCK(s_pair_lock);
     LOCK(s_lock);
+    if (only && *only != s_generation) {    /* a new pairing is committed under s_pair_lock: it is either seen here or waits */
+        UNLOCK(s_lock);
+        UNLOCK(s_pair_lock);
+        return ESP_ERR_INVALID_VERSION;
+    }
     pl_wipe(&s_pair, sizeof(s_pair));
     s_paired = false;
     s_generation++;
@@ -1295,6 +1303,9 @@ esp_err_t pclink_unpair(void)
     revert_display();
     return r;
 }
+
+esp_err_t pclink_unpair(void) { return unpair(NULL); }
+esp_err_t pclink_unpair_only(uint32_t pairing) { return unpair(&pairing); }
 
 static bool target_matches(const char *target)
 {

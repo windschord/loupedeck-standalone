@@ -14,7 +14,8 @@ function page({ answers = {}, confirms = [] }) {
   const $ = id => els[id] || (els[id] = el());
   const api = async (url, opt = {}) => {
     calls.push((opt.method || 'GET') + ' ' + url);
-    const a = await answers[(opt.method || 'GET') + ' ' + url];
+    let a = await answers[(opt.method || 'GET') + ' ' + url];
+    if (a instanceof Turns) a = a.shift();
     if (a instanceof Error) throw a;
     return a === undefined ? {} : a;
   };
@@ -28,10 +29,11 @@ function page({ answers = {}, confirms = [] }) {
   const f = new Function(...names, src + '\nreturn {bkBackup,bkApply,bkParse,set:r=>{bkState=r;}};')(...names.map(k => env[k]));
   return { ...f, $, calls, asked, files, writes: () => calls.filter(c => !c.startsWith('GET ')) };
 }
+class Turns extends Array {}     // one answer after the other
 const tests = [], t = (name, fn) => tests.push([name, fn]);
 
 const LISTS = { 'GET /api/icons': [], 'GET /api/scripts': [] };
-const SAVED = { mounted: true, degraded: false, note: '' };
+const SAVED = { mounted: true, degraded: false, note: '', data_id: 5 };
 const state = o => ({ ...LISTS, 'GET /api/config': { pages: [{ name: 'X' }] }, 'GET /api/state': { storage: { ...SAVED, ...o } } });
 t('backup: nothing is asked while the settings of the card are in use', async () => {
   const p = page({ answers: state({ config_converted_from: 1, config_convert_failed: true }) });      // converted settings, only not stored
@@ -61,11 +63,24 @@ for (const [name, o] of [['broken', { config_recovered: true }], ['still in the 
   });
 }
 t('backup: without the state it is not known what the file would hold: no file', async () => {
-  for (const s of [new Error('gone'), {}, { storage: null }, { storage: {} }, { storage: { degraded: 'false' } }]) {
+  for (const s of [new Error('gone'), {}, { storage: null }, { storage: {} }, { storage: { degraded: 'false' } }, { storage: { ...SAVED, data_id: undefined } }]) {
     const p = page({ answers: { ...state({}), 'GET /api/state': s }, confirms: [true] });
     await p.bkBackup();
     assert.strictEqual(p.files.length, 0);
     assert(/失敗/.test(p.$('bkMsg').textContent));
+    assert.strictEqual(p.$('bkBackup').disabled, false);
+  }
+});
+
+t('backup: the card was erased (or the device restarted) while it was read: no file, and it is said', async () => {
+  const st = id => ({ storage: { ...SAVED, data_id: id } });
+  for (const [last, ok] of [[st(5), true], [st(6), false], [{}, false], [{ storage: {} }, false], [new Error('gone'), false]]) {
+    const p = page({ answers: { ...state({}), 'GET /api/state': Turns.of(st(5), last) } });
+    await p.bkBackup();
+    assert.strictEqual(p.files.length, ok ? 1 : 0);
+    assert.strictEqual(/保存しました/.test(p.$('bkMsg').textContent), ok);
+    if (last.storage && last.storage.data_id === 6) assert(/失敗.*全消去されたか、本体が再起動しました。.*保存していません。もう一度バックアップして/.test(p.$('bkMsg').textContent));
+    assert(p.calls.indexOf('GET /api/icons') < p.calls.lastIndexOf('GET /api/state') && p.calls.at(-1) === 'GET /api/state');    // compared after everything was read
     assert.strictEqual(p.$('bkBackup').disabled, false);
   }
 });

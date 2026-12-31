@@ -45,7 +45,7 @@ Loupedeck Live --USB(CDC-ACM)--> ESP32-P4 --Ethernet--> LAN (HTTP / MQTT / WoL)
   * ノブは回すと値を一番近いキーに表示し、押すと 0 に戻る。
   * 下部ボタンは押すと LED の色が変わり、短く振動する。
   * すべてのイベントはスクリプトログ (`GET /api/scripts/log`) に出力される。
-  * カードに config.json / main.be がある場合は効かない (全消去 `POST /api/storage/format` の後は適用される)。
+  * カードに config.json / main.be がある場合は効かない (全消去 `POST /api/storage/format` の後は適用される。main.be が入るのは、次の再読込か再起動の時)。
 
 ## ビルド / 書き込み
 
@@ -457,12 +457,12 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/backup/secrets/import` | `{"secrets":{...},"passphrase":"...","dry_run":bool}`。連携情報の検査 / 復元。サービスごとの結果 `results[]` を返す。パスフレーズ違い・改ざんは 400 |
 | GET | `/api/crashes` | 落ちた記録の要点。直近 4 件、新しい順 |
 | GET | `/api/crashes/{id}` | 記録の全文 (text/plain)。カードになければ NVS の要点だけを返す。どちらにもなければ 404 |
-| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage`, `nvs` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note`・`nvs` を含まない |
+| GET | `/api/state` | `authenticated`, IP, Loupedeck 接続状態/モデル/FW, ページ, 設定を保存した日時 `saved_at` (不明なら 0), ヒープ, `storage`, `nvs` (下記)。認証なしで応えた時は、Loupedeck のシリアル番号と `storage.note`・`storage.data_id`・`nvs` を含まない |
 | GET | `/api/icons` | アイコン一覧 `[{name,size}]` (`size` が 16200 ならキー用、10800 なら横画面用。Web UI のキー用アイコン選択は 16200 のものだけを出す) |
 | GET / POST / DELETE | `/api/icons/{name}` | アイコン取得 / 登録 (ボディは RGB565 LE の生データで、**16200 バイト** (90x90 キー用) か **10800 バイト** (60x90 横画面用)。用途はサイズで決まる) / 削除 |
-| GET | `/api/pc` | PC エージェントとの接続状態 (`state`, `paired`, 相手の名前とアドレス, ペアリングの進み具合など。トークンは返さない)。カードの記録を読めない時と、起動時の自己診断か初期化に失敗した時 (`state` が `disabled`) は、`warning` に出る |
+| GET | `/api/pc` | PC エージェントとの接続状態 (`state`, `paired`, 相手の名前とアドレス, ペアリングの進み具合など。トークンは返さない)。`pairing` は今の登録を指す番号で、ペアリング・解除・再起動のたびに変わる。カードの記録を読めない時と、起動時の自己診断か初期化に失敗した時 (`state` が `disabled`) は、`warning` に出る |
 | GET | `/api/pc/discover` | LAN 内の PC エージェントを mDNS で探す |
-| POST / DELETE | `/api/pc/pair` / `/api/pc` | ペアリング開始 `{"code","host"?,"port"?,"agent_id"?}` (202。結果は `GET /api/pc`、ペアリング済みなら 409) / 解除。要ログイン (トークン不可)。解除したことを NVS に記録できなかった時は `{"ok":true,"warning":"…"}`、カードの記録を消せなかった時は 500。どちらも、再起動か新しいペアリングまで `GET /api/pc` の `warning` にも出る |
+| POST / DELETE | `/api/pc/pair` / `/api/pc` | ペアリング開始 `{"code","host"?,"port"?,"agent_id"?}` (202。結果は `GET /api/pc`、ペアリング済みなら 409) / 解除。要ログイン (トークン不可)。解除に `?pairing=N` (`GET /api/pc` の番号) を付けると、登録がその時から変わっていれば何も消さずに 409 (付けなければ、今の登録を消す)。解除したことを NVS に記録できなかった時は `{"ok":true,"warning":"…"}`、カードの記録を消せなかった時は 500。どちらも、再起動か新しいペアリングまで `GET /api/pc` の `warning` にも出る |
 | GET / POST / DELETE | `/api/fonts/label.ttf` | ラベル用フォントの状態 / 登録 (ボディは TTF 生データ, 1KB〜3MB) / 削除。変更後は全キー再描画 |
 | GET | `/api/scripts` | スクリプト一覧 `[{name,size}]` |
 | GET / PUT / DELETE | `/api/scripts/{name}.be` | スクリプト取得 (text/plain) / 保存 (ボディはソース, 32KB まで) / 削除 |
@@ -476,7 +476,7 @@ Web UI のキー編集パネルからもアップロード/削除できる。`lo
 | POST | `/api/services/<id>/auth/start` | 認可 URL `{"url":"..."}` を返す |
 | POST | `/api/services/<id>/auth/finish` | `{"input":"<貼り付けた URL または code>"}` でトークン交換 (最大 14 秒待つ) |
 | POST | `/api/services/<id>/unlink` | 連携解除 (refresh token を消す) |
-| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直す。要ログイン (トークン不可)。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録・PC エージェントとのペアリングが全て消える。NVS にあるもの (パスワードと API トークン、外部サービスの連携、落ちた記録の要点) は残る。PC 連携を解除したことを NVS に記録できなかった時は `{"ok":true,"warning":"…"}` |
+| POST | `/api/storage/format` | SD カードの `loupedeck/` フォルダを消して初期設定で作り直し、動いていたスクリプトを止める (`main.be` は読み込まない。セーフモードはそのまま)。要ログイン (トークン不可)。ボディ `{"confirm":"FORMAT"}` 必須。設定とその履歴・アイコン・フォント・スクリプトとそのデータ・落ちた記録・PC エージェントとのペアリングが全て消える。NVS にあるもの (パスワードと API トークン、外部サービスの連携、落ちた記録の要点) は残る。PC 連携を解除したことを NVS に記録できなかった時と、スクリプトを止められたか確かめられなかった時は `{"ok":true,"warning":"…"}` |
 
 アイコン名は `[A-Za-z0-9_-]{1,32}.rgb565` (`{name}` に拡張子が無ければ自動付与)。Web UI はブラウザ上で画像を 90x90 の RGB565 LE に変換してアップロードする。
 **認証 (#14, #21)**: `/` ・`/api/health`・`/api/auth/status`・ログイン系以外は**すべて認証必須** (読み取りの GET も)。状態の確認 (`GET /api/state`) とボタン操作 (`POST /api/press`) の 2 つだけは、「アカウント」タブの「API の認証」でオフにできる (既定は必須)。ブラウザは Web UI でパスワードログイン (初回は設定画面で、Loupedeck の画面に出る 6 桁のコードが必要。パスワードは 12 文字以上、半角英数字と記号のみ)、スクリプトや PC アプリは「アカウント」タブで名前付きトークンを発行して `Authorization: Bearer <token>` で呼ぶ。仕様・保存形式・パスワードを忘れたときの物理リセット手順は [docs/AUTH.md](docs/AUTH.md)。通信は当面 HTTP (LAN 内前提) なので、盗聴され得ることには変わりない。スクリプトに書いた外部サービスのトークンは、API にログインできる人だけが読める。
@@ -544,6 +544,8 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 `/api/state` の `storage` 例: `{"mounted":true,"degraded":false,"config_recovered":false,"config_bad_saved":false,"config_invalid_kept":false,"config_converted_from":0,"config_convert_failed":false,"migrate_failed":false,"migrated":false,"note":""}`
 (`degraded`: カードにない初期設定で動いている、`migrated`: 今回の起動でフラッシュから写した)
 
+`/api/state` の `storage.data_id` は、カードのデータを指す番号 (認証した時だけ返す)。起動と全消去のたびに変わる。複数の API から読み集める時は、最初と最後で同じことを確かめると、途中で全消去されたデータの混ざりに気付ける (Web UI のバックアップがこうしている)。
+
 `/api/state` の `nvs` 例: `{"read_only":false,"links_not_saved":false,"api_auth_not_saved":false}`
 (`read_only`: 内蔵フラッシュの NVS を直せず、パスワード・API トークン・連携の変更を断っていて、落ちた記録も一覧に残らない、`links_not_saved`: 新しい連携情報を保存できておらず、再起動すると連携が切れることがある、`api_auth_not_saved`: 「API の認証」を必須に戻したことを保存できておらず、再起動するとオフに戻る)
 
@@ -572,8 +574,8 @@ SD カードを使わなくなったら、**Web UI の「バックアップ」�
 | 連携先が裏で新しい更新トークンに替えた | Web UI の上と「連携」タブ | 今は使える。再起動すると連携が切れることがある。連携を使うたびに保存し直す |
 | 連携の解除 | 操作した画面のエラーと「連携」タブ | 今は止まっている。再起動すると連携が戻る |
 | PC アプリとの連携の解除 | 「連携」タブ (全消去で印だけ書けなかった時は「バックアップ」タブにも) | 今は止まっている。SD カードの登録を消せなかった時は、再起動すると連携が戻ることがある。内蔵フラッシュに印を書けなかった時は、別のカードを挿すと、以前のファームウェアの時の連携が戻ることがある |
-| SD カードの全消去 | 「バックアップ」タブ | 動いていたスクリプトは止まらない。再起動すると、残っている設定や PC アプリとの連携が戻ることがある (消し始められなかった時は、今までの設定のまま)。もう一度全消去する |
-| セーフモードの解除 (「スクリプト」タブの再読込と、「バックアップ」タブの復元と全消去の最後) | 操作した画面のエラー | 解除しない。`main.be` は読み込まない |
+| SD カードの全消去 | 「バックアップ」タブ | 動いていたスクリプトは止める。再起動すると、残っている設定・スクリプトや PC アプリとの連携が戻ることがある (消し始められなかった時は、今までの設定とスクリプトのまま)。もう一度全消去する |
+| セーフモードの解除 (「スクリプト」タブの再読込と、「バックアップ」タブの復元の最後) | 操作した画面のエラー | 解除しない。`main.be` は読み込まない |
 | スクリプトが止まらずセーフモードに入った | 「スクリプト」タブのログ | 電源を切るとセーフモードが終わる |
 | NVS を直せないか書き込めず、読むだけにした | Web UI の上 | 変更を断る。落ちた記録も一覧に残らない。再起動すると、直すことをもう一度試す。直らなければ、ファームウェアを書き直す |
 

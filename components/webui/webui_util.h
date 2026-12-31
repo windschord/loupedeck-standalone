@@ -56,6 +56,14 @@ bool webui_origin_matches_host(const char *origin, const char *host);
  */
 bool webui_host_is_local(const char *host);
 
+/* ---- query ---- */
+
+/**
+ * The query of a request URI, if it is exactly "?key=<decimal number that fits 32 bits>": 1 and *out. 0: there is no query. -1: anything
+ * else, so that a condition which cannot be read is never taken for none.
+ */
+int webui_query_u32(const char *uri, const char *key, uint32_t *out);
+
 #ifdef __cplusplus
 }
 #endif
