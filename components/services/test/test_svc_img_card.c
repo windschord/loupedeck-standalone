@@ -113,6 +113,8 @@ static void test_file(void)
           s[SVC_CARD_SLOTS - 1].at == T0 + 5 && s[1].key == 0, "known after a restart");
     CHECK(svc_card_read(PATH, &k, 0, 11, got) == SVC_CARD_OK && !memcmp(got, a, sizeof(a)), "read");
     CHECK(svc_card_read(PATH, &k, SVC_CARD_SLOTS - 1, 22, got) == SVC_CARD_OK && !memcmp(got, b, sizeof(b)), "the last place, too");
+    CHECK(svc_card_write(PATH, &k, 1, 33, T0, b) == SVC_CARD_OK && svc_card_read(PATH, &k, 0, 11, got) == SVC_CARD_OK &&
+          svc_card_wipe(PATH, 1) == SVC_CARD_OK && svc_card_read(PATH, &k, 0, 11, got) == SVC_CARD_OK, "the next place is another one");
     CHECK(svc_card_read(PATH, &k, 0, 22, got) == SVC_CARD_NONE, "another picture is there now");
     CHECK(svc_card_scan(PATH, &other, s) == SVC_CARD_OK && s[0].key == 0 && svc_card_read(PATH, &other, 0, 11, got) == SVC_CARD_NONE,
           "what another key wrote does not count");
