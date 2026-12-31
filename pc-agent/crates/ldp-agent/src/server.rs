@@ -178,11 +178,12 @@ async fn connection_inner(stream: TcpStream, core: &Arc<Core>, session: &mut Ses
                 }
                 if !synced && session.device().is_some() {
                     synced = true;
-                    // authenticated: send the current state (counter starts at 1)
-                    for (k, v) in core.state_snapshot() {
-                        if push_state(&mut ws, core, session, &k, &v).await.is_err() {
-                            return;
-                        }
+                    // authenticated: send the current state (counter starts at
+                    // 1). It contains the changes queued until now; they must
+                    // not follow it, or old volumes would show up again.
+                    events = core.subscribe();
+                    if push_snapshot(&mut ws, core, session).await.is_err() {
+                        break;
                     }
                 }
             }
@@ -236,10 +237,30 @@ async fn connection_inner(stream: TcpStream, core: &Arc<Core>, session: &mut Ses
             }
             Ev::Ui(Err(broadcast::error::RecvError::Lagged(_))) => {}
             Ev::Ui(Err(_)) => break,
-            Ev::State(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            Ev::State(Err(broadcast::error::RecvError::Lagged(_))) => {
+                // The device reads slowly and changes were dropped. All states
+                // share the queue: a turning volume knob may have pushed out
+                // the last mute change, so send everything again.
+                events = core.subscribe();
+                if push_snapshot(&mut ws, core, session).await.is_err() {
+                    break;
+                }
+            }
             Ev::State(Err(_)) => break,
         }
     }
+}
+
+/// Send the current value of every known state.
+async fn push_snapshot(
+    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+    core: &Arc<Core>,
+    session: &mut Session,
+) -> Result<(), ()> {
+    for (k, v) in core.state_snapshot() {
+        push_state(ws, core, session, &k, &v).await?;
+    }
+    Ok(())
 }
 
 /// Send one `state` event followed by the display messages of the rules it

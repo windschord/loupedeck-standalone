@@ -636,6 +636,51 @@ async fn volume_follows_the_pc_without_touching_mute_rules() {
     let _ = stop.send(true);
 }
 
+/// Changes between connecting and authenticating are only in the snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn volume_changes_before_authentication_are_not_replayed() {
+    let core = test_core(&Rec::default());
+    let (url, stop) = start(&core).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    // an answer proves that the connection is served (subscribed)
+    assert_eq!(rpc(&mut ws, "garbage".into()).await["err"], "BAD_REQUEST");
+    for v in ["10", "20", "30"] {
+        core.publish_state("volume", v);
+    }
+    pair_over_ws(&mut ws, &core, 2).await;
+    assert_eq!(next_event_text(&mut ws).await, "volume=30");
+    core.publish_state("volume", "31");
+    assert_eq!(next_event_text(&mut ws).await, "volume=31");
+    let _ = stop.send(true);
+}
+
+/// A device that cannot keep up with a turning volume knob still learns the
+/// latest value of every state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mute_change_is_not_lost_in_a_flood_of_volume_changes() {
+    let core = test_core(&Rec::default());
+    let (url, stop) = start(&core).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    pair_over_ws(&mut ws, &core, 2).await;
+    for i in 0..4000 {
+        if i == 2000 {
+            core.publish_state("mute", "1");
+        }
+        core.publish_state("volume", &(i % 100).to_string());
+    }
+    core.publish_state("volume", "100");
+    let mut muted = false;
+    loop {
+        match next_event_text(&mut ws).await.as_str() {
+            "mute=1" => muted = true,
+            "volume=100" => break,
+            _ => {}
+        }
+    }
+    assert!(muted, "the mute change was lost");
+    let _ = stop.send(true);
+}
+
 /// An OS call that never returns must not stop the mute state or the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hanging_volume_probe_stops_only_the_volume() {
