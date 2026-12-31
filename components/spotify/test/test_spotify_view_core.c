@@ -62,7 +62,27 @@ static void test_icons(void)
     }
     CHECK(spotify_op_needs_state("play_pause") && spotify_op_needs_state("shuffle") && spotify_op_needs_state("repeat") &&
           spotify_op_needs_state("now_playing"), "state ops");
-    CHECK(!spotify_op_needs_state("next") && !spotify_op_needs_state("volume_up") && !spotify_op_needs_state(NULL), "stateless ops");
+    CHECK(spotify_op_needs_state("next") && spotify_op_needs_state("volume_up"), "ops that need a player");
+    CHECK(!spotify_op_needs_state("transfer_device") && !spotify_op_needs_state(NULL), "stateless ops");
+}
+
+/* REQ-0061 */
+static void test_needs_device(void)
+{
+    int without = 0;
+    for (int i = 0; i < SPOTIFY_NOPS; i++) {
+        without += !spotify_op_needs_device(SPOTIFY_OPS[i].id, false);
+    }
+    CHECK(without == 2 && !spotify_op_needs_device("transfer_device", false) && !spotify_op_needs_device("now_playing", false), "%d ops work without a player", without);
+    CHECK(!spotify_op_needs_device("track_list_page", true) && spotify_op_needs_device("play_playlist", true) && !spotify_op_needs_device(NULL, false),
+          "the page of a given list opens without a player");
+    static const struct { const char *id; bool idle, failed; } modes[] = {
+        { "track", true, true }, { "volume", true, true }, { "seek", true, true }, { "playlist", false, true }, { "song", false, true }, { "device", false, false },
+    };
+    CHECK(sizeof(modes) / sizeof(modes[0]) == SPOTIFY_NMODES, "every mode");
+    for (int i = 0; i < SPOTIFY_NMODES; i++) {
+        CHECK(spotify_mode_needs_device(modes[i].id, false) == modes[i].idle && spotify_mode_needs_device(modes[i].id, true) == modes[i].failed, "mode %s", modes[i].id);
+    }
 }
 
 /* REQ-0042 */
@@ -428,6 +448,7 @@ int main(void)
     test_idle_list();
     test_icons();
     test_op_state();
+    test_needs_device();
     test_caption();
     test_layout();
     test_urls();

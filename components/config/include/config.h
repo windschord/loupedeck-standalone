@@ -90,7 +90,7 @@ typedef struct {
     uint8_t icon_r, icon_g, icon_b;     /* built-in icon; default: label colour */
     uint8_t state;              /* config_key_state_t */
     char state_text[16];        /* up to 2 ASCII characters stand in the place of the dot; longer = not shown */
-    bool dimmed;                /* built-in icon and label in grey: the key cannot do anything at the moment */
+    bool dimmed;                /* in grey, a picture darker: the key cannot do anything at the moment */
     bool notice;                /* the label is not a name but what the device itself has to say: as small as it takes to be whole */
     /* RAM image drawn instead of `icon` (PC agent overlay, docs/PC_AGENT_PROTOCOL.md section 10): RGB565 LE, 90x90 for a key.
      * NULL = none. Only valid for the duration of the render call; image_gen changes whenever the pixels do (signature). */
@@ -108,7 +108,8 @@ typedef struct {
     char label[48];             /* UTF-8, <= 47 bytes */
     uint8_t label_r, label_g, label_b;  /* default white */
     uint8_t icon_r, icon_g, icon_b;     /* built-in icon and bar beside it; default: label colour */
-    bool dimmed;                /* built-in icon and text in grey: turning the knob does nothing at the moment */
+    bool dimmed;                /* in grey: turning the knob does nothing at the moment */
+    bool notice;                /* the text tells why (see config_key_t) */
     char base_label[48];        /* the configured label, for a service dial that shows a symbol or a value instead of a text */
     uint8_t label_size;         /* config_label_size_t, default small (60px wide) */
     uint8_t label_pos;          /* config_label_pos_t, default center (top while a value is shown) */

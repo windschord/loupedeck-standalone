@@ -558,6 +558,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             config_get_key(-1, i, &k);
             pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
             if (k.present) {
+                const unsigned own = (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0);
                 /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon, nor over a picture from the PC) */
                 cJSON *act = config_dup_key_action(-1, i);
                 if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
@@ -568,7 +569,13 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                         strlcpy(k.state_text, text, sizeof(k.state_text));
                     }
                 }
-                has_face = act && !k.image565 && services_key_face(act, (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0), img, &f);
+                has_face = act && !k.image565 && services_key_face(act, own, img, &f);
+                const char *why = act && !k.image565 ? services_key_blocked(act) : NULL;
+                if (why) {   /* REQ-0061: the icon still tells which key it is */
+                    k.dimmed = k.notice = true;
+                    k.state = k.state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;
+                    strlcpy(k.label, why, sizeof(k.label));
+                }
                 cJSON_Delete(act);
             }
         }
@@ -625,6 +632,9 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             if (!strcmp(own, d.label)) {
                 d.name = services_side_name(id, run_text, sizeof(run_text));
                 d.run = run_text[0] ? run_text : NULL;
+                if (services_side_blocked(id)) {   /* REQ-0061 */
+                    d.dimmed = d.notice = true;
+                }
             }
             svc_side_face_t sf;
             const bool builtin = config_icon_builtin(d.icon) != NULL;

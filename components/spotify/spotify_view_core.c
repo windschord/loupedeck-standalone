@@ -6,9 +6,19 @@
 
 /* ---------------------------------------------------------------- key icons */
 
+bool spotify_op_needs_device(const char *op, bool has_uri)
+{
+    return op && strcmp(op, "transfer_device") && strcmp(op, "now_playing") && !(has_uri && !strcmp(op, "track_list_page"));
+}
+
+bool spotify_mode_needs_device(const char *mode, bool failed)
+{
+    return mode && strcmp(mode, "device") && (failed || (strcmp(mode, "playlist") && strcmp(mode, "song")));
+}
+
 bool spotify_op_needs_state(const char *op)
 {
-    return op && (!strcmp(op, "play_pause") || !strcmp(op, "shuffle") || !strcmp(op, "repeat") || !strcmp(op, "now_playing"));
+    return op && (spotify_op_needs_device(op, false) || !strcmp(op, "now_playing"));
 }
 
 bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out)
