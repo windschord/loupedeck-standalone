@@ -13,8 +13,8 @@ from gen_sd_message import H, W, cell
 MESSAGES = {    # one entry per key
     "or": ["または"],
     "acquiring": ["IP", "アドレス", "を取得", "中です"],
-    "no_cable": ["LAN", "ケーブル", "を挿して", "ください"],
-    "failed": ["有線LAN", "を使え", "ません", ""],
+    "no_cable": ["LAN", "ケー\nブル", "を挿して", "ください"],
+    "failed": ["有線\nLAN", "を使え", "ません", ""],
 }
 
 

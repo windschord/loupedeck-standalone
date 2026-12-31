@@ -12,25 +12,26 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 88, 48  # cell inside a 90x90 key; W is a multiple of 8
+TEXT_W = 78     # the frame of the device covers 5 px on every side of a key; the text keeps 1 more
+SIZE = 22       # of every text: one that is too wide needs a line break, not smaller letters
 # One entry per key: message -> row -> up to 4 keys (the smallest key grid has 4 columns)
 MESSAGES = {
     "no_card": [["SD", "カード", "を挿して", "ください"]],
-    "unreadable": [["SD", "カードを", "読めま", "せん"], ["FAT32で", "フォー\nマット", "して", "ください"]],
+    "unreadable": [["SD", "カードを", "読めま", "せん"], ["FAT32\nで", "フォー\nマット", "して", "ください"]],
     "old_firmware": [["新しい", "ファーム\nウェアを", "書き\n込んで", "ください"]],
 }
 
 
 def cell(font_path, text):
-    for size in range(22, 9, -1):
-        font = ImageFont.truetype(font_path, size)
-        img = Image.new("1", (W, H), 0)
-        draw = ImageDraw.Draw(img)
-        x0, y0, x1, y1 = draw.multiline_textbbox((0, 0), text, font=font, align="center", spacing=2)
-        if x1 - x0 <= W and y1 - y0 <= H:
-            draw.multiline_text(((W - (x1 - x0)) // 2 - x0, (H - (y1 - y0)) // 2 - y0), text, fill=1, font=font,
-                                align="center", spacing=2)
-            return img
-    raise SystemExit(f"text does not fit: {text!r}")
+    font = ImageFont.truetype(font_path, SIZE)
+    img = Image.new("1", (W, H), 0)
+    draw = ImageDraw.Draw(img)
+    x0, y0, x1, y1 = draw.multiline_textbbox((0, 0), text, font=font, align="center", spacing=2)
+    if x1 - x0 > TEXT_W or y1 - y0 > H:
+        raise SystemExit(f"text does not fit: {text!r}, {x1 - x0} x {y1 - y0} px")
+    draw.multiline_text(((W - (x1 - x0)) // 2 - x0, (H - (y1 - y0)) // 2 - y0), text, fill=1, font=font,
+                        align="center", spacing=2)
+    return img
 
 
 def main():
