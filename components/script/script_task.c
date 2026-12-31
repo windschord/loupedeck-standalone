@@ -102,7 +102,7 @@ typedef struct {
 
 typedef struct {
     uint8_t type;
-    int32_t a, b;           /* EV_RELOAD: a = 1 user request, b = request generation (0 = boot) */
+    int32_t a, b;           /* EV_RELOAD: a = RELOAD_*, b = request generation (0 = boot) */
     char name[48];          /* EV_PAGE: page name, captured together with the index a */
     cJSON *json;            /* EV_CALL: owned copy of the action */
     call_wait_t *wait;      /* EV_CALL from script_action_test(), else NULL */
@@ -116,6 +116,7 @@ static void wait_release(call_wait_t *w)
     }
 }
 
+enum { RELOAD_BOOT = 0, RELOAD_USER, RELOAD_STOP /* load nothing */ };
 enum { H_BUTTON = 1, H_KNOB = 2, H_KNOB_PRESS = 4, H_TOUCH = 8, H_PAGE = 16, H_TICK = 32 };
 
 #define QUEUE_LEN      32
@@ -509,7 +510,8 @@ static void recover_vm(void)
     }
 }
 
-static void do_reload(bool autoload_allowed)
+/* End the running script: overlays gone, empty VM. */
+static bool fresh_vm(void)
 {
     s_has = 0;
     s_reload_err[0] = 0;
@@ -522,6 +524,14 @@ static void do_reload(bool autoload_allowed)
     if (!script_vm_open()) {
         strlcpy(s_reload_err, "cannot create Berry VM (out of memory)", sizeof(s_reload_err));
         script_log("ERROR: %s", s_reload_err);
+        return false;
+    }
+    return true;
+}
+
+static void do_reload(bool autoload_allowed)
+{
+    if (!fresh_vm()) {
         return;
     }
     if (!autoload_allowed) {
@@ -655,17 +665,20 @@ static void handle(const ev_t *ev)
 {
     switch (ev->type) {
     case EV_RELOAD:
-        /* a ev->a == 1 reload is requested by the user: it runs main.be even in safe mode and ends safe mode
-         * (if it crashes again, the next boot detects that and re-enters it) */
+        /* RELOAD_USER runs main.be even in safe mode and ends safe mode (if it crashes again, the next boot detects that and
+         * re-enters it). RELOAD_STOP does neither: deleting the scripts is not a wish to run one. */
         if (!script_rl_should_run(&s_rl, (uint32_t)ev->b)) {
             script_log("reload request dropped: its caller had already given up");
             break;
         }
-        if (ev->a == 1) {
+        if (ev->a != RELOAD_BOOT) {
             s_streak.count = 0;   /* a deliberate reload starts over */
         }
-        {
-            const esp_err_t cleared = ev->a == 1 && s_safe ? script_safe_mode_clear() : ESP_OK;
+        if (ev->a == RELOAD_STOP) {
+            (void)fresh_vm();       /* without memory for an empty VM the old one is closed all the same */
+            script_log("scripts stopped: the data on the SD card was deleted");
+        } else {
+            const esp_err_t cleared = ev->a == RELOAD_USER && s_safe ? script_safe_mode_clear() : ESP_OK;
             if (cleared != ESP_OK) {    /* main.be is not loaded */
                 strlcpy(s_reload_err, script_safe_mode_clear_error(cleared), sizeof(s_reload_err));
             } else {
@@ -827,7 +840,7 @@ static void supervisor_cb(void *arg)
     esp_restart();
 }
 
-esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
+static esp_err_t request_reload(int32_t what, char *err, size_t err_len, uint32_t timeout_ms)
 {
     if (!s_ready || !s_q || !s_rl_lock) {
         if (err && err_len) {
@@ -847,7 +860,7 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
     esp_err_t ret = ESP_ERR_TIMEOUT;
     uint32_t gen = script_rl_request(&s_rl);
     xEventGroupClearBits(s_eg, BIT_RELOAD_DONE);
-    ev_t e = { .type = EV_RELOAD, .a = 1, .b = (int32_t)gen };
+    ev_t e = { .type = EV_RELOAD, .a = what, .b = (int32_t)gen };
     if (xQueueSend(s_q, &e, pdMS_TO_TICKS(200)) != pdTRUE) {
         ret = ESP_ERR_NO_MEM;
         goto out;
@@ -856,10 +869,13 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
         TickType_t used = xTaskGetTickCount() - start;
         TickType_t left = used >= total ? 0 : total - used;
         if (!(xEventGroupWaitBits(s_eg, BIT_RELOAD_DONE, pdTRUE, pdFALSE, left) & BIT_RELOAD_DONE)) {
-            /* it stays in the queue: cancel it, or it would run later (and could lift safe mode) after we said "failed" */
-            portENTER_CRITICAL(&s_rl_mux);
-            script_rl_cancel(&s_rl, gen);   /* only effective while it has not started running */
-            portEXIT_CRITICAL(&s_rl_mux);
+            /* it stays in the queue: cancel it, or it would run later (and could lift safe mode) after we said "failed". A stop is
+             * wanted even late; what is queued behind it still runs after it. */
+            if (what != RELOAD_STOP) {
+                portENTER_CRITICAL(&s_rl_mux);
+                script_rl_cancel(&s_rl, gen);   /* only effective while it has not started running */
+                portEXIT_CRITICAL(&s_rl_mux);
+            }
             if (err && err_len) {
                 strlcpy(err, "reload timed out (script busy)", err_len);
             }
@@ -882,6 +898,17 @@ esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms)
 out:
     xSemaphoreGive(s_rl_lock);
     return ret;
+}
+
+esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms) { return request_reload(RELOAD_USER, err, err_len, timeout_ms); }
+
+esp_err_t script_stop(uint32_t timeout_ms)
+{
+    if (!s_ready) {
+        return ESP_OK;      /* no script engine: nothing runs */
+    }
+    esp_err_t r = request_reload(RELOAD_STOP, NULL, 0, timeout_ms);
+    return r == ESP_FAIL ? ESP_OK : r;      /* no memory for the empty VM, but the script is gone */
 }
 
 /* REQ-0014: run main.be on a dedicated task */

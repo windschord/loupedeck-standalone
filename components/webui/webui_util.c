@@ -112,3 +112,29 @@ bool webui_csrf_ok(const char *ld_header, const char *origin, const char *host)
     }
     return true; /* no Origin: not a browser cross-site request (curl, scripts) */
 }
+
+int webui_query_u32(const char *uri, const char *key, uint32_t *out)
+{
+    const char *q = strchr(uri, '?');
+    if (!q) {
+        return 0;
+    }
+    const size_t kl = strlen(key);
+    if (strncmp(q + 1, key, kl) != 0 || q[1 + kl] != '=') {
+        return -1;
+    }
+    const char *p = q + 1 + kl + 1;
+    uint64_t v = 0;
+    const size_t digits = strspn(p, "0123456789");
+    if (digits == 0 || digits > 10 || p[digits]) {
+        return -1;
+    }
+    for (size_t i = 0; i < digits; i++) {
+        v = v * 10 + (uint64_t)(p[i] - '0');
+    }
+    if (v > UINT32_MAX) {
+        return -1;
+    }
+    *out = (uint32_t)v;
+    return 1;
+}

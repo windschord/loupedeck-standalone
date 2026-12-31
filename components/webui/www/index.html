@@ -858,7 +858,7 @@ async function pcLoad(){const s=$('pcState'),w=$('pcWarn'),b=$('pcUnlink');let p
  const m=pcMsg(p);s.textContent=m.text;s.style.color=m.ok?'#8f8':p.paired?'#fc8':'';w.textContent=p.warning||'';
  b.textContent=p.paired?'PC アプリとの連携を解除':'解除して登録を消す';b.style.display=p.paired||p.warning?'':'none';b.disabled=false;
  b.onclick=async()=>{if(!confirm(pcAsk(p)))return;b.disabled=true;
-  try{const r=await api('/api/pc',{method:'DELETE'});msg(r.warning||'PC アプリとの連携を解除しました',!!r.warning);}catch(e){msg(e.message,1);}
+  try{const r=await api('/api/pc?pairing='+p.pairing,{method:'DELETE'});msg(r.warning||'PC アプリとの連携を解除しました',!!r.warning);}catch(e){msg(e.message,1);}
   await pcLoad();};}
 /* ---- scripts tab ---- */
 /* scrLoaded = the file whose text is in the editor (null: none), scrClean = that text as loaded/saved. Saving always
@@ -1128,7 +1128,7 @@ async function bkBackup(){if(bkBusy)return;bkLogClear();const inc=$('bkSecInc').
  if(inc&&!enc&&!confirm('連携情報 (refresh token) を暗号化せずにファイルへ保存します。ファイルを持っている人は、連携を解除するまであなたのアカウントでサービスを操作できます。続けますか?'))return;
  bkHold(true);
  try{const st=(await api('/api/state')).storage;
-  if(!st||typeof st.degraded!=='boolean')throw new Error('本体の設定の状態が分かりません');
+  if(!st||typeof st.degraded!=='boolean'||typeof st.data_id!=='number')throw new Error('本体の設定の状態が分かりません');
   const ns=bkNotSaved(st);
   if(ns&&!confirm(ns.text+'\n\n'+ns.how+'このままバックアップしますか?')){bkNote('バックアップをやめました');return;}
   bkNote('バックアップを作成中…');
@@ -1140,6 +1140,8 @@ async function bkBackup(){if(bkBusy)return;bkLogClear();const inc=$('bkSecInc').
   if(inc){bkNote(enc?'連携情報を暗号化中… (数秒かかります)':'連携情報を取得中…');
    secrets=await bkJson('/api/backup/secrets','POST',enc?{encrypt:true,passphrase:$('bkPw').value}:{encrypt:false});
    bkLog('連携情報 ('+(enc?'暗号化':'平文')+')','ok');}
+  /* erased meanwhile (from another page): the lists above may be empty while the settings are the old ones */
+  if((await api('/api/state')).storage.data_id!==st.data_id)throw new Error('作成している間に、別の画面から SD カードが全消去されたか、本体が再起動しました。ファイルは保存していません。もう一度バックアップしてください');
   const now=new Date(),text=JSON.stringify(bkBuild({config,scripts,icons,secrets,now}));
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.download=bkFileName(now);document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),10000);
@@ -1228,15 +1230,10 @@ $('fmtRun').onclick=async()=>{if(bkBusy||$('fmtWord').value.trim()!=='全消去'
  const said=[];let bad=false;
  try{const w=(await bkJson('/api/storage/format','POST',{confirm:'FORMAT'})).warning;said.push('SD カードの設定とデータを全て消し、初期設定に戻しました');if(w)said.push(w);}
  catch(e){bad=true;said.push(e.status?'全消去を終えられませんでした: '+e.message:'全消去が終わったか確かめられませんでした ('+e.message+')。つながったら、もう一度全消去してください');}
- /* the scripts that are gone must not go on running. Not after a failure: a main.be that is left would start again */
- if(!bad)try{const r=await api('/api/scripts/reload',{method:'POST'});if(r&&r.ok===false)said.push(r.error||'スクリプトエラー');}   /* safe mode could not be ended */
- catch(e){if(!await scrOff(e))said.push('スクリプトを止められたか確かめられませんでした ('+e.message+')。本体を再起動すると止まります');}
  try{await bkRefreshUi();}catch(e){said.push('画面の更新に失敗しました。ページを再読み込みしてください');}
  await fontInfo();
  bkNote(said.map(t=>t.replace(/。?$/,'。')).join(''),bad||said.length>1);
  bkHold(false);};
-/* 503 of the reload: also "busy" and "timed out". Only without the script engine there is nothing to stop, and then the list is 503 as well */
-async function scrOff(e){if(e.status!==503)return false;try{await api('/api/scripts');}catch(x){return x.status===503;}return false;}
 async function startApp(){msg('');const first=!appStarted;appStarted=true;if(!first)showTab('cfg');
  /* also after a new login: showAuth() has emptied cfg, and saving that would replace the settings */
  try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
