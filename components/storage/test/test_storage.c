@@ -13,6 +13,7 @@ static int s_fail, s_checks;
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
 #define N (SD_MESSAGE_KEY_SIZE * SD_MESSAGE_KEY_SIZE)
+#define FRAME 5   /* px that the frame of the device covers on every side of a key */
 
 static int lit(sd_message_t message, int index, int cols, int rows)
 {
@@ -23,6 +24,8 @@ static int lit(sd_message_t message, int index, int cols, int rows)
     int n = 0;
     for (int i = 1; i <= N; i++) {
         CHECK(px[i] == 0 || px[i] == 0xffff);
+        const int x = (i - 1) % SD_MESSAGE_KEY_SIZE, y = (i - 1) / SD_MESSAGE_KEY_SIZE, last = SD_MESSAGE_KEY_SIZE - FRAME;
+        CHECK(px[i] == 0 || (x >= FRAME && x < last && y >= FRAME && y < last));
         n += px[i] != 0;
     }
     return n;

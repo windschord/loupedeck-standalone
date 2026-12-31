@@ -164,6 +164,20 @@ static bool blank(const ip_view_t *v, int idx, int cols)
     return ip_view_cell(v, idx, cols, 3, &c) && !c.text[0] && !c.bits;
 }
 
+/* The frame of the device covers 5 px on every side of a key: no part of a bitmap may be there. */
+static bool inside_frame(const ip_cell_t *c)
+{
+    static uint16_t px[IP_CELL_SIZE * IP_CELL_SIZE];
+    ip_cell_draw(c, px);
+    for (int i = 0; i < IP_CELL_SIZE * IP_CELL_SIZE; i++) {
+        const int x = i % IP_CELL_SIZE, y = i / IP_CELL_SIZE;
+        if (px[i] != c->bg565 && (x < 5 || x >= IP_CELL_SIZE - 5 || y < 5 || y >= IP_CELL_SIZE - 5)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void test_ready(void)
 {
     ip_view_t v = view();
@@ -173,7 +187,7 @@ static void test_ready(void)
             CHECK(blank(&v, i, cols));
         }
         ip_cell_t c;
-        CHECK(ip_view_cell(&v, 2 * cols, cols, 3, &c) && c.bits);
+        CHECK(ip_view_cell(&v, 2 * cols, cols, 3, &c) && c.bits && inside_frame(&c));
         CHECK(shows(&v, 2 * cols + 1, cols, "loupedeck") && shows(&v, 2 * cols + 2, cols, "-standalone") && shows(&v, 2 * cols + 3, cols, ".local"));
     }
     CHECK(blank(&v, 4, 5) && blank(&v, 14, 5));
@@ -211,7 +225,7 @@ static void test_no_address(void)
         v.net = nets[n];
         ip_cell_t c;
         for (int i = 0; i < 4; i++) {
-            CHECK(ip_view_cell(&v, i, 4, 3, &c) && c.bits && !c.text[0]);
+            CHECK(ip_view_cell(&v, i, 4, 3, &c) && c.bits && !c.text[0] && inside_frame(&c));
             seen[n] = i == 0 ? c.bits : seen[n];
         }
         for (int i = 4; i < 12; i++) {
