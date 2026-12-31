@@ -162,6 +162,36 @@ int main(void)
     EXPECT(render_ttf_check(T, sz) == NULL);
     T[F.o_sub + 9] = 4;                                      EXPECT(render_ttf_check(T, sz) != NULL);
 
+    /* the tables for kerning are taken out of the directory, and nothing else changes */
+    enum { EXTRA = 3 };
+    static const char tags[EXTRA][5] = { "GPOS", "kern", "GPOS" };
+    static uint8_t K[2048], W[2048];
+    const size_t dir = 12 + 16 * 7, add = 16 * EXTRA, ksz = sz + add + 12;
+    memcpy(K, F.b, dir);
+    memcpy(K + dir + add, F.b + dir, sz - dir);
+    w16(K + 4, 7 + EXTRA);
+    for (int i = 0; i < 7; i++) {
+        uint8_t *r = K + 12 + 16 * i + 8;
+        w32(r, (uint32_t)(((uint32_t)r[2] << 8 | r[3]) + add));
+    }
+    for (int i = 0; i < EXTRA; i++) {
+        add_dir(K, 7 + i, tags[i], sz + add, 12);   /* 12 bytes behind the font */
+        w32(K + 12 + 16 * (7 + i) + 4, 0x01020304u);  /* checksum: must stay */
+    }
+    w16(K + sz + add + 8, 10);                               /* an empty lookup list */
+    memcpy(W, K, sizeof(W));
+    for (int i = 0; i < EXTRA; i++) {
+        memset(W + 12 + 16 * (7 + i), 0, 4);
+    }
+    memcpy(T, K, sizeof(T));
+    EXPECT(render_ttf_check(T, ksz) == NULL);
+    EXPECT(memcmp(T, W, sizeof(T)) == 0);
+    EXPECT(render_ttf_check(T, ksz) == NULL);                /* again, as for a file that has none */
+    memcpy(T, K, sizeof(T)); w16(T + sz + add + 8, 11);      EXPECT(render_ttf_check(T, ksz) != NULL); /* a broken one is still refused */
+    memcpy(T, K, sizeof(T)); w32(T + 12 + 16 * 1 + 8, (uint32_t)(dir - 50));
+    EXPECT(render_ttf_check(T, ksz) == NULL);                /* the checks look at the bytes as they are after the change */
+    fresh(); EXPECT(render_ttf_check(T, sz) == NULL);        EXPECT(memcmp(T, F.b, sizeof(T)) == 0);  /* without them: unchanged */
+
     if (fails) { printf("%d failure(s)\n", fails); return 1; }
     printf("ttf check tests passed\n");
     return 0;

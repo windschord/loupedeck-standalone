@@ -3,7 +3,7 @@
 #include "render_ttf.h"
 
 /* Everything below mirrors what LVGL 9.2.2's stb_truetype_htcw.h indexes with offsets taken from the
- * file (InitFont, FindGlyphIndex, GetGlyfOffset, GetGlyphHMetrics, GetFontVMetrics, KernTableCheck).
+ * file (InitFont, FindGlyphIndex, GetGlyfOffset, GetGlyphHMetrics, GetFontVMetrics).
  * Glyph outline data itself (glyf contents) is NOT parsed here; see the header for the residual risk. */
 
 static uint32_t be32(const uint8_t *p)
@@ -35,6 +35,17 @@ static tbl_t find_tbl(const uint8_t *d, size_t n, const char *tag)
         }
     }
     return t;
+}
+
+/* Kerning is not used: take its tables out of the directory, so that LVGL finds none. */
+static void drop_kerning(uint8_t *d, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *r = d + 12 + 16 * i;
+        if (memcmp(r, "GPOS", 4) == 0 || memcmp(r, "kern", 4) == 0) {
+            memset(r, 0, 4);
+        }
+    }
 }
 
 /* Verify every glyph id reachable through one cmap subtable is < numGlyphs and every index stb computes
@@ -137,7 +148,7 @@ static const char *check_subtable(const uint8_t *s, size_t len, uint32_t num_gly
 }
 
 /* REQ-0013: accept only structurally valid TrueType fonts */
-const char *render_ttf_check(const uint8_t *d, size_t size)
+const char *render_ttf_check(uint8_t *d, size_t size)
 {
     if (!d || size < 12) {
         return "too small for an sfnt header";
@@ -160,12 +171,14 @@ const char *render_ttf_check(const uint8_t *d, size_t size)
             return "table extends past end of file";
         }
     }
+    const tbl_t gpos = find_tbl(d, n, "GPOS");
+    drop_kerning(d, n);   /* before the checks: they must see the bytes that LVGL gets, also when a table lies over the directory */
     if (find_tbl(d, n, "CFF ").found || find_tbl(d, n, "CFF2").found) {
         return "OpenType-CFF fonts are not supported (TrueType outlines only)";
     }
     tbl_t cmap = find_tbl(d, n, "cmap"), head = find_tbl(d, n, "head"), hhea = find_tbl(d, n, "hhea");
     tbl_t hmtx = find_tbl(d, n, "hmtx"), maxp = find_tbl(d, n, "maxp"), loca = find_tbl(d, n, "loca");
-    tbl_t glyf = find_tbl(d, n, "glyf"), gpos = find_tbl(d, n, "GPOS");
+    tbl_t glyf = find_tbl(d, n, "glyf");
     if (!cmap.found || !head.found || !hhea.found || !hmtx.found || !maxp.found) {
         return "required table missing (cmap/head/hhea/hmtx/maxp)";
     }
@@ -247,7 +260,7 @@ const char *render_ttf_check(const uint8_t *d, size_t size)
         return bad;
     }
 
-    /* GPOS: KernTableCheck reads the header and lookup list at load time (kerning itself is disabled) */
+    /* GPOS: LVGL no longer gets it, but a broken one still means a broken file (REQ-0013) */
     if (gpos.found) {
         if (gpos.len < 10) {
             return "GPOS too short";
