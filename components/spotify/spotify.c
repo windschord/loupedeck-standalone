@@ -1138,10 +1138,8 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
  * next poll then redraws even if nothing changed. CACHE_LOCK held. */
 static bool np_recent(void)
 {
-    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
-        return false;
-    }
-    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
+    if (s_np_valid && s_np_gen == services_link_gen(&SPOTIFY) &&
+        esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
         return true;
     }
     s_np_shown_valid = false;
