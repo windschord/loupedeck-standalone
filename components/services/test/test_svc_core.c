@@ -38,9 +38,9 @@ static const svc_op_t OPS[] = {
 };
 static const svc_param_t P_MODE[] = { { .name = "step", .label = "刻み", .type = SVC_P_INT, .min = 1, .max = 10, .def = 2 } };
 static const svc_mode_t MODES[] = {
-    { "vol", "音量", SVC_MODE_DELTA, 200, P_MODE, 1, NULL, SVC_BROWSE_NONE },
-    { "pick", "選択", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, NULL, SVC_BROWSE_NONE },
-    { "raw", "生", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE },
+    { "vol", "音量", SVC_MODE_DELTA, 200, P_MODE, 1, NULL, SVC_BROWSE_NONE, NULL },
+    { "pick", "選択", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, NULL, SVC_BROWSE_NONE, NULL },
+    { "raw", "生", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE, NULL },
 };
 
 static int h_exec(const svc_service_t *s, const char *op, const cJSON *p) { (void)s; (void)op; (void)p; return 0; }
@@ -140,13 +140,13 @@ static void test_def_check(void)
     static const svc_op_t nolabel[] = { { "a", "", 1, NULL, 0 } };
     s = FAKE; s.ops = nolabel; s.nops = 1;
     CHECK(!svc_def_check(&s, err, sizeof(err)), "op without label");
-    static const svc_mode_t dupm[] = { { "m", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE }, { "m", "N", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE } };
+    static const svc_mode_t dupm[] = { { "m", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE, NULL }, { "m", "N", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE, NULL } };
     s = FAKE; s.modes = dupm; s.nmodes = 2;
     CHECK(!svc_def_check(&s, err, sizeof(err)) && strstr(err, "duplicate"), "duplicate mode");
-    static const svc_mode_t badk[] = { { "m", "M", (svc_mode_kind_t)9, 0, NULL, 0, NULL, SVC_BROWSE_NONE } };
+    static const svc_mode_t badk[] = { { "m", "M", (svc_mode_kind_t)9, 0, NULL, 0, NULL, SVC_BROWSE_NONE, NULL } };
     s = FAKE; s.modes = badk; s.nmodes = 1;
     CHECK(!svc_def_check(&s, err, sizeof(err)), "bad mode kind");
-    static const svc_mode_t badm[] = { { "M!", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE } };
+    static const svc_mode_t badm[] = { { "M!", "M", SVC_MODE_DELTA, 0, NULL, 0, NULL, SVC_BROWSE_NONE, NULL } };
     s = FAKE; s.modes = badm; s.nmodes = 1;
     CHECK(!svc_def_check(&s, err, sizeof(err)), "bad mode id");
     static const svc_param_t pdup[] = { { .name = "a", .label = "A", .type = SVC_P_INT, .max = 1 }, { .name = "a", .label = "B", .type = SVC_P_INT, .max = 1 } };
@@ -675,8 +675,8 @@ static void test_dial_prepare(void)
     svc_dial_rotate(&d, &cb, 1, 22000);
     CHECK(!d.cand_pending && d.cand == -1 && r.n_apply == 0, "candidate dropped with its list");
 
-    const svc_mode_t none = { "a", "A", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_NONE }, par = { "b", "B", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_PARENT },
-                     chi = { "c", "C", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_CHILD };
+    const svc_mode_t none = { "a", "A", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_NONE, NULL }, par = { "b", "B", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_PARENT, NULL },
+                     chi = { "c", "C", SVC_MODE_SELECT, 1, NULL, 0, NULL, SVC_BROWSE_CHILD, NULL };
     CHECK(svc_dial_relation(&chi, &par, false) == SVC_REL_TOUCH, "choosing a song keeps the playlist that is being looked at");
     CHECK(svc_dial_relation(&par, &chi, false) == SVC_REL_CANCEL && svc_dial_relation(&par, &par, false) == SVC_REL_CANCEL &&
           svc_dial_relation(&chi, &chi, false) == SVC_REL_CANCEL, "one choice at a time");

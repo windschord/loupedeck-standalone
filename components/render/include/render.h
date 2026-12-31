@@ -68,15 +68,17 @@ uint32_t render_side_sig(const config_knob_disp_t *d);
 /**
  * What a service wants a key to show (cover art, symbol, caption; see svc_face_t in services). Same off-screen LVGL path: background
  * (face bg, else the key's), the picture (90x90 RGB565 LE, covers the key; art: a smaller square, whole and with nothing over it, the
- * caption in one line below), a large built-in-font symbol centred, a caption on a
+ * caption in one line below), a built-in icon with the caption below as on any other key, or a caption on a
  * dark strip along the bottom (one line, or two with an ellipsis). A caption configured as the key's label wins over `caption`.
  * Text the font cannot draw is dropped (no tofu), like on the side screens.
  */
 typedef struct {
     const uint16_t *image;      /* RENDER_KEY_PIXELS or NULL; art: render_face_art_size() square */
     bool art;
-    const char *symbol;         /* UTF-8 LV_SYMBOL_*, or NULL */
-    bool has_fg;                /* colour of symbol and caption (else the key's label colour) */
+    const char *icon;           /* name of a built-in icon, or NULL: drawn like a key with this icon and the caption as its label (REQ-0063) */
+    uint8_t state;              /* with an icon: config_key_state_t, for a key that is not configured as an on/off key */
+    char mark[4];               /* config_key_t.state_text for it */
+    bool has_fg;                /* colour of icon and caption (else the key's icon and label colour) */
     uint8_t fg[3];
     bool has_bg;
     uint16_t bg565;

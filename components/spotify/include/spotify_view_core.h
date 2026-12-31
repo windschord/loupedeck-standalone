@@ -15,19 +15,18 @@ extern "C" {
 
 /* ---------------------------------------------------------------- key icons */
 
-typedef enum { SPOTIFY_ICON_PLAIN = 0, SPOTIFY_ICON_ON, SPOTIFY_ICON_DIM } spotify_icon_state_t;
 typedef struct {
-    const char *symbol;                 /* SVC_SYM_* (static storage) */
-    spotify_icon_state_t state;         /* ON = highlighted (green), DIM = switched off, PLAIN = the key's own colour */
-    char caption[8];                    /* tiny text under the symbol ("1" for repeat-one), usually empty */
+    const char *icon;                   /* name of a built-in icon (static storage) */
+    int8_t state;                       /* of an op that switches something: 1 on, -1 off, 0 = nothing to tell */
+    char mark[4];                       /* in the place of the dot: "1" for repeat-one, usually empty */
 } spotify_icon_t;
 
 /** Icon of the Spotify control op `op` given the last known player state (np may be NULL / !np_valid when unknown). false for ops
- *  without an icon (the key keeps its label). play_pause shows pause while playing and play otherwise; shuffle / repeat are ON when
- *  active and DIM when off. */
+ *  without an icon (the key keeps its label). play_pause shows pause while playing and play otherwise; shuffle / repeat tell their state
+ *  (REQ-0042). */
 bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out);
 /** What an on/off key for `op` shows: 1 on, 0 off, -1 not known (no player state) or not an op that switches something. text (cap
- *  bytes) gets the ASCII text for it, "" when -1. */
+ *  bytes) gets the mark beside it: "1" while one track is repeated, else "". */
 int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char *text, size_t cap);
 /** Change np to what `op` makes of it (play, pause, play_pause, shuffle, repeat). false: another op, or nothing plays: np stays. */
 bool spotify_op_expect(const char *op, spotify_np_t *np);
@@ -40,7 +39,13 @@ bool spotify_asked(spotify_asked_t *q, const char *op, bool on);
 void spotify_asked_done(spotify_asked_t *q, const char *op);
 /** np as it will be when everything that was asked for is carried out. */
 void spotify_asked_apply(const spotify_asked_t *q, spotify_np_t *np);
-/** The op's face depends on the player state (the poll must run while such a key is displayed). */
+/** REQ-0062: only works while Spotify has a player that it controls (an "active device"). Not: choosing the player itself, and the page of a list
+ *  that the key names (has_uri). */
+bool spotify_op_needs_device(const char *op, bool has_uri);
+/** The same for a dial. failed: after something failed; else only the modes that act on the player with every step. A list can be looked through
+ *  without a player: only playing something from it needs one. */
+bool spotify_mode_needs_device(const char *mode, bool failed);
+/** What a key shows depends on the player state (the poll must run while such a key is displayed). */
 bool spotify_op_needs_state(const char *op);
 /** caption: "none" | "title" | "artist" (anything else = none). */
 void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which, char *out, size_t cap);

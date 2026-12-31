@@ -37,7 +37,7 @@ typedef struct {
     const cJSON *mcfg[SVC_DIAL_MAX_MODES];
     svc_dial_t st;
     int page, knob;
-    bool failed;                   /* last hook failed: show "ERR" until err_until */
+    int failed;                    /* what the last hook that failed returned, 0 = none: show "ERR" until err_until */
     uint64_t err_until;
 } dial_t;
 
@@ -99,7 +99,8 @@ typedef struct {
     int page;                      /* -1 = nothing */
     const svc_service_t *svc;
     uint32_t gen;                  /* the account that the picture belongs to */
-    bool choosing, art, name, tag;
+    bool choosing, art, name, tag, blocked;
+    const char *builtin;           /* svc_mode_t.builtin of the current mode */
     char url[SVC_IMG_URL_MAX];
     svc_read_t run;                /* see services_side_name(); until: services_dial_reading() */
 } side_t;
@@ -108,7 +109,7 @@ static SemaphoreHandle_t s_side_mx;
 static StaticSemaphore_t s_side_mx_buf;
 
 /* gen: services_link_gen() from before the service filled v. */
-static void side_set(const dial_t *d, const svc_view_t *v, bool choosing, uint32_t gen)
+static void side_set(const dial_t *d, const svc_view_t *v, bool choosing, bool blocked, uint32_t gen)
 {
     const bool active = d->page == config_active_page();
     xSemaphoreTake(s_side_mx, portMAX_DELAY);
@@ -123,7 +124,9 @@ static void side_set(const dial_t *d, const svc_view_t *v, bool choosing, uint32
     o->page = d->page;
     o->svc = d->svc;
     o->gen = gen;
+    o->builtin = d->modes[d->st.cur]->builtin;
     o->choosing = choosing;
+    o->blocked = blocked;
     o->art = v->art;
     o->name = v->name;
     o->tag = v->art && !choosing && d->st.n > 1;
@@ -164,6 +167,28 @@ bool services_side_name(int knob, char *run, size_t cap, bool *candidate)
     }
     xSemaphoreGive(s_side_mx);
     return name;
+}
+
+const char *services_side_icon(int knob)
+{
+    if (knob < 1 || knob >= KNOBS || !s_side_mx) {
+        return NULL;
+    }
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    const char *icon = s_side[knob].page >= 0 && s_side[knob].page == config_active_page() ? s_side[knob].builtin : NULL;
+    xSemaphoreGive(s_side_mx);
+    return icon;
+}
+
+bool services_side_blocked(int knob)
+{
+    if (knob < 1 || knob >= KNOBS || !s_side_mx) {
+        return false;
+    }
+    xSemaphoreTake(s_side_mx, portMAX_DELAY);
+    const bool blocked = s_side[knob].page >= 0 && s_side[knob].page == config_active_page() && s_side[knob].blocked;
+    xSemaphoreGive(s_side_mx);
+    return blocked;
 }
 
 bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out)
@@ -208,6 +233,16 @@ void services_dial_reading(int knob, const char *run, uint32_t ms)
     }
 }
 
+/* Nothing to show: what the knob is for. A label under a built-in icon is drawn by render_side(). */
+static void view_idle(const dial_t *d, svc_view_t *v)
+{
+    config_knob_disp_t c;
+    config_get_knob_display(d->page, d->knob, &c);
+    const bool own = c.base_label[0] != 0;
+    strlcpy(v->text, !own ? v->idle : config_icon_builtin(c.icon) ? "--" : c.base_label, sizeof(v->text));
+    v->name = own;
+}
+
 static void show(dial_t *d)
 {
     svc_view_t v;
@@ -216,7 +251,7 @@ static void show(dial_t *d)
     const svc_mode_t *m = d->modes[d->st.cur];
     bool err = !d->st.loading && d->failed && now_ms() < d->err_until;
     if (!err) {
-        d->failed = false;
+        d->failed = 0;
     }
     /* The service records the identity of the candidate it displays inside dial_view(), and apply uses it. While ERR hides a candidate that
      * could not be chosen, nothing new is recorded: the next press tries the same one again, whatever became of the list meanwhile. */
@@ -224,16 +259,19 @@ static void show(dial_t *d)
         d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
                           d->st.acc + d->st.inflight, &v);
     }
-    if (err || d->st.loading) {
+    const char *why = d->st.loading || (d->st.cand_pending && !err) || !d->svc->dial_blocked ? NULL : d->svc->dial_blocked(d->svc, m, d->failed);
+    if (err || d->st.loading || why) {
         memset(&v, 0, sizeof(v));
-        strlcpy(v.text, err ? "ERR" : "Loading", sizeof(v.text));
+        strlcpy(v.text, why ? why : err ? "ERR" : "Wait", sizeof(v.text));
+    } else if (v.idle) {
+        view_idle(d, &v);
     }
     /* Head line = the mode's symbol (never tofu); the Japanese label is only for the Web UI. Error: warning symbol. A candidate that
      * was not chosen yet: the play symbol (press = go). */
     const char *head = err ? SVC_SYM_WARNING : d->st.cand_pending ? SVC_SYM_PLAY : (m->icon && m->icon[0] ? m->icon : m->label);
     char label[64];
     svc_dial_label(label, sizeof(label), head, v.text);
-    side_set(d, &v, d->st.cand_pending && !err, gen);
+    side_set(d, &v, d->st.cand_pending && !err, why != NULL, gen);
     esp_err_t e = config_overlay_knob_show(d->page, d->knob, label, v.has_value, v.value, v.vmin, v.vmax);
     if (e == ESP_ERR_INVALID_ARG && v.has_value) {   /* a bad value range must not blank the screen */
         e = config_overlay_knob_show(d->page, d->knob, label, false, 0, 0, 0);
@@ -248,7 +286,7 @@ static void show(dial_t *d)
 static void mark_failed(dial_t *d, int rc)
 {
     if (rc != 0) {
-        d->failed = true;
+        d->failed = rc;
         d->err_until = now_ms() + ERR_SHOW_MS;
     }
 }
@@ -281,7 +319,7 @@ static bool dial_current_ok(dial_t *d)
 static void cb_enter(void *ctx, int mode)
 {
     dial_t *d = ctx;
-    d->failed = false;
+    d->failed = 0;
     if (!services_network_ready()) {
         return;   /* no IP yet: no request, no error; on_ip_event rebinds the dials once the network is up */
     }
@@ -335,7 +373,7 @@ static bool cb_apply(void *ctx, int mode, int idx)
         svc_io_unlock(d->svc);
         return true;   /* stale binding: no request, and nothing to try again */
     }
-    d->failed = false;
+    d->failed = 0;
     int rc = d->svc->dial_apply(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[mode], d->mcfg[mode], idx);
     mark_failed(d, rc);
     svc_io_unlock(d->svc);
@@ -352,7 +390,7 @@ static bool cb_prepare(void *ctx, int mode, bool run)
     if (!run) {
         return d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], false) > 0;
     }
-    d->failed = false;
+    d->failed = 0;
     if (svc_io_lock(d->svc, ENTER_WAIT_MS) != ESP_OK) {   /* every knob waits meanwhile: rather an error, and another tick tries again */
         mark_failed(d, -1);
         return false;

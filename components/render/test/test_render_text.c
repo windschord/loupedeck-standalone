@@ -285,6 +285,11 @@ int main(void)
     CHECK(rt_dark_text_on(0xfb, 0xbf, 0x24) && rt_dark_text_on(0x4a, 0xde, 0x80) && rt_dark_text_on(255, 255, 255), "black on light colours");
     CHECK(!rt_dark_text_on(0, 0, 0) && !rt_dark_text_on(0x1d, 0x40, 0xaf) && !rt_dark_text_on(0x90, 0, 0), "white on dark colours");
 
+    /* REQ-0042: the state_mark in the place of the dot */
+    CHECK(rt_is_mark("1") && rt_is_mark("2x") && rt_is_mark("%"), "a mark");
+    CHECK(!rt_is_mark("") && !rt_is_mark("60%") && !rt_is_mark("Playing") && !rt_is_mark(" ") && !rt_is_mark("1 ") && !rt_is_mark("\n") && !rt_is_mark("\x7f"), "no mark");
+    CHECK(!rt_is_mark("\xE5\x85\xA5") && !rt_is_mark("\xC2\xB0"), "only ASCII has room");
+
     /* REQ-0040: built-in icons */
     CHECK(BUILTIN_ICON_COUNT > 50, "icons");
     for (int i = 0; i < BUILTIN_ICON_COUNT; i++) {

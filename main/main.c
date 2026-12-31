@@ -544,13 +544,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         ip_cell_t cell;
         bool has_face = false;
         if (ip_view_cell(&ip, i, info.key_cols, info.key_rows, &cell)) {
-            memset(&k, 0, sizeof(k));
-            k.present = true;
-            k.bg565 = cell.bg565;
-            k.label_r = k.label_g = k.label_b = 0xFF;
-            k.label_size = cell.large ? CONFIG_LABEL_LARGE : CONFIG_LABEL_SMALL;
-            k.label_pos = CONFIG_LABEL_CENTER;
-            strlcpy(k.label, cell.text, sizeof(k.label));
+            config_key_text(&k, cell.text, cell.large ? CONFIG_LABEL_LARGE : CONFIG_LABEL_SMALL, cell.bg565);
             k.notice = true;
             if (cell.bits) {
                 ip_cell_draw(&cell, img);
@@ -558,16 +552,16 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                 f.sig = cell.sig;
             }
         } else if (vpage) {
-            memset(&k, 0, sizeof(k));
-            k.label_r = k.label_g = k.label_b = 0xFF;
-            k.label_size = CONFIG_LABEL_SMALL;
-            k.label_pos = CONFIG_LABEL_CENTER;
+            config_key_text(&k, "", CONFIG_LABEL_SMALL, 0);   /* white, what the page draws, too */
             has_face = services_vpage_key(i, img, &f);
             k.present = has_face;   /* no face = a blank (black) key */
         } else {
             config_get_key(-1, i, &k);
+            char label[sizeof(k.label)];
+            strlcpy(label, k.label, sizeof(label));
             pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
             if (k.present) {
+                const unsigned own = (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0);
                 /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon, nor over a picture from the PC) */
                 cJSON *act = config_dup_key_action(-1, i);
                 if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
@@ -578,7 +572,14 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                         strlcpy(k.state_text, text, sizeof(k.state_text));
                     }
                 }
-                has_face = act && !k.image565 && services_key_face(act, (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0), img, &f);
+                has_face = act && !k.image565 && services_key_face(act, own, img, &f);
+                const char *why = act && !k.image565 && !strcmp(label, k.label) ? services_key_blocked(act) : NULL;   /* not over what the PC shows */
+                if (why) {   /* REQ-0062: the icon still tells which key it is */
+                    k.dimmed = k.notice = true;
+                    k.state = k.state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;
+                    f.state = 0;
+                    strlcpy(k.label, why, sizeof(k.label));
+                }
                 cJSON_Delete(act);
             }
         }
@@ -586,7 +587,9 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         if (has_face) {
             rf.art = f.cover;
             rf.image = !f.has_image ? NULL : f.cover ? s_art : img;
-            rf.symbol = f.symbol;
+            rf.icon = f.icon;
+            rf.state = f.state > 0 ? CONFIG_STATE_ON : f.state < 0 ? CONFIG_STATE_OFF : CONFIG_STATE_NONE;
+            strlcpy(rf.mark, f.mark, sizeof(rf.mark));
             rf.has_fg = f.has_fg;
             memcpy(rf.fg, f.fg, sizeof(rf.fg));
             rf.has_bg = f.has_bg;
@@ -637,6 +640,13 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             if (!strcmp(own, d.label)) {
                 d.name = services_side_name(id, run_text, sizeof(run_text), &candidate);
                 d.run = run_text[0] ? run_text : NULL;
+                if (services_side_blocked(id)) {   /* REQ-0062 */
+                    d.dimmed = d.notice = true;
+                }
+            }
+            const char *mode_icon;   /* not over the label of a script */
+            if (!d.icon[0] && rt_is_symbol_line(d.label) && !d.image565 && !strcmp(own, d.label) && (mode_icon = services_side_icon(id))) {   /* REQ-0063: like a knob with an icon */
+                snprintf(d.icon, sizeof(d.icon), "builtin:%s", mode_icon);
             }
             svc_side_face_t sf;
             const bool builtin = config_icon_builtin(d.icon) != NULL;
@@ -698,14 +708,8 @@ static void auth_ui_notify(void)
 static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg565, uint8_t size)
 {
     config_key_t k;
-    memset(&k, 0, sizeof(k));
-    k.present = true;
-    k.bg565 = bg565;
-    strlcpy(k.label, label, sizeof(k.label));
+    config_key_text(&k, label, size, bg565);
     k.notice = true;
-    k.label_r = k.label_g = k.label_b = 255;
-    k.label_size = size;
-    k.label_pos = CONFIG_LABEL_CENTER;
     if (render_key(&k, buf, NULL) == ESP_OK) {
         ld_draw_key_ex((uint8_t)idx, buf, false);
     }

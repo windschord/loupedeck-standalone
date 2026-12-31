@@ -89,8 +89,8 @@ typedef struct {
     uint8_t label_pos;          /* config_label_pos_t, default center */
     uint8_t icon_r, icon_g, icon_b;     /* built-in icon; default: label colour */
     uint8_t state;              /* config_key_state_t */
-    char state_text[16];        /* shown instead of "On" / "Off"; "" = none */
-    bool dimmed;                /* built-in icon and label in grey: the key cannot do anything at the moment */
+    char state_text[16];        /* up to 2 ASCII characters stand in the place of the dot; longer = not shown */
+    bool dimmed;                /* in grey, a picture darker: the key cannot do anything at the moment */
     bool notice;                /* the label is not a name but what the device itself has to say: as small as it takes to be whole */
     /* RAM image drawn instead of `icon` (PC agent overlay, docs/PC_AGENT_PROTOCOL.md section 10): RGB565 LE, 90x90 for a key.
      * NULL = none. Only valid for the duration of the render call; image_gen changes whenever the pixels do (signature). */
@@ -108,7 +108,8 @@ typedef struct {
     char label[48];             /* UTF-8, <= 47 bytes */
     uint8_t label_r, label_g, label_b;  /* default white */
     uint8_t icon_r, icon_g, icon_b;     /* built-in icon and bar beside it; default: label colour */
-    bool dimmed;                /* built-in icon and text in grey: turning the knob does nothing at the moment */
+    bool dimmed;                /* in grey: turning the knob does nothing at the moment */
+    bool notice;                /* the text tells why (see config_key_t) */
     char base_label[48];        /* the configured label, for a service dial that shows a symbol or a value instead of a text */
     uint8_t label_size;         /* config_label_size_t, default small (60px wide) */
     uint8_t label_pos;          /* config_label_pos_t, default center (top while a value is shown) */
@@ -271,7 +272,7 @@ void config_page_button_leds(int page_count, int active_page, const config_rgb_o
  */
 esp_err_t config_overlay_key_label(int page, int key_index, const char *label);
 esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b);
-/** State of an on/off key (CONFIG_STATE_UNKNOWN: not known); text: instead of "On" / "Off" (cut to 15 bytes), NULL or "" = none. */
+/** State of an on/off key (CONFIG_STATE_UNKNOWN: not known); text: see config_key_t.state_text (cut to 15 bytes), NULL or "" = none. */
 esp_err_t config_overlay_key_state(int page, int key_index, config_key_state_t state, const char *text);
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b);
 esp_err_t config_overlay_brightness(int level);   /* 0..10 */
@@ -339,6 +340,8 @@ esp_err_t config_overlay_knob_reset(int page, int knob_id);
 bool config_icon_name_valid(const char *name);
 /** The name in "builtin:<name>" ([a-z0-9-]{1,32}), or NULL if `icon` is not of that form. The firmware may not know the icon. */
 const char *config_icon_builtin(const char *icon);
+/** A key that the device itself shows: this text in the middle on bg565, text and built-in icon in white, nothing else. size: config_label_size_t */
+void config_key_text(config_key_t *out, const char *label, uint8_t size, uint16_t bg565);
 /** What "icon" of a key or side screen may be: a file name or "builtin:<name>". */
 bool config_icon_ref_valid(const char *icon);
 

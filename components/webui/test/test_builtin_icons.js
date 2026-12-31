@@ -29,6 +29,15 @@ assert.deepStrictEqual(iconFields('builtin:play', '#ffffff', '#ffffff'), { icon:
 assert.deepStrictEqual(iconFields('', '#ff0000', '#ffffff', true), { icon_color: '#ff0000', toggle: true }, 'the colour for "on" without an icon');
 assert(!('toggle' in iconFields('builtin:play', '#ff0000', '#ffffff', false)));
 
+// REQ-0042: the preview of an on/off key has the icon and the label where every other key has them
+const element = () => ({ style: {}, kids: [], appendChild(c) { this.kids.push(c); } });
+const builtinView = new Function('document', 'builtinSvg', html.match(/function builtinView\([\s\S]*?return d;\}/)[0] + ';return builtinView;')({ createElement: element }, builtinSvg);
+const key = { icon: 'builtin:play', label: 'Play', icon_color: '#4ADE80' };
+assert.deepStrictEqual(JSON.stringify(builtinView({ ...key, toggle: true }, 40)), JSON.stringify(builtinView(key, 40)));
+assert.deepStrictEqual(builtinView(key, 40).kids.map(l => l.textContent), ['Play']);
+assert(!/「--」/.test(html), 'the state is never told by a text');
+assert(/if\(k&&builtinName\(k\.icon\)\)\{d\.appendChild\(builtinView\(k,40\)\)/.test(html), 'one size for every key');
+
 // setIcon(): a name that is not in the list is kept (a <select> ignores such a value)
 const setIcon = new Function('document', html.match(/function setIcon\([^\n]*/)[0] + ';return setIcon;')({ createElement: () => ({}) });
 const select = { opts: ['', 'builtin:play'], v: '', get value() { return this.v; }, set value(x) { this.v = this.opts.includes(x) ? x : ''; }, appendChild(o) { this.opts.push(o.value); } };

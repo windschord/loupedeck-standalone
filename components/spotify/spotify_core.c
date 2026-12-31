@@ -72,12 +72,12 @@ static const svc_param_t PM_PLAYLIST[] = {
 };
 
 const svc_mode_t SPOTIFY_MODES[SPOTIFY_NMODES] = {
-    { "track", "曲送り", SVC_MODE_DELTA, 300, NULL, 0, SVC_SYM_AUDIO, SVC_BROWSE_NONE },
-    { "playlist", "プレイリスト", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, PM_PLAYLIST, 1, SVC_SYM_LIST, SVC_BROWSE_PARENT },
-    { "song", "プレイリストの曲", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_AUDIO, SVC_BROWSE_CHILD },
-    { "device", "デバイス", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_WIFI, SVC_BROWSE_NONE },
-    { "volume", "音量", SVC_MODE_DELTA, 500, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX, SVC_BROWSE_NONE },
-    { "seek", "シーク", SVC_MODE_DELTA, 500, PM_SEEK, 1, SVC_SYM_NEXT, SVC_BROWSE_NONE },
+    { "track", "曲送り", SVC_MODE_DELTA, 300, NULL, 0, SVC_SYM_AUDIO, SVC_BROWSE_NONE, "music" },
+    { "playlist", "プレイリスト", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, PM_PLAYLIST, 1, SVC_SYM_LIST, SVC_BROWSE_PARENT, "list-music" },
+    { "song", "プレイリストの曲", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_AUDIO, SVC_BROWSE_CHILD, "music" },
+    { "device", "デバイス", SVC_MODE_SELECT, SVC_DIAL_CANCEL_MS, NULL, 0, SVC_SYM_WIFI, SVC_BROWSE_NONE, "monitor-speaker" },
+    { "volume", "音量", SVC_MODE_DELTA, 500, PM_VOLUME, 1, SVC_SYM_VOLUME_MAX, SVC_BROWSE_NONE, "volume-2" },
+    { "seek", "シーク", SVC_MODE_DELTA, 500, PM_SEEK, 1, SVC_SYM_NEXT, SVC_BROWSE_NONE, "timer" },
 };
 
 /* ---------------------------------------------------------------- URI / URL */

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "spotify_view_core.h"
+#include "builtin_icons.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -25,44 +26,69 @@ static spotify_np_t mk(bool playing, bool shuffle, const char *repeat)
     return np;
 }
 
+/* REQ-0063 */
 static void test_icons(void)
 {
     spotify_icon_t ic;
     spotify_np_t pl = mk(true, false, "off"), pa = mk(false, true, "context"), one = mk(true, true, "track"), none;
     memset(&none, 0, sizeof(none));
-    CHECK(spotify_op_icon("play_pause", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PAUSE) && ic.state == SPOTIFY_ICON_PLAIN, "play_pause while playing = pause");
-    CHECK(spotify_op_icon("play_pause", true, &pa, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "play_pause while paused = play");
-    CHECK(spotify_op_icon("play_pause", false, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "unknown state = play");
-    CHECK(spotify_op_icon("play_pause", true, &none, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "inactive player = play");
-    CHECK(spotify_op_icon("play_pause", true, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "no state pointer");
-    CHECK(spotify_op_icon("play", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "play");
-    CHECK(spotify_op_icon("pause", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PAUSE), "pause");
-    CHECK(spotify_op_icon("next", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_NEXT), "next");
-    CHECK(spotify_op_icon("prev", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_PREV), "prev");
-    CHECK(spotify_op_icon("shuffle", true, &pa, &ic) && !strcmp(ic.symbol, SVC_SYM_SHUFFLE) && ic.state == SPOTIFY_ICON_ON, "shuffle on");
-    CHECK(spotify_op_icon("shuffle", true, &pl, &ic) && ic.state == SPOTIFY_ICON_DIM, "shuffle off");
-    CHECK(spotify_op_icon("shuffle", false, &pl, &ic) && ic.state == SPOTIFY_ICON_PLAIN, "shuffle unknown");
-    CHECK(spotify_op_icon("repeat", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_LOOP) && ic.state == SPOTIFY_ICON_DIM && !ic.caption[0], "repeat off");
-    CHECK(spotify_op_icon("repeat", true, &pa, &ic) && ic.state == SPOTIFY_ICON_ON && !ic.caption[0], "repeat context");
-    CHECK(spotify_op_icon("repeat", true, &one, &ic) && ic.state == SPOTIFY_ICON_ON && !strcmp(ic.caption, "1"), "repeat track = 1");
-    CHECK(spotify_op_icon("repeat", false, &one, &ic) && ic.state == SPOTIFY_ICON_PLAIN, "repeat unknown");
-    CHECK(spotify_op_icon("volume_up", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MAX), "volume up");
-    CHECK(spotify_op_icon("volume_down", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MID), "volume down");
-    CHECK(spotify_op_icon("volume_set", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MID), "volume set");
-    CHECK(spotify_op_icon("play_track", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_AUDIO), "play track");
-    CHECK(spotify_op_icon("play_playlist", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_LIST), "play playlist");
-    CHECK(spotify_op_icon("track_list_page", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_LIST), "track list page");
-    CHECK(spotify_op_icon("transfer_device", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_WIFI), "device");
+    CHECK(spotify_op_icon("play_pause", true, &pl, &ic) && !strcmp(ic.icon, "pause") && ic.state == 0, "play_pause while playing = pause");
+    CHECK(spotify_op_icon("play_pause", true, &pa, &ic) && !strcmp(ic.icon, "play"), "play_pause while paused = play");
+    CHECK(spotify_op_icon("play_pause", false, &pl, &ic) && !strcmp(ic.icon, "play"), "unknown state = play");
+    CHECK(spotify_op_icon("play_pause", true, &none, &ic) && !strcmp(ic.icon, "play"), "inactive player = play");
+    CHECK(spotify_op_icon("play_pause", true, NULL, &ic) && !strcmp(ic.icon, "play"), "no state pointer");
+    CHECK(spotify_op_icon("play", true, &pl, &ic) && !strcmp(ic.icon, "play"), "play");
+    CHECK(spotify_op_icon("pause", true, &pl, &ic) && !strcmp(ic.icon, "pause"), "pause");
+    CHECK(spotify_op_icon("next", false, NULL, &ic) && !strcmp(ic.icon, "skip-forward"), "next");
+    CHECK(spotify_op_icon("prev", false, NULL, &ic) && !strcmp(ic.icon, "skip-back"), "prev");
+    CHECK(spotify_op_icon("shuffle", true, &pa, &ic) && !strcmp(ic.icon, "shuffle") && ic.state == 1, "shuffle on");
+    CHECK(spotify_op_icon("shuffle", true, &pl, &ic) && ic.state == -1, "shuffle off");
+    CHECK(spotify_op_icon("shuffle", false, &pl, &ic) && ic.state == 0, "shuffle unknown");
+    CHECK(spotify_op_icon("repeat", true, &pl, &ic) && !strcmp(ic.icon, "repeat") && ic.state == -1 && !ic.mark[0], "repeat off");
+    CHECK(spotify_op_icon("repeat", true, &pa, &ic) && ic.state == 1 && !ic.mark[0], "repeat context");
+    CHECK(spotify_op_icon("repeat", true, &one, &ic) && ic.state == 1 && !strcmp(ic.mark, "1"), "repeat track = 1");
+    CHECK(spotify_op_icon("repeat", false, &one, &ic) && ic.state == 0, "repeat unknown");
+    CHECK(spotify_op_icon("volume_up", false, NULL, &ic) && !strcmp(ic.icon, "volume-2"), "volume up");
+    CHECK(spotify_op_icon("volume_down", false, NULL, &ic) && !strcmp(ic.icon, "volume-1"), "volume down");
+    CHECK(spotify_op_icon("volume_set", false, NULL, &ic) && !strcmp(ic.icon, "volume-1"), "volume set");
+    CHECK(spotify_op_icon("play_track", false, NULL, &ic) && !strcmp(ic.icon, "music"), "play track");
+    CHECK(spotify_op_icon("play_playlist", false, NULL, &ic) && !strcmp(ic.icon, "list-music"), "play playlist");
+    CHECK(spotify_op_icon("track_list_page", false, NULL, &ic) && !strcmp(ic.icon, "list-music"), "track list page");
+    CHECK(spotify_op_icon("transfer_device", false, NULL, &ic) && !strcmp(ic.icon, "monitor-speaker"), "device");
     CHECK(!spotify_op_icon("now_playing", true, &pl, &ic), "now_playing has its own face");
     CHECK(!spotify_op_icon("bogus", true, &pl, &ic) && !spotify_op_icon(NULL, true, &pl, &ic) && !spotify_op_icon("next", true, &pl, NULL), "bad arguments");
     /* every op of the table either has an icon or is now_playing */
     for (int i = 0; i < SPOTIFY_NOPS; i++) {
         bool has = spotify_op_icon(SPOTIFY_OPS[i].id, true, &pl, &ic);
         CHECK(has || !strcmp(SPOTIFY_OPS[i].id, "now_playing"), "op %s has an icon", SPOTIFY_OPS[i].id);
+        CHECK(!has || builtin_icon_find(ic.icon), "op %s: this firmware has the icon '%s'", SPOTIFY_OPS[i].id, has ? ic.icon : "");
+    }
+    for (int i = 0; i < SPOTIFY_NMODES; i++) {
+        CHECK(SPOTIFY_MODES[i].builtin && builtin_icon_find(SPOTIFY_MODES[i].builtin), "mode %s has an icon", SPOTIFY_MODES[i].id);
     }
     CHECK(spotify_op_needs_state("play_pause") && spotify_op_needs_state("shuffle") && spotify_op_needs_state("repeat") &&
           spotify_op_needs_state("now_playing"), "state ops");
-    CHECK(!spotify_op_needs_state("next") && !spotify_op_needs_state("volume_up") && !spotify_op_needs_state(NULL), "stateless ops");
+    CHECK(spotify_op_needs_state("next") && spotify_op_needs_state("volume_up"), "ops that need a player");
+    CHECK(!spotify_op_needs_state("transfer_device") && !spotify_op_needs_state(NULL), "stateless ops");
+}
+
+/* REQ-0062 */
+static void test_needs_device(void)
+{
+    int without = 0;
+    for (int i = 0; i < SPOTIFY_NOPS; i++) {
+        without += !spotify_op_needs_device(SPOTIFY_OPS[i].id, false);
+    }
+    CHECK(without == 2 && !spotify_op_needs_device("transfer_device", false) && !spotify_op_needs_device("now_playing", false), "%d ops work without a player", without);
+    CHECK(!spotify_op_needs_device("track_list_page", true) && spotify_op_needs_device("play_playlist", true) && !spotify_op_needs_device(NULL, false),
+          "the page of a given list opens without a player");
+    static const struct { const char *id; bool idle, failed; } modes[] = {
+        { "track", true, true }, { "volume", true, true }, { "seek", true, true }, { "playlist", false, true }, { "song", false, true }, { "device", false, false },
+    };
+    CHECK(sizeof(modes) / sizeof(modes[0]) == SPOTIFY_NMODES, "every mode");
+    for (int i = 0; i < SPOTIFY_NMODES; i++) {
+        CHECK(spotify_mode_needs_device(modes[i].id, false) == modes[i].idle && spotify_mode_needs_device(modes[i].id, true) == modes[i].failed, "mode %s", modes[i].id);
+    }
 }
 
 /* REQ-0042 */
@@ -71,13 +97,13 @@ static void test_op_state(void)
     char t[16] = "x";
     spotify_np_t pl = mk(true, false, "off"), pa = mk(false, true, "context"), one = mk(true, true, "track"), none;
     memset(&none, 0, sizeof(none));
-    CHECK(spotify_op_state("play_pause", true, &pl, t, sizeof(t)) == 1 && !strcmp(t, "Playing"), "playing");
-    CHECK(spotify_op_state("play_pause", true, &pa, t, sizeof(t)) == 0 && !strcmp(t, "Paused"), "paused");
-    CHECK(spotify_op_state("shuffle", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "On"), "shuffle on");
-    CHECK(spotify_op_state("shuffle", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "shuffle off");
-    CHECK(spotify_op_state("repeat", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "repeat off");
-    CHECK(spotify_op_state("repeat", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "All"), "repeat context");
-    CHECK(spotify_op_state("repeat", true, &one, t, sizeof(t)) == 1 && !strcmp(t, "One"), "repeat track");
+    CHECK(spotify_op_state("play_pause", true, &pl, t, sizeof(t)) == 1 && !t[0], "playing");
+    CHECK(spotify_op_state("play_pause", true, &pa, t, sizeof(t)) == 0 && !t[0], "paused");
+    CHECK(spotify_op_state("shuffle", true, &pa, t, sizeof(t)) == 1 && !t[0], "shuffle on");
+    CHECK(spotify_op_state("shuffle", true, &pl, t, sizeof(t)) == 0 && !t[0], "shuffle off");
+    CHECK(spotify_op_state("repeat", true, &pl, t, sizeof(t)) == 0 && !t[0], "repeat off");
+    CHECK(spotify_op_state("repeat", true, &pa, t, sizeof(t)) == 1 && !t[0], "repeat context");
+    CHECK(spotify_op_state("repeat", true, &one, t, sizeof(t)) == 1 && !strcmp(t, "1"), "repeat track: marked");
     static const char *const ops[] = { "play_pause", "shuffle", "repeat" };
     for (int i = 0; i < 3; i++) {
         CHECK(spotify_op_state(ops[i], false, &pl, t, sizeof(t)) == -1 && !t[0], "%s: no state yet", ops[i]);
@@ -529,6 +555,7 @@ int main(void)
     test_idle_list();
     test_icons();
     test_op_state();
+    test_needs_device();
     test_caption();
     test_layout();
     test_urls();

@@ -68,3 +68,7 @@
 | 検証手段の確認 | REQ-0060 | review(components/actions/actions.c が、キューに入れる前に queued(on) を、実行し終わった時と入れられなかった時に queued(off) を呼び、components/spotify/spotify.c の sp_queued と optimistic が、失敗した時に元の状態へ戻すことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0060 | acceptance(実機で、オン・オフを切り替えるキーにしたシャッフルと再生を押す。次に、ルーターの電源を抜いて、30 秒以内にもう一度押す, device) 未確認 |
 | 検証手段の確認 | REQ-0061 | review(components/spotify/spotify.c で、Spotify への要求がどれも api か fetch_cover を通り、トークンの更新と oEmbed を含む 429 の答えのたびに back_off を呼び、poll_once、lists_work、songs_work、covers_work が、その時刻まで要求を送らないことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 検証手段の確認 | REQ-0062 | review(components/spotify/spotify.c の no_device が、状態を読めていない時と古い時に偽になることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0062 | acceptance(実機で、Spotify をどの機器でも開いていない状態にして、Music のページを見る。音量のノブを回し、シャッフルのキーを押す。次に、スマホで Spotify を開いて、Player のノブで選ぶ, device) 未確認 |
+| 検証手段の確認 | REQ-0063 | review(components/render/render.c の render_key_face が、サービスのアイコンを、設定した内蔵アイコンと同じ draw_icon_key で描くことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0063 | acceptance(実機で、ラベルもアイコンもない Spotify のキー（再生、シャッフル、曲の一覧）と、アイコンのない音量のノブを設定し、最初から入っている設定のページと見比べる。シャッフルを切り替え、曲の一覧を開く, device) 未確認 |

@@ -104,6 +104,11 @@ static void test_builtin_icon_refs(void)
 static void test_key_state(void)
 {
     config_key_t k;
+    memset(&k, 0x5a, sizeof(k));
+    config_key_text(&k, "192.", CONFIG_LABEL_LARGE, 0x1234);
+    CHECK(k.present && !strcmp(k.label, "192.") && k.label_size == CONFIG_LABEL_LARGE && k.label_pos == CONFIG_LABEL_CENTER && k.bg565 == 0x1234 && !k.icon[0] &&
+          k.state == CONFIG_STATE_NONE && !k.dimmed && !k.notice, "a key of the device itself");
+    CHECK((k.label_r & k.label_g & k.label_b & k.icon_r & k.icon_g & k.icon_b) == 0xff, "its text and its icon are white");
     config_key_from_json(NULL, &k);
     CHECK(!k.present && k.state == CONFIG_STATE_NONE, "no entry");
     cJSON *j = cJSON_Parse("{\"index\":1,\"bg\":\"#102030\",\"label\":\"Light\",\"icon\":\"builtin:lightbulb\",\"label_size\":\"large\",\"label_pos\":\"top\"}");
@@ -126,9 +131,9 @@ static void test_key_state(void)
     CHECK(k.state == CONFIG_STATE_UNKNOWN && !strcmp(k.label, "Light"), "empty overlay changes nothing");
     o.has_state = true;
     o.state = CONFIG_STATE_ON;
-    strcpy(o.state_text, "60%");
+    strcpy(o.state_text, "2x");
     config_key_apply_overlay(&o, &k);
-    CHECK(k.state == CONFIG_STATE_ON && !strcmp(k.state_text, "60%") && !strcmp(k.label, "Light"), "state overlay");
+    CHECK(k.state == CONFIG_STATE_ON && !strcmp(k.state_text, "2x") && !strcmp(k.label, "Light"), "state overlay");
     o.state = CONFIG_STATE_UNKNOWN;
     o.state_text[0] = 0;
     config_key_apply_overlay(&o, &k);
@@ -786,7 +791,22 @@ static void test_page_buttons(void)
 }
 
 /* ------------------------------------------------------------------ REQ-0043: the settings of a card without a config.json */
-/* An icon this firmware has, a label, and an action: nothing on the first screen is empty or a bare word */
+/* Width of a label at 14 px: the advance widths of the built-in font (Montserrat 14, no kerning) from ' ' to '~' */
+static int label_width(const char *s)
+{
+    static const uint8_t adv[95] = {
+        4, 4, 6, 10, 9, 12, 10, 3, 5, 5, 6, 8, 3, 5, 3, 5, 9, 5, 8, 8, 9, 8, 9, 8, 9, 9, 3, 3, 8, 8, 8, 8,
+        15, 10, 11, 10, 12, 9, 9, 11, 11, 4, 7, 10, 8, 13, 11, 12, 10, 12, 10, 9, 8, 11, 10, 16, 9, 9, 9, 5, 5, 5, 8, 7,
+        8, 8, 10, 8, 10, 9, 5, 10, 10, 4, 4, 9, 4, 15, 10, 9, 10, 10, 6, 7, 6, 10, 8, 13, 8, 8, 7, 5, 4, 5, 8,
+    };
+    int w = 0;
+    for (; *s; s++) {
+        w += *s >= ' ' && *s <= '~' ? adv[*s - ' '] : 1000;
+    }
+    return w;
+}
+
+/* An icon this firmware has, a label that fits into one line, and an action: nothing on the first screen is empty or a bare word */
 static void default_entry(const cJSON *e, const char *page, const char *kind)
 {
     const int index = cJSON_GetObjectItem(e, "index")->valueint;
@@ -800,6 +820,8 @@ static void default_entry(const cJSON *e, const char *page, const char *kind)
     CHECK(name && builtin_icon_find(name), "%s %s %d: unknown icon '%s'", page, kind, index, icon ? icon : "(null)");
     const char *label = cJSON_GetStringValue(cJSON_GetObjectItem(e, "label"));
     CHECK(label && *label, "%s %s %d: no label", page, kind, index);
+    /* what render.c leaves for text: KEY_EDGE and SIDE_EDGE on both sides */
+    CHECK(label_width(label ? label : "") <= (!strcmp(kind, "keys") ? 90 - 2 * 7 : 60 - 2 * 7), "%s %s %d: '%s' is too long", page, kind, index, label ? label : "");
     const bool does = action || cJSON_GetObjectItem(e, "dial") || (cJSON_GetObjectItem(e, "cw") && cJSON_GetObjectItem(e, "ccw"));
     CHECK(does, "%s %s %d: does nothing", page, kind, index);
 }

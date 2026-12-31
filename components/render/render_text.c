@@ -472,3 +472,14 @@ bool rt_dark_text_on(uint8_t r, uint8_t g, uint8_t b)
 {
     return 299 * r + 587 * g + 114 * b > 110 * 1000;
 }
+
+bool rt_is_mark(const char *text)
+{
+    size_t n = 0;
+    for (; text[n]; n++) {
+        if (n == 2 || text[n] <= ' ' || text[n] > '~') {
+            return false;
+        }
+    }
+    return n > 0;
+}

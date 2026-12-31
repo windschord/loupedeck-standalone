@@ -1450,6 +1450,14 @@ int services_key_state(const cJSON *action, char *text, size_t cap)
     return s && s->key_state ? s->key_state(s, op, text, cap) : -1;
 }
 
+/* REQ-0062 */
+const char *services_key_blocked(const cJSON *action)
+{
+    const char *op = NULL;
+    const svc_service_t *s = action_service(action, &op);
+    return s && s->key_blocked ? s->key_blocked(s, op, action) : NULL;
+}
+
 static const svc_vpage_t *vpage_active(void)
 {
     for (int i = 0; i < svc_count(); i++) {

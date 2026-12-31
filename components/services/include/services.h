@@ -90,7 +90,7 @@ bool svc_image_cached(const char *url);
 
 /* ---- keys (main.c) ---- */
 
-/** What the service of a configured key action wants that key to show (symbol / album art / caption). action: the key's action
+/** What the service of a configured key action wants that key to show (icon / album art / caption). action: the key's action
  *  object; own: SVC_OWN_* of the key. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
 bool services_key_face(const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out);
 /** Scale a whole face picture (SVC_FACE_PIXELS) down to size x size with rounded corners on bg565. */
@@ -116,8 +116,15 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
  *  before (the time without input that drops a candidate is not enough to read a long name; at most 30 s). Never blocks for long. */
 void services_dial_reading(int knob, const char *run, uint32_t ms);
 /** State of a configured key action for an on/off key: 1 on, 0 off, -1 not known or not something a service switches. text (cap bytes)
- *  gets what to show instead of "On" / "Off" ("" = nothing special). */
+ *  gets what to show in the place of the dot, up to 2 ASCII characters ("" = the dot). */
 int services_key_state(const cJSON *action, char *text, size_t cap);
+/** Why the action of this key cannot do anything now, a short ASCII text; NULL = it can, or it is not known (REQ-0062). */
+const char *services_key_blocked(const cJSON *action);
+/** The same for the service dial on knob (1..6) of the active page: is what its side screen shows such a reason? */
+bool services_side_blocked(int knob);
+/** Built-in icon (static name) for what the service dial on knob (1..6) of the active page does, to be shown when the knob has no icon of its
+ *  own; NULL = none. */
+const char *services_side_icon(int knob);
 /** A service page of keys (Spotify track list) is shown instead of the active config page. */
 bool services_vpage_active(void);
 bool services_vpage_key(int idx, uint16_t *img, svc_face_t *out);
