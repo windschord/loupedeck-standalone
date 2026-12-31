@@ -44,6 +44,7 @@ static StaticSemaphore_t s_cache_lock_buf;   /* static: spotify_init() cannot fa
 /* ---- caches (s_cache_lock) ---- */
 static spotify_np_t s_np;
 static bool s_np_valid;
+static bool s_np_dropped;   /* since the last poll that worked: the screen may show that the state is not known */
 static int64_t s_np_us;
 static int64_t s_np_read_us;    /* when s_np was read from Spotify (s_np_us also moves with a volume change) */
 static uint32_t s_np_gen;                    /* services_link_gen() when s_np was read: a cache of an older link is never used */
@@ -242,6 +243,13 @@ static esp_err_t fetch_state(spotify_np_t *out)
     return ESP_OK;
 }
 
+/* An operation makes s_np wrong: it is read again. CACHE_LOCK held. */
+static void np_drop(void)
+{
+    s_np_valid = false;
+    s_np_dropped = true;
+}
+
 static void cache_volume(int v, uint32_t gen)
 {
     CACHE_LOCK();
@@ -249,7 +257,7 @@ static void cache_volume(int v, uint32_t gen)
         s_np.volume = v;
         s_np_us = esp_timer_get_time();   /* only after a PUT that succeeded: skipped (already at 0 / 100) steps never refresh it */
     } else {
-        s_np_valid = false;   /* a snapshot of another link must not be revived (and shown) by a volume write: re-read instead */
+        np_drop();   /* a snapshot of another link must not be revived (and shown) by a volume write: re-read instead */
     }
     CACHE_UNLOCK();
 }
@@ -461,7 +469,7 @@ static esp_err_t transfer_to(const spotify_device_t *d)
         for (int i = 0; i < s_ndev; i++) {   /* the transferred device is the active one now */
             s_dev[i].active = !strcmp(s_dev[i].id, d->id);
         }
-        s_np_valid = false;
+        np_drop();
         CACHE_UNLOCK();
     }
     return e;
@@ -1114,8 +1122,10 @@ static bool playlist_face(const cJSON *action, uint16_t *img, svc_face_t *out)
  * next poll then redraws even if nothing changed. CACHE_LOCK held. */
 static bool np_recent(void)
 {
-    if (s_np_valid && s_np_gen == services_link_gen(&SPOTIFY) &&
-        esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
+    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
+        return false;
+    }
+    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
         return true;
     }
     s_np_shown_valid = false;
@@ -1183,7 +1193,7 @@ static bool none_active(void)
 {
     const bool recent = np_recent();
     if (recent && s_np_shown_valid && s_np_shown.active != s_np.active) {
-        s_np_shown_valid = false;   /* an operation, not the poll, found that out: the next poll redraws even if it reads the same as the last one */
+        s_np_dropped = true;   /* an operation, not the poll, found that out: the next poll redraws even if it reads the same as the last one */
     }
     return recent && !s_np.active;
 }
@@ -1482,7 +1492,7 @@ static int songs_apply(int knob, int idx)
             strlcpy(s_np.context_uri, ctx, sizeof(s_np.context_uri));
             strlcpy(s_np.art, t.art, sizeof(s_np.art));
         } else {
-            s_np_valid = false;
+            np_drop();
         }
         CACHE_UNLOCK();
         poll_kick();
@@ -1593,11 +1603,13 @@ static void poll_once(void)
     CACHE_LOCK();
     s_poll.idle = e == ESP_OK && !(after.active && after.is_playing);
     spotify_poll_done(&s_poll, mono_ms(), e == ESP_OK, ra == -2 ? 0 : (ra > 0 ? ra : 30));   /* 429 without a usable header: 30 s */
-    had = had && s_np_shown_valid;   /* a redraw during the request may have found the old state too old, and shown "--" */
+    /* a redraw since the last poll, also during the request, may have found no state, or an old one, and shown that nothing is known */
+    had = had && s_np_shown_valid && !s_np_dropped;
     bool changed = e == ESP_OK && (!had || np_changed(&before, &after));
     if (changed) {
         s_np_shown = after;
         s_np_shown_valid = true;
+        s_np_dropped = !s_np_valid;   /* dropped again since the answer */
     }
     const bool lost = spotify_poll_lost(&s_poll, mono_ms());
     CACHE_UNLOCK();
@@ -1993,7 +2005,7 @@ static int sp_dial_apply(const svc_service_t *s, int knob, const svc_mode_t *m, 
                 strlcpy(s_applied, name, sizeof(s_applied));
                 strlcpy(s_applied_ctx, uri, sizeof(s_applied_ctx));
                 s_applied_ms = mono_ms();
-                s_np_valid = false;
+                np_drop();
                 CACHE_UNLOCK();
             }
         } else {
