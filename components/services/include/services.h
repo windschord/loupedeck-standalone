@@ -104,8 +104,8 @@ typedef struct {
     uint32_t sig;                    /* changes whenever the picture does; 0 = the text has none */
 } svc_side_face_t;
 /** The text of the service dial on knob (1..6) of the active page: is it a name (svc_view_t.name)? run: the whole of it when it is to move if
- *  it does not fit (the song of now, a candidate), else "". */
-bool services_side_name(int knob, char *run, size_t cap);
+ *  it does not fit (the song of now, a candidate), else "". candidate: it was not chosen yet. */
+bool services_side_name(int knob, char *run, size_t cap, bool *candidate);
 /** work: SVC_FACE_PIXELS buffer, img: SVC_SIDE_ART_PIXELS buffer. false = no service dial, or nothing but its text. Never blocks on the
  *  network. */
 bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out);

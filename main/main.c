@@ -60,6 +60,7 @@ typedef struct {
 #define RUNS (RUN_SIDE(LD_KNOB_ID_LAST) + 1)
 static run_t s_runs[RUNS];
 static bool s_run_over;           /* a name of the user's was shown to its end: draw it at rest */
+static bool s_draw_again;         /* the device did not take what was drawn: nothing else may ask for it soon */
 /* When the user operates a key or knob (index as in s_runs), its own long name moves (REQ-0058). Accessed with __atomic_*: s_op_ms and s_op_held
  * are written by the event loop, s_long by the ui task. */
 static uint32_t s_op_ms[RUNS];    /* the last time */
@@ -366,8 +367,9 @@ static void run_stop(int i)
 }
 
 /* Surface i was drawn anew into buf (width px wide), with the start of the text of r (NULL px: at rest). The same text as before (its picture
- * came in, say) goes on where it was. Takes over r. When buf does not reach the device: run_stop(), or it would move over the old picture. */
-static void run_start(int i, const render_run_t *r, uint16_t *buf, int width)
+ * came in, say) goes on where it was. quick: the user made it appear, so it moves on soon. Takes over r. When buf does not reach the device:
+ * run_stop(), or it would move over the old picture. */
+static void run_start(int i, const render_run_t *r, bool quick, uint16_t *buf, int width)
 {
     run_t *o = &s_runs[i];
     const bool same = o->r.px && r->px && o->r.id == r->id;
@@ -378,7 +380,7 @@ static void run_start(int i, const render_run_t *r, uint16_t *buf, int width)
         o->off = run_offset(o);
         render_run_copy(&o->r, o->off, buf + (size_t)o->r.y * width + o->r.x, width);
     } else {
-        o->t0_us = esp_timer_get_time();
+        o->t0_us = esp_timer_get_time() - rt_run_ahead(quick, r->len - r->w) * 1000LL;
     }
 }
 
@@ -600,9 +602,10 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         }
         run_long(i, &run);
         s_sig_valid[i] = false; /* only trusted once the device accepted the frame */
-        run_start(i, &run, buf, LD_KEY_SIZE);
+        run_start(i, &run, touched, buf, LD_KEY_SIZE);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
+            s_draw_again = true;
             run_stop(i);
             memset(s_sig_valid, 0, sizeof(s_sig_valid)); /* unknown device state: redraw everything next time */
             return;
@@ -621,8 +624,9 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             d.row = (uint8_t)((id - LD_KNOB_ID_FIRST) % 3);
             pclink_apply_side(id, &d, pc_scratch);
             static char run_text[SVC_TEXT_MAX];
+            bool candidate = false;   /* also beside a picture of the user's, where d.choosing is not set */
             if (!strcmp(own, d.label)) {
-                d.name = services_side_name(id, run_text, sizeof(run_text));
+                d.name = services_side_name(id, run_text, sizeof(run_text), &candidate);
                 d.run = run_text[0] ? run_text : NULL;
             }
             svc_side_face_t sf;
@@ -648,9 +652,10 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             }
             run_long(RUN_SIDE(id), &run);
             s_side_valid[id] = false;
-            run_start(RUN_SIDE(id), &run, buf, LD_SIDE_W);
+            run_start(RUN_SIDE(id), &run, touched || candidate, buf, LD_SIDE_W);
             if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
                 ESP_LOGW(TAG, "draw side %d failed", id);
+                s_draw_again = true;
                 run_stop(RUN_SIDE(id));
                 memset(s_sig_valid, 0, sizeof(s_sig_valid));
                 memset(s_side_valid, 0, sizeof(s_side_valid));
@@ -729,6 +734,7 @@ static void ip_ui_notify(void)
     ui_notify(UI_REDRAW);
 }
 
+#define DRAW_AGAIN_MS 500
 static void ui_task(void *arg)
 {
     (void)arg;
@@ -753,6 +759,10 @@ static void ui_task(void *arg)
             s_run_over = false;
             bits |= UI_REDRAW;
         }
+        if (s_draw_again) {
+            s_draw_again = false;
+            bits |= UI_REDRAW;
+        }
         if (bits & UI_MQTT) {
             char uri[128];
             config_mqtt_uri(uri, sizeof(uri));
@@ -768,6 +778,11 @@ static void ui_task(void *arg)
             draw_auth_overlay(buf, img);
         }
         wait = run_step(buf);
+        if (s_draw_again && ld_is_connected()) {
+            wait = wait >= 0 && wait < DRAW_AGAIN_MS ? wait : DRAW_AGAIN_MS;
+        } else {
+            s_draw_again = false;   /* a new connection draws everything */
+        }
     }
 }
 

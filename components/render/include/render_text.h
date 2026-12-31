@@ -49,13 +49,18 @@ int rt_fit(const char *text, int start, int min, int w, int h, const rt_fonts_t 
 
 /*
  * REQ-0058: a name that does not fit moves to the left until its end was visible, then starts over: RT_RUN_HOLD_MS at its start,
- * RT_RUN_PX_S, RT_RUN_END_MS at its end. over: by how many px it is wider than its place.
+ * RT_RUN_PX_S, RT_RUN_END_MS at its end. over: by how many px it is wider than its place. A name that appears because the user operates its
+ * key or knob rests only RT_RUN_HOLD_OP_MS the first time: they are looking already.
  */
 #define RT_RUN_HOLD_MS 1500
+#define RT_RUN_HOLD_OP_MS 300
+#define RT_RUN_AHEAD_OP_MS (RT_RUN_HOLD_MS - RT_RUN_HOLD_OP_MS)   /* such a name counts as shown for this long when it appears */
 #define RT_RUN_PX_S 50
 #define RT_RUN_END_MS 1000
 /** Time until it was shown from start to end once. */
 uint32_t rt_run_ms(int over);
+/** How long a name counts as shown already when it appears. quick: because the user operates its key or knob. */
+uint32_t rt_run_ahead(bool quick, int over);
 /** How far it has moved (0..over) `ms` after it appeared. */
 int rt_run_offset(uint32_t ms, int over);
 /** A name that moves only while the user operates its key or knob: was it shown to its end since then? Both times count from its appearance:
