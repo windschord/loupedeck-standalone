@@ -536,9 +536,9 @@ static TickType_t worker_wait(const uint16_t *work)
         TickType_t t = pdMS_TO_TICKS(IMG_WORK_RETRY_MS);
         w = t < w ? t : w;
     }
-    const int64_t settle = work ? settle_us() : 0;
-    if (settle) {
-        TickType_t t = pdMS_TO_TICKS(settle / 1000) + 1;
+    if (work && s_q[NET].n > 0) {   /* it rested until now: perhaps no longer */
+        const int64_t settle = settle_us();
+        TickType_t t = settle ? pdMS_TO_TICKS(settle / 1000) + 1 : 0;
         w = t < w ? t : w;
     }
     xSemaphoreGive(s_mx);
