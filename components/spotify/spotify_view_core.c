@@ -64,13 +64,11 @@ int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char
     if (op && np_valid && np && np->active) {
         if (!strcmp(op, "play_pause")) {
             on = np->is_playing;
-            t = on ? "Playing" : "Paused";
         } else if (!strcmp(op, "shuffle")) {
             on = np->shuffle;
-            t = on ? "On" : "Off";
         } else if (!strcmp(op, "repeat")) {
             on = strcmp(np->repeat, "off") != 0;
-            t = !on ? "Off" : !strcmp(np->repeat, "track") ? "One" : "All";
+            t = !strcmp(np->repeat, "track") ? "1" : "";
         }
     }
     snprintf(text, cap, "%s", t);

@@ -89,7 +89,7 @@ typedef struct {
     uint8_t label_pos;          /* config_label_pos_t, default center */
     uint8_t icon_r, icon_g, icon_b;     /* built-in icon; default: label colour */
     uint8_t state;              /* config_key_state_t */
-    char state_text[16];        /* shown instead of "On" / "Off"; "" = none */
+    char state_text[16];        /* up to 2 ASCII characters stand in the place of the dot; longer = not shown */
     bool dimmed;                /* built-in icon and label in grey: the key cannot do anything at the moment */
     bool notice;                /* the label is not a name but what the device itself has to say: as small as it takes to be whole */
     /* RAM image drawn instead of `icon` (PC agent overlay, docs/PC_AGENT_PROTOCOL.md section 10): RGB565 LE, 90x90 for a key.
@@ -271,7 +271,7 @@ void config_page_button_leds(int page_count, int active_page, const config_rgb_o
  */
 esp_err_t config_overlay_key_label(int page, int key_index, const char *label);
 esp_err_t config_overlay_key_bg(int page, int key_index, uint8_t r, uint8_t g, uint8_t b);
-/** State of an on/off key (CONFIG_STATE_UNKNOWN: not known); text: instead of "On" / "Off" (cut to 15 bytes), NULL or "" = none. */
+/** State of an on/off key (CONFIG_STATE_UNKNOWN: not known); text: see config_key_t.state_text (cut to 15 bytes), NULL or "" = none. */
 esp_err_t config_overlay_key_state(int page, int key_index, config_key_state_t state, const char *text);
 esp_err_t config_overlay_button_color(int button_index, uint8_t r, uint8_t g, uint8_t b);
 esp_err_t config_overlay_brightness(int level);   /* 0..10 */
