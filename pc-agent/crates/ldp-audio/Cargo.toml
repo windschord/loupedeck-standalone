@@ -1,6 +1,6 @@
 [package]
 name = "ldp-audio"
-description = "OS default audio endpoint mute state (the only crate in the workspace that contains unsafe code)"
+description = "OS default audio endpoint mute state and volume (the only crate in the workspace that contains unsafe code)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
