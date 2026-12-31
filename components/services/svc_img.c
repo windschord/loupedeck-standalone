@@ -5,8 +5,9 @@
  * card (svc_img_card.c), or hands it on to the network worker when it is not there; then a redraw is asked for. Two workers, so that what is
  * on the card does not wait for a download. Downloads do not take the io lock of a service: the pictures come from other servers than its
  * API, without its token. The network worker saves what it fetched to the card once nothing waits for it. The cache is keyed by the picture
- * (svc_img_key), so a track change only refetches when the album changes. A URL that failed is not retried for a minute. Pictures: the JPEG (<= 256 KB, baseline; tjpgd cannot decode progressive files) is
- * decoded at the largest 1/2^n scale that still covers a key, fitted whole into 90x90 by svc_img_fit_rgb565() and stored in PSRAM.
+ * (svc_img_key), so a track change only refetches when the album changes. A URL that failed is not retried for a minute. Pictures: the JPEG
+ * (<= 256 KB, baseline; tjpgd cannot decode progressive files) is decoded at the largest 1/2^n scale that still covers a key, fitted whole
+ * into 90x90 by svc_img_fit_rgb565() and stored in PSRAM.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -315,12 +316,13 @@ static bool card_load(uint64_t key, uint16_t *work, uint32_t *at)
     return r == SVC_CARD_OK;
 }
 
-/* Network worker: drop the pictures that may not be kept any longer, in the memory and on the card (REQ-0059). */
-static void sweep(void)
+/* Network worker: drop the pictures that may not be kept any longer, in the memory and on the card (REQ-0059). false: not to the end,
+ * because somebody waits for a picture. */
+static bool sweep(void)
 {
     const uint32_t now = clock_now();
     if (!now) {
-        return;
+        return false;
     }
     xSemaphoreTake(s_mx, portMAX_DELAY);
     for (int i = 0; i < IMG_SLOTS; i++) {
@@ -336,13 +338,17 @@ static void sweep(void)
     for (int i = 0; i < SVC_CARD_SLOTS; i++) {
         xSemaphoreTake(s_mx, portMAX_DELAY);
         const svc_card_slot_t c = s_card && s_card_state == CARD_READY ? s_card[i] : (svc_card_slot_t){ 0 };
+        const bool busy = s_q[NET].n > 0;
         xSemaphoreGive(s_mx);
+        if (busy) {
+            return false;
+        }
         if (!c.key || !svc_card_expired(&c, now)) {
             continue;
         }
         if (svc_card_wipe(CARD_PATH, i) == SVC_CARD_FAILED) {
             card_failed("deleting");
-            return;
+            return true;
         }
         xSemaphoreTake(s_mx, portMAX_DELAY);
         if (s_card[i].key == c.key && s_card[i].at == c.at) {
@@ -350,6 +356,7 @@ static void sweep(void)
         }
         xSemaphoreGive(s_mx);
     }
+    return true;
 }
 
 /* s_mx held: a fetched picture that can be written to the card now, or -1. */
@@ -394,8 +401,12 @@ static bool card_save(uint16_t *work)
         }
     }
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    if (epoch != s_epoch) {   /* svc_image_forget() meanwhile: the file, if there is one, is made anew for the next picture */
+    if (epoch != s_epoch) {   /* svc_image_forget() meanwhile */
         xSemaphoreGive(s_mx);
+        if (fresh) {   /* perhaps before the secret and the file were there: made anew for the next picture */
+            secret_save(NULL);
+            svc_card_delete(CARD_PATH);
+        }
         return true;
     }
     if (fresh) {
@@ -618,10 +629,6 @@ static void net_worker(void *arg)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, worker_wait(work));
         retry_due();
-        if (clock_now() && (!swept || esp_timer_get_time() - swept >= SWEEP_MS * 1000LL)) {
-            swept = esp_timer_get_time();
-            sweep();
-        }
         do {
             work = work ? work : work_buf();   /* retried on every round: a failure must not make the worker drop jobs for good */
             while (work && take_job(NET, &j, &epoch)) {
@@ -632,6 +639,9 @@ static void net_worker(void *arg)
                 s_redraw_pending = false;   /* queue full: asked again on the next round */
             }
         } while (work && card_save(work));
+        if ((!swept || esp_timer_get_time() - swept >= SWEEP_MS * 1000LL) && sweep()) {
+            swept = esp_timer_get_time();
+        }
     }
 }
 
@@ -710,5 +720,12 @@ void svc_img_init(void)
 
 void svc_img_start(void)
 {
+    svc_card_secret_t k;
     s_enabled = true;
+    if (secret_load(&k)) {   /* pictures on the card: the old ones are deleted also when nobody asks for one (REQ-0059) */
+        memset(&k, 0, sizeof(k));
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        workers_start();
+        xSemaphoreGive(s_mx);
+    }
 }

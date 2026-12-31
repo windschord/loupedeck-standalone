@@ -1134,6 +1134,12 @@ requirements:
         ref: components/services/test/test_svc_img_card.c::test_file
       - kind: test
         ref: components/services/test/test_svc_img_card.c::test_choose
+      - kind: test
+        ref: components/services/test/test_svc_img.c::next_day
+      - kind: test
+        ref: components/services/test/test_svc_img.c::unused_for_long
+      - kind: test
+        ref: components/services/test/test_svc_img.c::unlink_while_fetching
       - kind: review
         ref: components/services/svc_img.c の card_worker と net_worker が、カードにある画像を取得の終わりを待たずに読み、カードへの書き込みを取得した時だけ行い、失敗しても設定の保存に関わる処理を呼ばないことを、コードで確認する
       - kind: acceptance

@@ -30,6 +30,10 @@ fi
 # shellcheck disable=SC2086
 cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../storage/include" -I"$here/../../config/test/stubs" \
    "$here/test_svc_img_card.c" "$here/../svc_img_card.c" -o "$out/test_svc_img_card"
+# shellcheck disable=SC2086
+cc -std=gnu99 $flags -Wall -Wextra -Werror -pthread -I"$here/stubs_img" -I"$here/../include" -I"$here/.." -I"$here/../../config/test/stubs" ${cj:+-I"$cj"} \
+   -I/usr/include/cjson "$here/test_svc_img.c" "$here/../svc_img_card.c" "$here/../svc_img_core.c" -o "$out/test_svc_img"
 "$out/test_svc_core"
 "$out/test_svc_img_core"
 (cd "$out" && ./test_svc_img_card)
+(cd "$out" && ./test_svc_img)
