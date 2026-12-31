@@ -45,9 +45,13 @@ mqtt_value_kind_t mqtt_value_parse(const char *data, size_t len, const char *fie
     if (!len || memchr(data, 0, len) || !config_json_depth_ok(data, len, JSON_MAX_DEPTH)) {
         return MQTT_VALUE_NONE;
     }
-    cJSON *j = cJSON_ParseWithLength(data, len);
+    const char *end = data;
+    cJSON *j = cJSON_ParseWithLengthOpts(data, len, &end, false);
+    while (j && end < data + len && strchr(" \t\r\n", *end)) {
+        end++;
+    }
     mqtt_value_kind_t r = MQTT_VALUE_NONE;
-    if (cJSON_IsObject(j)) {
+    if (cJSON_IsObject(j) && end == data + len) {
         const cJSON *f = cJSON_GetObjectItemCaseSensitive(j, field);
         if (!f) {
             r = MQTT_VALUE_ABSENT;
@@ -93,15 +97,11 @@ void mqtt_values_keep(mqtt_values_t *t, mqtt_values_t *from)
     for (size_t i = 0; i < t->n; i++) {
         const mqtt_value_t *old = find(from, t->v[i].topic, t->v[i].field);
         if (old) {
+            t->v[i].asked = old->asked;
             t->v[i].known = old->known;
             t->v[i].value = old->value;
         }
     }
-}
-
-bool mqtt_values_has(const mqtt_values_t *t, const char *topic, const char *field)
-{
-    return find(t, topic, field) != NULL;
 }
 
 bool mqtt_values_has_topic(const mqtt_values_t *t, const char *topic)
@@ -114,10 +114,27 @@ bool mqtt_values_has_topic(const mqtt_values_t *t, const char *topic)
     return false;
 }
 
-bool mqtt_values_first(const mqtt_values_t *t, size_t i)
+bool mqtt_values_ask_next(mqtt_values_t *t, char topic[CONFIG_VALUE_TOPIC_LEN])
 {
-    const mqtt_values_t before = { .v = t->v, .n = i };
-    return !mqtt_values_has_topic(&before, t->v[i].topic);
+    size_t i = 0;
+    while (i < t->n && t->v[i].asked) {
+        i++;
+    }
+    if (i == t->n) {
+        return false;
+    }
+    memcpy(topic, t->v[i].topic, CONFIG_VALUE_TOPIC_LEN);
+    for (; i < t->n; i++) {
+        t->v[i].asked = t->v[i].asked || !strcmp(t->v[i].topic, topic);
+    }
+    return true;
+}
+
+void mqtt_values_ask_all(mqtt_values_t *t)
+{
+    for (size_t i = 0; i < t->n; i++) {
+        t->v[i].asked = false;
+    }
 }
 
 static void drop_part(mqtt_values_t *t)

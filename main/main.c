@@ -651,7 +651,8 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             char own[sizeof(d.label)];
             strlcpy(own, d.label, sizeof(own));
             d.row = (uint8_t)((id - LD_KNOB_ID_FIRST) % 3);
-            const bool from_mqtt = !d.has_value && show_mqtt_value(id, &d);     /* a value of the user's script stays */
+            /* a value or a text of the user's script stays */
+            const bool from_mqtt = !d.has_value && !strcmp(d.label, d.base_label) && show_mqtt_value(id, &d);
             pclink_apply_side(id, &d, pc_scratch);
             if (from_mqtt && (d.image565 || strcmp(own, d.label))) {
                 d.has_value = false;    /* what the PC shows here is not hidden behind the number */

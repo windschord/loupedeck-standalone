@@ -45,6 +45,8 @@ static void test_parse(void)
         { "{\"brightness\":1", "brightness", MQTT_VALUE_NONE, 0 },
         { "42", "brightness", MQTT_VALUE_NONE, 0 },
         { "[1]", "brightness", MQTT_VALUE_NONE, 0 },
+        { "{\"brightness\":5}x", "brightness", MQTT_VALUE_NONE, 0 },
+        { " {\"brightness\":5}\r\n", "brightness", MQTT_VALUE_NUMBER, 5 },
         { "", "brightness", MQTT_VALUE_NONE, 0 },
         { "{\"a\":[[[[[[[[[[[1]]]]]]]]]]],\"brightness\":1}", "brightness", MQTT_VALUE_NONE, 0 },
     };
@@ -84,7 +86,6 @@ static void test_values(void)
     mqtt_values_add(&t, "z2m/lamp", "brightness");      /* two knobs, on two pages */
     mqtt_values_add(&t, "room/temp", "");
     CHECK(t.n == 3);
-    CHECK(mqtt_values_first(&t, 0) && !mqtt_values_first(&t, 1) && mqtt_values_first(&t, 2));
     CHECK(get(&t, "room/temp", "") == -1);              /* nothing arrived: no number */
 
     CHECK(feed(&t, "room/temp", "21.5") && get(&t, "room/temp", "") == 21.5);
@@ -109,11 +110,75 @@ static void test_values(void)
     mqtt_values_add(&n, "other", "");
     mqtt_values_add(&n, "z2m/lamp", "brightness");
     mqtt_values_keep(&n, &t);
-    CHECK(get(&n, "z2m/lamp", "brightness") == 70 && get(&n, "other", "") == -1 && !mqtt_values_has(&n, "z2m/lamp", "color_temp"));
+    CHECK(get(&n, "z2m/lamp", "brightness") == 70 && get(&n, "other", "") == -1);
     CHECK(mqtt_values_has_topic(&n, "other") && !mqtt_values_has_topic(&n, "room/temp") && !feed(&n, "room/temp", "3"));
     mqtt_values_free(&t);
     mqtt_values_free(&n);
     CHECK(!n.v && !n.n && !feed(&n, "other", "1"));
+}
+
+/* "a b c" = what is asked for, in this order */
+static bool asks(mqtt_values_t *t, const char *want)
+{
+    char topic[CONFIG_VALUE_TOPIC_LEN], all[64] = "";
+    while (mqtt_values_ask_next(t, topic)) {
+        snprintf(all + strlen(all), sizeof(all) - strlen(all), "%s%s", all[0] ? " " : "", topic);
+    }
+    return !strcmp(all, want);
+}
+
+static mqtt_values_t table(const char *names)      /* one letter = a topic, upper case = a second field of it */
+{
+    mqtt_values_t t = { .v = calloc(8, sizeof(mqtt_value_t)) };
+    for (; *names; names++) {
+        const char topic[2] = { (char)(*names | 0x20), 0 };
+        mqtt_values_add(&t, topic, *names & 0x20 ? "" : "f");
+    }
+    return t;
+}
+
+static void replace(mqtt_values_t *t, const char *names)
+{
+    mqtt_values_t n = table(names);
+    mqtt_values_keep(&n, t);
+    mqtt_values_free(t);
+    *t = n;
+}
+
+static void test_ask(void)
+{
+    char topic[CONFIG_VALUE_TOPIC_LEN];
+    mqtt_values_t t = table("abAc");
+    CHECK(asks(&t, "a b c") && asks(&t, ""));       /* once per topic */
+    mqtt_values_ask_all(&t);
+    CHECK(asks(&t, "a b c"));                       /* a new connection */
+    replace(&t, "bc");
+    CHECK(asks(&t, ""));                            /* still subscribed */
+    replace(&t, "dcb");
+    CHECK(asks(&t, "d"));
+    replace(&t, "dcbB");
+    CHECK(asks(&t, "b"));                           /* a new field needs the retained message again */
+    /* the settings change while the topics of a new connection are asked for: every place, every topic that stays */
+    static const char *const to[] = { "bc", "ac", "ab", "cba", "xabc", "axbc", "c", "" };
+    for (size_t i = 0; i < sizeof(to) / sizeof(to[0]); i++) {
+        for (int done = 0; done <= 3; done++) {
+            replace(&t, "abc");
+            mqtt_values_ask_all(&t);
+            char asked[8] = "";
+            for (int k = 0; k < done && mqtt_values_ask_next(&t, topic); k++) {
+                strcat(asked, topic);
+            }
+            replace(&t, to[i]);
+            while (mqtt_values_ask_next(&t, topic)) {
+                CHECK(!strstr(asked, topic));
+                strcat(asked, topic);
+            }
+            for (const char *p = to[i]; *p; p++) {
+                CHECK(strchr(asked, *p));
+            }
+        }
+    }
+    mqtt_values_free(&t);
 }
 
 static void test_pieces(void)
@@ -166,6 +231,7 @@ int main(void)
 {
     test_parse();
     test_values();
+    test_ask();
     test_pieces();
     printf("mqtt_value: %d checks, %d failed\n", s_checks, s_failed);
     return s_failed != 0;

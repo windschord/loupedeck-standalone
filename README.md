@@ -205,8 +205,9 @@ managed components (`idf_component.yml`): `espressif/cjson`, `espressif/mqtt`, `
     * `min` / `max` (既定 0 / 100): バーの範囲。`min < max`。
     * `field`: 値が JSON で届く時の項目の名前 (一番外側の項目だけ)。例えば Zigbee2MQTT の照明は `"field":"brightness"`。その項目のない JSON が届いた時は、前の値のまま。
     * `percent` (既定 `false`): `true` なら、`min`〜`max` を 0〜100 に直した整数を出す。例えば 0〜254 で届く明るさは `"max":254,"percent":true`。
-    * 数字もバーも出さないのは、まだ届いていない間、ブローカーとつながっていない間、数でないもの (`unavailable`、`ON`、`21 °C`、空、4 KB を超えるもの) が届いた時。スクリプトの `ld.knob_value()` と、PC エージェントがその場所に出している表示が優先する。
-    * Home Assistant では、[MQTT Statestream](https://www.home-assistant.io/integrations/mqtt_statestream/) で、機器の状態を MQTT に出せる。
+    * 数字もバーも出さないのは、まだ届いていない間、ブローカーとつながっていない間、数でないもの (`unavailable`、`ON`、`21 °C`、空、4 KB を超えるもの) が届いた時。スクリプトの `ld.knob_value()` と `ld.knob_label()`、PC エージェントがその場所に出している表示が優先する。
+    * 出すのは届いた値そのもの。消した照明でも前の明るさを知らせる機器では、消えていてもその明るさが出る。
+    * Home Assistant では、[MQTT Statestream](https://www.home-assistant.io/integrations/mqtt_statestream/) で、機器の状態を MQTT に出せる。明るさのような属性も出すには `publish_attributes: true` が要る。
     * Web UI には入力欄がまだない。「ダイヤルに反映」では消えずに残る。
   * ページを切り替えると、ダイヤル横の表示もそのページの内容に切り替わる。再描画は変化した枠だけ (キーと同じ署名方式)。
 * **下の丸ボタン (8 個) はページ切替専用**: ボタン `i` (0..7) を押すと、ページ `i` (0 始まり) が存在すればそのページへ切り替える (`page` アクションと同じ実行時の切替で、保存しない)。ページが無いボタンを押しても何もしない (ログのみ)。9 ページ目以降には丸ボタンでは行けない (キーの `page` アクションで切り替える)。

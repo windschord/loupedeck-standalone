@@ -17,6 +17,7 @@ extern "C" {
 typedef struct {
     char topic[CONFIG_VALUE_TOPIC_LEN];
     char field[CONFIG_VALUE_FIELD_LEN];     /* "" = the message itself is the number */
+    bool asked;                             /* the server was asked for it since the connection began */
     bool known;
     double value;
 } mqtt_value_t;
@@ -39,10 +40,12 @@ mqtt_value_kind_t mqtt_value_parse(const char *data, size_t len, const char *fie
 void mqtt_values_add(mqtt_values_t *t, const char *topic, const char *field);
 /** Take over what `from` knows about the same (topic, field), and the message it was putting together. */
 void mqtt_values_keep(mqtt_values_t *t, mqtt_values_t *from);
-/** The entry at i is the first one of its topic (one subscription per topic). */
-bool mqtt_values_first(const mqtt_values_t *t, size_t i);
-bool mqtt_values_has(const mqtt_values_t *t, const char *topic, const char *field);
 bool mqtt_values_has_topic(const mqtt_values_t *t, const char *topic);
+/** The next topic to subscribe to, marked as asked for; false = none left. The table may be replaced between two calls. A new field of
+ *  a topic asks again: the server then repeats the retained message. */
+bool mqtt_values_ask_next(mqtt_values_t *t, char topic[CONFIG_VALUE_TOPIC_LEN]);
+/** A new connection, where nothing was asked for yet. */
+void mqtt_values_ask_all(mqtt_values_t *t);
 /** One MQTT_EVENT_DATA; the topic comes with the first piece only. Returns true when a value changed, came or went. */
 bool mqtt_values_feed(mqtt_values_t *t, const char *topic, size_t topic_len, const char *data, size_t len, size_t offset, size_t total);
 /** The server cannot be reached any more: nothing is known. Returns true when something was. */
