@@ -82,6 +82,7 @@ static void set_noactive(void)
     s_np.volume = -1;
     s_np.progress_ms = s_np.duration_ms = -1;
     s_np_valid = true;
+    s_np_dropped = true;   /* the next poll redraws, also when it reads the same as the last one */
     s_np_us = s_np_read_us = esp_timer_get_time();
     s_np_gen = gen;
     forget_active();
@@ -272,7 +273,9 @@ static esp_err_t volume_put(int v)
         cache_volume(v, gen);
     } else {
         CACHE_LOCK();
-        s_np_valid = s_np_valid && !s_np.active;   /* unknown now: re-read next time; or known: no player (set_noactive()) */
+        if (!s_np_valid || s_np.active) {
+            np_drop();   /* unknown now: re-read next time; else known: no player (set_noactive()) */
+        }
         CACHE_UNLOCK();
     }
     return e;
@@ -1546,9 +1549,9 @@ static bool np_changed(const spotify_np_t *a, const spotify_np_t *b)
 static void state_lost(void)
 {
     CACHE_LOCK();
-    const bool shown = s_np_shown_valid || s_np_valid;   /* a dial or a script may have read it again */
+    const bool shown = s_np_shown_valid || s_np_valid || s_np_dropped;   /* a dial or a script may have read it again */
     s_np_valid = false;
-    s_np_shown_valid = false;
+    s_np_shown_valid = s_np_dropped = false;
     CACHE_UNLOCK();
     if (shown) {
         ui_changed();
