@@ -30,6 +30,7 @@ typedef struct {
     bool (*send)(void *ctx, const char *text, size_t len);
     /** A verified `state` push (§8). Unknown keys are delivered too; the callee ignores what it does not know. */
     void (*on_state)(void *ctx, const char *key, const char *value);
+    void (*on_state_late)(void *ctx, const char *key);     /* a change came too late to be believed: the last value is not the present one */
     /** Apply a complete, verified update. On PL_OK the callee must have taken ownership of u->img. */
     pl_err_t (*on_ui)(void *ctx, pl_update_t *u);
     void (*on_ui_clear)(void *ctx, const pl_target_t *t);

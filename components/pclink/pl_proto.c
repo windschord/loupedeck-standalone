@@ -776,15 +776,10 @@ int pl_volume(const char *value)
     return v <= 100 ? v : -1;
 }
 
-static bool is_volume_step(const cJSON *a)
+bool pl_is_volume_step(const cJSON *a)
 {
     const char *type = cJSON_GetStringValue(get(a, "type")), *cmd = cJSON_GetStringValue(get(a, "cmd")), *act = cJSON_GetStringValue(get(a, "action"));
     return type && cmd && act && !strcmp(type, "pc") && !strcmp(cmd, "media") && (!strcmp(act, "vol_up") || !strcmp(act, "vol_down"));
-}
-
-bool pl_turns_volume(const cJSON *cw, const cJSON *ccw)
-{
-    return is_volume_step(cw) || is_volume_step(ccw);
 }
 
 bool pl_valid_run_id(const char *s)

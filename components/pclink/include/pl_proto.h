@@ -173,9 +173,9 @@ bool pl_ts_ok(uint64_t ts, uint64_t now_ms);
 bool pl_label_valid(const char *s, size_t n);
 /** The value of a `state` "volume" event (§8): 0..100, or -1 = not known (an empty value, or anything that is not such a number). */
 int pl_volume(const char *value);
-/** A knob with these two turn actions changes the volume of the PC (REQ-0064). NULL = no action. */
+/** The action changes the volume of the PC (REQ-0064). NULL = no action. */
 struct cJSON;
-bool pl_turns_volume(const struct cJSON *cw, const struct cJSON *ccw);
+bool pl_is_volume_step(const struct cJSON *action);
 /** Parse "#rrggbb" (either case). */
 bool pl_color_parse(const char *s, uint8_t rgb[3]);
 

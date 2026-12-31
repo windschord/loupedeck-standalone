@@ -801,7 +801,7 @@ static void test_volume_knob(void)
             }
             a[j] = cJSON_Parse(s);
         }
-        CHECK(pl_turns_volume(a[0], a[1]) == T[i].volume);
+        CHECK((pl_is_volume_step(a[0]) || pl_is_volume_step(a[1])) == T[i].volume);
         cJSON_Delete(a[0]);
         cJSON_Delete(a[1]);
     }
@@ -811,7 +811,7 @@ static void test_volume_knob(void)
     int found = 0;
     cJSON_ArrayForEach(page, cJSON_GetObjectItem(dc, "pages")) {
         cJSON_ArrayForEach(knob, cJSON_GetObjectItem(page, "knobs")) {
-            if (pl_turns_volume(cJSON_GetObjectItem(knob, "cw"), cJSON_GetObjectItem(knob, "ccw"))) {
+            if (pl_is_volume_step(cJSON_GetObjectItem(knob, "cw")) || pl_is_volume_step(cJSON_GetObjectItem(knob, "ccw"))) {
                 found++;
                 CHECK(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(knob, "label")), "PC vol"));
             }

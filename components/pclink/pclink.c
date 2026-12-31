@@ -46,6 +46,7 @@ static const char *TAG = "pclink";
 #define HANDSHAKE_MS       5000
 #define PAIR_TIMEOUT_MS    10000
 #define PING_EVERY_MS      60000                 /* the agent drops a silent connection after 300 s (section 1) */
+#define PING_VOLUME_MS     15000                 /* while a volume is shown: the number of a PC that is gone stays for 30 s at most (REQ-0064) */
 #define PING_TIMEOUT_MS    15000
 #define BACKOFF_MAX_MS     10000                 /* #24: reconnect within 30 s of the agent coming back */
 #define AUTH_RETRY_MS      60000
@@ -342,6 +343,17 @@ static bool ws_handshake(io_t *io, const char *host, uint16_t port)
 
 /* ------------------------------------------------------------------ core callbacks (called with s_core_lock held) */
 
+static void set_volume(int v)
+{
+    LOCK(s_lock);
+    const bool changed = v != s_volume;
+    s_volume = v;
+    UNLOCK(s_lock);
+    if (changed) {
+        request_redraw();
+    }
+}
+
 static void on_state(void *ctx, const char *key, const char *value)
 {
     (void)ctx;
@@ -352,14 +364,16 @@ static void on_state(void *ctx, const char *key, const char *value)
         ESP_LOGI(TAG, "state mute=%s", value);
         request_redraw();   /* an on/off key may show it */
     } else if (strcmp(key, "volume") == 0) {
-        const int v = pl_volume(value);
-        LOCK(s_lock);
-        const bool changed = v != s_volume;
-        s_volume = v;
-        UNLOCK(s_lock);
-        if (changed) {
-            request_redraw();
-        }
+        set_volume(pl_volume(value));
+    }
+}
+
+/* The agent tells changes only: after a lost one the number would stay wrong until the next */
+static void on_state_late(void *ctx, const char *key)
+{
+    (void)ctx;
+    if (strcmp(key, "volume") == 0) {
+        set_volume(-1);
     }
 }
 
@@ -653,7 +667,7 @@ static void run_session(int fd, const pl_pairing_t *rec, const char *host, uint1
     pl_ws_rx_init(rx);
     io->fd = fd;
     io->rx = rx;
-    pl_core_cfg_t cfg = { .now_ms = wall_ms, .rand = rnd, .send = core_send, .on_state = on_state, .on_ui = on_ui,
+    pl_core_cfg_t cfg = { .now_ms = wall_ms, .rand = rnd, .send = core_send, .on_state = on_state, .on_state_late = on_state_late, .on_ui = on_ui,
                           .on_ui_clear = on_ui_clear, .on_response = on_response };
     if (pl_core_init(core, &cfg, rec->token, rec->dev_id) != PL_OK) {
         set_error("bad pairing record");
@@ -675,7 +689,10 @@ static void run_session(int fd, const pl_pairing_t *rec, const char *host, uint1
     pl_ka_init(&ka);
     bool connected = false;
     while (keep_going(gen)) {
-        pl_ka_act_t act = pl_ka_poll(&ka, mono_ms(), PING_EVERY_MS, PING_TIMEOUT_MS);
+        LOCK(s_lock);
+        const bool volume = s_volume >= 0;
+        UNLOCK(s_lock);
+        pl_ka_act_t act = pl_ka_poll(&ka, mono_ms(), volume ? PING_VOLUME_MS : PING_EVERY_MS, PING_TIMEOUT_MS);
         if (act == PL_KA_TIMEOUT) {
             set_error("agent not answering");
             break;
@@ -1418,13 +1435,18 @@ static bool knob_is_pc_only(int knob_id)
     return pc && !other;
 }
 
-/* Turning the knob changes the volume of the PC, and nothing else says what its side screen shows */
+static bool steps_volume(const cJSON *a)
+{
+    return pl_is_volume_step(a) && target_matches(cJSON_GetStringValue(cJSON_GetObjectItem(a, "target")));
+}
+
+/* Turning the knob changes the volume of this PC, and no service dial says what its side screen shows */
 static bool knob_is_volume(int knob_id)
 {
     cJSON *dial = config_dup_knob_dial(-1, knob_id);
     cJSON *cw = dial ? NULL : config_dup_knob_action(-1, knob_id, CONFIG_KNOB_CW);
     cJSON *ccw = dial ? NULL : config_dup_knob_action(-1, knob_id, CONFIG_KNOB_CCW);
-    const bool r = pl_turns_volume(cw, ccw);
+    const bool r = steps_volume(cw) || steps_volume(ccw);
     cJSON_Delete(dial);
     cJSON_Delete(cw);
     cJSON_Delete(ccw);
@@ -1490,7 +1512,8 @@ void pclink_apply_side(int knob_id, config_knob_disp_t *d, uint16_t *scratch)
     const int volume = s_volume;
     UNLOCK(s_lock);
     if (!got) {
-        if (reachable && volume >= 0 && !d->has_value && knob_is_volume(knob_id)) {   /* REQ-0064; a value of the user's script stays */
+        /* REQ-0064; not over a value or a text of the user's script */
+        if (reachable && volume >= 0 && !d->has_value && !strcmp(d->label, d->base_label) && knob_is_volume(knob_id)) {
             d->present = d->has_value = true;
             d->value = volume;
             d->vmin = 0;
