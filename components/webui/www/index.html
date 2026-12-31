@@ -3,16 +3,53 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Loupedeck P4</title>
+<title>Loupedeck の設定</title>
 <style>
- body{font:14px system-ui,sans-serif;margin:0;background:#1b1d21;color:#ddd}
- header{display:flex;gap:12px;align-items:center;padding:8px 12px;background:#111}
- header b{font-size:16px}
- main{display:flex;flex-wrap:wrap;gap:16px;padding:12px}
+ /* Colours: light and dark follow the computer. Yellow (--key) only marks what is selected. (light-dark() is newer than Safari 17.) */
+ :root{color-scheme:light dark;--bg:#d8d8d4;--card:#fff;--soft:#f1f1ee;--soft2:#e4e4df;--line:#c9c9c3;--ink:#171715;--sub:#5b5b55;--key:#ffe600;--bad:#b3261e;--good:#116b3a;--warn:#8a5a00;--focus:#1b63d6;--link:#1b57b8}
+ @media(prefers-color-scheme:dark){:root{--bg:#121211;--card:#1f1f1d;--soft:#2a2a27;--soft2:#38382f;--line:#3d3d39;--ink:#f2f2ee;--sub:#b0b0a8;--bad:#ff8a80;--good:#6fd99a;--warn:#ffc46b;--focus:#8ab8ff;--link:#9cc4ff}}
+ *{box-sizing:border-box}
+ body{font:15px/1.55 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif;margin:0;background:var(--bg);color:var(--ink);min-height:100vh;display:flex;flex-direction:column}
+ a{color:var(--link)} h2{font-size:19px;line-height:1.3;margin:0 0 10px} h3{font-size:15px;margin:16px 0 6px} p{margin:6px 0}
+ :focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+ .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+ label{display:block;margin:8px 0 3px}
+ input,textarea,select{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 10px;min-height:40px;font:inherit;font-size:16px;max-width:100%}
+ input[type=checkbox],input[type=radio]{width:20px;height:20px;min-height:0;margin:0;vertical-align:-4px;accent-color:var(--ink)} input[type=color]{width:46px;padding:3px} input[type=file]{border:0;padding:0;background:none;font-size:14px}
+ textarea{width:100%;height:150px;font-family:ui-monospace,Menlo,monospace;font-size:14px;line-height:1.5}
+ button{background:var(--soft);color:var(--ink);border:0;border-radius:9px;min-height:40px;padding:6px 14px;font:inherit;font-size:14px;font-weight:600;cursor:pointer} button:hover{background:var(--soft2)}
+ button.go{background:var(--ink);color:var(--card)}
+ button:disabled{background:var(--soft);color:var(--ink);cursor:not-allowed;opacity:.45} /* after :hover, so the pointer resting on a just-pressed button does not hide it */
+ .err{color:var(--bad)} .ok{color:var(--good)} .warn{color:var(--warn)} .hint{color:var(--sub);font-size:13px}
+ /* ---- top: name, tabs, state ---- */
+ header{display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+ header b{font-size:16px} header .hint{margin-left:auto}
+ .tabs{display:flex;gap:2px} .tabs button{background:none;color:var(--sub);font-size:15px} .tabs button[aria-pressed=true]{background:var(--soft);color:var(--ink)}
+ #nvsWarn{white-space:pre-line;padding:0 16px;background:var(--card)} #nvsWarn:empty{display:none}
+ main,.split{width:100%;flex:1;background:var(--card)}
+ main{display:flex;flex-wrap:wrap;gap:24px;padding:16px;align-content:flex-start}
+ /* ---- 連携 / 本体の設定: the list on the left, one section on the right ---- */
+ .split{display:grid;grid-template-columns:220px minmax(0,1fr)}
+ .split nav{display:grid;gap:2px;align-content:start;padding:14px 10px;border-right:1px solid var(--line)} .split nav button{background:none;text-align:left;min-height:42px} .split nav button[aria-pressed=true]{background:var(--ink);color:var(--card)}
+ .split>div{padding:20px 24px 32px} .sec{max-width:760px}
+ .bk{border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 12px} .bk h3:first-child{margin-top:0}
+ .bk label.inl{display:inline-block;margin:4px 12px 4px 0}
+ .bk.danger{border-color:var(--bad)}
+ .cols{display:flex;gap:6px 28px;flex-wrap:wrap;margin:6px 0} .cols ul{margin:2px 0;padding-left:20px}
+ #bkLog{list-style:none;padding:0;margin:6px 0;font-size:14px} #bkLog li.err{color:var(--bad)} #bkLog li.ok{color:var(--good)} #bkLog li.skip{color:var(--sub)}
+ table.tok{border-collapse:collapse;width:100%;margin-top:6px;font-size:14px} table.tok td,table.tok th{border-bottom:1px solid var(--line);padding:6px;text-align:left}
+ #newTok{display:none;margin:8px 0;padding:10px;border:2px solid var(--good);border-radius:9px;word-break:break-all} #newTok code{user-select:all;-webkit-user-select:all}
+ /* ---- bottom: what the device holds, and the only button that writes the settings ---- */
+ #saveBar{position:sticky;bottom:0;z-index:9;display:flex;gap:10px;align-items:center;padding:10px 16px;background:var(--card);border-top:1px solid var(--line)} #msg{flex:1;min-width:0} #msg.err{font-weight:600}
+ .locked>*{display:none!important}
+ #authScreen{display:none;max-width:420px;margin:48px auto;padding:20px;background:var(--card);border-radius:12px}
+ .locked>#authScreen{display:block!important}
+ #authScreen input{width:100%}
+ /* ---- the picture of the device ---- */
  .grid{display:grid;grid-template-columns:repeat(4,90px);gap:4px;background:#000;padding:4px;width:min-content}
- .key{width:90px;height:90px;background:#222;border:2px solid #333;box-sizing:border-box;color:#fff;font-size:11px;
+ .key{width:90px;height:90px;background:#222;border:2px solid #333;color:#fff;font-size:11px;
       display:flex;align-items:flex-end;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
- .key.sel{border-color:#ff0}
+ .key.sel{border-color:var(--key)}
  .bi{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;line-height:16px}
  .bi svg{flex:none}
  @font-face{font-family:LDLabel;font-weight:500;font-display:swap;src:url(label.woff2?v=7c53de6a) format("woff2")} /* the font of the firmware: Montserrat, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat), SIL Open Font License 1.1 (https://openfontlicense.org) */
@@ -21,25 +58,7 @@
  /* a label of two lines */ .bi.nm.l2{gap:2px;padding-top:5px;justify-content:flex-start}
  .key canvas{position:absolute;inset:0;width:100%;height:100%}
  .lf{position:absolute;text-shadow:0 0 3px #000,0 0 3px #000}
- .panel{min-width:300px;max-width:520px;flex:1}
- label{display:block;margin:6px 0 2px}
- input,textarea,select,button{background:#2a2d33;color:#ddd;border:1px solid #444;border-radius:4px;padding:4px 6px;font:inherit}
- textarea{width:100%;box-sizing:border-box;height:150px;font-family:monospace}
- button{cursor:pointer} button:hover{background:#3a3e46}
- button:disabled{background:#2a2d33;cursor:not-allowed;opacity:.45} /* after :hover, so the pointer resting on a just-pressed button does not hide it */
- #msg{margin-left:auto;color:#8f8}
- #msg.err{color:#f88}
- .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
- h3{margin:12px 0 4px}
- .locked header,.locked #nvsWarn,.locked main,.locked #mainScr,.locked #mainAcc,.locked #mainSp,.locked #mainBk{display:none!important}
- #authScreen{display:none;max-width:420px;margin:48px auto;padding:20px;background:#22252a;border:1px solid #333;border-radius:8px}
- .locked #authScreen{display:block}
- #authScreen input{width:100%;box-sizing:border-box}
- #nvsWarn{white-space:pre-line;padding:0 10px} #nvsWarn:empty{display:none}
- .err{color:#f88} .ok{color:#8f8} .hint{color:#999;font-size:12px}
- table.tok{border-collapse:collapse;width:100%;margin-top:6px} table.tok td,table.tok th{border-bottom:1px solid #333;padding:4px 6px;text-align:left}
- #newTok{display:none;margin:8px 0;padding:8px;background:#102010;border:1px solid #3a6;border-radius:4px;word-break:break-all}
- #newTok code{user-select:all}
+ .panel{min-width:300px;max-width:560px;flex:1}
  /* one grid for the keys and the knobs, so that a row is as high as its longest text */
  .deck{display:grid;grid-template-columns:60px repeat(4,90px) 60px;gap:6px 4px;background:#000;padding:4px;width:min-content}
  .deck .grid,.kcol{display:contents}
@@ -47,32 +66,25 @@
  /* the assigned function below each key / side screen */
  .cell .fn{flex:1;min-height:13px;margin-top:2px;font-size:10px;line-height:13px;color:#9fd3ff;text-align:center;overflow-wrap:anywhere;white-space:pre-line;cursor:pointer}
  .auto{position:relative;color:#888;font-size:10px;text-align:center}
- .done{color:#8f8;margin-left:8px;align-self:center} .done.err{color:#f88}
- .knob{width:60px;height:90px;background:#111;border:2px solid #333;box-sizing:border-box;color:#fff;font-size:11px;
+ .done{color:var(--good);margin-left:8px;align-self:center} .done.err{color:var(--bad)}
+ .knob{width:60px;height:90px;background:#111;border:2px solid #333;color:#fff;font-size:11px;
       display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
- .knob.sel{border-color:#ff0}
+ .knob.sel{border-color:var(--key)}
  .knob canvas{position:absolute;inset:0;width:100%;height:100%}
- .bk{border:1px solid #333;border-radius:4px;padding:8px 10px;margin:8px 0;background:#202328}
- .bk label.inl{display:inline-block;margin:4px 12px 4px 0}
- .bk.danger{border-color:#a44}
- .cols{display:flex;gap:6px 28px;flex-wrap:wrap;margin:6px 0} .cols ul{margin:2px 0;padding-left:20px}
- .bk .warn{color:#fb4;font-size:12px;margin:4px 0}
- #bkLog{list-style:none;padding:0;margin:6px 0;font-size:13px} #bkLog li.err{color:#f88} #bkLog li.ok{color:#8f8} #bkLog li.skip{color:#999}
- .af{border:1px solid #333;border-radius:4px;padding:6px;margin:4px 0;background:#202328}
- .af .fe{color:#f88;font-size:12px;min-height:0}
- .af .hint{color:#888;font-size:12px}
+ .af{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:4px 0}
+ .af .fe{color:var(--bad);font-size:13px;min-height:0}
  .af label{margin:4px 0 2px}
  .knob i{position:absolute;left:2px;top:1px;font:9px monospace;color:#888;font-style:normal}
+ @media(max-width:860px){header{padding:8px 12px} .tabs button{padding:6px 10px;font-size:14px}
+  .split{grid-template-columns:minmax(0,1fr);align-content:start} .split nav{display:flex;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:8px 12px} .split nav button{flex:none} .split>div{padding:16px 14px 28px}
+  #saveBar{padding:8px 12px;flex-wrap:wrap}}
 </style>
 </head>
 <body>
 <header>
- <b>Loupedeck P4</b>
- <span id="state">...</span>
- <button id="tabCfg">キー設定</button><button id="tabScr">スクリプト</button><button id="tabAcc">アカウント</button><button id="tabSp">連携</button><button id="tabBk">バックアップ</button>
- <button id="save">保存 (PUT /api/config)</button>
- <span id="savedAt" style="color:#888"></span>
- <span id="msg"></span>
+ <b>Loupedeck</b>
+ <div class="tabs" role="group" aria-label="画面"><button data-tab="cfg">キーとノブ</button><button data-tab="link">連携</button><button data-tab="dev">本体の設定</button></div>
+ <span id="state" class="hint">...</span>
  <button id="logout">ログアウト</button>
 </header>
 <div id="nvsWarn" class="err" role="status"></div>
@@ -98,25 +110,15 @@
    <button id="pageBtnDefault" title="button_color を削除して既定のパレット色に戻す">既定色</button>
    <span id="btnPreview" style="display:flex;gap:4px;align-items:center"></span>
   </div>
-  <p style="color:#888;margin:2px 0">下の丸ボタン i はページ i を選択します (濃い=このページ / 薄い=他ページ / 黒=ページなし)。</p>
-  <h3>キー (4x3)</h3>
+  <p class="hint">下の丸ボタン i はページ i を選択します (濃い=このページ / 薄い=他ページ / 黒=ページなし)。</p>
   <div class="deck"><div class="kcol" id="kleft"></div><div class="grid" id="grid"></div><div class="kcol" id="kright"></div></div>
-  <p style="color:#888;margin:4px 0">左右の細い枠がダイヤル (左: TL/CL/BL = 1〜3, 右: TR/CR/BR = 4〜6)。クリックでダイヤルを編集。</p>
-  <h3>設定全体 (JSON)</h3>
-  <div class="row"><label>brightness 0-10 <input id="bright" type="number" min="0" max="10" style="width:60px"></label>
-   <label>MQTT URI <input id="mqtt" size="24" placeholder="mqtt://host:1883"></label></div>
-  <div class="row"><label><input id="hapOn" type="checkbox"> 押したときの振動</label>
-   <label>強さ <select id="hapStr"><option value="short">短</option><option value="medium">中</option><option value="long">長</option></select></label></div>
-  <h3>設定の履歴</h3>
-  <div class="row"><label>残す世代数 0-100 <input id="histKeep" type="number" min="0" max="100" style="width:60px"></label></div>
-  <p style="color:#888;margin:4px 0">保存するたびに、前の設定が1世代ずつ残る。</p>
-  <div id="hist"></div>
+  <p class="hint">左右の細い枠がダイヤル (左: TL/CL/BL = 1〜3, 右: TR/CR/BR = 4〜6)。クリックでダイヤルを編集。</p>
  </div>
  <div class="panel" id="knobPanel" style="display:none">
   <h3>選択ダイヤル: <span id="kSelName">-</span></h3>
   <div id="kDisp">
    <label>背景色 <input id="kbg" type="color" value="#000000"></label>
-   <label>ラベル (UTF-8 47バイトまで。横画面は幅60px) <input id="klabel"> <span id="klbytes" style="opacity:.7"></span></label>
+   <label>ラベル (UTF-8 47バイトまで。横画面は幅60px) <input id="klabel"> <span id="klbytes" class="hint"></span></label>
    <div class="row">
     <label>文字色 <input id="klcolor" type="color" value="#ffffff"></label>
     <label>サイズ <select id="klsize"><option value="small" selected>small (14)</option><option value="medium">medium (20)</option><option value="large">large (28)</option></select></label>
@@ -134,7 +136,7 @@
     <button id="kdelIcon">アイコン削除</button>
    </div>
   </div>
-  <p id="kNoDisp" style="display:none;color:#fa6">この機種 (Live S) にはダイヤル横の画面がないため、表示の項目は使われません。アクションだけ設定できます。</p>
+  <p id="kNoDisp" class="warn" style="display:none">この機種 (Live S) にはダイヤル横の画面がないため、表示の項目は使われません。アクションだけ設定できます。</p>
   <h4 style="margin:10px 0 4px">サービスダイヤル (回して操作・押して決定)</h4>
   <div class="row"><label>サービス <select id="kdSvc"></select></label></div>
   <div id="kdModes"></div>
@@ -154,12 +156,12 @@
   <div id="kpressForm"></div>
   <div class="row"><button class="ktest" data-t="press">押し込みをテスト実行</button></div>
   <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button><span class="done" id="kdone" role="status"></span></div>
-  <p style="color:#888">action は種類「なし」なら未設定。「詳細 (JSON)」で生の JSON も編集できる。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは右上の「保存」で書き込む。</p>
+  <p class="hint">action は種類「なし」なら未設定。「詳細 (JSON)」で生の JSON も編集できる。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは下の「本体に保存」で書き込む。</p>
  </div>
  <div class="panel" id="keyPanel">
   <h3>選択キー: <span id="selName">-</span></h3>
   <label>背景色 <input id="bg" type="color" value="#000000"></label>
-  <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label"> <span id="lbytes" style="opacity:.7"></span></label>
+  <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label"> <span id="lbytes" class="hint"></span></label>
   <div class="row">
    <label>文字色 <input id="lcolor" type="color" value="#ffffff"></label>
    <label>サイズ <select id="lsize"><option value="small">small (14)</option><option value="medium" selected>medium (20)</option><option value="large">large (28)</option></select></label>
@@ -177,66 +179,77 @@
    <button id="upload">90x90に変換してアップロード</button>
    <button id="delIcon">アイコン削除</button>
   </div>
-  <label>ラベル用フォント (TTF, 3MBまで。日本語サブセット推奨) <span id="fontState"></span></label>
-  <div class="row">
-   <input id="fontFile" type="file" accept=".ttf,.otf">
-   <button id="fontUp">フォントをアップロード</button>
-   <button id="fontDel">フォント削除</button>
-  </div>
   <label>action</label>
   <div id="actionForm"></div>
   <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button><span class="done" id="done" role="status"></span></div>
-  <p style="color:#888">種類 (http / mqtt / wol / page / script / サービス) を選んで入力。「詳細 (JSON)」で生の JSON も編集できる。ダイヤルは左右の細い枠をクリックして編集。下の丸ボタンはページ切替専用です。</p>
+  <p class="hint">種類 (http / mqtt / wol / page / script / サービス) を選んで入力。「詳細 (JSON)」で生の JSON も編集できる。ダイヤルは左右の細い枠をクリックして編集。下の丸ボタンはページ切替専用です。</p>
  </div>
 </main>
-<section id="mainScr" style="display:none;padding:12px">
- <div class="row">
-  <select id="scrSel"></select>
-  <input id="scrName" size="14" placeholder="新規: name.be">
-  <button id="scrNew">新規</button>
-  <button id="scrSave">保存</button>
-  <button id="scrReload">保存して再読込 (main.be 再実行)</button>
-  <button id="scrDel">削除</button>
- </div>
- <textarea id="scrText" spellcheck="false" style="height:320px;margin-top:8px"></textarea>
- <h3>ログ (直近の print / エラー)</h3>
- <pre id="scrLog" style="background:#000;color:#cfc;height:200px;overflow:auto;margin:0;padding:6px"></pre>
- <h3>落ちた記録</h3>
- <div id="crashes"></div>
- <p style="color:#888">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
-</section>
-<section id="mainAcc" style="display:none;padding:12px;max-width:640px">
- <h3>パスワードの変更</h3>
- <p class="hint">12文字以上、半角英数字と記号のみ（スペース不可）。変更するとすべてのログインが無効になり、再ログインが必要です。</p>
- <label>現在のパスワード <input id="pwCur" type="password" autocomplete="current-password"></label>
- <label>新しいパスワード <input id="pwNew" type="password" autocomplete="new-password"></label>
- <label>新しいパスワード（確認） <input id="pwNew2" type="password" autocomplete="new-password"></label>
- <p><button id="pwChange">パスワードを変更</button> <span id="pwMsg"></span></p>
- <h3>API トークン</h3>
- <p class="hint">PC アプリ・スクリプト・Docker / Kubernetes などから使います。<code>Authorization: Bearer &lt;トークン&gt;</code> で送ります。トークンは発行時に一度しか表示されません。1 つずつ無効化できます（最大 8 個）。</p>
- <div class="row"><input id="tokName" size="24" maxlength="32" placeholder="名前（例: pc-app, k8s-home）"><button id="tokCreate">トークンを発行</button><span id="tokMsg"></span></div>
- <div id="newTok"><b>新しいトークン（この画面を閉じると二度と表示されません）</b><br><code id="newTokVal"></code> <button id="tokCopy">コピー</button></div>
- <table class="tok"><thead><tr><th>名前</th><th>作成</th><th>最終使用</th><th></th></tr></thead><tbody id="tokList"></tbody></table>
- <p class="hint">最終使用は再起動で消えます（再び使われると更新）。本体の時計は、最初にブラウザから操作した時刻に合わせます。</p>
- <h3>API の認証</h3>
- <div class="bk"><label class="inl"><input type="checkbox" id="apiAuth" checked disabled> 状態の確認とボタン操作にも認証を必須にする</label> <span id="apiAuthMsg"></span>
- <p class="hint">外すと、同じ LAN の誰でも、ログインもトークンもなしで <code>GET /api/state</code>（状態の確認）と <code>POST /api/press</code>（割り当て済みのキー・丸ボタンを押す）を使えます。この画面のログインと、設定・スクリプト・パスワードなど他の API の認証は、外しても必須のままです。</p></div>
-</section>
-<section id="mainSp" style="display:none;padding:12px;max-width:760px">
- <h3 style="margin-top:0">外部サービスとの連携</h3>
- <p style="color:#888;margin-top:0">この機器から操作するサービスの認証をここで行います。トークンはこの機器の NVS にだけ保存され、config.json や API には出力されません。キー・ダイヤルへの割り当ては「キー設定」タブの action 種類「サービス」とダイヤル設定から (docs/SERVICES.md)。</p>
+<div class="split" id="mainLink" style="display:none"><nav><button data-sec="sp">Spotify</button><button data-sec="pc">パソコン</button><button data-sec="mqtt">家の機器</button><button data-sec="api">ほかのアプリからの操作</button></nav>
+<div>
+<section class="sec" id="sec-sp"><h2>Spotify</h2>
+ <p class="hint">この本体から操作するサービスとの連携です。連携情報は本体の中にだけ保存し、設定ファイルにも API にも出しません。</p>
  <div id="svcList">...</div>
- <h3>PC アプリとの連携</h3>
- <div class="panel" id="pcBox">
+</section>
+<section class="sec" id="sec-pc"><h2>パソコン</h2>
+ <div class="bk" id="pcBox">
   <p class="hint" style="margin-top:0">この本体に登録した PC アプリ (この本体から PC を操作するために、PC で動かすアプリ) との連携です。登録は本体の SD カードにあります。</p>
   <p id="pcState">...</p>
   <p id="pcWarn" class="err"></p>
   <p><button id="pcUnlink" style="display:none"></button></p>
  </div>
 </section>
-<section id="mainBk" style="display:none;padding:12px;max-width:760px">
- <h3 style="margin-top:0">設定のバックアップと復元</h3>
- <p class="hint" style="margin-top:0">キー設定 (config.json)・すべてのスクリプト・すべてのアイコンを 1 つの JSON ファイルにまとめます。ラベル用フォント、スクリプトが <code>ld.save</code> で残した値、設定の履歴、落ちた記録、ログインパスワード、セッション、API トークンは含まれません。保存されているデータが対象で、キー設定タブの未保存の編集は含まれません。詳細は docs/BACKUP.md。</p>
+<section class="sec" id="sec-mqtt"><h2>家の機器</h2>
+ <div class="bk"><label>つなぎ先のアドレス (MQTT) <input id="mqtt" size="34" placeholder="mqtt://host:1883"></label>
+ <p class="hint">照明などを MQTT でまとめて動かしている時に入れます。使わない時は空でかまいません。</p></div>
+ <p class="hint">ここを変えたら、下の「本体に保存」を押してください。</p>
+</section>
+<section class="sec" id="sec-api"><h2>ほかのアプリからの操作</h2>
+ <div class="bk"><h3>API トークン</h3>
+ <p class="hint">PC アプリ・スクリプト・Docker / Kubernetes などから使います。<code>Authorization: Bearer &lt;トークン&gt;</code> で送ります。トークンは発行時に一度しか表示されません。1 つずつ無効化できます（最大 8 個）。</p>
+ <div class="row"><input id="tokName" size="24" maxlength="32" placeholder="名前（例: pc-app, k8s-home）"><button id="tokCreate">トークンを発行</button><span id="tokMsg"></span></div>
+ <div id="newTok"><b>新しいトークン（この画面を閉じると二度と表示されません）</b><br><code id="newTokVal"></code> <button id="tokCopy">コピー</button></div>
+ <table class="tok"><thead><tr><th>名前</th><th>作成</th><th>最終使用</th><th></th></tr></thead><tbody id="tokList"></tbody></table>
+ <p class="hint">最終使用は再起動で消えます（再び使われると更新）。本体の時計は、最初にブラウザから操作した時刻に合わせます。</p>
+ </div>
+ <div class="bk"><h3>認証</h3>
+ <div><label class="inl"><input type="checkbox" id="apiAuth" checked disabled> 状態の確認とボタン操作にも認証を必須にする</label> <span id="apiAuthMsg"></span>
+ <p class="hint">外すと、同じ LAN の誰でも、ログインもトークンもなしで <code>GET /api/state</code>（状態の確認）と <code>POST /api/press</code>（割り当て済みのキー・丸ボタンを押す）を使えます。この画面のログインと、設定・スクリプト・パスワードなど他の API の認証は、外しても必須のままです。</p></div>
+</section>
+</div></div>
+<div class="split" id="mainDev" style="display:none"><nav><button data-sec="dev">画面と振動</button><button data-sec="login">ログイン</button><button data-sec="hist">前の設定に戻す</button><button data-sec="bk">バックアップ</button><button data-sec="reset">最初の状態に戻す</button><button data-sec="scr">スクリプト</button><button data-sec="crash">落ちた記録</button></nav>
+<div>
+<section class="sec" id="sec-dev"><h2>画面と振動</h2>
+ <div class="bk"><label>画面の明るさ (0〜10) <input id="bright" type="number" min="0" max="10" style="width:80px"></label>
+  <label><input id="hapOn" type="checkbox"> 押した時に振動する</label>
+  <label>振動の強さ <select id="hapStr"><option value="short">短</option><option value="medium">中</option><option value="long">長</option></select></label></div>
+ <p class="hint">ここを変えたら、下の「本体に保存」を押してください。</p>
+ <div class="bk"><h3>キーとノブの文字の書体 <span id="fontState" class="hint"></span></h3>
+  <p class="hint">本体に入っている書体は英数字だけです。日本語を出すには、書体のファイル (TTF、3MB まで。日本語の文字だけに絞ったものを推奨) を入れます。すぐ本体に書き込みます。</p>
+  <div class="row">
+   <input id="fontFile" type="file" accept=".ttf,.otf">
+   <button id="fontUp">フォントをアップロード</button>
+   <button id="fontDel">フォント削除</button>
+  </div>
+ </div>
+</section>
+<section class="sec" id="sec-login"><h2>ログイン</h2>
+ <div class="bk"><h3>パスワードの変更</h3>
+ <p class="hint">12文字以上、半角英数字と記号のみ（スペース不可）。変更するとすべてのログインが無効になり、再ログインが必要です。</p>
+ <label>現在のパスワード <input id="pwCur" type="password" autocomplete="current-password"></label>
+ <label>新しいパスワード <input id="pwNew" type="password" autocomplete="new-password"></label>
+ <label>新しいパスワード（確認） <input id="pwNew2" type="password" autocomplete="new-password"></label>
+ <p><button id="pwChange">パスワードを変更</button> <span id="pwMsg"></span></p>
+ </div>
+</section>
+<section class="sec" id="sec-hist"><h2>前の設定に戻す (設定の履歴)</h2>
+ <p class="hint">保存するたびに、前の設定が 1 つずつ残ります。</p>
+ <div class="bk"><div id="hist"></div></div>
+ <div class="bk"><label>残す数 (0〜100) <input id="histKeep" type="number" min="0" max="100" style="width:90px"></label></div>
+ <p class="hint">ここを変えたら、下の「本体に保存」を押してください。</p>
+</section>
+<section class="sec" id="sec-bk"><h2>バックアップ</h2>
+ <p class="hint" style="margin-top:0">キー設定 (config.json)・すべてのスクリプト・すべてのアイコンを 1 つの JSON ファイルにまとめます。ラベル用フォント、スクリプトが <code>ld.save</code> で残した値、設定の履歴、落ちた記録、ログインパスワード、セッション、API トークンは含まれません。保存されているデータが対象で、画面で変えて、まだ「本体に保存」を押していないものは含まれません。詳細は docs/BACKUP.md。</p>
  <div class="bk">
   <b>バックアップ</b>
   <div><label class="inl"><input type="checkbox" id="bkSecInc"> 連携情報 (Client ID・refresh token) も含める</label></div>
@@ -267,6 +280,8 @@
    </div>
   </div>
  </div>
+</section>
+<section class="sec" id="sec-reset"><h2>最初の状態に戻す</h2>
  <div class="bk">
   <b>既定に戻す</b>
   <p class="hint" style="margin:4px 0">キー設定だけをファームウェアの初期設定に戻します。スクリプト・アイコン・フォント・連携情報・パスワードはそのままです。今のキー設定は「設定の履歴」に残ります。先にバックアップを取っておくと安心です。</p>
@@ -281,12 +296,38 @@
    <div><b class="ok">残るもの</b> <span class="hint">(本体の内蔵フラッシュなど)</span>
     <ul><li>パスワードと API トークン</li><li>外部サービス (Spotify など) との連携</li><li>落ちた記録の要点</li><li>ファームウェア</li><li>PC に入っているアプリと、PC のデータ</li><li>SD カードの loupedeck フォルダの外にあるファイル</li></ul></div>
   </div>
-  <p class="hint" style="margin:4px 0">残したいものがある時は、先に上の「バックアップ」で PC に保存してください。履歴・フォント・スクリプトが残した値・落ちた記録・PC アプリとの連携は、バックアップに入りません。ファイルごと残したい時は、SD カードの loupedeck フォルダを PC に写してください。 <button id="fmtBackup">先にバックアップする</button></p>
+  <p class="hint" style="margin:4px 0">残したいものがある時は、先に「バックアップ」で PC に保存してください。履歴・フォント・スクリプトが残した値・落ちた記録・PC アプリとの連携は、バックアップに入りません。ファイルごと残したい時は、SD カードの loupedeck フォルダを PC に写してください。 <button id="fmtBackup">先にバックアップする</button></p>
   <div class="row"><label for="fmtWord">消す時は「全消去」と入力</label><input id="fmtWord" size="10" autocomplete="off"><button id="fmtRun" disabled>全消去する</button></div>
  </div>
+</section>
+<div class="sec" id="bkOut">
  <div id="bkMsg" class="hint"></div>
  <ul id="bkLog"></ul>
+</div>
+<section class="sec" id="sec-scr"><h2>スクリプト</h2>
+ <div class="row">
+  <select id="scrSel"></select>
+  <input id="scrName" size="14" placeholder="新規: name.be">
+  <button id="scrNew">新規</button>
+  <button id="scrSave">保存</button>
+  <button id="scrReload">保存して再読込 (main.be 再実行)</button>
+  <button id="scrDel">削除</button>
+ </div>
+ <textarea id="scrText" spellcheck="false" style="height:320px;margin-top:8px"></textarea>
+ <h3>ログ (直近の print / エラー)</h3>
+ <pre id="scrLog" style="background:#000;color:#cfc;height:200px;overflow:auto;margin:0;padding:6px"></pre>
+ <p class="hint">main.be が起動時に読み込まれる。他のファイルは <code>ld.include("name")</code> で読み込める。API は README の「スクリプト」参照。</p>
 </section>
+<section class="sec" id="sec-crash"><h2>落ちた記録</h2>
+ <p class="hint">本体が落ちたり、自動で再起動した時の記録です。</p>
+ <div class="bk" id="crashes"></div>
+</section>
+</div></div>
+<footer id="saveBar">
+ <span id="msg" role="status"></span>
+ <span id="savedAt" class="hint"></span>
+ <button id="save" class="go">本体に保存</button>
+</footer>
 <script src="icons.js"></script><!-- BUILTIN_ICONS: the icons of the firmware as SVG -->
 <script>
 const $=id=>document.getElementById(id);
@@ -692,7 +733,7 @@ function afCreate(host,opts){
    const rc=h('input',{type:'checkbox',checked:m.retain});rc.onchange=()=>{m.retain=rc.checked;changed();};
    body.append(fld('topic','topic',txt('topic','home/lamp',30)),fld('payload','payload',txt('payload','',30)),
     fld('qos','qos',sel('qos',[['0','0'],['1','1'],['2','2']])),fld('retain','retain',rc),
-    h('div',{className:'hint',textContent:'ブローカーは設定全体の MQTT URI'}));
+    h('div',{className:'hint',textContent:'つなぎ先は「連携」の「家の機器」で決めます'}));
   }else if(t==='wol'){
    body.append(fld('mac','MAC アドレス',txt('mac','aa:bb:cc:dd:ee:ff',20)),fld('broadcast','broadcast (省略可)',txt('broadcast','255.255.255.255',16),'空欄で 255.255.255.255'));
   }else if(t==='page'){
@@ -829,9 +870,9 @@ $('pageBtnColor').oninput=e=>{cfg.pages[pg].button_color=e.target.value;drawBtnP
 $('pageBtnDefault').onclick=()=>{delete cfg.pages[pg].button_color;drawBtnPreview();};
 $('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();drawGrid();drawKnobs();};
 const utf8len=v=>new TextEncoder().encode(v).length;
-const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').style.color=n>47?'#f66':'';};
+const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').className=n>47?'err':'hint';};
 $('label').oninput=lbl;
-const klbl=()=>{const n=utf8len($('klabel').value);$('klbytes').textContent='残り '+(47-n)+' バイト';$('klbytes').style.color=n>47?'#f66':'';};
+const klbl=()=>{const n=utf8len($('klabel').value);$('klbytes').textContent='残り '+(47-n)+' バイト';$('klbytes').className=n>47?'err':'hint';};
 $('klabel').oninput=klbl;
 $('bright').onchange=e=>{cfg.brightness=+e.target.value;};
 $('histKeep').onchange=e=>{if(e.target.value.trim()===''){e.target.value=cfg.history??10;return;}   /* empty is not 0: that would delete the history */
@@ -848,7 +889,7 @@ $('apply').onclick=()=>{if(sel<0)return fail('done','先に、絵のキーを選
  if(l){k.label=l;
   if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}Object.assign(k,iconFields($('icon').value,$('icolor').value,k.label_color||'#ffffff',$('ktoggle').checked));if(a)k.action=a;
  const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
- msg('キーに反映 (未保存)');drawGrid();done('done','絵に反映しました。本体に書き込むには、右上の「保存」を押してください');};
+ msg('キーに反映 (未保存)');drawGrid();done('done','絵に反映しました。本体に書き込むには、下の「本体に保存」を押してください');};
 $('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
 $('test').onclick=()=>afTest(afKey);
 /* ---- knob editor ---- */
@@ -864,7 +905,7 @@ $('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
   if($('kbar').value!=='horizontal')k.bar=$('kbar').value;Object.assign(k,iconFields($('kicon').value,$('kicolor').value,k.label_color||'#ffffff'));}
  else{const o=knob(ksel);if(o)for(const f of ['bg','label','label_color','label_size','label_pos','bar','icon','icon_color'])if(o[f]!==undefined)k[f]=o[f];}/* keep display fields already in the config */
  const ks=cfg.pages[pg].knobs=cfg.pages[pg].knobs||[];const i=ks.findIndex(x=>x.index===ksel);if(i>=0)ks[i]=k;else ks.push(k);
- msg('ダイヤルに反映 (未保存)');drawKnobs();done('kdone','絵に反映しました。本体に書き込むには、右上の「保存」を押してください');};
+ msg('ダイヤルに反映 (未保存)');drawKnobs();done('kdone','絵に反映しました。本体に書き込むには、下の「本体に保存」を押してください');};
 $('kclear').onclick=()=>{if(ksel<1)return;cfg.pages[pg].knobs=(cfg.pages[pg].knobs||[]).filter(k=>k.index!==ksel);fillKnob();drawKnobs();msg('ダイヤル削除 (未保存)');};
 document.querySelectorAll('.ktest').forEach(b=>b.onclick=()=>afTest(afKnob[b.dataset.t]));
 $('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName').value.trim();
@@ -921,19 +962,19 @@ async function spLoad(){const box=$('svcList');
  box.querySelectorAll('textarea[data-paste]').forEach(t=>{(auth[t.dataset.paste]=auth[t.dataset.paste]||{}).paste=t.value;});
  box.replaceChildren();
  for(const s of SVC){
-  const st=s.status||{},card=document.createElement('div');card.className='panel';card.style.marginBottom='12px';
+  const st=s.status||{},card=document.createElement('div');card.className='bk';
   const h=(tag,o,...kids)=>{const e=Object.assign(document.createElement(tag),o||{});kids.forEach(k=>e.append(k));return e;};
-  card.append(h('h3',{textContent:s.name,style:'margin-top:0'}));
+  card.append(h('h3',{textContent:s.name}));
   const state=h('p',{textContent:(s.auth==='none'?'認証不要':(st.linked?'連携済み':'未連携')+' / Client ID '+(st.client_id_set?'設定済み':'未設定')+(st.auth_pending?' / 認可待ち (URL を貼り付けてください)':''))});
-  state.style.color=st.linked?'#8f8':'#fc8';card.append(state);
+  state.className=st.linked||s.auth==='none'?'ok':'warn';card.append(state);
   const lm=linkMsg(st);if(lm)card.append(h('p',{textContent:lm,className:'err'}));
-  if(st.last_error)card.append(h('p',{textContent:'直近のエラー: '+st.last_error,style:'color:#f88'}));
-  if(s.setup_help)card.append(h('p',{textContent:s.setup_help,style:'color:#aaa'}));
+  if(st.last_error)card.append(h('p',{textContent:'直近のエラー: '+st.last_error,className:'err'}));
+  if(s.setup_help)card.append(h('p',{textContent:s.setup_help,className:'hint'}));
   if(s.auth==='oauth_pkce'){
    const cid=h('input',{size:40,placeholder:'Client ID',autocomplete:'off',value:keep[s.id]!==undefined?keep[s.id]:(st.client_id||'')});cid.dataset.cid=s.id;cid.dataset.saved=st.client_id||'';
    card.append(h('div',{className:'row'},cid,h('button',{textContent:'Client ID を保存',onclick:async()=>{try{await svcPost(s.id,'client',{client_id:cid.value.trim()});msg('Client ID を保存しました');}catch(e){msg(e.message,1);}spLoad();}})));
    card.append(h('p',{className:'hint',textContent:'Redirect URI に '+s.redirect_uri+' を登録してください。Client ID を変更すると連携は解除されます。'}));
-   const link=h('a',{href:'#',target:'_blank',rel:'noopener noreferrer',textContent:'ログインして許可する',style:'display:none;color:#8cf'});
+   const link=h('a',{href:'#',target:'_blank',rel:'noopener noreferrer',textContent:'ログインして許可する',style:'display:none'});
    const paste=h('textarea',{spellcheck:false,placeholder:s.redirect_uri+'?code=...&state=...'});paste.style.height='60px';
    link.dataset.lnk=s.id;paste.dataset.paste=s.id;
    const pa=auth[s.id];if(st.auth_pending&&pa){if(pa.href){link.href=pa.href;link.style.display='';}if(pa.paste)paste.value=pa.paste;}
@@ -950,8 +991,8 @@ async function spLoad(){const box=$('svcList');
 }
 /* PC app: state and unlink. The warning (REQ-0055) comes from the device, so it is also there after a reload of the page. */
 async function pcLoad(){const s=$('pcState'),w=$('pcWarn'),b=$('pcUnlink');let p;
- try{p=await api('/api/pc');}catch(e){s.textContent='PC アプリとの連携を確かめられませんでした: '+e.message;s.style.color='#f88';w.textContent='';b.style.display='none';return;}
- const m=pcMsg(p);s.textContent=m.text;s.style.color=m.ok?'#8f8':p.paired?'#fc8':'';w.textContent=p.warning||'';
+ try{p=await api('/api/pc');}catch(e){s.textContent='PC アプリとの連携を確かめられませんでした: '+e.message;s.className='err';w.textContent='';b.style.display='none';return;}
+ const m=pcMsg(p);s.textContent=m.text;s.className=m.ok?'ok':p.paired?'warn':'';w.textContent=p.warning||'';
  b.textContent=p.paired?'PC アプリとの連携を解除':'解除して登録を消す';b.style.display=p.paired||p.warning?'':'none';b.disabled=false;
  b.onclick=async()=>{if(!confirm(pcAsk(p)))return;b.disabled=true;
   try{const r=await api('/api/pc',{method:'DELETE'});msg(r.warning||'PC アプリとの連携を解除しました',!!r.warning);}catch(e){msg(e.message,1);}
@@ -964,17 +1005,25 @@ let scrLogNext=0, scrTimer=null, scrGen=0, scrLoaded=null, scrClean='', scrBusyF
 const scrDirty=()=>scrLoaded!==null&&$('scrText').value!==scrClean;
 function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=b;$('scrReload').disabled=b;$('scrDel').disabled=b;}
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
-function showTab(t){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
+/* the three screens, and in 連携 / 本体の設定 one section at a time; each loads what it shows */
+const SECS={link:['sp','pc','mqtt','api'],dev:['dev','login','hist','bk','reset','scr','crash']}, secAt={link:'sp',dev:'dev'};
+const SEC_LOAD={sp:()=>spLoad(),pc:()=>pcLoad(),api:()=>{loadAccount();loadApiAuth();},dev:()=>fontInfo(),hist:()=>loadHist(),scr:()=>{loadScripts();pollLog();},crash:()=>loadCrashes()};
+function showTab(t,sec){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
- $('mainCfg').style.display=t==='cfg'?'':'none';$('mainScr').style.display=t==='scr'?'':'none';$('mainAcc').style.display=t==='acc'?'':'none';$('mainSp').style.display=t==='sp'?'':'none';$('mainBk').style.display=t==='bk'?'':'none';
- if(t==='acc'){loadAccount();loadApiAuth();}if(t==='sp'){spLoad();pcLoad();}$('fmtWord').value='';fmtUi();
- if(t==='scr'){loadScripts();loadCrashes();pollLog();if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
-$('tabCfg').onclick=()=>showTab('cfg');$('tabScr').onclick=()=>showTab('scr');$('tabAcc').onclick=()=>showTab('acc');$('tabSp').onclick=()=>showTab('sp');$('tabBk').onclick=()=>showTab('bk');
+ if(SECS[t])secAt[t]=sec||secAt[t];const at=SECS[t]?secAt[t]:'';
+ for(const [id,x] of [['mainCfg','cfg'],['mainLink','link'],['mainDev','dev']])$(id).style.display=t===x?'':'none';
+ for(const i of [...SECS.link,...SECS.dev])$('sec-'+i).style.display=i===at?'':'none';
+ $('bkOut').style.display=at==='bk'||at==='reset'?'':'none';
+ document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===t));document.querySelectorAll('[data-sec]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.sec===at));
+ $('fmtWord').value='';fmtUi();if(SEC_LOAD[at])SEC_LOAD[at]();
+ if(at==='scr'){if(!scrTimer)scrTimer=setInterval(pollLog,2000);}else if(scrTimer){clearInterval(scrTimer);scrTimer=null;}}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
+for(const t in SECS)for(const i of SECS[t])document.querySelector('[data-sec='+i+']').onclick=()=>showTab(t,i);
 /* refresh the file list; the editor text is only replaced when there is nothing unsaved in it */
 async function loadCrashes(){let l;try{l=await api('/api/crashes');}catch(e){return;}
  const kinds={panic:'異常終了',watchdog:'応答なしで再起動',script_stuck:'スクリプトが止まらず再起動',script_hang:'スクリプトが繰り返し停止',brownout:'電圧低下'};
  const box=$('crashes');box.textContent=l.length?'':'(ありません)';
- l.forEach(c=>{const r=document.createElement('div');const a=document.createElement('a');a.href='/api/crashes/'+c.id;a.target='_blank';a.rel='noopener';a.style.color='#8cf';a.textContent='詳細';
+ l.forEach(c=>{const r=document.createElement('div');const a=document.createElement('a');a.href='/api/crashes/'+c.id;a.target='_blank';a.rel='noopener';a.textContent='詳細';
   r.append(fmtTime(c.time)+' '+(kinds[c.kind]||c.kind)+(c.repeats?' (起動のたびに繰り返し、'+c.repeats+'回以上)':'')+(c.handler?' / '+c.handler:'')+(c.line?' / '+c.source+' '+c.line+'行目':'')+' ',a);box.appendChild(r);});}
 async function loadScripts(keep){const g0=scrGen;let l;try{l=await api('/api/scripts');}catch(e){msg(e.message,1);return;}
  if(g0!==scrGen)return;   /* the user switched tab / file / created a file meanwhile: this list is stale */
@@ -1045,7 +1094,7 @@ function storageMsg(st){const note=st.note?' ('+st.note+')':'',o=st.config_conve
 function nvsMsg(n){const l=[];
  if(n&&n.read_only)l.push('本体の内蔵フラッシュに書き込めないため、パスワード・API トークン・連携の変更は保存できず、落ちた時の記録も一覧に残りません。今の登録はそのまま使えます。再起動すると、直すことをもう一度試します。直らなければ、ファームウェアを書き直してください。');
  if(n&&n.links_not_saved)l.push('新しい連携情報を本体に保存できていません。今は使えますが、再起動すると連携が切れることがあります。詳しくは「連携」タブを見てください。');
- if(n&&n.api_auth_not_saved)l.push('API の認証を必須に戻したことを、本体に保存できていません。今は必須ですが、再起動するとオフに戻ります。再起動した後に、「アカウント」タブでもう一度必須にしてください。');
+ if(n&&n.api_auth_not_saved)l.push('API の認証を必須に戻したことを、本体に保存できていません。今は必須ですが、再起動するとオフに戻ります。再起動した後に、「連携」の「ほかのアプリからの操作」でもう一度必須にしてください。');
  return l.join('\n');}
 function linkMsg(st){
  if(st.unlink_pending)return '連携の解除を本体に保存できていません。再起動すると連携が戻るので、もう一度「連携を解除」を押してください。';
@@ -1318,7 +1367,7 @@ $('bkReset').onclick=async()=>{if(bkBusy||!confirm('キー設定をファーム�
  finally{bkHold(false);}};
 /* everything on the SD card (POST /api/storage/format): only after the word is typed */
 $('fmtWord').oninput=fmtUi;
-$('fmtBackup').onclick=()=>{$('bkBackup').scrollIntoView({block:'center'});$('bkBackup').focus();};
+$('fmtBackup').onclick=()=>{showTab('dev','bk');$('bkBackup').scrollIntoView({block:'center'});$('bkBackup').focus();};
 $('fmtRun').onclick=async()=>{if(bkBusy||$('fmtWord').value.trim()!=='全消去')return;
  bkClear();$('fmtWord').value='';bkHold(true);bkNote('全消去中…');
  const said=[];let bad=false;
@@ -1333,7 +1382,7 @@ $('fmtRun').onclick=async()=>{if(bkBusy||$('fmtWord').value.trim()!=='全消去'
  bkHold(false);};
 /* 503 of the reload: also "busy" and "timed out". Only without the script engine there is nothing to stop, and then the list is 503 as well */
 async function scrOff(e){if(e.status!==503)return false;try{await api('/api/scripts');}catch(x){return x.status===503;}return false;}
-async function startApp(){msg('');const first=!appStarted;appStarted=true;if(!first)showTab('cfg');
+async function startApp(){msg('');const first=!appStarted;appStarted=true;showTab('cfg');
  /* also after a new login: showAuth() has emptied cfg, and saving that would replace the settings */
  try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
  pg=0;await svcLoad();await loadIcons();showCfg();fontInfo();loadHist();pollState();if(first)setInterval(pollState,3000);}
