@@ -1355,6 +1355,20 @@ void svc_parse_api_error(const char *json, char *out, size_t cap)
     cJSON_Delete(root);
 }
 
+bool svc_url_host(const char *url, char *out, size_t cap)
+{
+    if (!url || strncmp(url, "https://", 8) != 0) {
+        return false;
+    }
+    const size_t n = strcspn(url + 8, "/?#");
+    if (n == 0 || n >= cap || memchr(url + 8, '@', n)) {
+        return false;
+    }
+    memcpy(out, url + 8, n);
+    out[n] = 0;
+    return true;
+}
+
 int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_ms)
 {
     int64_t left = (int64_t)total_ms - (now_us - start_us) / 1000;
@@ -1377,6 +1391,11 @@ svc_fin_res_t svc_fin_resolve(svc_fin_state_t st, uint32_t cur_id, uint32_t id)
     return st == SVC_FIN_DONE ? SVC_FIN_RES_RESULT : SVC_FIN_RES_ABANDON;
 }
 
+bool svc_http_again(bool post, bool body, int status, int elapsed_ms, int timeout_ms)
+{
+    return !post && !status && !(body && elapsed_ms >= timeout_ms / 10 * 9);
+}
+
 int svc_body_tail(int extra_read_result)
 {
     return extra_read_result < 0 ? -1 : (extra_read_result > 0 ? 1 : 0);
@@ -1396,9 +1415,7 @@ int svc_parse_retry_after(const char *v)
     long n = 0;
     while (isdigit((unsigned char)*v)) {
         n = n * 10 + (*v++ - '0');
-        if (n > 86400) {
-            return -1;
-        }
+        n = n > 86400 ? 86400 : n;   /* a day: longer than anybody waits, and not "unknown", which means a short pause */
     }
     while (*v == ' ' || *v == '\t') {
         v++;

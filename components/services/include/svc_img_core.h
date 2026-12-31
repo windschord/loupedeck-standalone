@@ -30,7 +30,8 @@ bool svc_img_fit_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int 
  *  edge are mixed. radius is limited to half the shorter side. */
 void svc_img_round_rgb565(uint16_t *px, int w, int h, int radius, uint16_t bg);
 
-/** 64-bit FNV-1a of the URL (0 is never returned: it marks an empty slot). */
+/** 64-bit FNV-1a that names the picture behind the URL (0 is never returned: it marks an empty slot). Spotify hands out the same picture
+ *  from several hosts (image-cdn-ak / image-cdn-fa.spotifycdn.com), so for its hosts only what follows the host counts. */
 uint64_t svc_img_key(const char *url);
 
 typedef struct {
@@ -41,7 +42,6 @@ typedef struct {
 #define SVC_IMGQ_MAX 16
 typedef struct {
     uint64_t key;
-    const void *owner;               /* the service that asked */
     int chooser;                     /* > 0: this knob is choosing by the picture; 0 = nobody is */
     char url[SVC_IMG_URL_MAX];
 } svc_imgq_job_t;
@@ -53,7 +53,7 @@ typedef struct {
 /** Ask for a picture (url: see svc_img_url_ok()). chooser > 0: before all others, and the picture the same
  *  chooser asked for before is dropped if it still waits (the choice went on). true = the queue changed: wake the worker; false = it waits
  *  already, or the queue is full. */
-bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser);
+bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const char *url, int chooser);
 /** This knob does not choose by the pictures it asked for before any more, except keep (0 = none). */
 void svc_imgq_drop(svc_imgq_t *q, int chooser, uint64_t keep);
 bool svc_imgq_take(svc_imgq_t *q, svc_imgq_job_t *out);

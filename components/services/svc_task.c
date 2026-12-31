@@ -98,6 +98,7 @@ static uint32_t fnv(const char *s)
 typedef struct {
     int page;                      /* -1 = nothing */
     const svc_service_t *svc;
+    uint32_t gen;                  /* the account that the picture belongs to */
     bool choosing, art, name, tag;
     char url[SVC_IMG_URL_MAX];
     svc_read_t run;                /* see services_side_name(); until: services_dial_reading() */
@@ -106,7 +107,8 @@ static side_t s_side[KNOBS];
 static SemaphoreHandle_t s_side_mx;
 static StaticSemaphore_t s_side_mx_buf;
 
-static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
+/* gen: services_link_gen() from before the service filled v. */
+static void side_set(const dial_t *d, const svc_view_t *v, bool choosing, uint32_t gen)
 {
     const bool active = d->page == config_active_page();
     xSemaphoreTake(s_side_mx, portMAX_DELAY);
@@ -120,6 +122,7 @@ static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
     }
     o->page = d->page;
     o->svc = d->svc;
+    o->gen = gen;
     o->choosing = choosing;
     o->art = v->art;
     o->name = v->name;
@@ -182,8 +185,8 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
     out->choosing = o.choosing;
     out->art = o.art;
     out->tag = o.tag;
-    if (o.art && o.url[0]) {
-        out->has_image = (o.choosing ? svc_image_get_choosing(o.svc, o.url, work, knob) : svc_image_get(o.svc, o.url, work));
+    if (o.art && o.url[0] && o.gen == services_link_gen(o.svc)) {   /* else: linked anew, and this dial was not looked at since */
+        out->has_image = (o.choosing ? svc_image_get_choosing(o.url, work, knob) : svc_image_get(o.url, work));
         out->sig = fnv(o.url);
     }
     if (out->has_image) {
@@ -209,6 +212,7 @@ static void show(dial_t *d)
 {
     svc_view_t v;
     memset(&v, 0, sizeof(v));
+    const uint32_t gen = services_link_gen(d->svc);
     const svc_mode_t *m = d->modes[d->st.cur];
     bool err = !d->st.loading && d->failed && now_ms() < d->err_until;
     if (!err) {
@@ -229,7 +233,7 @@ static void show(dial_t *d)
     const char *head = err ? SVC_SYM_WARNING : d->st.cand_pending ? SVC_SYM_PLAY : (m->icon && m->icon[0] ? m->icon : m->label);
     char label[64];
     svc_dial_label(label, sizeof(label), head, v.text);
-    side_set(d, &v, d->st.cand_pending && !err);
+    side_set(d, &v, d->st.cand_pending && !err, gen);
     esp_err_t e = config_overlay_knob_show(d->page, d->knob, label, v.has_value, v.value, v.vmin, v.vmax);
     if (e == ESP_ERR_INVALID_ARG && v.has_value) {   /* a bad value range must not blank the screen */
         e = config_overlay_knob_show(d->page, d->knob, label, false, 0, 0, 0);

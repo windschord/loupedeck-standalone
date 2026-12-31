@@ -63,3 +63,8 @@
 | 未確認 | REQ-0057 | acceptance(ブラウザで Web 画面を開き、キーのラベルを「SmartHome」「Living Room Light」、ノブのラベルを「Dimmer」にして保存し、本体と見比べる, device) 未確認 |
 | 検証手段の確認 | REQ-0058 | review(main/main.c の in_use と components/render/render.c の put_run が、流す名前を、今の曲、選んでいる候補、操作しているキーとノブの名前だけに絞ることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0058 | acceptance(実機で、収まらない長さの日本語と英語の曲を再生し、ノブの横と、再生中の曲のキーを見る。次に、プレイリストのノブを回して長い名前の候補で止める。最後に、大きさ「中」で「Living Room Ceiling Light Switch」と付けたキーに触れて、すぐ離す。流れている間に、音量のノブを回し、別のキーを押す, device) 未確認 |
+| 検証手段の確認 | REQ-0059 | review(components/services/svc_img.c の card_worker と net_worker が、カードにある画像を取得の終わりを待たずに読み、カードへの書き込みを取得した時だけ行い、失敗しても設定の保存に関わる処理を呼ばないことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0059 | acceptance(実機で、プレイリストのノブを端まで回して、初めてのジャケットが出るまでを見る。次に、逆に回して戻る。1 分待って電源を入れ直し、時計が合ってから同じように回す。最後に連携を解除し、SD カードの loupedeck/cache を見る, device) 未確認 |
+| 検証手段の確認 | REQ-0060 | review(components/actions/actions.c が、キューに入れる前に queued(on) を、実行し終わった時と入れられなかった時に queued(off) を呼び、components/spotify/spotify.c の sp_queued と optimistic が、失敗した時に元の状態へ戻すことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0060 | acceptance(実機で、オン・オフを切り替えるキーにしたシャッフルと再生を押す。次に、ルーターの電源を抜いて、30 秒以内にもう一度押す, device) 未確認 |
+| 検証手段の確認 | REQ-0061 | review(components/spotify/spotify.c で、Spotify への要求がどれも api か fetch_cover を通り、トークンの更新と oEmbed を含む 429 の答えのたびに back_off を呼び、poll_once、lists_work、songs_work、covers_work が、その時刻まで要求を送らないことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |

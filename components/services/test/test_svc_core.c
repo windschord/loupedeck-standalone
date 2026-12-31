@@ -1003,6 +1003,13 @@ static void test_token_and_error_json(void)
 
 static void test_deadline_and_tail(void)
 {
+    char host[SVC_HOST_MAX], big[SVC_HOST_MAX + 16];
+    CHECK(svc_url_host("https://i.scdn.co/image/a", host, sizeof(host)) && !strcmp(host, "i.scdn.co"), "host");
+    CHECK(svc_url_host("https://a.example:8443?x=/", host, sizeof(host)) && !strcmp(host, "a.example:8443"), "with a port, without a path");
+    CHECK(!svc_url_host("http://i.scdn.co/", host, sizeof(host)) && !svc_url_host("https:///x", host, sizeof(host)) &&
+          !svc_url_host("https://u@h/x", host, sizeof(host)) && !svc_url_host(NULL, host, sizeof(host)), "no plain host of an https URL");
+    snprintf(big, sizeof(big), "https://%0*d/", SVC_HOST_MAX, 1);
+    CHECK(!svc_url_host(big, host, sizeof(host)), "never cut: another host would be meant");
     CHECK(svc_time_left_ms(0, 0, 15000, 5000) == 5000, "full per-op budget at the start");
     CHECK(svc_time_left_ms(0, 11000 * 1000LL, 15000, 5000) == 4000, "remaining time caps the per-op budget");
     CHECK(svc_time_left_ms(0, 15000 * 1000LL, 15000, 5000) == 0 && svc_time_left_ms(0, 99000 * 1000LL, 15000, 5000) == 0, "deadline passed");
@@ -1012,9 +1019,11 @@ static void test_deadline_and_tail(void)
 
 static void test_retry_after_and_refresh_record(void)
 {
+    CHECK(svc_http_again(false, false, 0, 3, 5000) && svc_http_again(false, true, 0, 3, 5000) && svc_http_again(false, false, 0, 5000, 5000), "a kept connection was gone: sent again");
+    CHECK(!svc_http_again(true, false, 0, 3, 5000) && !svc_http_again(false, false, 500, 3, 5000) && !svc_http_again(false, true, 0, 5000, 5000), "not what may have been carried out");
     CHECK(svc_parse_retry_after("30") == 30 && svc_parse_retry_after("0") == 0 && svc_parse_retry_after("86400") == 86400, "retry-after digits");
     CHECK(svc_parse_retry_after("  5 \t") == 5 && svc_parse_retry_after("007") == 7, "retry-after blanks / leading zeros");
-    CHECK(svc_parse_retry_after("86401") == -1 && svc_parse_retry_after("99999999999999999999") == -1, "retry-after out of range");
+    CHECK(svc_parse_retry_after("86401") == 86400 && svc_parse_retry_after("99999999999999999999") == 86400, "a very long pause stays a long one");
     CHECK(svc_parse_retry_after(NULL) == -1 && svc_parse_retry_after("") == -1 && svc_parse_retry_after("  ") == -1, "retry-after missing / empty");
     CHECK(svc_parse_retry_after("30abc") == -1 && svc_parse_retry_after("-5") == -1 && svc_parse_retry_after("+5") == -1 &&
           svc_parse_retry_after("1 2") == -1 && svc_parse_retry_after("1.5") == -1, "retry-after junk");

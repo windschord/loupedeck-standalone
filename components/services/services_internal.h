@@ -11,5 +11,5 @@ esp_err_t svc_task_start(void);
 void svc_img_init(void);
 /** knob (> 0) does not choose any more: a picture it still waits for is not fetched. */
 void svc_image_chosen(int knob);
-/** Allow the image worker to be created (called by services_start(), after config_init()). */
+/** Allow the image workers to be created (called by services_start(), after config_init()). */
 void svc_img_start(void);
