@@ -368,7 +368,9 @@ static bool card_save(uint16_t *work)
     k = s_secret;
     xSemaphoreGive(s_mx);
     if (fresh) {
-        if ((mkdir(CARD_DIR, 0755) != 0 && errno != EEXIST) || !secret_save(&k) || svc_card_create(CARD_PATH) != SVC_CARD_OK) {
+        /* the secret last: a card that is full must not cost a write to the flash at every start */
+        if ((mkdir(CARD_DIR, 0755) != 0 && errno != EEXIST) || svc_card_create(CARD_PATH) != SVC_CARD_OK || !secret_save(&k)) {
+            svc_card_delete(CARD_PATH);
             card_failed("creating the file");
             return true;
         }
