@@ -135,7 +135,7 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 | `components/spotify/test/test_spotify_view_core.c` (約 170 チェック) | `spotify_view_core.c` | コントロールキーのアイコン選択と状態の色、キャプション、曲リストのレイアウト・ページ送り、トラック一覧 JSON、選べる曲の一覧の読み足し・上限・取得できない時、URL と `offset.uri` の本文、ポーリングの間隔 / 失敗時の延長 / `Retry-After` / 操作後の追加ポーリング |
 | `components/spotify/test/test_spotify_core.c` (約 180 チェック) | `spotify_core.c` | URI / URL の正規化 (各形式・クエリ・地域・旧形式・不正 ID)、op / モードのスキーマ表の整合、音量・リピート・シークの計算、リクエスト本文、`GET /me/player` / プレイリスト / デバイスの JSON 解析 (null、エピソード、UTF-8 切り詰め)、デバイス検索。`host_coverage.sh` の対象にも含まれる |
 
-未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `svc_img.c` (JPEG デコードと PSRAM キャッシュ) / `spotify.c` (ポーリングタスク、曲リストの通信) / `render.c` の `render_key_face` (シンボル + ジャケット + キャプションの LVGL 描画) と横の画面のジャケット (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`config.c` のうち `config.json` を読めない時 (カードの読み取りエラー) の RAM 運用、既定に戻す、全消去、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
+未テスト (実機/ESP-IDF が必要): `services.c` / `svc_task.c` / `svc_img.c` (JPEG デコードと PSRAM キャッシュ) / `spotify.c` (ポーリングタスク、曲リストの通信) / `render.c` の `render_key_face` (内蔵アイコン、ジャケット、キャプションの LVGL 描画) と横の画面のジャケット (NVS・PSA・`esp_http_client`・トークン更新・サービスタスクと側画面の描画・実際の Spotify との通信。ビルドは CI)、`crash_panic.c` (panic 中の写し取り)、`crashlog.c` の NVS と SD への保存、`config.c` のうち `config.json` を読めない時 (カードの読み取りエラー) の RAM 運用、既定に戻す、全消去、`flash_migrate.c`、`storage.c` のマウントと抜けの検知、`webui.c` ハンドラ本体 (ヘッダ取得、408/403/504 応答)、`actions.c` の有界待ちジョブ (参照カウント)、`loupedeck.c` の ack 厳密一致と再接続。
 
 ## 7. 認証: ホストテストで検証できないこと
 

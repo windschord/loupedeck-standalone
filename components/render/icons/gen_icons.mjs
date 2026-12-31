@@ -16,7 +16,7 @@ const NAMES = `air-vent arrow-down arrow-left arrow-right arrow-up arrow-up-down
 clipboard-paste clock coffee copy door-open fan file folder folder-open globe headphones heart house image keyboard lamp-desk layers
 lightbulb list-music lock lock-open mail message-circle mic mic-off monitor monitor-off monitor-speaker moon music panels-top-left pause phone play plug
 power printer radio refresh-cw redo-2 repeat rewind fast-forward save scissors search server settings shuffle skip-back skip-forward
-snowflake speaker square-plus square-x star sun sunrise terminal thermometer timer trash-2 tv undo-2 video video-off volume-1 volume-2
+snowflake speaker square-plus square-x star sun sunrise terminal thermometer timer trash-2 triangle-alert tv undo-2 video video-off volume-1 volume-2
 volume-x wifi wind zoom-in zoom-out`.split(/\s+/).sort();
 
 const here = path.dirname(fileURLToPath(import.meta.url));

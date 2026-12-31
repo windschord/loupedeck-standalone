@@ -340,6 +340,8 @@ esp_err_t config_overlay_knob_reset(int page, int knob_id);
 bool config_icon_name_valid(const char *name);
 /** The name in "builtin:<name>" ([a-z0-9-]{1,32}), or NULL if `icon` is not of that form. The firmware may not know the icon. */
 const char *config_icon_builtin(const char *icon);
+/** A key that the device itself shows: this text in the middle on bg565, text and built-in icon in white, nothing else. size: config_label_size_t */
+void config_key_text(config_key_t *out, const char *label, uint8_t size, uint16_t bg565);
 /** What "icon" of a key or side screen may be: a file name or "builtin:<name>". */
 bool config_icon_ref_valid(const char *icon);
 

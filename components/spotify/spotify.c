@@ -647,7 +647,7 @@ typedef struct {
     uint32_t gen;                               /* services_link_gen() the list belongs to: another link / client id closes it */
     uint32_t seq;                               /* bumped each time a page is committed (tl_load_page) */
     uint32_t drawn_seq[SPOTIFY_TL_PER_PAGE];    /* per track key: the seq of the page its last tl_vp_key() render came from (0 = never) */
-    int fail_idx;                               /* key to show with a warning symbol until fail_until_ms (-1 none) */
+    int fail_idx;                               /* key to show with a warning icon until fail_until_ms (-1 none) */
     int64_t fail_until_ms;
 } tl_t;
 static tl_t s_tl;                               /* s_cache_lock */
@@ -914,7 +914,7 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
     uint32_t h = 2166136261u;
 #define MIX(p, len) do { const unsigned char *q_ = (const unsigned char *)(p); for (size_t i_ = 0; i_ < (size_t)(len); i_++) h = (h ^ q_[i_]) * 16777619u; } while (0)
     if (role == SPOTIFY_KEY_BACK) {
-        out->symbol = SVC_SYM_LEFT;
+        out->icon = "arrow-left";
         spotify_tl_page_text(page, pages, out->caption, sizeof(out->caption));
         out->has_bg = true;
         out->bg565 = 0x0000;
@@ -926,7 +926,7 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
     }
     if (role != SPOTIFY_KEY_TRACK) {
         if (loading && idx == 0) {
-            out->symbol = SVC_SYM_REFRESH;
+            out->icon = "refresh-cw";
             out->has_bg = true;
             out->bg565 = 0x0000;
             out->sig = 0x4C4F4144u;   /* "LOAD" */
@@ -941,12 +941,10 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
     bool playing = cur[0] && !strcmp(cur, t.uri);
     out->playing = playing;
     if (failed) {
-        out->symbol = SVC_SYM_WARNING;
-    } else if (t.art[0]) {
+        out->icon = "triangle-alert";
+    } else {   /* a note in the place of a picture that is not there (yet) */
         out->cover = true;
-        out->has_image = svc_image_get(&SPOTIFY, t.art, img);
-    } else {
-        out->symbol = SVC_SYM_AUDIO;
+        out->has_image = t.art[0] && svc_image_get(&SPOTIFY, t.art, img);
     }
     if (playing || failed) {
         out->has_fg = true;
@@ -1054,6 +1052,20 @@ static bool playlist_face(const svc_service_t *s, const cJSON *action, uint16_t 
     return true;
 }
 
+/* REQ-0041, REQ-0042: is s_np recent enough to be shown as the state / volume of now? No after a while on a page that does not poll; the
+ * next poll then redraws even if nothing changed. CACHE_LOCK held. */
+static bool np_recent(void)
+{
+    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
+        return false;
+    }
+    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
+        return true;
+    }
+    s_np_shown_valid = false;
+    return false;
+}
+
 static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out)
 {
     spotify_np_t np;
@@ -1061,6 +1073,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     CACHE_LOCK();
     np = s_np;
     valid = s_np_valid && s_np_gen == services_link_gen(&SPOTIFY);
+    const bool recent = np_recent();
     CACHE_UNLOCK();
     uint32_t h = 2166136261u;
     if (!strcmp(op, "now_playing")) {
@@ -1069,11 +1082,13 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         out->playing = true;
         out->name = true;
         bool active = valid && np.active;
-        if (active && np.art[0]) {
+        if (active) {
             out->cover = true;
-            out->has_image = svc_image_get(s, np.art, img);   /* false: not loaded (yet) */
+            out->has_image = np.art[0] && svc_image_get(s, np.art, img);   /* false: it has none, or it is not loaded (yet) */
+        } else if (own & SVC_OWN_ICON) {
+            return false;
         } else {
-            out->symbol = SVC_SYM_AUDIO;   /* nothing playing */
+            out->icon = "music";   /* nothing playing */
         }
         MIX("N", 1);
         MIX(np.art, active ? strlen(np.art) : 0);
@@ -1087,40 +1102,24 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         return true;
     }
     spotify_icon_t ic;
-    if (own || !spotify_op_icon(op, valid, &np, &ic)) {
+    if (own || !spotify_op_icon(op, recent, &np, &ic)) {   /* an old state is not shown as the one of now (REQ-0042) */
         return false;   /* an explicit label / icon of the key always wins */
     }
-    out->symbol = ic.symbol;
-    strlcpy(out->caption, ic.caption, sizeof(out->caption));
-    if (ic.state == SPOTIFY_ICON_ON) {
+    out->icon = ic.icon;
+    out->state = ic.state;
+    strlcpy(out->mark, ic.mark, sizeof(out->mark));
+    if (ic.state > 0) {
         out->has_fg = true;
         out->fg[0] = GREEN_R;
         out->fg[1] = GREEN_G;
         out->fg[2] = GREEN_B;
-    } else if (ic.state == SPOTIFY_ICON_DIM) {
-        out->has_fg = true;
-        out->fg[0] = out->fg[1] = out->fg[2] = 0x70;
     }
     MIX("I", 1);
-    MIX(ic.symbol, strlen(ic.symbol));
+    MIX(ic.icon, strlen(ic.icon));
     MIX(&ic.state, sizeof(ic.state));
-    MIX(ic.caption, strlen(ic.caption));
+    MIX(ic.mark, strlen(ic.mark));
     out->sig = h;
     return true;
-}
-
-/* REQ-0041, REQ-0042: is s_np recent enough to be shown as the state / volume of now? No after a while on a page that does not poll; the
- * next poll then redraws even if nothing changed. CACHE_LOCK held. */
-static bool np_recent(void)
-{
-    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
-        return false;
-    }
-    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
-        return true;
-    }
-    s_np_shown_valid = false;
-    return false;
 }
 
 /* REQ-0062: is it known that there is no player to control? No while the state is not known or too old. CACHE_LOCK held. */

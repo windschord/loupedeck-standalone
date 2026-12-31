@@ -83,21 +83,15 @@ typedef struct {
     uint8_t nparams;
     const char *icon;            /* side screen head line: one SVC_SYM_* (LVGL built-in symbol, UTF-8), NULL = use label */
     svc_browse_t browse;
+    const char *builtin;         /* built-in icon of the side screen of a knob for which none is configured, NULL = the head line */
 } svc_mode_t;
 
 /* LVGL v9 built-in symbols (FontAwesome private-use code points, present in the built-in Montserrat 14/20/28 fonts) as UTF-8,
  * so this component needs no LVGL. Japanese words would render as tofu without a user font; symbols never do. */
 #define SVC_SYM_AUDIO       "\xEF\x80\x81"   /* U+F001 */
 #define SVC_SYM_LIST        "\xEF\x80\x8B"   /* U+F00B */
-#define SVC_SYM_REFRESH     "\xEF\x80\xA1"   /* U+F021 */
-#define SVC_SYM_VOLUME_MID  "\xEF\x80\xA7"   /* U+F027 */
 #define SVC_SYM_VOLUME_MAX  "\xEF\x80\xA8"   /* U+F028 */
-#define SVC_SYM_PREV        "\xEF\x81\x88"   /* U+F048 */
 #define SVC_SYM_PLAY        "\xEF\x81\x8B"   /* U+F04B */
-#define SVC_SYM_PAUSE       "\xEF\x81\x8C"   /* U+F04C */
-#define SVC_SYM_LEFT        "\xEF\x81\x93"   /* U+F053 */
-#define SVC_SYM_SHUFFLE     "\xEF\x81\xB4"   /* U+F074 */
-#define SVC_SYM_LOOP        "\xEF\x81\xB9"   /* U+F079 */
 #define SVC_SYM_NEXT        "\xEF\x81\x91"   /* U+F051 */
 #define SVC_SYM_WARNING     "\xEF\x81\xB1"   /* U+F071 */
 #define SVC_SYM_WIFI        "\xEF\x87\xAB"   /* U+F1EB */
@@ -131,10 +125,12 @@ typedef struct {
 #define SVC_FACE_H 90
 #define SVC_FACE_PIXELS (SVC_FACE_W * SVC_FACE_H)
 
-/** What a service wants a key to show instead of the configured label (symbol / album art / caption). All optional. */
+/** What a service wants a key to show instead of the configured label (icon / album art / caption). All optional. */
 typedef struct {
-    const char *symbol;          /* LVGL built-in symbol (UTF-8, static storage), drawn large and centred; NULL = none */
-    bool has_fg;                 /* fg overrides the key's label colour (symbol and caption) */
+    const char *icon;            /* name of a built-in icon (static storage), drawn like the icon of any other key; NULL = none */
+    int8_t state;                /* with an icon, of an op that switches something: 1 on, -1 off, 0 = nothing to tell (REQ-0042) */
+    char mark[4];                /* ... shown in the place of the dot, up to 2 ASCII characters; "" = the dot */
+    bool has_fg;                 /* fg overrides the key's icon and label colour (icon and caption) */
     uint8_t fg[3];
     bool has_bg;                 /* bg565 overrides the key's background */
     uint16_t bg565;

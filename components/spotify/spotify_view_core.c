@@ -23,45 +23,30 @@ bool spotify_op_needs_state(const char *op)
 
 bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out)
 {
+    static const struct {
+        const char *op, *icon;
+    } icons[] = {
+        { "play_pause", "play" }, { "play", "play" }, { "pause", "pause" }, { "next", "skip-forward" }, { "prev", "skip-back" },
+        { "shuffle", "shuffle" }, { "repeat", "repeat" }, { "volume_up", "volume-2" }, { "volume_down", "volume-1" }, { "volume_set", "volume-1" },
+        { "play_track", "music" }, { "play_playlist", "list-music" }, { "track_list_page", "list-music" }, { "transfer_device", "monitor-speaker" },
+    };
     if (!op || !out) {
         return false;
     }
     memset(out, 0, sizeof(*out));
-    bool known = np_valid && np && np->active;
-    if (!strcmp(op, "play_pause")) {
-        out->symbol = known && np->is_playing ? SVC_SYM_PAUSE : SVC_SYM_PLAY;
-    } else if (!strcmp(op, "play")) {
-        out->symbol = SVC_SYM_PLAY;
-    } else if (!strcmp(op, "pause")) {
-        out->symbol = SVC_SYM_PAUSE;
-    } else if (!strcmp(op, "next")) {
-        out->symbol = SVC_SYM_NEXT;
-    } else if (!strcmp(op, "prev")) {
-        out->symbol = SVC_SYM_PREV;
-    } else if (!strcmp(op, "shuffle")) {
-        out->symbol = SVC_SYM_SHUFFLE;
-        out->state = !known ? SPOTIFY_ICON_PLAIN : (np->shuffle ? SPOTIFY_ICON_ON : SPOTIFY_ICON_DIM);
-    } else if (!strcmp(op, "repeat")) {
-        out->symbol = SVC_SYM_LOOP;
-        if (known) {
-            bool off = !strcmp(np->repeat, "off");
-            out->state = off ? SPOTIFY_ICON_DIM : SPOTIFY_ICON_ON;
-            if (!strcmp(np->repeat, "track")) {
-                strcpy(out->caption, "1");
-            }
+    for (size_t i = 0; i < sizeof(icons) / sizeof(icons[0]); i++) {
+        if (!strcmp(op, icons[i].op)) {
+            out->icon = icons[i].icon;
         }
-    } else if (!strcmp(op, "volume_up")) {
-        out->symbol = SVC_SYM_VOLUME_MAX;
-    } else if (!strcmp(op, "volume_down") || !strcmp(op, "volume_set")) {
-        out->symbol = SVC_SYM_VOLUME_MID;
-    } else if (!strcmp(op, "play_track")) {
-        out->symbol = SVC_SYM_AUDIO;
-    } else if (!strcmp(op, "play_playlist") || !strcmp(op, "track_list_page")) {
-        out->symbol = SVC_SYM_LIST;
-    } else if (!strcmp(op, "transfer_device")) {
-        out->symbol = SVC_SYM_WIFI;
-    } else {
+    }
+    if (!out->icon) {
         return false;
+    }
+    const int on = spotify_op_state(op, np_valid, np, out->mark, sizeof(out->mark));
+    if (strcmp(op, "play_pause")) {
+        out->state = on < 0 ? 0 : on ? 1 : -1;
+    } else if (on > 0) {   /* the icon tells it: what the key does now */
+        out->icon = "pause";
     }
     return true;
 }

@@ -87,7 +87,7 @@ bool svc_image_cached(const char *url);
 
 /* ---- keys (main.c) ---- */
 
-/** What the service of a configured key action wants that key to show (symbol / album art / caption). action: the key's action
+/** What the service of a configured key action wants that key to show (icon / album art / caption). action: the key's action
  *  object; own: SVC_OWN_* of the key. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
 bool services_key_face(const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out);
 /** Scale a whole face picture (SVC_FACE_PIXELS) down to size x size with rounded corners on bg565. */
@@ -119,6 +119,9 @@ int services_key_state(const cJSON *action, char *text, size_t cap);
 const char *services_key_blocked(const cJSON *action);
 /** The same for the service dial on knob (1..6) of the active page: is what its side screen shows such a reason? */
 bool services_side_blocked(int knob);
+/** Built-in icon (static name) for what the service dial on knob (1..6) of the active page does, to be shown when the knob has no icon of its
+ *  own; NULL = none. */
+const char *services_side_icon(int knob);
 /** A service page of keys (Spotify track list) is shown instead of the active config page. */
 bool services_vpage_active(void);
 bool services_vpage_key(int idx, uint16_t *img, svc_face_t *out);
