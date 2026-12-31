@@ -94,6 +94,7 @@
  .imgs{display:flex;gap:6px;flex-wrap:wrap} .imgs button[aria-pressed=true]{background:var(--ink);color:var(--card)}
  .af{margin:0 0 12px} .af:not(.plain){border:1px solid var(--line);border-radius:9px;padding:8px 10px} .af.plain .adv{display:none}
  .fe{color:var(--bad);font-size:13px} .af label{margin:4px 0 2px} .af input:not([type=checkbox]):not([type=radio]):not([type=color]){width:min(100%,420px)} .af .row input:not([type=checkbox]):not([type=radio]){width:auto}
+ .pl{list-style:none;margin:8px 0;padding:0;border:1px solid var(--line);border-radius:10px} .pl li{display:flex;gap:10px;align-items:center;padding:6px 8px 6px 12px;border-bottom:1px solid var(--line)} .pl li:last-child{border:0} .pl li>div{flex:1;min-width:0} .pl a{display:block;font-size:13px} .pl .ico{background:none} .links .row input{flex:1;min-width:180px}
  .narrow{display:none}
  #diff{position:absolute;bottom:100%;left:0;right:0;max-height:40vh;overflow:auto;background:var(--card);border-top:1px solid var(--line);padding:12px 16px} #diff ul{margin:0;padding-left:20px}
  @media(max-width:860px){body{height:auto;min-height:100vh} header{padding:8px 12px} header .hint{order:9;margin:0} #logout{margin-left:auto} .tabs button{padding:6px 10px;font-size:14px}
@@ -141,6 +142,8 @@
 <section class="sec" id="sec-sp"><h2>Spotify</h2>
  <p class="hint">この本体から操作するサービスとの連携です。連携情報は本体の中にだけ保存し、設定ファイルにも API にも出しません。</p>
  <div id="svcList">...</div>
+ <div class="bk"><h3>ノブに出すプレイリスト</h3><div id="plKnobs"></div></div>
+ <p class="hint">プレイリストを変えたら、下の「本体に保存」を押してください。</p>
 </section>
 <section class="sec" id="sec-pc"><h2>パソコン</h2>
  <div class="bk" id="pcBox">
@@ -654,6 +657,15 @@ function dialBuild(m){
 }
 function pChecks(md,o,errs){for(const p of md.params)pCheck(p,o[p.name],(f,msg)=>errs.push({f:md.id+'.'+f,msg:md.label+': '+msg}));}
 /* ==ACTFORM-PURE-END== */
+/* the fixed playlists of a knob: added by link, in the order in which the knob shows them. The page asks nobody outside for a name. */
+function linkList(p,store,changed){const box=el('div',{className:'links'}),max=p.max_items,get=()=>(store[p.name]||'').split('\n').map(x=>x.trim()).filter(x=>x),add=el('input',{type:'url',placeholder:'共有リンクを貼る',aria_label:'プレイリストの共有リンク'}),err=el('p',{className:'err',role:'alert'});
+ const set=l=>{store[p.name]=l.join('\n');draw();changed();},put=()=>{const r=addLinks(get(),add.value,max);err.textContent=r.err;if(r.err)return;add.value='';set(r.list);};
+ const swapAt=(l,i,j)=>{const m=[...l];[m[i],m[j]]=[m[j],m[i]];return m;};add.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();put();}};
+ const list=el('ul',{className:'pl'}),say=el('p',{className:'hint'}),plus=btn('足す',put,{className:'go'}),clear=btn('全部外す',()=>set([]));
+ function draw(){const l=get();list.replaceChildren(...l.map((u,i)=>{const x=spotifyList(u);return el('li',{},el('b',{textContent:i+1}),el('div',{},x?x.kind+' ':'リンク ',el('span',{className:'hint',textContent:x?'…'+x.uri.slice(-6):u}),x?el('a',{href:x.url,target:'_blank',rel:'noopener noreferrer',textContent:'Spotify で開いて確かめる'}):''),
+   icoBtn('up','上へ',()=>set(swapAt(l,i,i-1)),{disabled:!i}),icoBtn('down','下へ',()=>set(swapAt(l,i,i+1)),{disabled:i===l.length-1}),icoBtn('x','外す',()=>set(l.filter((_,n)=>n!==i))));}));
+  list.style.display=l.length?'':'none';clear.style.display=l.length?'':'none';plus.disabled=l.length>=max;say.textContent=l.length?'ノブには、この '+l.length+' 個だけが上から順に出ます。全部外すと、自分のプレイリストが出ます。('+l.length+' / '+max+')':'今は、自分のプレイリストが出ます。ここで足すと、足したものだけが出ます ('+max+' 個まで)。';}
+ box.append(say,list,el('div',{className:'row'},add,plus,clear),err,el('p',{className:'hint',textContent:'Spotify が作ったプレイリストは、一覧や検索には出せません (Spotify の決まり)。Spotify のアプリで「共有」から「リンクをコピー」を選び、ここに貼ってください。'}));draw();return box;}
 /* schema-driven input for one service parameter p; values are kept as text in store[p.name] */
 const svcHint=p=>p.type==='int'?p.min+'〜'+p.max+(p.required?'':' (空欄で '+p.default+')'):(p.hint||'');
 function svcInput(p,store,changed){
@@ -661,6 +673,7 @@ function svcInput(p,store,changed){
  let i;
  if(p.type==='enum'){i=h('select');if(!p.required)i.append(new Option('(既定)',''));p.choices.forEach(c=>i.append(new Option(c.label,c.value)));i.value=store[p.name]||'';
   i.onchange=()=>{store[p.name]=i.value;changed();};return i;}
+ if(p.type==='urilist'&&/^spotify:/.test(p.hint||''))return linkList(p,store,changed);
  if(p.type==='urilist'){i=h('textarea',{value:store[p.name]||'',spellcheck:false,placeholder:(p.hint||'')+'\n(1 行に 1 件、最大 '+p.max_items+' 件)'});i.style.height='70px';
   i.oninput=()=>{store[p.name]=i.value;changed();};return i;}
  i=h('input',{value:store[p.name]||'',placeholder:p.type==='int'?String(p.default):(p.hint||''),size:p.type==='int'?6:40});
@@ -804,7 +817,7 @@ const noCfg=()=>{if(cfg.unloaded)msg('本体の設定を読み込めていない
 function edit(fn,tag){if(noCfg())return false;const b=JSON.stringify(cfg);fn();if(JSON.stringify(cfg)===b)return false;
  if(!tag||tag!==lastTag){past.push(b);if(past.length>60)past.shift();}lastTag=tag||'';ahead=[];drawSave();return true;}
 function step(from,to){if(!from.length||cfg.unloaded||bkBusy)return;to.push(JSON.stringify(cfg));cfg=JSON.parse(from.pop());lastTag='';if(pg>=cfg.pages.length)pg=cfg.pages.length-1;showAll();}
-function showAll(){fillDevice();drawPages();drawGrid();drawKnobs();drawList();drawIns();drawSave();}
+function showAll(){fillDevice();drawPlaylists();drawPages();drawGrid();drawKnobs();drawList();drawIns();drawSave();}
 const redraw=()=>{drawGrid();drawKnobs();drawList();drawIns();};
 /* the beginning of the settings of the selected place comes into view; on a phone they take the place of the list */
 function peek(){const b=$('ins'),l=b.parentElement;if(pick&&cur()&&innerWidth>860)l.scrollTop=Math.max(l.scrollTop,b.offsetTop-l.offsetTop+190-l.clientHeight);else if(pick&&innerWidth<=860)(cur()?b:$('lib')).scrollIntoView({block:'nearest'});}
@@ -940,7 +953,7 @@ function groupPage(n){const a=page(),b=cfg.pages[n],g=grouped;let c=0;edit(()=>{
 function modeForm(d,md){const w=el('div',{className:'af plain'}),store={},err=el('div',{className:'fe'});md.params.forEach(p=>{const v=d.modes[0][p.name];if(v!==undefined){const s=pToForm(p,v);if(s!==null)store[p.name]=s;}});
  const read=()=>{const errs=[],o={mode:md.id};for(const p of md.params){const v=pFromForm(p,store[p.name],errs);if(v!==undefined)o[p.name]=v;}const bad=errs.length;pChecks(md,o,errs);return {o,bad,errs};};
  const upd=()=>{const r=read();err.textContent=r.errs.map(e=>e.msg).join(' / ');if(!r.bad)change(x=>{if(x.dial)x.dial.modes[0]=r.o;},'mode');};
- md.params.forEach(p=>w.append(el('label',{},p.label+' ',svcInput(p,store,upd)),svcHint(p)&&p.type==='int'?el('div',{className:'hint',textContent:svcHint(p)}):''));w.append(err);forms.push({get:()=>{const r=read();return {errors:r.errs.slice(0,r.bad).map(e=>({...e,build:true}))};}});return w;}
+ md.params.forEach(p=>w.append(p.type==='urilist'?el('div',{},el('b',{textContent:'ノブに出すプレイリスト'}),svcInput(p,store,upd)):el('label',{},p.label+' ',svcInput(p,store,upd)),svcHint(p)&&p.type==='int'?el('div',{className:'hint',textContent:svcHint(p)}):''));w.append(err);forms.push({get:()=>{const r=read();return {errors:r.errs.slice(0,r.bad).map(e=>({...e,build:true}))};}});return w;}
 /* one name for both directions: the function gets 1 for right and -1 for left */
 function scriptTurn(x){const i=el('input',{value:x.cw.fn,placeholder:'on_dim',maxLength:SCRIPT_FN_MAX});i.oninput=()=>change(y=>{if(y.cw&&y.ccw)y.cw.fn=y.ccw.fn=i.value.trim();},'fn');return el('div',{className:'af plain'},el('label',{},'呼び出す機能の名前 (スクリプトの関数) ',i),el('div',{className:'hint',textContent:'右に回すと 1、左に回すと -1 を渡します。'}));}
 const picture=(name,on,fn)=>btn(name.replace(/\.rgb565$/,''),fn,{aria_pressed:on});
@@ -967,7 +980,7 @@ function dialEditor(x,svcs){const box=el('div');let m=x.dial?dialToForm(x.dial):
  const draw=()=>{const s=svcFind(m.service);box.replaceChildren(svcs.length>1?choice(m.service,svcs.map(v=>[v.id,v.name]),v=>{m=dialEmpty(v);draw();}):'',...m.items.map((it,i)=>{const md=modeFind(s,it.mode),c=el('input',{type:'checkbox',checked:it.on});c.onchange=()=>{it.on=c.checked;upd();};
    const mv=d=>()=>{[m.items[i],m.items[i+d]]=[m.items[i+d],m.items[i]];if(it.on)upd();else draw();};
    const w=el('div',{className:'row'},el('label',{},c,' '+md.label),icoBtn('up','上へ',mv(-1),{disabled:!i}),icoBtn('down','下へ',mv(1),{disabled:i===m.items.length-1}));
-   if(m.items.filter(z=>z.on).length>1)md.params.forEach(p=>w.append(el('label',{},p.label+' ',svcInput(p,it.params,()=>{const r=dialBuild(m);err.textContent=r.errs.map(e=>e.msg).join(' / ');if(!r.errs.length)change(y=>{y.dial=r.d;},'modes');}))));return w;}),err);};draw();return box;}
+   if(m.items.filter(z=>z.on).length>1)md.params.forEach(p=>w.append(el(p.type==='urilist'?'div':'label',{},p.label+' ',svcInput(p,it.params,()=>{const r=dialBuild(m);err.textContent=r.errs.map(e=>e.msg).join(' / ');if(!r.errs.length)change(y=>{y.dial=r.d;},'modes');}))));return w;}),err);};draw();return box;}
 /* ---- pictures of the user ---- */
 /* the file as RGB565 little-endian, w x 90, the whole picture on black */
 async function iconBytes(f,w){const bmp=await createImageBitmap(f),c=document.createElement('canvas');c.width=w;c.height=90;const x=c.getContext('2d',{willReadFrequently:true});
@@ -1098,7 +1111,11 @@ function scrBusy(b){scrBusyFlag=b;$('scrText').readOnly=b;$('scrSave').disabled=
 function scrOption(n){const o=document.createElement('option');o.value=n;o.textContent=n;$('scrSel').appendChild(o);}
 /* the three screens, and in 連携 / 本体の設定 one section at a time; each loads what it shows */
 const SECS={link:['sp','pc','mqtt','api'],dev:['dev','login','hist','bk','reset','scr','crash']}, secAt={link:'sp',dev:'dev'};
-const SEC_LOAD={sp:()=>spLoad(),pc:()=>pcLoad(),api:()=>{loadAccount();loadApiAuth();},dev:()=>fontInfo(),hist:()=>loadHist(),scr:()=>{loadScripts();pollLog();},crash:()=>loadCrashes()};
+/* 連携 > Spotify: the lists of all knobs in one place; the same editor as with the knob itself */
+function drawPlaylists(){const md=modeFind(svcFind('spotify'),'playlist'),p=md&&md.params.find(x=>x.name==='uris'),l=p?playlistKnobs(cfg):[];
+ $('plKnobs').replaceChildren(...(l.length?l.map(k=>{const store={uris:(k.mode.uris||[]).join('\n')},tag=k.p+'/'+k.i;return el('div',{},el('h3',{textContent:cfg.pages[k.p].name+' '+posName('n',k.i)}),linkList(p,store,()=>{edit(()=>{const m=playlistKnobs(cfg).find(x=>x.p+'/'+x.i===tag).mode,v=store.uris.split('\n').filter(x=>x);if(v.length)m.uris=v;else delete m.uris;});drawIns();}));}):
+  [el('p',{className:'hint',textContent:'プレイリストを選ぶノブが、まだありません。'}),btn('ノブに置く',()=>{select();wantKind='n';showTab('cfg');redraw();})]));}
+const SEC_LOAD={sp:()=>{drawPlaylists();spLoad();},pc:()=>pcLoad(),api:()=>{loadAccount();loadApiAuth();},dev:()=>fontInfo(),hist:()=>loadHist(),scr:()=>{loadScripts();pollLog();},crash:()=>loadCrashes()};
 function showTab(t,sec){++scrGen;scrBusy(false);   /* a GET that started before the switch must not apply afterwards */
  if(scrLoaded!==null&&[...$('scrSel').options].some(o=>o.value===scrLoaded))$('scrSel').value=scrLoaded;
  if(SECS[t])secAt[t]=sec||secAt[t];const at=SECS[t]?secAt[t]:'';

@@ -121,3 +121,14 @@ function firstProblem(old,cur,check,checkDial){const was=[];for(const [a,n] of p
    for(const [slot,a,f] of t==='k'?[['key',x.action,check]]:[['turn',x.dial,checkDial],['cw',x.cw,check],['ccw',x.ccw,check],['press',x.press,check]]){const e=a?f(a):[];if(e.length)return {...at,slot,msg:e.map(z=>z.msg).join(' / ')};}
    if(bytesOf(x.label)>LABEL_MAX)return {...at,slot:'',msg:'本体に出す文字が長すぎます ('+LABEL_MAX+' バイトまで。日本語は 1 文字が 3 バイト)'};}}
  return null;}
+/* ---- links to Spotify (REQ-0072) ---- */
+/* a share link or a URI of a playlist or an album, as people paste it -> {uri, url, kind}; null: it is something else. (spotify_normalize_uri) */
+function spotifyList(text){const t=text.trim(),m=/^(?:https?:\/\/)?open\.spotify\.com\/(?:intl-[^/?#]+\/)?(?:embed\/)?(?:user\/[^/?#]+\/)?(playlist|album)\/([A-Za-z0-9]{22})\/?(?:[?#].*)?$/i.exec(t)||/^spotify:(?:user:[^:]+:)?(playlist|album):([A-Za-z0-9]{22})$/i.exec(t);
+ if(!m)return null;const kind=m[1].toLowerCase();return {uri:'spotify:'+kind+':'+m[2],url:'https://open.spotify.com/'+kind+'/'+m[2],kind:kind==='album'?'アルバム':'プレイリスト'};}
+/* what is pasted (one or more links) added to a list: {list, err}; nothing is added when something in it is wrong */
+function addLinks(list,text,max){const l=[...list];for(const w of text.split(/\s+/).filter(x=>x)){const x=spotifyList(w);
+  if(!x)return {list,err:'プレイリストかアルバムの共有リンクではないようです: '+w.slice(0,60)};
+  if(l.some(y=>(spotifyList(y)||{}).uri===x.uri))return {list,err:'もう入っています'};if(l.length>=max)return {list,err:max+' 個までです'};l.push(x.uri);}
+ return {list:l,err:l.length===list.length?'共有リンクを貼ってください':''};}
+/* every knob that lets choose playlists: [{p, i, mode: its entry in the dial}] */
+const playlistKnobs=cfg=>cfg.pages.flatMap((p,n)=>(p.knobs||[]).flatMap(k=>k.dial&&k.dial.service==='spotify'&&Array.isArray(k.dial.modes)?k.dial.modes.filter(m=>m&&m.mode==='playlist').map(mode=>({p:n,i:k.index,mode})):[]));
