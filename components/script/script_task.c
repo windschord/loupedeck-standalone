@@ -487,11 +487,16 @@ static int call(const char *fn, const script_arg_t *a, int n, bool required)
     return r;
 }
 
+static bool stop_if_wanted(void);
+
 /* After a hard stop: bring the engine back. A hang while loading main.be, or two hard stops in a row, is treated
  * like a crash (safe mode, persisted) instead of looping reload -> hang -> reload. */
 static void recover_vm(void)
 {
     s_vm_lost = false;
+    if (stop_if_wanted()) {     /* script_stop() was waiting for this handler: what is left on the card must not start */
+        return;
+    }
     if (s_streak.count >= 2) {
         safe_enter("the script hung repeatedly", s_streak.what);
     }
@@ -529,9 +534,9 @@ static bool fresh_vm(void)
     return true;
 }
 
-/* script_stop(): before anything else runs, whatever became of its event. Loads nothing and leaves safe mode alone: deleting the scripts
+/* script_stop(): before the next event is handled, whatever became of its own. Loads nothing and leaves safe mode alone: deleting the scripts
  * is not a wish to run one. */
-static void stop_if_wanted(void)
+static bool stop_if_wanted(void)
 {
     portENTER_CRITICAL(&s_rl_mux);
     const bool stop = script_rl_take_stop(&s_rl);
@@ -541,6 +546,7 @@ static void stop_if_wanted(void)
         (void)fresh_vm();       /* without memory for an empty VM the old one is closed all the same */
         script_log("scripts stopped: the data on the SD card was deleted");
     }
+    return stop;
 }
 
 static void do_reload(bool autoload_allowed)
@@ -682,7 +688,9 @@ static void handle(const ev_t *ev)
         /* RELOAD_USER runs main.be even in safe mode and ends safe mode (if it crashes again, the next boot detects that and
          * re-enters it). RELOAD_STOP only answers its waiter: stop_if_wanted() has run. */
         if (!script_rl_should_run(&s_rl, (uint32_t)ev->b)) {
-            script_log("reload request dropped: its caller had already given up");
+            if (ev->a != RELOAD_STOP) {
+                script_log("reload request dropped: its caller had already given up");
+            }
             break;
         }
         if (ev->a == RELOAD_USER) {
@@ -799,7 +807,7 @@ static void script_task(void *arg)
         }
         ev_t ev;
         const bool got = xQueueReceive(s_q, &ev, wait) == pdTRUE;
-        stop_if_wanted();
+        (void)stop_if_wanted();
         if (got) {
             handle(&ev);
         } else if (tick_on && (s_has & H_TICK) && (int32_t)(next_tick - now_ms()) <= 0) {

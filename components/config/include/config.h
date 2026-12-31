@@ -163,7 +163,7 @@ void config_skip_old_pairing(bool skip);
 void config_storage_info(config_storage_info_t *out);
 /** Delete all our data on the card (config and its history, icons, font, scripts, PC pairing) and install the default config.
  *  Other files stay. *erased (optional) is true once deleting began, even if the call then returns an error: the caller must
- *  treat everything stored on the card (e.g. the PC pairing) as gone. */
+ *  treat everything stored on the card (e.g. the PC pairing) as gone. Icons, fonts and scripts can be gone after any error. */
 esp_err_t config_storage_format(bool *erased);
 
 /** Convert a parsed config document of an older format, then validate it. ESP_ERR_NOT_SUPPORTED: made by a newer firmware. */

@@ -885,7 +885,6 @@ static esp_err_t send_unpaired(httpd_req_t *req, esp_err_t unpaired, const char 
 /* POST /api/storage/format   body: {"confirm":"FORMAT"}  -- deletes config and history, icons, fonts, scripts and their saved
  * values, crash reports and the PC pairing record, and ends the running script (safe mode stays as it is). Destructive like pair /
  * unpair, so password session only (an API token must not be able to drop the PC link). */
-#define FORMAT_LEFT "再起動すると、残っている設定・スクリプトや PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
 static esp_err_t h_storage_format(httpd_req_t *req)
 {
     AUTH_GUARD_POLICY(req, AUTH_POLICY_SESSION_ONLY);
@@ -909,21 +908,25 @@ static esp_err_t h_storage_format(httpd_req_t *req)
     esp_err_t r = config_storage_format(&erased);
     script_data_clear();        /* also after an error: what is gone must not come back */
     storage_unlock();
-    bool stopped = true;
-    if (erased) {               /* not with the storage locked: pclink takes its own lock first, the script task may wait for the card */
+    /* not with the storage locked: pclink takes its own lock first, the script task may wait for the card */
+    if (erased) {
         pclink_unpair();        /* its record is gone: forget it in RAM as well */
-        stopped = script_stop(8000) == ESP_OK;      /* here, not in the page: nobody may be there any more to ask for it */
-        request_redraw();
     }
+    /* Whatever r says, the script files were the first to go. Here, not in the page: nobody may be there any more to ask for it. */
+    const bool stopped = script_stop(8000) == ESP_OK;
+    request_redraw();
     if (r != ESP_OK) {
         ESP_LOGE(TAG, "format: %s", esp_err_to_name(r));
-        return send_error(req, "500 Internal Server Error",
-                          erased ? stopped ? "SD カードに消せないものが残ったか、初期設定を用意できませんでした。" FORMAT_LEFT
-                                           : "SD カードに消せないものが残ったか、初期設定を用意できませんでした。動いていたスクリプトを止められたかも確かめられませんでした。" FORMAT_LEFT
-                                 : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。動いているスクリプトは止めていません。もう一度全消去してください。続く時は、SD カードを確かめてください。");
+        char text[640];
+        snprintf(text, sizeof(text), "%s%s%s",
+                 erased ? "SD カードに消せないものが残ったか、初期設定を用意できませんでした。"
+                        : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。",
+                 stopped ? "動いていたスクリプトは止めました。" : "動いていたスクリプトを止められたかは確かめられませんでした。",
+                 erased ? "再起動すると、残っている設定・スクリプトや PC アプリとの連携が戻ることがあります。もう一度全消去してください。"
+                        : "もう一度全消去してください。続く時は、SD カードを確かめてください。");
+        return send_error(req, "500 Internal Server Error", text);
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
-    request_redraw();
     /* the record on the card is gone; what can be left is one that an older firmware put in the flash */
     return send_unpaired(req, pclink_old_pairing_gone() ? ESP_OK : ESP_ERR_NOT_FINISHED,
                          stopped ? "" : "スクリプトを止められたか確かめられませんでした。本体を再起動すると止まります。");
