@@ -46,7 +46,7 @@ static const char *TAG = "pclink";
 #define HANDSHAKE_MS       5000
 #define PAIR_TIMEOUT_MS    10000
 #define PING_EVERY_MS      60000                 /* the agent drops a silent connection after 300 s (section 1) */
-#define PING_VOLUME_MS     15000                 /* while a volume is shown: the number of a PC that is gone stays for 30 s at most (REQ-0064) */
+#define PING_VOLUME_MS     15000                 /* while the volume is known: the number of a PC that is gone stays for 30 s at most (REQ-0064) */
 #define PING_TIMEOUT_MS    15000
 #define BACKOFF_MAX_MS     10000                 /* #24: reconnect within 30 s of the agent coming back */
 #define AUTH_RETRY_MS      60000
