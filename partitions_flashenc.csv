@@ -1,0 +1,10 @@
+# Name,    Type, SubType, Offset,   Size,     Flags
+# partitions.csv plus nvs_keys, for a build with flash encryption (sdkconfig.flashenc). Everything else must be the same as there.
+# nvs_keep: a copy of nvs while that is repaired (components/nvskeep), otherwise erased. At least 0x1000 larger than nvs.
+# nvs_keys: the key of the entries in nvs; the flag makes the chip encrypt it with the flash
+nvs,       data, nvs,     0x9000,   0x6000,
+phy_init,  data, phy,     0xf000,   0x1000,
+factory,   app,  factory, 0x10000,  3M,
+littlefs,  data, littlefs,,         4M,
+nvs_keys,  data, nvs_keys,0xff7000, 0x1000, encrypted
+nvs_keep,  0x40, 0x00,    0xff8000, 0x8000,

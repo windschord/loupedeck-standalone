@@ -66,6 +66,27 @@ jobs:
           [ -n "$v" ] && [ "$v" != unknown ] && [ "$v" != "$(cat version.txt)" ]
       - name: NVS repair test with the NVS library of this ESP-IDF (power cuts and write errors at every step)
         run: SANITIZE=1 components/nvskeep/test/run_host_test.sh /tmp/nvskeep
+      - name: Build with flash encryption (does it fit? The result is not kept and must not be flashed)
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          scripts/build_flash_encryption.sh /tmp/flashenc
+      - name: TEMPORARY measurements
+        if: always()
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          for m in DEVELOPMENT RELEASE; do
+            mkdir -p /tmp/i$m; echo "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_$m=y" > /tmp/i$m/m
+            idf.py -B /tmp/i$m -DIDF_TARGET=esp32p4 -DSDKCONFIG=/tmp/i$m/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.flashenc.info;/tmp/i$m/m" bootloader > /tmp/i$m/log 2>&1 || true
+            echo "INFO $m"; grep -iE "binary size|too large|overflow" /tmp/i$m/log | head -5
+          done
+          grep -E "SECURE|NVS_|SPIRAM_ENC|BOOTLOADER_LOG|XTS|EFUSE" /tmp/flashenc/RELEASE/sdkconfig || true
+          echo ==; grep -E "SECURE|NVS_" /tmp/iDEVELOPMENT/sdkconfig || true
+          echo "== what the NVS library does with entries it cannot decrypt"; grep -n "calculateCrc32\|eraseEntryAndSpan\|NVS_CONST_DATA\|read_raw\|write_raw" $IDF_PATH/components/nvs_flash/src/nvs_page.cpp | head -60
+          grep -n "CONFIG_NVS_ENCRYPTION" -A 45 $IDF_PATH/components/nvs_flash/src/nvs_api.cpp | sed -n 1,140p
+          echo "== first start"; grep -n "encrypt_\|ESP_LOG\|efuse" $IDF_PATH/components/bootloader_support/src/flash_encryption/flash_encrypt.c | head -90
+          echo "== partition checks"; grep -rn "DIS_DOWNLOAD\|DIS_PAD_JTAG\|DIS_USB_JTAG\|write_efuse_bit\|SECURITY_DOWNLOAD" $IDF_PATH/components/bootloader_support/src/esp32p4/*.c | head -40
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt
