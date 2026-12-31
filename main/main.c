@@ -556,6 +556,8 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             k.present = has_face;   /* no face = a blank (black) key */
         } else {
             config_get_key(-1, i, &k);
+            char label[sizeof(k.label)];
+            strlcpy(label, k.label, sizeof(label));
             pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
             if (k.present) {
                 const unsigned own = (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0);
@@ -570,7 +572,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                     }
                 }
                 has_face = act && !k.image565 && services_key_face(act, own, img, &f);
-                const char *why = act && !k.image565 ? services_key_blocked(act) : NULL;
+                const char *why = act && !k.image565 && !strcmp(label, k.label) ? services_key_blocked(act) : NULL;   /* not over what the PC shows */
                 if (why) {   /* REQ-0061: the icon still tells which key it is */
                     k.dimmed = k.notice = true;
                     k.state = k.state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;

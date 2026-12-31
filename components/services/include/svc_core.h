@@ -200,10 +200,10 @@ struct svc_service {
      * characters shown in the place of the dot that tells on or off. Called on the UI task: must not block on the network. */
     int (*key_state)(const svc_service_t *s, const char *op, char *text, size_t cap);
     /* Optional: why can this key / this dial not do anything now (REQ-0061)? A short ASCII text, NULL = it can, or it is not known. The key and the
-     * dial are shown in grey with it. failed: something that the dial tried has just failed: the reason to show instead of "ERR". Must not block on
+     * dial are shown in grey with it. failed: 0, or what the hook that has just failed returned: the reason to show instead of "ERR". Must not block on
      * the network. */
     const char *(*key_blocked)(const svc_service_t *s, const char *op, const cJSON *action);
-    const char *(*dial_blocked)(const svc_service_t *s, const svc_mode_t *m, bool failed);
+    const char *(*dial_blocked)(const svc_service_t *s, const svc_mode_t *m, int failed);
     const svc_vpage_t *vpage;    /* optional: a generated page of keys */
 };
 

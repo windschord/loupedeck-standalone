@@ -37,7 +37,7 @@ typedef struct {
     const cJSON *mcfg[SVC_DIAL_MAX_MODES];
     svc_dial_t st;
     int page, knob;
-    bool failed;                   /* last hook failed: show "ERR" until err_until */
+    int failed;                    /* what the last hook that failed returned, 0 = none: show "ERR" until err_until */
     uint64_t err_until;
 } dial_t;
 
@@ -232,7 +232,7 @@ static void show(dial_t *d)
     const svc_mode_t *m = d->modes[d->st.cur];
     bool err = !d->st.loading && d->failed && now_ms() < d->err_until;
     if (!err) {
-        d->failed = false;
+        d->failed = 0;
     }
     /* The service records the identity of the candidate it displays inside dial_view(), and apply uses it. While ERR hides a candidate that
      * could not be chosen, nothing new is recorded: the next press tries the same one again, whatever became of the list meanwhile. */
@@ -240,7 +240,7 @@ static void show(dial_t *d)
         d->svc->dial_view(d->svc, SVC_DIAL_KEY(d->page, d->knob), m, d->mcfg[d->st.cur], d->st.cand_pending ? d->st.cand : -1,
                           d->st.acc + d->st.inflight, &v);
     }
-    const char *why = d->st.loading || (d->st.cand_pending && !err) || !d->svc->dial_blocked ? NULL : d->svc->dial_blocked(d->svc, m, err);
+    const char *why = d->st.loading || (d->st.cand_pending && !err) || !d->svc->dial_blocked ? NULL : d->svc->dial_blocked(d->svc, m, d->failed);
     if (err || d->st.loading || why) {
         memset(&v, 0, sizeof(v));
         strlcpy(v.text, why ? why : err ? "ERR" : "Loading", sizeof(v.text));
@@ -267,7 +267,7 @@ static void show(dial_t *d)
 static void mark_failed(dial_t *d, int rc)
 {
     if (rc != 0) {
-        d->failed = true;
+        d->failed = rc;
         d->err_until = now_ms() + ERR_SHOW_MS;
     }
 }
@@ -300,7 +300,7 @@ static bool dial_current_ok(dial_t *d)
 static void cb_enter(void *ctx, int mode)
 {
     dial_t *d = ctx;
-    d->failed = false;
+    d->failed = 0;
     if (!services_network_ready()) {
         return;   /* no IP yet: no request, no error; on_ip_event rebinds the dials once the network is up */
     }
@@ -354,7 +354,7 @@ static bool cb_apply(void *ctx, int mode, int idx)
         svc_io_unlock(d->svc);
         return true;   /* stale binding: no request, and nothing to try again */
     }
-    d->failed = false;
+    d->failed = 0;
     int rc = d->svc->dial_apply(d->svc, SVC_DIAL_KEY(d->page, d->knob), d->modes[mode], d->mcfg[mode], idx);
     mark_failed(d, rc);
     svc_io_unlock(d->svc);
@@ -371,7 +371,7 @@ static bool cb_prepare(void *ctx, int mode, bool run)
     if (!run) {
         return d->svc->dial_prepare(d->svc, key, d->modes[mode], d->mcfg[mode], false) > 0;
     }
-    d->failed = false;
+    d->failed = 0;
     if (svc_io_lock(d->svc, ENTER_WAIT_MS) != ESP_OK) {   /* every knob waits meanwhile: rather an error, and another tick tries again */
         mark_failed(d, -1);
         return false;

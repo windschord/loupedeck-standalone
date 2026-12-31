@@ -64,8 +64,6 @@ void spotify_last_error(char *out, size_t len)
     svc_last_error(&SPOTIFY, out, len);
 }
 
-static bool np_recent(void);
-
 /* REQ-0061: Spotify said that there is no player to control. Known at once, without asking for the state. */
 static void set_noactive(void)
 {
@@ -78,15 +76,6 @@ static void set_noactive(void)
     s_np_us = s_np_read_us = esp_timer_get_time();
     s_np_gen = gen;
     CACHE_UNLOCK();
-}
-
-/* Is it known that there is none? No while the state is not known or too old. */
-static bool no_device(void)
-{
-    CACHE_LOCK();
-    const bool none = np_recent() && !s_np.active;
-    CACHE_UNLOCK();
-    return none;
 }
 
 static void err_noactive(void)
@@ -1122,7 +1111,24 @@ static bool np_recent(void)
     return false;
 }
 
-/* REQ-0061 */
+/* REQ-0061: is it known that there is no player to control? No while the state is not known or too old. CACHE_LOCK held. */
+static bool none_active(void)
+{
+    const bool recent = np_recent();
+    if (recent && s_np_shown_valid && s_np_shown.active != s_np.active) {
+        s_np_shown_valid = false;   /* an operation, not the poll, found that out: the next poll redraws even if it reads the same as the last one */
+    }
+    return recent && !s_np.active;
+}
+
+static bool no_device(void)
+{
+    CACHE_LOCK();
+    const bool none = none_active();
+    CACHE_UNLOCK();
+    return none;
+}
+
 #define NO_DEVICE "No device"
 
 static const char *sp_key_blocked(const svc_service_t *s, const char *op, const cJSON *action)
@@ -1132,9 +1138,12 @@ static const char *sp_key_blocked(const svc_service_t *s, const char *op, const 
     return spotify_op_needs_device(op, uri && uri[0]) && no_device() ? NO_DEVICE : NULL;
 }
 
-static const char *sp_dial_blocked(const svc_service_t *s, const svc_mode_t *m, bool failed)
+static const char *sp_dial_blocked(const svc_service_t *s, const svc_mode_t *m, int failed)
 {
     (void)s;
+    if (failed && failed != ESP_ERR_NOT_FOUND) {
+        return NULL;   /* for another reason */
+    }
     return spotify_mode_needs_device(m->id, failed) && no_device() ? NO_DEVICE : NULL;
 }
 
@@ -1638,9 +1647,14 @@ static void worker(void *arg)
 {
     (void)arg;
     int64_t last_scan = -NEEDS_SCAN_MS;
-    bool needed = false;
+    bool needed = false, dark = false;
     for (;;) {
         link_changed();
+        const bool was_dark = dark;
+        dark = no_device();
+        if (was_dark && !dark) {   /* also when it is only not known any more, while the poll waits (429) */
+            ui_changed();
+        }
         int64_t now = mono_ms();
         if (now - last_scan >= NEEDS_SCAN_MS) {
             needed = display_needs_state();
@@ -1674,6 +1688,9 @@ static void worker(void *arg)
         if ((tl_wait || more) && wait > 100) {
             wait = 100;
         }
+        if (dark && wait > SPOTIFY_POLL_MS) {
+            wait = SPOTIFY_POLL_MS;
+        }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait > 0 ? wait : 20));
     }
 }
@@ -1689,6 +1706,7 @@ static int sp_exec(const svc_service_t *s, const char *op, const cJSON *p)
         optimistic(!strcmp(op, "now_playing") ? "play_pause" : op);
     } else if (no_device()) {
         ui_changed();   /* the reason, at once */
+        poll_kick();
     }
     return rc;
 }
@@ -2060,7 +2078,8 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         } else if (s_np_valid && s_np.active && s_np.device[0]) {
             view_name(out, s_np.device);
         } else {
-            int a = spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
+            /* the list is only read when the knob needs it: it may still name a player that is gone */
+            const int a = none_active() ? -1 : spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
             if (a >= 0) {
                 view_name(out, s_dev[a].name);
             } else {
