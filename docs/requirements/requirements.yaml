@@ -1269,7 +1269,7 @@ requirements:
         ref: components/actions/actions.c が、キューに入れる前に queued(on) を、実行し終わった時と入れられなかった時に queued(off) を呼び、components/spotify/spotify.c の sp_queued と optimistic が、失敗した時に元の状態へ戻すことを、コードで確認する
       - kind: acceptance
         ref: 実機で、オン・オフを切り替えるキーにしたシャッフルと再生を押す。次に、ルーターの電源を抜いて、30 秒以内にもう一度押す
-        observable: 押すとすぐに色と文字が変わる。通信できない時は、変わった後に元へ戻る
+        observable: 押すとすぐに色と点が変わる。通信できない時は、変わった後に元へ戻る
         method: device
   - id: REQ-0061
     title: Spotify に送る回数を抑える
