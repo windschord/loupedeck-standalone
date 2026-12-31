@@ -25,7 +25,7 @@ typedef struct {
     char sent[NOMAX][PL_MAX_MSG + 1];
     int nsent;
     char st_key[40], st_val[80];
-    int n_state;
+    int n_state, n_late;
     int n_ui, n_clear, n_resp;
     pl_err_t ui_result;
     pl_update_t last;           /* image not kept (freed): hash + length are */
@@ -66,6 +66,12 @@ static bool e_send(void *c, const char *t, size_t n)
     }
     e->nsent++;
     return true;
+}
+static void e_late(void *c, const char *k)
+{
+    env_t *e = c;
+    snprintf(e->st_key, sizeof(e->st_key), "%s", k);
+    e->n_late++;
 }
 static void e_state(void *c, const char *k, const char *v)
 {
@@ -376,7 +382,7 @@ static pl_core_t *new_core(env_t *e)
     e->now = g_now;
     e->send_ok = true;
     e->ui_result = PL_OK;
-    pl_core_cfg_t cfg = { .ctx = e, .now_ms = e_now, .rand = e_rand, .send = e_send, .on_state = e_state, .on_ui = e_ui,
+    pl_core_cfg_t cfg = { .ctx = e, .now_ms = e_now, .rand = e_rand, .send = e_send, .on_state = e_state, .on_state_late = e_late, .on_ui = e_ui,
                           .on_ui_clear = e_clear, .on_response = e_resp };
     pl_core_t *c = malloc(sizeof(*c));
     CHECK(pl_core_init(c, &cfg, g_token, DEVID) == PL_OK);
@@ -733,6 +739,9 @@ static void test_agent_messages(void)
     CHECK(rx(c, ag_state(&e, 101, "mute", "1", 0)) == PL_OK && e.n_state == 4);
     CHECK(e.nsent == 0);       /* events without a seq are never acked */
     e.ag.n = 101;
+    /* REQ-0064: an empty value is a value (the volume is not known any more) and has to arrive */
+    CHECK(rx(c, ag_state(&e, 0, "volume", "42", 0)) == PL_OK && !strcmp(e.st_key, "volume") && !strcmp(e.st_val, "42"));
+    CHECK(rx(c, ag_state(&e, 0, "volume", "", 0)) == PL_OK && e.n_state == 6 && !strcmp(e.st_key, "volume") && !e.st_val[0]);
 
     uis_t t1 = { .id = 3, .seq = 1, .label = "MUTED", .fg = WHITE, .bg = RED };
     CHECK(rx(c, ag_ui(&e, 0, &t1, 0)) == PL_OK && e.n_ui == 1 && e.last.target.id == 3 && !e.last.target.is_knob &&
@@ -858,7 +867,10 @@ static void test_forgery_and_replay(void)
     CHECK(rx(c, ag_state(&e, 0, "mute", "1", e.now + 30000)) == PL_OK);
     CHECK(rx(c, ag_state(&e, 0, "mute", "0", e.now + 30001)) == PL_E_STALE);
     CHECK(rx(c, ag_state(&e, 0, "mute", "0", e.now - 30000)) == PL_OK);
-    CHECK(rx(c, ag_state(&e, 0, "mute", "0", e.now - 30001)) == PL_E_STALE);
+    /* REQ-0064: a change that comes too late is not believed, and the value before it is not the present one either */
+    const int late = e.n_late, states = e.n_state;
+    CHECK(rx(c, ag_state(&e, 0, "volume", "41", e.now - 30001)) == PL_E_STALE && e.n_late == late + 1 && !strcmp(e.st_key, "volume") && e.n_state == states);
+    CHECK(rx(c, ag_state(&e, 1, "volume", "7", e.now - 30001)) == PL_E_STALE && e.n_late == late + 1);    /* an old one again: tells nothing */
     uis_t su = { .id = 3, .seq = 1, .label = "X" };
     CHECK(rx(c, ag_ui(&e, 0, &su, e.now + 30001)) == PL_E_STALE && e.n_ui == 1 && ack_is(&e, e.nsent - 1, 1, false, "STALE_TIMESTAMP"));
     /* the counter only moves for messages that passed MAC and time */

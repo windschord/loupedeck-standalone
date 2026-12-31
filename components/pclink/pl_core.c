@@ -217,6 +217,9 @@ pl_err_t pl_core_rx(pl_core_t *c, const char *text, size_t len)
         if (has_seq) {
             send_ack(c, seq, PL_E_STALE);
         }
+        if (m->kind == PL_MSG_STATE && m->n > c->last_n && c->cfg.on_state_late) {
+            c->cfg.on_state_late(c->cfg.ctx, m->u.state.key);
+        }
         return PL_E_STALE;
     }
     if (m->n <= c->last_n) {

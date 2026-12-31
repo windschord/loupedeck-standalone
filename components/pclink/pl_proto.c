@@ -766,6 +766,22 @@ bool pl_valid_media(const char *s)
     return false;
 }
 
+int pl_volume(const char *value)
+{
+    const size_t n = strlen(value);
+    if (n < 1 || n > 3 || strspn(value, "0123456789") != n || (n > 1 && value[0] == '0')) {
+        return -1;
+    }
+    const int v = atoi(value);
+    return v <= 100 ? v : -1;
+}
+
+bool pl_is_volume_step(const cJSON *a)
+{
+    const char *type = cJSON_GetStringValue(get(a, "type")), *cmd = cJSON_GetStringValue(get(a, "cmd")), *act = cJSON_GetStringValue(get(a, "action"));
+    return type && cmd && act && !strcmp(type, "pc") && !strcmp(cmd, "media") && (!strcmp(act, "vol_up") || !strcmp(act, "vol_down"));
+}
+
 bool pl_valid_run_id(const char *s)
 {
     size_t n = s ? strlen(s) : 0;
