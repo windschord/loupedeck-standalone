@@ -1052,6 +1052,20 @@ static bool playlist_face(const svc_service_t *s, const cJSON *action, uint16_t 
     return true;
 }
 
+/* REQ-0041, REQ-0042: is s_np recent enough to be shown as the state / volume of now? No after a while on a page that does not poll; the
+ * next poll then redraws even if nothing changed. CACHE_LOCK held. */
+static bool np_recent(void)
+{
+    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
+        return false;
+    }
+    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
+        return true;
+    }
+    s_np_shown_valid = false;
+    return false;
+}
+
 static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out)
 {
     spotify_np_t np;
@@ -1106,20 +1120,6 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
     MIX(ic.mark, strlen(ic.mark));
     out->sig = h;
     return true;
-}
-
-/* REQ-0041, REQ-0042: is s_np recent enough to be shown as the state / volume of now? No after a while on a page that does not poll; the
- * next poll then redraws even if nothing changed. CACHE_LOCK held. */
-static bool np_recent(void)
-{
-    if (!s_np_valid || s_np_gen != services_link_gen(&SPOTIFY)) {
-        return false;
-    }
-    if (esp_timer_get_time() - s_np_read_us < (SPOTIFY_STATE_MAX_AGE_MS + SPOTIFY_POLL_MS) * 1000LL) {   /* + the poll that is on its way */
-        return true;
-    }
-    s_np_shown_valid = false;
-    return false;
 }
 
 /* REQ-0062: is it known that there is no player to control? No while the state is not known or too old. CACHE_LOCK held. */

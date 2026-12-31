@@ -644,7 +644,7 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                     d.dimmed = d.notice = true;
                 }
             }
-            const char *mode_icon;   /* only over what the service says: a script tells itself what its label or number is */
+            const char *mode_icon;   /* not over the label of a script */
             if (!d.icon[0] && rt_is_symbol_line(d.label) && !d.image565 && !strcmp(own, d.label) && (mode_icon = services_side_icon(id))) {   /* REQ-0063: like a knob with an icon */
                 snprintf(d.icon, sizeof(d.icon), "builtin:%s", mode_icon);
             }
