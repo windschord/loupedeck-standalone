@@ -920,7 +920,7 @@ static esp_err_t h_storage_format(httpd_req_t *req)
         return send_error(req, "500 Internal Server Error",
                           erased ? stopped ? "SD カードに消せないものが残ったか、初期設定を用意できませんでした。" FORMAT_LEFT
                                            : "SD カードに消せないものが残ったか、初期設定を用意できませんでした。動いていたスクリプトを止められたかも確かめられませんでした。" FORMAT_LEFT
-                                 : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。もう一度全消去してください。続く時は、SD カードを確かめてください。");
+                                 : "SD カードに書き込めません。アイコン・フォント・スクリプトだけが消えていることがあります。動いているスクリプトは止めていません。もう一度全消去してください。続く時は、SD カードを確かめてください。");
     }
     /* credentials live in NVS (not on the card): a format leaves the password and API tokens untouched (docs/AUTH.md) */
     request_redraw();

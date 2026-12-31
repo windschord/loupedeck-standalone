@@ -59,6 +59,15 @@ bool script_rl_is_done(const script_rl_t *rl, uint32_t gen) { return gen != 0 &&
 
 void script_rl_cancel(script_rl_t *rl, uint32_t gen) { rl->cancelled = gen; }
 
+void script_rl_want_stop(script_rl_t *rl) { rl->stop = true; }
+
+bool script_rl_take_stop(script_rl_t *rl)
+{
+    const bool stop = rl->stop;
+    rl->stop = false;
+    return stop;
+}
+
 /* The streak is matched by the FULL name (no hash: a 32-bit hash collides for distinct names). Names are bounded at
  * SCRIPT_FN_NAME_MAX by act_validate(); anything longer (cannot happen through validation) is stored truncated and can
  * never be matched by script_streak_ok(), i.e. it fails towards keeping the streak (the safe direction). */

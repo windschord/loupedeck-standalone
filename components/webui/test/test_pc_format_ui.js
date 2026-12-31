@@ -181,10 +181,12 @@ t('firmware: an erase ends the script itself, whoever asked for it, and what was
   assert(/if \(erased\) \{[^}]*stopped = script_stop\(8000\) == ESP_OK;/.test(fmt) && !fmt.includes('script_reload('));
   assert(/s_data_id = esp_random\(\);\s+httpd_handle_t srv/.test(webui) && /if \(known\) \{\s+cJSON_AddNumberToObject\(st, "data_id", s_data_id\);/.test(webui));
   const task = read('script/script_task.c'), run = task.slice(task.indexOf('case EV_RELOAD:'), task.indexOf('case EV_CALL: {'));
-  assert(/if \(ev->a == RELOAD_STOP\) \{\s+\(void\)fresh_vm\(\);[^}]*\} else \{/.test(run));       /* neither do_reload() nor script_safe_mode_clear() */
+  assert(/if \(ev->a != RELOAD_STOP\) \{\s+const esp_err_t cleared = ev->a == RELOAD_USER && s_safe \? script_safe_mode_clear\(\)/.test(run));     /* neither do_reload() nor script_safe_mode_clear() */
+  assert(/if \(stop\) \{\s+s_streak\.count = 0;\s+\(void\)fresh_vm\(\);[^}]*\}\n\}/.test(task) && /xQueueReceive\(s_q, &ev, wait\) == pdTRUE;\s+stop_if_wanted\(\);\s+if \(got\)/.test(task));
+  assert(/script_rl_want_stop\(&s_rl\);[^;]*;?[\s\S]{0,140}request_reload\(RELOAD_STOP, NULL, 0, timeout_ms\);/.test(task) && /\.type = EV_RELOAD, \.a = what,/.test(task));
   const fresh = task.slice(task.indexOf('static bool fresh_vm(void)\n{')).split('\n}')[0];
   assert(fresh.includes('script_vm_open()') && !/script_store_read|script_vm_run|safe_mode_clear/.test(fresh));
-  assert(/if \(what != RELOAD_STOP\) \{\s+portENTER_CRITICAL\(&s_rl_mux\);\s+script_rl_cancel/.test(task));
+  assert(/stopped \? "" : "スクリプトを止められたか確かめられませんでした。本体を再起動すると止まります。"/.test(fmt) && /"%s%s", also, w \? w : ""/.test(webui));
 });
 t('firmware: unlink with ?pairing=N removes only that record', () => {
   const del = webui.slice(webui.indexOf('h_pc_unpair(')).split('\n}')[0];
@@ -192,6 +194,7 @@ t('firmware: unlink with ?pairing=N removes only that record', () => {
   assert(/ESP_ERR_INVALID_VERSION\) \{\s+return send_error\(req, "409[^"]*", "[^"]*解除しませんでした。[^"]*もう一度解除してください。"/.test(del));
   const pc = read('pclink/pclink.c'), un = pc.slice(pc.indexOf('static esp_err_t unpair(')).split('\n}')[0];
   assert(/LOCK\(s_pair_lock\);\s+LOCK\(s_lock\);\s+if \(only && \*only != s_generation\) \{[^}]*return ESP_ERR_INVALID_VERSION;\s+\}\s+pl_wipe\(&s_pair/.test(un));
+  assert(un.includes('s_generation++;') && /AddNumberToObject\(j, "pairing", st\.pairing\)/.test(webui));
   assert(/s_generation = esp_random\(\);\s+s_lock = lock;/.test(pc) && /o->pairing = s_generation;/.test(pc) && /s_paired = true;[\s\S]{0,160}s_generation\+\+;/.test(pc));
 });
 process.exitCode = 1;   /* a test that never ends must not pass */

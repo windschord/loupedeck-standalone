@@ -116,7 +116,7 @@ static void wait_release(call_wait_t *w)
     }
 }
 
-enum { RELOAD_BOOT = 0, RELOAD_USER, RELOAD_STOP /* load nothing */ };
+enum { RELOAD_BOOT = 0, RELOAD_USER, RELOAD_STOP /* see stop_if_wanted() */ };
 enum { H_BUTTON = 1, H_KNOB = 2, H_KNOB_PRESS = 4, H_TOUCH = 8, H_PAGE = 16, H_TICK = 32 };
 
 #define QUEUE_LEN      32
@@ -529,6 +529,20 @@ static bool fresh_vm(void)
     return true;
 }
 
+/* script_stop(): before anything else runs, whatever became of its event. Loads nothing and leaves safe mode alone: deleting the scripts
+ * is not a wish to run one. */
+static void stop_if_wanted(void)
+{
+    portENTER_CRITICAL(&s_rl_mux);
+    const bool stop = script_rl_take_stop(&s_rl);
+    portEXIT_CRITICAL(&s_rl_mux);
+    if (stop) {
+        s_streak.count = 0;
+        (void)fresh_vm();       /* without memory for an empty VM the old one is closed all the same */
+        script_log("scripts stopped: the data on the SD card was deleted");
+    }
+}
+
 static void do_reload(bool autoload_allowed)
 {
     if (!fresh_vm()) {
@@ -666,18 +680,15 @@ static void handle(const ev_t *ev)
     switch (ev->type) {
     case EV_RELOAD:
         /* RELOAD_USER runs main.be even in safe mode and ends safe mode (if it crashes again, the next boot detects that and
-         * re-enters it). RELOAD_STOP does neither: deleting the scripts is not a wish to run one. */
+         * re-enters it). RELOAD_STOP only answers its waiter: stop_if_wanted() has run. */
         if (!script_rl_should_run(&s_rl, (uint32_t)ev->b)) {
             script_log("reload request dropped: its caller had already given up");
             break;
         }
-        if (ev->a != RELOAD_BOOT) {
+        if (ev->a == RELOAD_USER) {
             s_streak.count = 0;   /* a deliberate reload starts over */
         }
-        if (ev->a == RELOAD_STOP) {
-            (void)fresh_vm();       /* without memory for an empty VM the old one is closed all the same */
-            script_log("scripts stopped: the data on the SD card was deleted");
-        } else {
+        if (ev->a != RELOAD_STOP) {
             const esp_err_t cleared = ev->a == RELOAD_USER && s_safe ? script_safe_mode_clear() : ESP_OK;
             if (cleared != ESP_OK) {    /* main.be is not loaded */
                 strlcpy(s_reload_err, script_safe_mode_clear_error(cleared), sizeof(s_reload_err));
@@ -787,9 +798,11 @@ static void script_task(void *arg)
             wait = pdMS_TO_TICKS(200);   /* a redraw request that did not go out: try again soon */
         }
         ev_t ev;
-        if (xQueueReceive(s_q, &ev, wait) == pdTRUE) {
+        const bool got = xQueueReceive(s_q, &ev, wait) == pdTRUE;
+        stop_if_wanted();
+        if (got) {
             handle(&ev);
-        } else if (tick_on && (int32_t)(next_tick - now_ms()) <= 0) {
+        } else if (tick_on && (s_has & H_TICK) && (int32_t)(next_tick - now_ms()) <= 0) {
             exec_begin("on_tick");
             call("on_tick", NULL, 0, false);
             exec_end();
@@ -869,13 +882,10 @@ static esp_err_t request_reload(int32_t what, char *err, size_t err_len, uint32_
         TickType_t used = xTaskGetTickCount() - start;
         TickType_t left = used >= total ? 0 : total - used;
         if (!(xEventGroupWaitBits(s_eg, BIT_RELOAD_DONE, pdTRUE, pdFALSE, left) & BIT_RELOAD_DONE)) {
-            /* it stays in the queue: cancel it, or it would run later (and could lift safe mode) after we said "failed". A stop is
-             * wanted even late; what is queued behind it still runs after it. */
-            if (what != RELOAD_STOP) {
-                portENTER_CRITICAL(&s_rl_mux);
-                script_rl_cancel(&s_rl, gen);   /* only effective while it has not started running */
-                portEXIT_CRITICAL(&s_rl_mux);
-            }
+            /* it stays in the queue: cancel it, or it would run later (and could lift safe mode) after we said "failed" */
+            portENTER_CRITICAL(&s_rl_mux);
+            script_rl_cancel(&s_rl, gen);   /* only effective while it has not started running */
+            portEXIT_CRITICAL(&s_rl_mux);
             if (err && err_len) {
                 strlcpy(err, "reload timed out (script busy)", err_len);
             }
@@ -907,6 +917,9 @@ esp_err_t script_stop(uint32_t timeout_ms)
     if (!s_ready) {
         return ESP_OK;      /* no script engine: nothing runs */
     }
+    portENTER_CRITICAL(&s_rl_mux);
+    script_rl_want_stop(&s_rl);     /* wanted even late, and also when the queue is full: then the task wakes up for what is in it */
+    portEXIT_CRITICAL(&s_rl_mux);
     esp_err_t r = request_reload(RELOAD_STOP, NULL, 0, timeout_ms);
     return r == ESP_FAIL ? ESP_OK : r;      /* no memory for the empty VM, but the script is gone */
 }

@@ -37,8 +37,8 @@ void script_skip_start(const char *why);
 /** Fresh VM + overlay reset (not of the saved data) + reload main.be; waits (<= timeout_ms) for the result. err gets the script error, if any. */
 esp_err_t script_reload(char *err, size_t err_len, uint32_t timeout_ms);
 /** The stored scripts were deleted: end the running script (fresh VM + overlay reset) and load nothing, not even a main.be that was
- *  written meanwhile. Safe mode stays as it is. ESP_OK: nothing runs any more. ESP_ERR_TIMEOUT: the running handler did not return within
- *  timeout_ms; it is ended when it does. ESP_ERR_NO_MEM: the request could not be queued. */
+ *  written meanwhile. Safe mode stays as it is. ESP_OK: nothing runs any more. ESP_ERR_TIMEOUT, ESP_ERR_NO_MEM (too many events are
+ *  waiting): the running handler has not returned yet; the script is ended when it does, before anything else runs. */
 esp_err_t script_stop(uint32_t timeout_ms);
 
 /* Event feed (non-blocking). id: round button 0..7 / knob hardware id 1..6. */
