@@ -113,7 +113,7 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
  *  before (the time without input that drops a candidate is not enough to read a long name; at most 30 s). Never blocks for long. */
 void services_dial_reading(int knob, const char *run, uint32_t ms);
 /** State of a configured key action for an on/off key: 1 on, 0 off, -1 not known or not something a service switches. text (cap bytes)
- *  gets what to show instead of "On" / "Off" ("" = nothing special). */
+ *  gets what to show in the place of the dot, up to 2 ASCII characters ("" = the dot). */
 int services_key_state(const cJSON *action, char *text, size_t cap);
 /** A service page of keys (Spotify track list) is shown instead of the active config page. */
 bool services_vpage_active(void);

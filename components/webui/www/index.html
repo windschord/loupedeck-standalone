@@ -16,8 +16,6 @@
  .bi{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;line-height:16px}
  .bi svg{flex:none}
  .bi div{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- .bi.tg{align-items:flex-start;justify-content:flex-end;gap:0;padding:0 2px 5px 9px}
- .bi.tg svg{position:absolute;left:10px;top:9px}
  .key canvas{position:absolute;inset:0;width:100%;height:100%}
  .key span{position:relative;text-shadow:0 0 3px #000,0 0 3px #000;padding:2px;text-align:center;word-break:break-all}
  .panel{min-width:300px;max-width:520px;flex:1}
@@ -294,9 +292,9 @@ function builtinSvg(v,size,color){const n=builtinName(v);if(!n||!Object.prototyp
 /* fields of a key / knob entry from the icon inputs: icon_color only where it is used (a built-in icon, an on/off key), and only if it differs from the text colour */
 function iconFields(icon,color,labelColor,toggle){const o={};if(icon)o.icon=icon;if((builtinName(icon)||toggle)&&color!==labelColor)o.icon_color=color;if(toggle)o.toggle=true;return o;}
 /* ==ICON-PURE-END== */
-/* preview of a key / side screen with a built-in icon; toggle: laid out like an on/off key whose state is not known */
-function builtinView(k,size,toggle){const d=document.createElement('div');d.className='bi'+(toggle?' tg':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
- const line=t=>{const l=document.createElement('div');l.textContent=t;l.style.color=k.label_color||'#fff';d.appendChild(l);};if(toggle)line('--');if(k.label)line(k.label);return d;}
+/* preview of a key / side screen with a built-in icon */
+function builtinView(k,size){const d=document.createElement('div');d.className='bi';d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
+ const line=t=>{const l=document.createElement('div');l.textContent=t;l.style.color=k.label_color||'#fff';d.appendChild(l);};if(k.label)line(k.label);return d;}
 /* the icon list: none, the files on the card, the built-in icons */
 function iconOptions(s,files){const cur=s.value;s.innerHTML='<option value="">(なし)</option>';const add=(p,v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;p.appendChild(o);};
  files.forEach(n=>add(s,n,n));const g=document.createElement('optgroup');g.label='内蔵アイコン';Object.keys(BUILTIN_ICONS).forEach(n=>add(g,'builtin:'+n,n));s.appendChild(g);setIcon(s,cur);}
@@ -316,7 +314,7 @@ async function drawGrid(){
  for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
   d.style.background=k&&k.bg||'#222';
   d.onclick=()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();};
-  if(k&&(builtinName(k.icon)||(k.toggle&&!k.icon))){d.appendChild(builtinView(k,k.toggle?26:40,k.toggle));g.appendChild(d);continue;}
+  if(k&&builtinName(k.icon)){d.appendChild(builtinView(k,40));g.appendChild(d);continue;}
   if(k&&k.icon){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
   const s=document.createElement('span');s.textContent=(k&&k.label)||'';
   if(k){s.style.color=k.label_color||'#fff';s.style.fontSize={small:'14px',medium:'20px',large:'28px'}[k.label_size||'medium']+'';
@@ -337,7 +335,7 @@ async function drawKnobs(){
  for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const g=$(col);g.innerHTML='';
   for(const i of ids){const k=knob(i);const d=document.createElement('div');d.className='knob'+(i===ksel?' sel':'');
    d.style.background=(k&&k.bg)||'#111';
-   if(k&&builtinName(k.icon)&&hasSide){d.appendChild(builtinView(k,26,false));}
+   if(k&&builtinName(k.icon)&&hasSide){d.appendChild(builtinView(k,26));}
    else if(k&&k.icon&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
    const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
    const s=document.createElement('span');s.textContent=(k&&!(hasSide&&builtinName(k.icon))&&k.label)||'';

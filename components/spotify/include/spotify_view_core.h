@@ -27,7 +27,7 @@ typedef struct {
  *  active and DIM when off. */
 bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out);
 /** What an on/off key for `op` shows: 1 on, 0 off, -1 not known (no player state) or not an op that switches something. text (cap
- *  bytes) gets the ASCII text for it, "" when -1. */
+ *  bytes) gets the mark beside it: "1" while one track is repeated, else "". */
 int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char *text, size_t cap);
 /** The op's face depends on the player state (the poll must run while such a key is displayed). */
 bool spotify_op_needs_state(const char *op);

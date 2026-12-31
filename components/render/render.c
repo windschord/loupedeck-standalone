@@ -825,38 +825,27 @@ static void draw_icon_key(lv_obj_t *root, const surface_t *sf, const builtin_ico
     }
 }
 
-/* REQ-0042: on = filled with the icon colour, off = the key's own background, both with a dot and a text; not known = "--", no dot. A label of two
- * lines moves the state and the icon up. */
-static void draw_state_key(lv_obj_t *root, const surface_t *sf, const builtin_icon_t *ic, const char *label)
+/* REQ-0042: an on/off key is drawn like every other key, on the icon colour while it is on; a dot at the top right tells that the state is known.
+ * Colours of the key that is on: before anything is drawn. */
+static void light_up(surface_t *sf)
+{
+    const uint8_t v = rt_dark_text_on(sf->ir, sf->ig, sf->ib) ? 0x0b : 0xff;
+    sf->bg565 = config_rgb565(sf->ir, sf->ig, sf->ib);
+    sf->r = sf->g = sf->b = sf->ir = sf->ig = sf->ib = v;
+    sf->dimmed = false;
+}
+
+/* The dot, or in its place the mark that tells more than on or off (Spotify: "1" = repeats one track). */
+#define STATE_ROW 21           /* the dot and the mark end above it */
+static void draw_state(lv_obj_t *root, const surface_t *sf)
 {
     const bool on = sf->state == CONFIG_STATE_ON;
-    const lv_color_t fill = lv_color_make(sf->ir, sf->ig, sf->ib);
-    const lv_color_t contrast = rt_dark_text_on(sf->ir, sf->ig, sf->ib) ? lv_color_make(0x0b, 0x0c, 0x0f) : lv_color_white();
-    const lv_color_t grey = lv_color_make(0x9c, 0xa3, 0xaf);
-    const int lh = small_h();
-    const int x = 10, w = sf->w - x - KEY_EDGE;
-    const bool two = !sf->notice && sf->h - 2 * KEY_EDGE - BUILTIN_ICON_SMALL >= 3 * lh && name_h(label, RT_14, w, 2 * lh) > lh;
-    const int ly = two ? sf->h - KEY_EDGE - 2 * lh : sf->h - lh - 7;
-    if (on) {
-        new_rect(root, 0, 0, sf->w, sf->h, fill);
+    const lv_color_t color = on ? text_rgb(sf) : lv_color_make(0x4b, 0x4f, 0x59);
+    if (rt_is_mark(sf->state_text)) {
+        put_line(root, sf, sf->state_text, WORDS, on ? color : lv_color_make(0x9c, 0xa3, 0xaf), sf->w - 9 - 24, 14 - small_h() / 2, 24, LV_TEXT_ALIGN_RIGHT);
+        return;
     }
-    if (ic) {
-        put_icon(root, ic, BUILTIN_ICON_SMALL, on ? contrast : sf->dimmed ? DIM_GREY : fill, x + 1, two ? KEY_EDGE : 11);
-    }
-    if (sf->state != CONFIG_STATE_UNKNOWN) {
-        lv_obj_t *dot = new_rect(root, sf->w - 18, 10, 9, 9, on ? contrast : lv_color_make(0x4b, 0x4f, 0x59));
-        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    }
-    char st[32];
-    rt_sanitize(st, sizeof(st), sf->state_text[0] ? sf->state_text : on ? "On" : sf->state == CONFIG_STATE_OFF ? "Off" : "--", glyph_cb,
-                (void *)font_for(RT_14), NULL);
-    put_line(root, sf, st, WORDS, on ? contrast : sf->dimmed ? DIM_GREY : grey, x, two ? ly - lh : ly - lh - 1, w, LV_TEXT_ALIGN_LEFT);
-    const lv_color_t color = on ? contrast : sf->dimmed ? DIM_GREY : text_rgb(sf);
-    const int h = two ? 2 * lh : lh;
-    const place_t at = { RT_14, color, on ? fill : behind(sf, false), x, ly, w, h, CONFIG_LABEL_CENTER, .own = true };
-    if (sf->notice || !put_long(sf, label, &at)) {
-        put_small(root, sf, label, sf->notice ? WORDS : NAME, color, x, ly, w, h, LV_TEXT_ALIGN_LEFT);
-    }
+    lv_obj_set_style_radius(new_rect(root, sf->w - 18, 10, 9, 9, color), LV_RADIUS_CIRCLE, 0);
 }
 
 /* "Press to choose": a bar of `h` px that ends at `bottom`. The candidate above it is not chosen yet. */
@@ -1164,6 +1153,11 @@ static esp_err_t render_surface(surface_t *sf, uint16_t *out, render_run_t *run)
      * every use (sdkconfig.defaults also pins the cache size to 0).
      */
     lv_image_cache_drop(&dsc);
+    const bool state_key = sf->present && !sf->side && !icon_src && !sf->symbol && !sf->art_size &&
+                           (sf->state == CONFIG_STATE_ON || sf->state == CONFIG_STATE_OFF);
+    if (state_key && sf->state == CONFIG_STATE_ON) {
+        light_up(sf);
+    }
     const lv_color_t bg = sf->present ? color565(sf->bg565) : lv_color_black();
 again:
     s_run.on = s_run.cut = false;
@@ -1196,16 +1190,13 @@ again:
         text = clean;
     }
     const builtin_icon_t *ic = icon_src || !sf->present || sf->art_size || (sf->symbol && !sf->side) ? NULL : builtin_icon_find(config_icon_builtin(sf->icon));
-    const bool state_key = sf->present && !sf->side && !icon_src && !sf->symbol && !sf->art_size && sf->state != CONFIG_STATE_NONE;
-    if (!sf->side && (ic || state_key)) {
+    if (!sf->side && ic) {
         rt_sanitize(clean, sizeof(clean), sf->label, glyph_cb, (void *)font_for(RT_14), NULL);
         text = clean;
     }
     const bool art = sf->present && sf->side && sf->art && !icon_src;
     if (art) {
         draw_art_side(root, sf, text, &art_dsc);
-    } else if (state_key) {
-        draw_state_key(root, sf, ic, text);
     } else if (ic && sf->side) {
         draw_icon_side(root, sf, ic, text);
     } else if (ic) {
@@ -1215,11 +1206,17 @@ again:
     } else if (sf->present && sf->side && text[0]) {
         draw_side_text(root, sf, text, icon_src != NULL);
     } else if (sf->present && !sf->side && sf->label[0]) {
-        const int w = sf->w - 2 * KEY_EDGE, h = sf->h - 2 * KEY_EDGE;
-        const place_t at = { label_size(sf), text_rgb(sf), behind(sf, icon_src != NULL), KEY_EDGE, KEY_EDGE, w, h, sf->pos, .own = true };
+        /* on an on/off key below the dot, in every state; as far from the bottom, for a label in the middle to stay there */
+        const bool row = sf->state != CONFIG_STATE_NONE && !icon_src;
+        const int y = row ? STATE_ROW : KEY_EDGE, end = row && sf->pos == CONFIG_LABEL_CENTER ? STATE_ROW : KEY_EDGE;
+        const int w = sf->w - 2 * KEY_EDGE, h = sf->h - y - end;
+        const place_t at = { label_size(sf), text_rgb(sf), behind(sf, icon_src != NULL), KEY_EDGE, y, w, h, sf->pos, .own = true };
         if (sf->notice || !put_long(sf, sf->label, &at)) {
-            put_text(root, sf, sf->label, label_size(sf), sf->notice ? WORDS : NAME, KEY_EDGE, KEY_EDGE, w, h, sf->pos, icon_src != NULL);
+            put_text(root, sf, sf->label, label_size(sf), sf->notice ? WORDS : NAME, KEY_EDGE, y, w, h, sf->pos, icon_src != NULL);
         }
+    }
+    if (state_key) {
+        draw_state(root, sf);
     }
     refresh();
     /* LVGL RGB565 is native little-endian: no byte swap needed. Crop to the surface width (row stride is KEY_STRIDE). */

@@ -126,9 +126,9 @@ static void test_key_state(void)
     CHECK(k.state == CONFIG_STATE_UNKNOWN && !strcmp(k.label, "Light"), "empty overlay changes nothing");
     o.has_state = true;
     o.state = CONFIG_STATE_ON;
-    strcpy(o.state_text, "60%");
+    strcpy(o.state_text, "2x");
     config_key_apply_overlay(&o, &k);
-    CHECK(k.state == CONFIG_STATE_ON && !strcmp(k.state_text, "60%") && !strcmp(k.label, "Light"), "state overlay");
+    CHECK(k.state == CONFIG_STATE_ON && !strcmp(k.state_text, "2x") && !strcmp(k.label, "Light"), "state overlay");
     o.state = CONFIG_STATE_UNKNOWN;
     o.state_text[0] = 0;
     config_key_apply_overlay(&o, &k);

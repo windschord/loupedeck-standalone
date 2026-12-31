@@ -71,13 +71,13 @@ static void test_op_state(void)
     char t[16] = "x";
     spotify_np_t pl = mk(true, false, "off"), pa = mk(false, true, "context"), one = mk(true, true, "track"), none;
     memset(&none, 0, sizeof(none));
-    CHECK(spotify_op_state("play_pause", true, &pl, t, sizeof(t)) == 1 && !strcmp(t, "Playing"), "playing");
-    CHECK(spotify_op_state("play_pause", true, &pa, t, sizeof(t)) == 0 && !strcmp(t, "Paused"), "paused");
-    CHECK(spotify_op_state("shuffle", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "On"), "shuffle on");
-    CHECK(spotify_op_state("shuffle", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "shuffle off");
-    CHECK(spotify_op_state("repeat", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "repeat off");
-    CHECK(spotify_op_state("repeat", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "All"), "repeat context");
-    CHECK(spotify_op_state("repeat", true, &one, t, sizeof(t)) == 1 && !strcmp(t, "One"), "repeat track");
+    CHECK(spotify_op_state("play_pause", true, &pl, t, sizeof(t)) == 1 && !t[0], "playing");
+    CHECK(spotify_op_state("play_pause", true, &pa, t, sizeof(t)) == 0 && !t[0], "paused");
+    CHECK(spotify_op_state("shuffle", true, &pa, t, sizeof(t)) == 1 && !t[0], "shuffle on");
+    CHECK(spotify_op_state("shuffle", true, &pl, t, sizeof(t)) == 0 && !t[0], "shuffle off");
+    CHECK(spotify_op_state("repeat", true, &pl, t, sizeof(t)) == 0 && !t[0], "repeat off");
+    CHECK(spotify_op_state("repeat", true, &pa, t, sizeof(t)) == 1 && !t[0], "repeat context");
+    CHECK(spotify_op_state("repeat", true, &one, t, sizeof(t)) == 1 && !strcmp(t, "1"), "repeat track: marked");
     static const char *const ops[] = { "play_pause", "shuffle", "repeat" };
     for (int i = 0; i < 3; i++) {
         CHECK(spotify_op_state(ops[i], false, &pl, t, sizeof(t)) == -1 && !t[0], "%s: no state yet", ops[i]);

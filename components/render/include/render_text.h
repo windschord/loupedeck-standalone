@@ -82,6 +82,9 @@ bool rt_is_symbol_line(const char *s);
 /** `text` without its first line if that is a symbol line (a service dial sends "symbol\ntext"); *had_symbol (may be NULL) tells. */
 const char *rt_skip_symbol_line(const char *text, bool *had_symbol);
 
+/** REQ-0042: may `text` stand in the place of the dot of an on/off key? Only 1 or 2 printable ASCII characters have room there. */
+bool rt_is_mark(const char *text);
+
 /** Black (true) or white text on this background? By the perceived brightness of the colour. */
 bool rt_dark_text_on(uint8_t r, uint8_t g, uint8_t b);
 
