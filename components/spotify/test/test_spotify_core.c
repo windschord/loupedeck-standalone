@@ -89,12 +89,17 @@ static void test_tables(void)
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
         CHECK(svc_find_op(&sp, ops[i]) != NULL, "op %s exists", ops[i]);
     }
-    static const char *const modes[] = { "track", "playlist", "device", "volume", "seek" };
+    static const char *const modes[] = { "track", "playlist", "song", "device", "volume", "seek" };
     for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
         CHECK(svc_find_mode(&sp, modes[i]) != NULL, "mode %s exists", modes[i]);
     }
     CHECK(svc_find_mode(&sp, "volume")->kind == SVC_MODE_DELTA && svc_find_mode(&sp, "playlist")->kind == SVC_MODE_SELECT &&
           svc_find_mode(&sp, "device")->kind == SVC_MODE_SELECT && svc_find_mode(&sp, "seek")->kind == SVC_MODE_DELTA, "kinds");
+    CHECK(svc_find_mode(&sp, "volume")->flush_ms >= 500 && svc_find_mode(&sp, "seek")->flush_ms >= 500, "a knob that is turned fast does not send a burst of requests");
+    CHECK(svc_find_mode(&sp, "playlist")->flush_ms == SVC_DIAL_CANCEL_MS && svc_find_mode(&sp, "song")->flush_ms == SVC_DIAL_CANCEL_MS && svc_find_mode(&sp, "device")->flush_ms == SVC_DIAL_CANCEL_MS,
+          "lists drop an unchosen candidate after 5 s (REQ-0046)");
+    CHECK(svc_find_mode(&sp, "song")->kind == SVC_MODE_SELECT && svc_find_mode(&sp, "song")->browse == SVC_BROWSE_CHILD &&
+          svc_find_mode(&sp, "playlist")->browse == SVC_BROWSE_PARENT && svc_find_mode(&sp, "device")->browse == SVC_BROWSE_NONE, "the song mode browses the playlist mode's candidate (REQ-0047)");
 
     char err[160];
     static const struct { const char *json; bool ok; } a[] = {
@@ -146,7 +151,7 @@ static void test_tables(void)
     CHECK(!dial("{\"service\":\"spotify\",\"modes\":[{\"mode\":\"volume\",\"step\":26}]}", err, sizeof(err)), "volume step range");
     CHECK(!dial("{\"service\":\"spotify\",\"modes\":[{\"mode\":\"seek\",\"seconds\":0}]}", err, sizeof(err)), "seek range");
     cJSON *d = svc_describe(&sp);
-    CHECK(d && cJSON_GetArraySize(cJSON_GetObjectItem(d, "ops")) == 15 && cJSON_GetArraySize(cJSON_GetObjectItem(d, "modes")) == 5, "describe");
+    CHECK(d && cJSON_GetArraySize(cJSON_GetObjectItem(d, "ops")) == 15 && cJSON_GetArraySize(cJSON_GetObjectItem(d, "modes")) == 6, "describe");
     cJSON_Delete(d);
 }
 
@@ -319,26 +324,27 @@ static void test_player_json(void)
           !spotify_parse_player("{\"a\":", &np), "non objects");
     /* long strings are cut on a character boundary */
     char js[2048];
-    char name[200];
+    char name[400];
     size_t o = 0;
-    for (int i = 0; i < 60; i++) {   /* 60 x 3 bytes = 180 bytes */
+    for (int i = 0; i < 120; i++) {   /* 120 x 3 bytes = 360 bytes */
         memcpy(name + o, "\xe6\x97\xa5", 3);
         o += 3;
     }
     name[o] = 0;
     snprintf(js, sizeof(js), "{\"device\":{\"name\":\"%s\"},\"item\":{\"name\":\"%s\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"%s\"}]}}", name, name, name, name);
     CHECK(spotify_parse_player(js, &np), "long strings parse");
-    CHECK(strlen(np.title) == 93 && strlen(np.artist) <= 95 && strlen(np.device) == 45, "cut at char boundary: %zu %zu %zu", strlen(np.title), strlen(np.artist), strlen(np.device));
+    CHECK(strlen(np.title) == 303 && strlen(np.artist) <= 303 && strlen(np.device) == 126, "cut at char boundary: %zu %zu %zu", strlen(np.title), strlen(np.artist), strlen(np.device));
     CHECK(strlen(np.title) % 3 == 0 && strlen(np.artist) % 3 == 0 && strlen(np.device) % 3 == 0, "no split sequences");
     {   /* the separator is only added when at least one character of the next name fits */
-        char a94[100], js2[400];
-        memset(a94, 'a', 94);
-        a94[94] = 0;
-        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", a94);
-        CHECK(spotify_parse_player(js2, &np) && !strcmp(np.artist, a94), "no dangling separator (%zu)", strlen(np.artist));
-        a94[92] = 0;   /* 92 chars + ", " + 1 char = 95 <= 95 */
-        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", a94);
-        CHECK(spotify_parse_player(js2, &np) && strlen(np.artist) == 92 + 3 && !strcmp(np.artist + 92, ", B"), "name that just fits is kept");
+        const size_t max = sizeof(np.artist) - 1;
+        char first[SVC_NAME_MAX], js2[SVC_NAME_MAX + 100];
+        memset(first, 'a', max - 1);
+        first[max - 1] = 0;
+        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", first);
+        CHECK(spotify_parse_player(js2, &np) && !strcmp(np.artist, first), "no dangling separator (%zu)", strlen(np.artist));
+        first[max - 3] = 0;   /* + ", " + 1 character = max */
+        snprintf(js2, sizeof(js2), "{\"item\":{\"name\":\"t\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"B\"}]}}", first);
+        CHECK(spotify_parse_player(js2, &np) && strlen(np.artist) == max && !strcmp(np.artist + max - 3, ", B"), "name that just fits is kept");
     }
     CHECK(strstr(np.artist, ", ") == NULL || strlen(np.artist) < sizeof(np.artist), "artist stays inside the buffer");
 }
@@ -353,17 +359,22 @@ static void test_lists(void)
     int n = spotify_parse_playlists(js, pl, 3);
     CHECK(n == 3 && !strcmp(pl[0].name, "Morning \xe6\x97\xa5") && !strcmp(pl[0].uri, "spotify:playlist:" PLS) && !strcmp(pl[1].name, "Second") &&
           !strcmp(pl[2].name, "Third"), "playlists: %d", n);
+    CHECK(spotify_parse_playlists("{\"items\":[{\"name\":\"A\",\"uri\":\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\",\"images\":null},"
+                                  "{\"name\":\"B\",\"uri\":\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5N\",\"images\":[{\"url\":\"https://x/640\",\"width\":640},"
+                                  "{\"url\":\"https://x/300\",\"width\":300},{\"url\":\"https://x/60\",\"width\":60}]},"
+                                  "{\"name\":\"C\",\"uri\":\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5P\",\"images\":[{\"url\":\"https://x/own\",\"width\":null}]}]}",
+                                  pl, 3) == 3 && !pl[0].art[0] && !strcmp(pl[1].art, "https://x/300") && !strcmp(pl[2].art, "https://x/own"), "playlist pictures");
     CHECK(spotify_parse_playlists("{\"items\":[]}", pl, 3) == 0 && spotify_parse_playlists("{}", pl, 3) == 0, "empty playlists");
     CHECK(spotify_parse_playlists("x", pl, 3) == -1 && spotify_parse_playlists(NULL, pl, 3) == -1 && spotify_parse_playlists("[]", pl, 3) == -1, "bad playlists json");
     CHECK(spotify_playlists_more("{\"items\":[],\"next\":\"https://api.spotify.com/v1/me/playlists?offset=20&limit=20\"}"), "more: next url");
     CHECK(!spotify_playlists_more("{\"items\":[],\"next\":null}") && !spotify_playlists_more("{\"items\":[]}") &&
           !spotify_playlists_more("{\"next\":\"\"}") && !spotify_playlists_more("x") && !spotify_playlists_more(NULL), "no more");
-    char longname[200];
-    memset(longname, 'a', 120);
-    longname[120] = 0;
-    char buf[400];
+    char longname[400];
+    memset(longname, 'a', 350);
+    longname[350] = 0;
+    char buf[600];
     snprintf(buf, sizeof(buf), "{\"items\":[{\"name\":\"%s\",\"uri\":\"spotify:playlist:" PLS "\"}]}", longname);
-    CHECK(spotify_parse_playlists(buf, pl, 3) == 1 && strlen(pl[0].name) == 47, "long name cut");
+    CHECK(spotify_parse_playlists(buf, pl, 3) == 1 && strlen(pl[0].name) == SVC_NAME_MAX - 1, "long name cut");
 
     spotify_device_t dv[4];
     const char *dj = "{\"devices\":[{\"id\":\"d1\",\"name\":\"Living Room\",\"is_active\":false,\"is_restricted\":false,\"volume_percent\":30},"
@@ -390,7 +401,7 @@ static void test_cand(void)
 {
     static spotify_cand_t tab[NKEYS];
     memset(tab, 0, sizeof(tab));
-    spotify_playlist_t pl[3] = { { "A", "spotify:playlist:aaa" }, { "B", "spotify:playlist:bbb" }, { "C", "spotify:playlist:ccc" } };
+    spotify_playlist_t pl[3] = { { "A", "spotify:playlist:aaa", "" }, { "B", "spotify:playlist:bbb", "" }, { "C", "spotify:playlist:ccc", "" } };
     spotify_device_t dv[2] = { { "dev1", "Phone", false, 10 }, { "dev2", "PC", true, 20 } };
     int k0 = SVC_DIAL_KEY(0, 3), k1 = SVC_DIAL_KEY(1, 3), k2 = SVC_DIAL_KEY(2, 3);
     CHECK(k0 != k1 && k1 != k2 && k0 != SVC_DIAL_KEY(0, 4), "keys are unique per page and knob");
@@ -400,9 +411,9 @@ static void test_cand(void)
     spotify_cand_set(tab, NKEYS, k0, "spotify:playlist:bbb");
     CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, pl, 3) == 1, "playlist found by identity");
     /* the list is re-fetched and reordered: the identity still names the same playlist */
-    spotify_playlist_t re[3] = { { "C", "spotify:playlist:ccc" }, { "A", "spotify:playlist:aaa" }, { "B", "spotify:playlist:bbb" } };
+    spotify_playlist_t re[3] = { { "C", "spotify:playlist:ccc", "" }, { "A", "spotify:playlist:aaa", "" }, { "B", "spotify:playlist:bbb", "" } };
     CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, re, 3) == 2, "list reorder: identity, not index");
-    spotify_playlist_t gone[2] = { { "A", "spotify:playlist:aaa" }, { "C", "spotify:playlist:ccc" } };
+    spotify_playlist_t gone[2] = { { "A", "spotify:playlist:aaa", "" }, { "C", "spotify:playlist:ccc", "" } };
     CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, gone, 2) == -1, "removed from the list: -1");
     CHECK(spotify_cand_find_playlist(tab, NKEYS, k0, NULL, 0) == -1, "empty list: -1");
 

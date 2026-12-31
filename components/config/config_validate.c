@@ -690,6 +690,18 @@ void config_key_apply_overlay(const key_overlay_t *ov, config_key_t *out)
     }
 }
 
+void config_key_text(config_key_t *out, const char *label, uint8_t size, uint16_t bg565)
+{
+    memset(out, 0, sizeof(*out));
+    out->present = true;
+    out->bg565 = bg565;
+    out->label_r = out->label_g = out->label_b = 0xff;
+    out->icon_r = out->icon_g = out->icon_b = 0xff;
+    out->label_size = size;
+    out->label_pos = CONFIG_LABEL_CENTER;
+    snprintf(out->label, sizeof(out->label), "%s", label);
+}
+
 void config_knob_disp_init(config_knob_disp_t *out)
 {
     memset(out, 0, sizeof(*out));

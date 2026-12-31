@@ -1460,13 +1460,9 @@ void pclink_apply_key(int idx, config_key_t *k, uint16_t *scratch)
     } else if (config_icon_builtin(k->icon)) {
         k->dimmed = true;   /* the icon still tells which key it is; grey tells that it does nothing */
     } else {
-        /* REQ-0607 / #24: a key that talks to the agent says so while the agent cannot be reached */
-        k->present = true;
-        k->bg565 = config_rgb565(0x30, 0x30, 0x30);
-        k->label_r = k->label_g = k->label_b = 0xd0;
-        k->label_size = CONFIG_LABEL_SMALL;
-        k->label_pos = CONFIG_LABEL_CENTER;
-        k->icon[0] = 0;
+        /* REQ-0607 / #24: a key that talks to the agent says so while the agent cannot be reached, in the same grey as any other that does nothing (REQ-0063) */
+        k->present = k->dimmed = k->notice = true;
+        k->state = k->state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;
         snprintf(k->label, sizeof(k->label), "%s", paired ? "OFFLINE" : "NOT PAIRED");
     }
 }

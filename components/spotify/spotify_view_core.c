@@ -1,56 +1,52 @@
 #include "spotify_view_core.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* ---------------------------------------------------------------- key icons */
 
+bool spotify_op_needs_device(const char *op, bool has_uri)
+{
+    return op && strcmp(op, "transfer_device") && strcmp(op, "now_playing") && !(has_uri && !strcmp(op, "track_list_page"));
+}
+
+bool spotify_mode_needs_device(const char *mode, bool failed)
+{
+    return mode && strcmp(mode, "device") && (failed || (strcmp(mode, "playlist") && strcmp(mode, "song")));
+}
+
 bool spotify_op_needs_state(const char *op)
 {
-    return op && (!strcmp(op, "play_pause") || !strcmp(op, "shuffle") || !strcmp(op, "repeat") || !strcmp(op, "now_playing"));
+    return op && (spotify_op_needs_device(op, false) || !strcmp(op, "now_playing"));
 }
 
 bool spotify_op_icon(const char *op, bool np_valid, const spotify_np_t *np, spotify_icon_t *out)
 {
+    static const struct {
+        const char *op, *icon;
+    } icons[] = {
+        { "play_pause", "play" }, { "play", "play" }, { "pause", "pause" }, { "next", "skip-forward" }, { "prev", "skip-back" },
+        { "shuffle", "shuffle" }, { "repeat", "repeat" }, { "volume_up", "volume-2" }, { "volume_down", "volume-1" }, { "volume_set", "volume-1" },
+        { "play_track", "music" }, { "play_playlist", "list-music" }, { "track_list_page", "list-music" }, { "transfer_device", "monitor-speaker" },
+    };
     if (!op || !out) {
         return false;
     }
     memset(out, 0, sizeof(*out));
-    bool known = np_valid && np && np->active;
-    if (!strcmp(op, "play_pause")) {
-        out->symbol = known && np->is_playing ? SVC_SYM_PAUSE : SVC_SYM_PLAY;
-    } else if (!strcmp(op, "play")) {
-        out->symbol = SVC_SYM_PLAY;
-    } else if (!strcmp(op, "pause")) {
-        out->symbol = SVC_SYM_PAUSE;
-    } else if (!strcmp(op, "next")) {
-        out->symbol = SVC_SYM_NEXT;
-    } else if (!strcmp(op, "prev")) {
-        out->symbol = SVC_SYM_PREV;
-    } else if (!strcmp(op, "shuffle")) {
-        out->symbol = SVC_SYM_SHUFFLE;
-        out->state = !known ? SPOTIFY_ICON_PLAIN : (np->shuffle ? SPOTIFY_ICON_ON : SPOTIFY_ICON_DIM);
-    } else if (!strcmp(op, "repeat")) {
-        out->symbol = SVC_SYM_LOOP;
-        if (known) {
-            bool off = !strcmp(np->repeat, "off");
-            out->state = off ? SPOTIFY_ICON_DIM : SPOTIFY_ICON_ON;
-            if (!strcmp(np->repeat, "track")) {
-                strcpy(out->caption, "1");
-            }
+    for (size_t i = 0; i < sizeof(icons) / sizeof(icons[0]); i++) {
+        if (!strcmp(op, icons[i].op)) {
+            out->icon = icons[i].icon;
         }
-    } else if (!strcmp(op, "volume_up")) {
-        out->symbol = SVC_SYM_VOLUME_MAX;
-    } else if (!strcmp(op, "volume_down") || !strcmp(op, "volume_set")) {
-        out->symbol = SVC_SYM_VOLUME_MID;
-    } else if (!strcmp(op, "play_track")) {
-        out->symbol = SVC_SYM_AUDIO;
-    } else if (!strcmp(op, "play_playlist") || !strcmp(op, "track_list_page")) {
-        out->symbol = SVC_SYM_LIST;
-    } else if (!strcmp(op, "transfer_device")) {
-        out->symbol = SVC_SYM_WIFI;
-    } else {
+    }
+    if (!out->icon) {
         return false;
+    }
+    const int on = spotify_op_state(op, np_valid, np, out->mark, sizeof(out->mark));
+    if (strcmp(op, "play_pause")) {
+        out->state = on < 0 ? 0 : on ? 1 : -1;
+    } else if (on > 0) {   /* the icon tells it: what the key does now */
+        out->icon = "pause";
     }
     return true;
 }
@@ -63,17 +59,79 @@ int spotify_op_state(const char *op, bool np_valid, const spotify_np_t *np, char
     if (op && np_valid && np && np->active) {
         if (!strcmp(op, "play_pause")) {
             on = np->is_playing;
-            t = on ? "Playing" : "Paused";
         } else if (!strcmp(op, "shuffle")) {
             on = np->shuffle;
-            t = on ? "On" : "Off";
         } else if (!strcmp(op, "repeat")) {
             on = strcmp(np->repeat, "off") != 0;
-            t = !on ? "Off" : !strcmp(np->repeat, "track") ? "One" : "All";
+            t = !strcmp(np->repeat, "track") ? "1" : "";
         }
     }
     snprintf(text, cap, "%s", t);
     return on;
+}
+
+bool spotify_op_expect(const char *op, spotify_np_t *np)
+{
+    if (!op || !np->active) {
+        return false;
+    }
+    if (!strcmp(op, "play")) {
+        np->is_playing = true;
+    } else if (!strcmp(op, "pause")) {
+        np->is_playing = false;
+    } else if (!strcmp(op, "play_pause")) {
+        np->is_playing = !np->is_playing;
+    } else if (!strcmp(op, "shuffle")) {
+        np->shuffle = !np->shuffle;
+    } else if (!strcmp(op, "repeat")) {
+        snprintf(np->repeat, sizeof(np->repeat), "%s", spotify_repeat_next(np->repeat));
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool spotify_asked(spotify_asked_t *q, const char *op, bool on)
+{
+    spotify_np_t np = { .active = true };
+    if (!spotify_op_expect(op, &np)) {
+        return false;
+    }
+    if (on) {
+        if (q->n >= SPOTIFY_ASKED_MAX) {
+            return false;
+        }
+        snprintf(q->a[q->n].op, sizeof(q->a[0].op), "%s", op);
+        q->a[q->n++].done = false;
+        return true;
+    }
+    for (int i = 0; i < q->n; i++) {
+        if (!strcmp(q->a[i].op, op)) {
+            q->n--;
+            memmove(&q->a[i], &q->a[i + 1], sizeof(q->a[0]) * (size_t)(q->n - i));
+            return true;
+        }
+    }
+    return false;
+}
+
+void spotify_asked_done(spotify_asked_t *q, const char *op)
+{
+    for (int i = 0; i < q->n; i++) {
+        if (!q->a[i].done && !strcmp(q->a[i].op, op)) {
+            q->a[i].done = true;
+            return;
+        }
+    }
+}
+
+void spotify_asked_apply(const spotify_asked_t *q, spotify_np_t *np)
+{
+    for (int i = 0; i < q->n; i++) {
+        if (!q->a[i].done) {
+            spotify_op_expect(q->a[i].op, np);
+        }
+    }
 }
 
 void spotify_np_caption(const spotify_np_t *np, bool np_valid, const char *which, char *out, size_t cap)
@@ -289,6 +347,134 @@ bool spotify_parse_album_art(const char *json, char *url, size_t cap)
     return ok;
 }
 
+bool spotify_oembed_url(const char *uri, char *out, size_t cap)
+{
+    if (!uri || !out || cap == 0 || strncmp(uri, "spotify:", 8) != 0) {
+        return false;
+    }
+    const char *type = uri + 8, *id = strchr(type, ':');
+    if (!id || id == type || !id[1]) {
+        return false;
+    }
+    for (const char *p = type; *p; p++) {   /* a normalised URI: nothing in it needs escaping */
+        if (p != id && !isalnum((unsigned char)*p)) {
+            return false;
+        }
+    }
+    int n = snprintf(out, cap, "https://open.spotify.com/oembed?url=https%%3A%%2F%%2Fopen.spotify.com%%2F%.*s%%2F%s", (int)(id - type), type, id + 1);
+    return n > 0 && (size_t)n < cap;
+}
+
+bool spotify_parse_oembed(const char *json, char *name, size_t name_cap, char *art, size_t art_cap)
+{
+    if (!name || !name_cap || !art || !art_cap) {
+        return false;
+    }
+    name[0] = art[0] = 0;
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const cJSON *t = cJSON_GetObjectItem(root, "title"), *u = cJSON_GetObjectItem(root, "thumbnail_url");
+    if (cJSON_IsString(t)) {
+        svc_utf8_copy(name, name_cap, t->valuestring);
+    }
+    if (cJSON_IsString(u) && svc_img_url_ok(u->valuestring) && strlen(u->valuestring) < art_cap) {
+        strcpy(art, u->valuestring);
+    }
+    cJSON_Delete(root);
+    return art[0] != 0;
+}
+
+const spotify_cover_t *spotify_cover_get(spotify_cover_t *c, int n, const char *uri, int64_t now_ms, uint32_t clock, bool *ask)
+{
+    if (!c || n <= 0 || !uri || !uri[0] || strlen(uri) >= sizeof(c[0].uri)) {
+        return NULL;
+    }
+    int at = -1, old = 0;
+    for (int i = 0; i < n && at < 0; i++) {
+        if (!strcmp(c[i].uri, uri)) {
+            at = i;
+        } else if (!c[i].uri[0] ? c[old].uri[0] != 0 : c[old].uri[0] && (int32_t)(c[i].used - c[old].used) < 0) {
+            old = i;
+        }
+    }
+    if (at < 0) {
+        at = old;
+        memset(&c[at], 0, sizeof(c[at]));
+        strcpy(c[at].uri, uri);
+        c[at].next_ms = now_ms;
+    }
+    c[at].used = clock;
+    if (now_ms >= c[at].next_ms) {
+        c[at].want = true;
+    }
+    if (ask && c[at].want) {
+        *ask = true;
+    }
+    return &c[at];
+}
+
+int spotify_cover_due(const spotify_cover_t *c, int n)
+{
+    for (int i = 0; c && i < n; i++) {
+        if (c[i].uri[0] && c[i].want) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool spotify_cover_expired(spotify_cover_t *c, int n, int64_t now_ms)
+{
+    bool any = false;
+    for (int i = 0; c && i < n; i++) {
+        if (c[i].uri[0] && !c[i].want && !c[i].told && now_ms >= c[i].next_ms) {
+            c[i].told = any = true;
+        }
+    }
+    return any;
+}
+
+bool spotify_cover_set(spotify_cover_t *c, int n, const char *uri, const char *name, const char *art, int64_t now_ms)
+{
+    for (int i = 0; c && uri && uri[0] && i < n; i++) {
+        if (strcmp(c[i].uri, uri)) {
+            continue;
+        }
+        bool changed = false;
+        const bool have = art && art[0] && strlen(art) < sizeof(c[i].art);
+        c[i].want = c[i].told = false;
+        c[i].next_ms = now_ms + (have ? SPOTIFY_COVER_FRESH_MS : SPOTIFY_COVER_RETRY_MS);
+        if (have && strcmp(c[i].art, art)) {
+            strcpy(c[i].art, art);
+            changed = true;
+        }
+        if (name && name[0] && strlen(name) < sizeof(c[i].name) && strcmp(c[i].name, name)) {
+            strcpy(c[i].name, name);
+            changed = true;
+        }
+        return changed;
+    }
+    return false;
+}
+
+void spotify_cover_put_off(spotify_cover_t *c, int n, const char *uri, int64_t next_ms)
+{
+    for (int i = 0; c && uri && uri[0] && i < n; i++) {
+        if (!strcmp(c[i].uri, uri)) {
+            c[i].want = c[i].told = false;
+            c[i].next_ms = next_ms;
+        }
+    }
+}
+
+const char *spotify_idle_list(const char *playing, bool listed, const char *chosen, const char *first)
+{
+    char id[32];
+    if (playing && playing[0] && (listed || spotify_playlist_id(playing, id, sizeof(id)))) {
+        return playing;
+    }
+    return chosen && chosen[0] ? chosen : first ? first : "";
+}
+
 char *spotify_body_play_offset(const char *context_uri, const char *track_uri)
 {
     if (!context_uri || !track_uri) {
@@ -308,28 +494,96 @@ char *spotify_body_play_offset(const char *context_uri, const char *track_uri)
     return t;
 }
 
+/* ---------------------------------------------------------------- songs of a playlist (REQ-0047) */
+
+void spotify_songs_reset(spotify_songs_t *l, const char *ctx, const char *name, uint32_t gen)
+{
+    spotify_track_t *t = l->t;
+    memset(l, 0, sizeof(*l));
+    l->t = t;
+    l->gen = gen;
+    l->more = true;
+    svc_utf8_copy(l->ctx, sizeof(l->ctx), ctx ? ctx : "");
+    svc_utf8_copy(l->name, sizeof(l->name), name ? name : "");
+}
+
+void spotify_songs_add(spotify_songs_t *l, const spotify_track_t *page, int n, int limit, int total)
+{
+    for (int i = 0; l->t && i < n && l->n < SPOTIFY_SONGS_MAX; i++) {
+        l->t[l->n++] = page[i];
+    }
+    l->next_offset += limit;
+    l->more = l->n < SPOTIFY_SONGS_MAX && (total >= 0 ? l->next_offset < total : n > 0);
+    l->want = false;
+}
+
+int spotify_songs_count(const spotify_songs_t *l)
+{
+    return l->unavailable ? 1 : l->n;
+}
+
+bool spotify_songs_match(const spotify_songs_t *l, const char *ctx, uint32_t gen)
+{
+    return ctx && ctx[0] && l->gen == gen && !strcmp(l->ctx, ctx);
+}
+
+int spotify_songs_find(const spotify_songs_t *l, const char *track_uri)
+{
+    for (int i = 0; track_uri && track_uri[0] && i < l->n; i++) {
+        if (!strcmp(l->t[i].uri, track_uri)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool spotify_songs_near_end(spotify_songs_t *l, int idx, bool blocked)
+{
+    l->want = !blocked && l->more && !l->unavailable && idx >= l->n - SPOTIFY_SONGS_AHEAD;
+    return l->want;
+}
+
+int spotify_retry_ms(int retry_after_s)
+{
+    int s = retry_after_s < 0 ? 30 : retry_after_s < 3 ? 3 : retry_after_s;
+    return (s > SPOTIFY_RETRY_AFTER_MAX_S ? SPOTIFY_RETRY_AFTER_MAX_S : s) * 1000;
+}
+
+bool spotify_songs_missing(const char *json)
+{
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    bool missing = cJSON_IsObject(root) && !cJSON_IsArray(cJSON_GetObjectItem(root, "items"));
+    cJSON_Delete(root);
+    return missing;
+}
+
 /* ---------------------------------------------------------------- poll schedule */
 
-static int64_t interval_ms(int fails)
+static int64_t interval_ms(const spotify_poll_t *p)
 {
+    if (p->idle && !p->fails && p->last_ms >= p->awake_until_ms) {
+        return SPOTIFY_POLL_IDLE_MS;
+    }
     int64_t iv = SPOTIFY_POLL_MS;
-    for (int i = 0; i < fails && iv < SPOTIFY_POLL_MAX_MS; i++) {
+    for (int i = 0; i < p->fails && iv < SPOTIFY_POLL_MAX_MS; i++) {
         iv *= 2;
     }
     return iv > SPOTIFY_POLL_MAX_MS ? SPOTIFY_POLL_MAX_MS : iv;
 }
 
+/* When the next poll is due, if there were no pause. */
+static int64_t planned(const spotify_poll_t *p, int64_t now)
+{
+    if (p->force_ms) {
+        return p->force_ms;
+    }
+    return p->last_ms == 0 ? now : p->last_ms + interval_ms(p);
+}
+
 /* Milliseconds until the next poll may start (<= 0: now), ignoring "needed". */
 static int64_t until_due(const spotify_poll_t *p, int64_t now)
 {
-    int64_t at;
-    if (p->force_ms) {
-        at = p->force_ms;
-    } else if (p->last_ms == 0) {
-        at = now;
-    } else {
-        at = p->last_ms + interval_ms(p->fails);
-    }
+    int64_t at = planned(p, now);
     if (p->backoff_until_ms && at < p->backoff_until_ms) {
         at = p->backoff_until_ms;
     }
@@ -343,7 +597,7 @@ bool spotify_poll_due(const spotify_poll_t *p, int64_t now_ms, bool needed)
 
 bool spotify_poll_lost(const spotify_poll_t *p, int64_t now_ms)
 {
-    if (!p || !p->fails) {
+    if (!p || (!p->fails && p->backoff_until_ms <= planned(p, now_ms))) {   /* neither a failure nor a pause that delays the next poll */
         return false;
     }
     const int64_t wait = until_due(p, now_ms);
@@ -386,12 +640,29 @@ void spotify_poll_begin(spotify_poll_t *p)
     }
 }
 
+void spotify_poll_reset(spotify_poll_t *p)
+{
+    memset(p, 0, sizeof(*p));
+}
+
+void spotify_poll_back_off(spotify_poll_t *p, int64_t now_ms, int retry_after_s)
+{
+    const int64_t until = now_ms + spotify_retry_ms(retry_after_s > 0 ? retry_after_s : -1);
+    p->backoff_until_ms = until > p->backoff_until_ms ? until : p->backoff_until_ms;
+}
+
+void spotify_poll_awake(spotify_poll_t *p, int64_t now_ms)
+{
+    p->awake_until_ms = now_ms + SPOTIFY_POLL_AWAKE_MS;   /* also ends the long wait that has begun */
+}
+
 void spotify_poll_kick(spotify_poll_t *p, int64_t now_ms, int delay_ms)
 {
     if (!p) {
         return;
     }
     p->kick_seq++;
+    spotify_poll_awake(p, now_ms);
     int64_t at = now_ms + (delay_ms > 0 ? delay_ms : 0);
     if (!p->force_ms || at < p->force_ms) {
         p->force_ms = at > 0 ? at : 1;

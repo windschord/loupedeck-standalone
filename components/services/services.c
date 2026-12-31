@@ -216,7 +216,7 @@ void svc_resp_free(svc_resp_t *r)
  * Bound: one svc_http() returns within HTTP_TOTAL_MS (+ scheduling jitter) whatever the server does. */
 
 #define HTTP_TASK_STACK   12288
-#define HTTP_MAX_INFLIGHT 2    /* helpers alive at once: one running + one still draining a timed-out request */
+#define HTTP_MAX_INFLIGHT 4    /* helpers alive at once: an API call and a picture, and one each still draining a timed-out request */
 #define HTTP_READ_UNIT    64   /* bytes per esp_http_client_read(): one call cannot drip for long, the abandon flag is seen soon */
 
 static int s_http_inflight;
@@ -232,7 +232,7 @@ typedef struct {
     int total_ms;
     size_t cap;                        /* largest body accepted (BODY_MAX, or the caller's limit for binary downloads) */
     esp_err_t e;
-    int status, retry_after;
+    int status, retry_after, connect_ms;
     char *rbody;
     size_t rlen;
 } hjob_t;
@@ -277,23 +277,71 @@ static esp_err_t resp_event(esp_http_client_event_t *ev)
     return ESP_OK;
 }
 
-static void http_run(hjob_t *j)
+/* Connections that stay open for the next request to the same host. Connecting (DNS, TCP, TLS with its certificate) takes several times as long
+ * as a small answer, and a list that nobody looked at yet needs up to three requests until its picture is there. When the server has closed the
+ * connection meanwhile, a GET or PUT is simply sent again (svc_http_again()). A POST ("next track") must never be: it only takes a connection
+ * that was just used, and fails when that one is gone after all. */
+#define KEEP_MAX     4             /* the API, oEmbed and the two or three hosts of the pictures */
+#define KEEP_IDLE_US (40 * 1000000LL)          /* longer than the state of a paused player is not asked for (SPOTIFY_POLL_IDLE_MS) */
+#define KEEP_IDLE_POST_US (10 * 1000000LL)
+typedef struct {
+    esp_http_client_handle_t c;    /* NULL = free */
+    char host[SVC_HOST_MAX];
+    int64_t since_us;
+} keep_t;
+static keep_t s_keep[KEEP_MAX];
+static portMUX_TYPE s_keep_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* An open connection to host for the caller alone, or NULL. max_idle_us: not one that rests longer. */
+static esp_http_client_handle_t keep_take(const char *host, int64_t max_idle_us)
 {
-    esp_http_client_config_t cfg = {
-        .url = j->url,
-        .method = j->method,
-        .timeout_ms = HTTP_TIMEOUT_MS,
-        .buffer_size = 2048,
-        .buffer_size_tx = 1536,   /* URL + "Authorization: Bearer <~300 chars>" must fit */
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .event_handler = resp_event,
-        .user_data = j,
-    };
-    esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    if (!c) {
-        j->e = ESP_ERR_NO_MEM;
-        return;
+    esp_http_client_handle_t c = NULL, old[KEEP_MAX] = { 0 };   /* old: of any host, nobody used them for a while */
+    const int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_keep_mux);
+    for (int i = 0; i < KEEP_MAX; i++) {
+        if (s_keep[i].c && now - s_keep[i].since_us >= KEEP_IDLE_US) {
+            old[i] = s_keep[i].c;
+            s_keep[i].c = NULL;
+        } else if (!c && s_keep[i].c && !strcmp(s_keep[i].host, host) && now - s_keep[i].since_us < max_idle_us) {
+            c = s_keep[i].c;
+            s_keep[i].c = NULL;
+        }
     }
+    portEXIT_CRITICAL(&s_keep_mux);
+    for (int i = 0; i < KEEP_MAX; i++) {
+        if (old[i]) {
+            esp_http_client_cleanup(old[i]);
+        }
+    }
+    return c;
+}
+
+static void keep_put(const char *host, esp_http_client_handle_t c)
+{
+    esp_http_client_set_user_data(c, NULL);
+    esp_http_client_delete_header(c, "Authorization");
+    esp_http_client_delete_header(c, "Content-Type");
+    esp_http_client_delete_header(c, "Content-Length");
+    portENTER_CRITICAL(&s_keep_mux);
+    keep_t *k = &s_keep[0];
+    for (int i = 0; i < KEEP_MAX && k->c; i++) {
+        if (!s_keep[i].c || s_keep[i].since_us < k->since_us) {
+            k = &s_keep[i];
+        }
+    }
+    esp_http_client_handle_t old = k->c;
+    k->c = c;
+    k->since_us = esp_timer_get_time();
+    memcpy(k->host, host, sizeof(k->host));
+    portEXIT_CRITICAL(&s_keep_mux);
+    if (old) {
+        esp_http_client_cleanup(old);
+    }
+}
+
+/* The request on c, which is new, or (kept) open since the last one. The answer has been read to its end when this returns ESP_OK. */
+static esp_err_t http_exchange(hjob_t *j, esp_http_client_handle_t c, bool kept)
+{
     esp_err_t e = ESP_OK;
     if (j->auth) {
         e = esp_http_client_set_header(c, "Authorization", j->auth);
@@ -308,7 +356,16 @@ static void http_run(hjob_t *j)
             e = ESP_ERR_TIMEOUT;
         } else {
             esp_http_client_set_timeout_ms(c, left);
-            e = esp_http_client_open(c, blen);   /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
+            /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
+            if (kept) {   /* esp_http_client_open() would connect again */
+                e = esp_http_client_prepare(c);
+                e = e == ESP_OK ? esp_http_client_request_send(c, blen) : e;
+                j->connect_ms = -1;
+            } else {
+                const int64_t t0 = esp_timer_get_time();
+                e = esp_http_client_open(c, blen);
+                j->connect_ms = (int)((esp_timer_get_time() - t0) / 1000);
+            }
         }
     }
     if (e == ESP_OK && blen && esp_http_client_write(c, j->body, blen) != blen) {
@@ -365,8 +422,6 @@ static void http_run(hjob_t *j)
                       : (t < 0 || !esp_http_client_is_complete_data_received(c) ? ESP_FAIL : ESP_OK);   /* a failed / timed out read: incomplete */
         }
     }
-    esp_http_client_close(c);
-    esp_http_client_cleanup(c);
     if (e == ESP_OK) {
         j->rbody[n] = 0;
         j->rlen = n;
@@ -374,7 +429,51 @@ static void http_run(hjob_t *j)
         free(j->rbody);
         j->rbody = NULL;
     }
-    j->e = e;
+    return e;
+}
+
+static void http_run(hjob_t *j)
+{
+    char host[SVC_HOST_MAX];
+    const bool post = j->method == HTTP_METHOD_POST;
+    const bool keep = !(post && !j->auth) && svc_url_host(j->url, host, sizeof(host));   /* not for the tokens: once an hour */
+    esp_http_client_handle_t c = keep ? keep_take(host, post ? KEEP_IDLE_POST_US : KEEP_IDLE_US) : NULL;
+    if (c) {
+        const int64_t t0 = esp_timer_get_time();
+        esp_http_client_set_user_data(c, j);
+        esp_http_client_set_method(c, j->method);
+        j->e = esp_http_client_set_url(c, j->url);
+        j->e = j->e == ESP_OK ? http_exchange(j, c, true) : j->e;
+        if (j->e != ESP_OK) {
+            esp_http_client_cleanup(c);
+            c = NULL;
+            if (!svc_http_again(post, j->body != NULL, j->status, (int)((esp_timer_get_time() - t0) / 1000), HTTP_TIMEOUT_MS)) {
+                return;
+            }
+        }
+    }
+    if (!c) {
+        esp_http_client_config_t cfg = {
+            .url = j->url,
+            .method = j->method,
+            .timeout_ms = HTTP_TIMEOUT_MS,
+            .buffer_size = 2048,
+            .buffer_size_tx = 1536,   /* URL + "Authorization: Bearer <~300 chars>" must fit */
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .event_handler = resp_event,
+            .user_data = j,
+        };
+        c = esp_http_client_init(&cfg);
+        j->e = c ? http_exchange(j, c, false) : ESP_ERR_NO_MEM;
+    }
+    if (!c) {
+        return;
+    }
+    if (keep && j->e == ESP_OK && esp_http_client_is_persistent_connection(c)) {
+        keep_put(host, c);
+    } else {
+        esp_http_client_cleanup(c);   /* closes it, too */
+    }
 }
 
 static void http_task(void *arg)
@@ -449,6 +548,7 @@ static esp_err_t http_do_cap(svc_http_method_t m, const char *url, const char *b
         if (e == ESP_OK) {
             r->status = j->status;
             r->retry_after = j->retry_after;
+            r->connect_ms = j->connect_ms;
             r->body = j->rbody;   /* ownership moves to the caller */
             r->len = j->rlen;
             j->rbody = NULL;
@@ -556,7 +656,8 @@ static void tokbuf_free(tokbuf_t *t)
 }
 
 /* Copy a valid access token into bearer, refreshing it first when needed (or when force). io lock held. */
-static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t cap, bool force, int64_t deadline_us)
+static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t cap, bool force, int64_t deadline_us,
+                           int *paused)
 {
     char cid[SVC_CLIENT_ID_MAX + 1];
     ST_LOCK(r);
@@ -614,6 +715,9 @@ static esp_err_t token_get(const svc_service_t *s, rt_t *r, char *bearer, size_t
     if (resp.status != 200 || !svc_parse_token(resp.body, t->access, sizeof(t->access), t->refresh_new, sizeof(t->refresh_new), &expires)) {
         token_error(s, &resp, false);
         e = resp.status == 429 ? ESP_FAIL : ESP_ERR_INVALID_STATE;
+        if (resp.status == 429) {
+            *paused = resp.retry_after;
+        }
         svc_resp_free(&resp);
         goto out;
     }
@@ -648,7 +752,8 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
     if (op_dl && op_dl < deadline_us) {
         deadline_us = op_dl;
     }
-    esp_err_t e = token_get(s, r, bearer, sizeof(bearer), false, deadline_us);
+    int paused = -2;   /* Retry-After of the server that gives out the tokens */
+    esp_err_t e = token_get(s, r, bearer, sizeof(bearer), false, deadline_us, &paused);
     for (int attempt = 0; e == ESP_OK; attempt++) {
         e = http_do(m, url, bearer, ctype, body, resp, deadline_us);
         if (e != ESP_OK) {
@@ -658,12 +763,15 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
         }
         if (resp->status == 401 && attempt == 0) {   /* access token expired early / revoked: refresh once */
             svc_resp_free(resp);
-            e = token_get(s, r, bearer, sizeof(bearer), true, deadline_us);
+            e = token_get(s, r, bearer, sizeof(bearer), true, deadline_us, &paused);
             continue;
         }
         break;
     }
     memset(bearer, 0, sizeof(bearer));
+    if (e != ESP_OK && paused != -2) {
+        *resp = (svc_resp_t){ .status = 429, .retry_after = paused };   /* no body */
+    }
     return e;
 }
 
@@ -1181,7 +1289,13 @@ esp_err_t services_call_until(const char *service, const char *op, const cJSON *
         return e;
     }
     const svc_service_t *s = svc_find(service);
+    if (s->queued) {
+        s->queued(s, op, true);
+    }
     e = run_op_until(s, op, a, 10000, deadline_us, err, err_len);
+    if (s->queued) {
+        s->queued(s, op, false);
+    }
     cJSON_Delete(a);
     return e;
 }
@@ -1253,7 +1367,17 @@ static esp_err_t dial_execute(const cJSON *a)
     return ESP_ERR_NOT_SUPPORTED;   /* a "dial" only belongs under a knob; it is not an action */
 }
 
-static const action_type_t ACTION_TYPE_SERVICE = { .type = "service", .validate = act_validate, .execute = act_execute };
+/* REQ-0060: not when it is run: the operations before it may wait for their answers for a while. */
+static void act_queued(const cJSON *a, bool on)
+{
+    const cJSON *id = cJSON_GetObjectItem(a, "service"), *op = cJSON_GetObjectItem(a, "op");
+    const svc_service_t *s = cJSON_IsString(id) ? svc_find(id->valuestring) : NULL;
+    if (s && s->queued && cJSON_IsString(op)) {
+        s->queued(s, op->valuestring, on);
+    }
+}
+
+static const action_type_t ACTION_TYPE_SERVICE = { .type = "service", .validate = act_validate, .execute = act_execute, .queued = act_queued };
 static const action_type_t ACTION_TYPE_SERVICE_DIAL = { .type = "service_dial", .validate = dial_validate, .execute = dial_execute };
 
 bool services_available(void)
@@ -1309,12 +1433,12 @@ static const svc_service_t *action_service(const cJSON *action, const char **op)
     return svc_find(sv->valuestring);
 }
 
-bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out)
+bool services_key_face(const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out)
 {
     memset(out, 0, sizeof(*out));
     const char *op = NULL;
     const svc_service_t *s = action_service(action, &op);
-    return s && s->key_face && s->key_face(s, op, action, plain, img, out);
+    return s && s->key_face && s->key_face(s, op, action, own, img, out);
 }
 
 /* REQ-0042 */
@@ -1324,6 +1448,14 @@ int services_key_state(const cJSON *action, char *text, size_t cap)
     const char *op = NULL;
     const svc_service_t *s = action_service(action, &op);
     return s && s->key_state ? s->key_state(s, op, text, cap) : -1;
+}
+
+/* REQ-0062 */
+const char *services_key_blocked(const cJSON *action)
+{
+    const char *op = NULL;
+    const svc_service_t *s = action_service(action, &op);
+    return s && s->key_blocked ? s->key_blocked(s, op, action) : NULL;
 }
 
 static const svc_vpage_t *vpage_active(void)

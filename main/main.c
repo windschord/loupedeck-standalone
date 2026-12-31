@@ -13,6 +13,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 #include "nvs_keep.h"
 #include "loupedeck.h"
@@ -20,6 +21,7 @@
 #include "config.h"
 #include "actions.h"
 #include "render.h"
+#include "render_text.h"
 #include "script.h"
 #include "pclink.h"
 #include "services.h"
@@ -48,6 +50,26 @@ static uint32_t s_sig[MAX_KEYS];  /* signature of what is currently on each key;
 static bool s_sig_valid[MAX_KEYS];
 static uint32_t s_side_sig[LD_KNOB_ID_LAST + 1];   /* side screens, indexed by knob id 1..6; ui task only */
 static bool s_side_valid[LD_KNOB_ID_LAST + 1];
+/* Long names that move: keys, then the side screens by knob id; ui task only */
+typedef struct {
+    render_run_t r;               /* r.px NULL = at rest */
+    int64_t t0_us;                /* when its start appeared */
+    int off;                      /* what the device shows */
+} run_t;
+#define RUN_SIDE(id) (MAX_KEYS + (id))
+#define RUNS (RUN_SIDE(LD_KNOB_ID_LAST) + 1)
+static run_t s_runs[RUNS];
+static bool s_run_over;           /* a name of the user's was shown to its end: draw it at rest */
+static int64_t s_draw_again_us;   /* the device did not take what was drawn: draw it again at this time (0: no), nothing else may ask for it soon */
+#define DRAW_AGAIN_US (500 * 1000LL)
+/* When the user operates a key or knob (index as in s_runs), its own long name moves (REQ-0058). Accessed with __atomic_*: s_op_ms and s_op_held
+ * are written by the event loop, s_long by the ui task. */
+static uint32_t s_op_ms[RUNS];    /* the last time */
+static uint32_t s_op_held;        /* bits: a finger is on the key */
+static uint32_t s_long;           /* bits: the name that the user gave does not fit */
+_Static_assert(RUNS <= 32, "a bit for each");
+#define OP_HELD_MAX_MS 60000      /* the event for the end of a touch may get lost */
+#define RUN_FRAME_MS 40           /* 2 px a step */
 static bool s_draw_pending;       /* last DRAW (refresh) failed: resend even if every signature matches */
 /* What the device was last told (ui task only): brightness and button colours are sent only when they change, since a
  * knob tick on a side screen redraws on every step. Forgotten on reconnect (UI_FORCE) and when a send fails. */
@@ -122,6 +144,48 @@ _Static_assert((int)IP_TOUCH_START == LD_TOUCH_START && (int)IP_TOUCH_MOVE == LD
 #define SETUP_KEYS 12   /* keys 0..11 are hidden while the setup code and the address are shown */
 static volatile bool s_setup_shown;     /* written by the ui task */
 
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+/* The user has just turned or pressed knob / touched key i. */
+static void operated(int i, bool held)
+{
+    if (i < 0 || i >= RUNS) {
+        return;
+    }
+    const uint32_t bit = 1u << i;
+    __atomic_store_n(&s_op_ms[i], now_ms(), __ATOMIC_RELEASE);
+    if (held) {
+        __atomic_fetch_or(&s_op_held, bit, __ATOMIC_RELEASE);
+    }
+    if (__atomic_load_n(&s_long, __ATOMIC_ACQUIRE) & bit) {
+        ui_notify(UI_REDRAW);
+    }
+}
+
+/* A finger left the keys. Their names go on to their end from here (also that of a key under a second finger). */
+static void released(void)
+{
+    const uint32_t held = __atomic_load_n(&s_op_held, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < MAX_KEYS; i++) {
+        if (held >> i & 1 && now_ms() - s_op_ms[i] < OP_HELD_MAX_MS) {
+            __atomic_store_n(&s_op_ms[i], now_ms(), __ATOMIC_RELEASE);
+        }
+    }
+    __atomic_store_n(&s_op_held, 0, __ATOMIC_RELEASE);
+}
+
+/* Another page: what the user operated is not there any more. */
+static void operated_none(void)
+{
+    __atomic_store_n(&s_op_held, 0, __ATOMIC_RELEASE);
+    for (int i = 0; i < RUNS; i++) {
+        __atomic_store_n(&s_op_ms[i], 0, __ATOMIC_RELEASE);
+    }
+}
+
 /* REQ-0004: run the configured action for key / knob / button input */
 static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -136,6 +200,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
     case LD_EVT_DISCONNECTED:
         ESP_LOGW(TAG, "Loupedeck disconnected");
         crashlog_input("usb", 0, 0);
+        released();
         auth_service_ld_connected(false);
         ip_screen_ui_reset();
         break;
@@ -156,12 +221,15 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
                 break;
             }
         }
+        if (e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST) {
+            operated(RUN_SIDE(e->id), false);
+        }
         /* script hooks get press AND release; configured actions only fire on press. Both run. */
         /* The configured action belongs to the page that was active when the key was pressed: look it up BEFORE the script
          * hook is queued (the script task may switch the page right after and, on the other core, before this thread
          * continues). */
         cJSON *act = NULL;
-        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* press cycles the dial's modes */
+        bool dial = e->pressed && e->id >= LD_ID_KNOB_FIRST && e->id <= LD_ID_KNOB_LAST && services_dial_press(e->id);   /* a dial takes the press; with one mode it runs the knob's press action itself */
         if (e->pressed && !dial) {
             if (e->id >= LD_ID_BUTTON_FIRST && e->id <= LD_ID_BUTTON_LAST) {
                 act = page_button_action(e->id - LD_ID_BUTTON_FIRST);
@@ -183,6 +251,7 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         if (ip_screen_ui_rotate() == IP_INPUT_SWALLOW) {
             break;
         }
+        operated(RUN_SIDE(e->id), false);
         bool paged = services_vpage_rotate(e->delta);   /* a generated page (Spotify track list) takes the rotation to turn its pages */
         /* cw/ccw run once per detent step by default (knob "repeat": "step"), or once per event ("once"); capped */
         cJSON *acts[CONFIG_KNOB_REPEAT_MAX];   /* looked up before the script hook is queued (see LD_EVT_BUTTON) */
@@ -210,6 +279,11 @@ static void on_ld_event(void *arg, esp_event_base_t base, int32_t id, void *data
         }
         /* a generated page of keys (Spotify track list) consumes the touch: the configured key underneath must not fire */
         bool consumed = e->phase == LD_TOUCH_START && e->key >= 0 && services_vpage_touch(e->key);
+        if (e->phase == LD_TOUCH_END) {
+            released();
+        } else if (e->phase == LD_TOUCH_START && e->key < MAX_KEYS && !consumed) {
+            operated(e->key, !e->remote);   /* the end of a touch of the API may never come */
+        }
         cJSON *act = (e->phase == LD_TOUCH_START && e->key >= 0 && !consumed) ? config_dup_key_action(-1, e->key) : NULL;
         if (e->phase == LD_TOUCH_START && e->key >= 0 && !e->remote) {
             haptic_press();   /* key taps only; touches outside the key grid are not presses */
@@ -245,6 +319,7 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
     }
     if (id == CONFIG_EVT_RELOADED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
         services_vpage_close();   /* a generated page (track list) belongs to the page it was opened on */
+        operated_none();
     }
     if (id == CONFIG_EVT_RELOADED || id == CONFIG_EVT_OVERLAY_CLEARED || (id == CONFIG_EVT_PAGE_CHANGED && data)) {
         services_dial_config_changed();   /* rebind dials / redraw their side screens (the service task does the work) */
@@ -268,12 +343,156 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 /* ------------------------------------------------------------------ ui task: all blocking USB drawing happens here */
 
 static uint16_t *pc_scratch;   /* ui task only */
+static uint16_t *s_art;        /* ui task only: artwork at the size it is drawn */
+#define ART_PIXELS (RENDER_KEY_ART_MAX * RENDER_KEY_ART_MAX)
+_Static_assert(ART_PIXELS >= SVC_SIDE_ART_PIXELS, "one buffer for both");
+_Static_assert(SVC_SIDE_ART == RENDER_SIDE_ART, "the services fit the picture to what the renderer draws");
 
 static bool setup_pending(void)
 {
     auth_reset_view_t v;
     auth_service_reset_view(&v);
     return v.setup_active || v.setup_locked;
+}
+
+static bool s_auth_overlay;   /* see draw_auth_overlay(); ui task only */
+
+static void draw_again(void)
+{
+    s_draw_again_us = esp_timer_get_time() + DRAW_AGAIN_US;
+}
+
+static int run_offset(const run_t *o)
+{
+    return rt_run_offset((uint32_t)((esp_timer_get_time() - o->t0_us) / 1000), o->r.len - o->r.w);
+}
+
+static void run_stop(int i)
+{
+    render_run_free(&s_runs[i].r);
+}
+
+/* Surface i was drawn anew into buf (width px wide), with the start of the text of r (NULL px: at rest). The same text as before (its picture
+ * came in, say) goes on where it was. quick: the user made it appear, so it moves on soon. Takes over r. When buf does not reach the device:
+ * run_stop(), or it would move over the old picture. */
+static void run_start(int i, const render_run_t *r, bool quick, uint16_t *buf, int width)
+{
+    run_t *o = &s_runs[i];
+    const bool same = o->r.px && r->px && o->r.id == r->id;
+    run_stop(i);
+    o->r = *r;
+    o->off = 0;
+    if (same) {
+        o->off = run_offset(o);
+        render_run_copy(&o->r, o->off, buf + (size_t)o->r.y * width + o->r.x, width);
+    } else {
+        o->t0_us = esp_timer_get_time() - rt_run_ahead(quick, r->len - r->w) * 1000LL;
+    }
+}
+
+/* What is left of the first time that all of the text of surface i is shown; 0 = it was, or it does not move. */
+static uint32_t run_first_ms(int i)
+{
+    const run_t *o = &s_runs[i];
+    const int64_t gone = (esp_timer_get_time() - o->t0_us) / 1000, all = o->r.px ? rt_run_ms(o->r.len - o->r.w) : 0;
+    return gone < all ? (uint32_t)(all - gone) : 0;
+}
+
+/* Does the user operate key / knob i, or did they, and its name has not been shown to its end since? */
+static bool in_use(int i)
+{
+    const uint32_t at = __atomic_load_n(&s_op_ms[i], __ATOMIC_ACQUIRE), ago = now_ms() - at;
+    if (__atomic_load_n(&s_op_held, __ATOMIC_ACQUIRE) >> i & 1 && ago < OP_HELD_MAX_MS) {
+        return true;
+    }
+    if (at && ago < RT_RUN_HOLD_MS) {
+        return true;
+    }
+    const run_t *o = &s_runs[i];
+    if (!at || !o->r.px || !o->r.own) {
+        return false;
+    }
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - o->t0_us) / 1000);
+    return !rt_run_ended(ms, ago < ms ? ms - ago : 0, o->r.len - o->r.w);
+}
+
+/* What tells whether surface i has to be drawn: its signature, and whether its name moves. */
+static uint32_t run_sig(uint32_t sig, int i, bool touched)
+{
+    return touched && s_long >> i & 1 ? sig * 16777619u ^ 1u : sig;
+}
+
+static void run_long(int i, const render_run_t *r)
+{
+    if (r->own || r->cut) {
+        __atomic_fetch_or(&s_long, 1u << i, __ATOMIC_RELEASE);
+    } else {
+        __atomic_fetch_and(&s_long, ~(1u << i), __ATOMIC_RELEASE);
+    }
+}
+
+/* A candidate stays until its name was shown to its end. */
+static void tell_reading(uint8_t id, const config_knob_disp_t *d)
+{
+    const uint32_t ms = d->run ? run_first_ms(RUN_SIDE(id)) : 0;
+    if (ms) {
+        services_dial_reading(id, d->run, ms);
+    }
+}
+
+/* Move every long name to where it is now. Only the line with the text is sent (about a seventh of a key). Returns the ms until the next step, or -1
+ * when nothing moves. At least half of the time the link to the device is left to everything else. */
+static int run_step(uint16_t *buf)
+{
+    bool any = false;
+    for (int i = 0; i < RUNS; i++) {
+        any = any || s_runs[i].r.px;
+    }
+    if (!any) {
+        return -1;
+    }
+    if (s_auth_overlay || !ld_is_connected()) {   /* its keys lie over them; a new connection draws everything again */
+        return 500;
+    }
+    for (int i = 0; i < RUNS; i++) {
+        if (s_runs[i].r.px && s_runs[i].r.own && !in_use(i)) {
+            run_stop(i);
+            *(i < MAX_KEYS ? &s_sig_valid[i] : &s_side_valid[i - MAX_KEYS]) = false;
+            s_run_over = true;
+        }
+    }
+    if (s_run_over) {
+        return 0;
+    }
+    const int64_t t = esp_timer_get_time();
+    bool sent = false, failed = false;
+    for (int i = 0; i < RUNS; i++) {
+        run_t *o = &s_runs[i];
+        const int off = o->r.px ? run_offset(o) : o->off;
+        if (off == o->off) {
+            continue;
+        }
+        render_run_copy(&o->r, off, buf, o->r.w);
+        const uint16_t x = (uint16_t)o->r.x, y = (uint16_t)o->r.y, w = (uint16_t)o->r.w, h = (uint16_t)o->r.h;
+        if ((i < MAX_KEYS ? ld_draw_key_part((uint8_t)i, x, y, w, h, buf) : ld_draw_side_part((uint8_t)(i - MAX_KEYS), x, y, w, h, buf)) != ESP_OK) {
+            ESP_LOGW(TAG, "text of surface %d not sent", i);
+            failed = true;   /* the others may do better, and what was sent has to appear */
+            continue;
+        }
+        o->off = off;
+        sent = true;
+    }
+    if (sent) {
+        s_draw_pending = ld_refresh() != ESP_OK;
+        if (s_draw_pending) {
+            draw_again();
+        }
+    }
+    if (failed) {
+        return 500;
+    }
+    const int busy = (int)((esp_timer_get_time() - t) / 1000);
+    return busy * 2 > RUN_FRAME_MS ? busy : RUN_FRAME_MS - busy;
 }
 
 /* REQ-0012: redraw only the keys that changed */
@@ -286,6 +505,11 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     if (force) {
         s_sent_brightness = -1;
         memset(s_sent_btn_valid, 0, sizeof(s_sent_btn_valid));
+        for (int i = 0; i < RUNS; i++) {
+            run_stop(i);   /* also of a side screen that this device does not have */
+        }
+        memset(s_sig_valid, 0, sizeof(s_sig_valid));   /* what does not get to the device now is drawn next time */
+        memset(s_side_valid, 0, sizeof(s_side_valid));
     }
     ip_view_t ip;
     ip_screen_ui_view(setup_pending(), &ip);
@@ -320,30 +544,25 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         ip_cell_t cell;
         bool has_face = false;
         if (ip_view_cell(&ip, i, info.key_cols, info.key_rows, &cell)) {
-            memset(&k, 0, sizeof(k));
-            k.present = true;
-            k.bg565 = cell.bg565;
-            k.label_r = k.label_g = k.label_b = 0xFF;
-            k.label_size = cell.large ? CONFIG_LABEL_LARGE : CONFIG_LABEL_SMALL;
-            k.label_pos = CONFIG_LABEL_CENTER;
-            strlcpy(k.label, cell.text, sizeof(k.label));
+            config_key_text(&k, cell.text, cell.large ? CONFIG_LABEL_LARGE : CONFIG_LABEL_SMALL, cell.bg565);
+            k.notice = true;
             if (cell.bits) {
                 ip_cell_draw(&cell, img);
                 has_face = f.has_image = true;
                 f.sig = cell.sig;
             }
         } else if (vpage) {
-            memset(&k, 0, sizeof(k));
-            k.label_r = k.label_g = k.label_b = 0xFF;
-            k.label_size = CONFIG_LABEL_SMALL;
-            k.label_pos = CONFIG_LABEL_CENTER;
+            config_key_text(&k, "", CONFIG_LABEL_SMALL, 0);   /* white, what the page draws, too */
             has_face = services_vpage_key(i, img, &f);
             k.present = has_face;   /* no face = a blank (black) key */
         } else {
             config_get_key(-1, i, &k);
+            char label[sizeof(k.label)];
+            strlcpy(label, k.label, sizeof(label));
             pclink_apply_key(i, &k, pc_scratch);   /* PC agent override / offline marker (RAM only) */
             if (k.present) {
-                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon) */
+                const unsigned own = (k.label[0] ? SVC_OWN_LABEL : 0) | (k.icon[0] ? SVC_OWN_ICON : 0);
+                /* a service may draw the key itself: cover art, an icon for a control op (never over an explicit label / icon, nor over a picture from the PC) */
                 cJSON *act = config_dup_key_action(-1, i);
                 if (act && k.state == CONFIG_STATE_UNKNOWN) {   /* REQ-0042: no script told the state */
                     char text[sizeof(k.state_text)];
@@ -353,36 +572,57 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
                         strlcpy(k.state_text, text, sizeof(k.state_text));
                     }
                 }
-                has_face = act && services_key_face(act, !k.label[0] && !k.icon[0], img, &f);
+                has_face = act && !k.image565 && services_key_face(act, own, img, &f);
+                const char *why = act && !k.image565 && !strcmp(label, k.label) ? services_key_blocked(act) : NULL;   /* not over what the PC shows */
+                if (why) {   /* REQ-0062: the icon still tells which key it is */
+                    k.dimmed = k.notice = true;
+                    k.state = k.state == CONFIG_STATE_NONE ? CONFIG_STATE_NONE : CONFIG_STATE_UNKNOWN;
+                    f.state = 0;
+                    strlcpy(k.label, why, sizeof(k.label));
+                }
                 cJSON_Delete(act);
             }
         }
         render_face_t rf = { 0 };
         if (has_face) {
-            rf.image = f.has_image ? img : NULL;
-            rf.symbol = f.symbol;
+            rf.art = f.cover;
+            rf.image = !f.has_image ? NULL : f.cover ? s_art : img;
+            rf.icon = f.icon;
+            rf.state = f.state > 0 ? CONFIG_STATE_ON : f.state < 0 ? CONFIG_STATE_OFF : CONFIG_STATE_NONE;
+            strlcpy(rf.mark, f.mark, sizeof(rf.mark));
             rf.has_fg = f.has_fg;
             memcpy(rf.fg, f.fg, sizeof(rf.fg));
             rf.has_bg = f.has_bg;
             rf.bg565 = f.bg565;
             rf.caption = f.caption[0] ? f.caption : NULL;
+            rf.run = f.playing;
+            rf.name = f.name;
             rf.sig = f.sig;
         }
-        uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
-        if (!force && s_sig_valid[i] && s_sig[i] == sig) {
+        const uint32_t sig = has_face ? render_key_face_sig(&k, &rf) : render_key_sig(&k);
+        const bool touched = in_use(i);
+        if (!force && s_sig_valid[i] && s_sig[i] == run_sig(sig, i, touched)) {
             continue; /* unchanged: skip LVGL render and USB transfer */
         }
-        if ((has_face ? render_key_face(&k, &rf, buf) : render_key(&k, buf)) != ESP_OK) {
+        if (rf.art && rf.image) {
+            services_fit_art(img, s_art, render_face_art_size(&k, &rf), rf.has_bg ? rf.bg565 : k.bg565);
+        }
+        render_run_t run = { .touched = touched };
+        if ((has_face ? render_key_face(&k, &rf, buf, &run) : render_key(&k, buf, &run)) != ESP_OK) {
             ESP_LOGW(TAG, "render key %d failed", i);
             continue;
         }
+        run_long(i, &run);
         s_sig_valid[i] = false; /* only trusted once the device accepted the frame */
+        run_start(i, &run, touched, buf, LD_KEY_SIZE);
         if (ld_draw_key_ex((uint8_t)i, buf, false) != ESP_OK) {
             ESP_LOGW(TAG, "draw key %d failed", i);
+            draw_again();
+            run_stop(i);
             memset(s_sig_valid, 0, sizeof(s_sig_valid)); /* unknown device state: redraw everything next time */
             return;
         }
-        s_sig[i] = sig;
+        s_sig[i] = run_sig(sig, i, touched);
         s_sig_valid[i] = true;
         drawn++;
     }
@@ -391,24 +631,58 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
         for (uint8_t id = LD_KNOB_ID_FIRST; id <= LD_KNOB_ID_LAST; id++) {
             config_knob_disp_t d;
             config_get_knob_display(-1, id, &d);
+            char own[sizeof(d.label)];
+            strlcpy(own, d.label, sizeof(own));
+            d.row = (uint8_t)((id - LD_KNOB_ID_FIRST) % 3);
             pclink_apply_side(id, &d, pc_scratch);
-            uint32_t sig = render_side_sig(&d);
-            if (!force && s_side_valid[id] && s_side_sig[id] == sig) {
+            static char run_text[SVC_TEXT_MAX];
+            bool candidate = false;   /* also beside a picture of the user's, where d.choosing is not set */
+            if (!strcmp(own, d.label)) {
+                d.name = services_side_name(id, run_text, sizeof(run_text), &candidate);
+                d.run = run_text[0] ? run_text : NULL;
+                if (services_side_blocked(id)) {   /* REQ-0062 */
+                    d.dimmed = d.notice = true;
+                }
+            }
+            const char *mode_icon;   /* not over the label of a script */
+            if (!d.icon[0] && rt_is_symbol_line(d.label) && !d.image565 && !strcmp(own, d.label) && (mode_icon = services_side_icon(id))) {   /* REQ-0063: like a knob with an icon */
+                snprintf(d.icon, sizeof(d.icon), "builtin:%s", mode_icon);
+            }
+            svc_side_face_t sf;
+            const bool builtin = config_icon_builtin(d.icon) != NULL;
+            /* not under what the PC shows or a picture of the user's */
+            if (!d.image565 && !strcmp(own, d.label) && (!d.icon[0] || builtin) && services_side_face(id, d.bg565, img, s_art, &sf)) {
+                d.choosing = sf.choosing;
+                d.art = sf.art && (sf.sig || !builtin);   /* nothing to show: the icon stays */
+                d.art_tag = sf.tag;
+                d.art565 = sf.has_image ? s_art : NULL;
+                d.art_gen = sf.sig;
+            }
+            const uint32_t sig = render_side_sig(&d);
+            const bool touched = in_use(RUN_SIDE(id));
+            if (!force && s_side_valid[id] && s_side_sig[id] == run_sig(sig, RUN_SIDE(id), touched)) {
+                tell_reading(id, &d);   /* turned away and back before this task saw it */
                 continue;
             }
-            if (render_side(&d, buf) != ESP_OK) {
+            render_run_t run = { .touched = touched };
+            if (render_side(&d, buf, &run) != ESP_OK) {
                 ESP_LOGW(TAG, "render side %d failed", id);
                 continue;
             }
+            run_long(RUN_SIDE(id), &run);
             s_side_valid[id] = false;
+            run_start(RUN_SIDE(id), &run, touched || candidate, buf, LD_SIDE_W);
             if (ld_draw_side_ex(id, buf, false) != ESP_OK) {
                 ESP_LOGW(TAG, "draw side %d failed", id);
+                draw_again();
+                run_stop(RUN_SIDE(id));
                 memset(s_sig_valid, 0, sizeof(s_sig_valid));
                 memset(s_side_valid, 0, sizeof(s_side_valid));
                 return;
             }
-            s_side_sig[id] = sig;
+            s_side_sig[id] = run_sig(sig, RUN_SIDE(id), touched);
             s_side_valid[id] = true;
+            tell_reading(id, &d);
             drawn++;
         }
     }
@@ -418,13 +692,13 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
     /* VERIFY: a single DRAW after many FRAMEBUFF writes (upstream refreshes per write) */
     s_draw_pending = ld_refresh() != ESP_OK;
     if (s_draw_pending) {
+        draw_again();
         ESP_LOGW(TAG, "refresh failed; will resend DRAW on next redraw");
     }
 }
 
 /* ---- auth overlay: 4 keys of the middle row show the password-reset progress, or the one-time setup code while no
  * password is set (ASCII only: no custom font needed) ---- */
-static bool s_auth_overlay;   /* ui task only */
 
 static void auth_ui_notify(void)
 {
@@ -434,14 +708,9 @@ static void auth_ui_notify(void)
 static void overlay_key(uint16_t *buf, int idx, const char *label, uint16_t bg565, uint8_t size)
 {
     config_key_t k;
-    memset(&k, 0, sizeof(k));
-    k.present = true;
-    k.bg565 = bg565;
-    strlcpy(k.label, label, sizeof(k.label));
-    k.label_r = k.label_g = k.label_b = 255;
-    k.label_size = size;
-    k.label_pos = CONFIG_LABEL_CENTER;
-    if (render_key(&k, buf) == ESP_OK) {
+    config_key_text(&k, label, size, bg565);
+    k.notice = true;
+    if (render_key(&k, buf, NULL) == ESP_OK) {
         ld_draw_key_ex((uint8_t)idx, buf, false);
     }
 }
@@ -484,7 +753,8 @@ static void ui_task(void *arg)
     (void)arg;
     uint16_t *buf = heap_caps_malloc(RENDER_KEY_PIXELS * sizeof(uint16_t), MALLOC_CAP_8BIT);
     uint16_t *img = heap_caps_malloc(SVC_FACE_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* cover art of one key at a time */
-    if (!buf || !img) {
+    s_art = heap_caps_malloc(ART_PIXELS * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf || !img || !s_art) {
         ESP_LOGE(TAG, "no memory for key buffers");
         vTaskDelete(NULL);
     }
@@ -494,9 +764,18 @@ static void ui_task(void *arg)
     if (!pc_scratch) {
         ESP_LOGW(TAG, "no memory for the PC overlay image buffer: PC images disabled");
     }
+    int wait = -1;
     for (;;) {
         uint32_t bits = 0;
-        xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY);
+        xTaskNotifyWait(0, UINT32_MAX, &bits, wait < 0 ? portMAX_DELAY : pdMS_TO_TICKS(wait));
+        if (s_run_over) {
+            s_run_over = false;
+            bits |= UI_REDRAW;
+        }
+        if (s_draw_again_us && esp_timer_get_time() >= s_draw_again_us) {
+            s_draw_again_us = 0;
+            bits |= UI_REDRAW;
+        }
         if (bits & UI_MQTT) {
             char uri[128];
             config_mqtt_uri(uri, sizeof(uri));
@@ -510,6 +789,14 @@ static void ui_task(void *arg)
         }
         if (bits & (UI_REDRAW | UI_AUTH)) {
             draw_auth_overlay(buf, img);
+        }
+        wait = run_step(buf);
+        if (!ld_is_connected()) {
+            s_draw_again_us = 0;   /* a new connection draws everything */
+        } else if (s_draw_again_us) {
+            const int64_t left = (s_draw_again_us - esp_timer_get_time()) / 1000 + 1;
+            const int ms = left > 0 ? (int)left : 0;
+            wait = wait >= 0 && wait < ms ? wait : ms;
         }
     }
 }

@@ -2,8 +2,9 @@
  * Service registry runtime (ESP-IDF side). A "service" (Spotify, ...) is a const svc_service_t table + hooks (svc_core.h)
  * registered with services_register(). This component provides everything around it:
  *   - the generic action type {"type":"service","service":"<id>","op":"<op>", ...params} (validated against the schema),
- *   - the knob config {"type":"service_dial",...} ("dial" key of a knob): press cycles modes, rotation acts in the current
- *     mode, state is runtime only; a dedicated service task does the (blocking) work so USB callbacks never wait,
+ *   - the knob config {"type":"service_dial",...} ("dial" key of a knob): rotation acts in the current mode or
+ *     moves a candidate, press commits the candidate / cycles the modes / (one mode) runs the knob's "press" action; state is
+ *     runtime only; a dedicated service task does the (blocking) work so USB callbacks never wait,
  *   - OAuth2 PKCE linking (client id + refresh token in NVS namespace "svc_<id>", never returned by any API),
  *   - HTTPS helpers with token handling (svc_api_call) and per-service locking / last-error text.
  * Threading: ops run on the actions worker (action type) or the script task (services_call); dial hooks run on the service
@@ -54,6 +55,7 @@ typedef struct {
     char *body;        /* malloc'd, NUL terminated (may be empty) */
     size_t len;
     int retry_after;   /* seconds; -1 = absent / not a plain number of seconds (unknown) */
+    int connect_ms;    /* how long connecting took; -1 = an open connection was used */
 } svc_resp_t;
 void svc_resp_free(svc_resp_t *r);
 /** One HTTPS request (certificate bundle verified, 5 s per socket operation and a hard 15 s for the whole request: it runs on a helper task and returns ESP_ERR_TIMEOUT at the deadline whatever
@@ -70,26 +72,59 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
 #define SVC_HTTP_LIMITED_MAX (256 * 1024)
 /** GET without credentials for a binary download (cover art): same helper task, certificate bundle and hard deadline as
  *  svc_http(), but the body may be up to max_bytes (<= SVC_HTTP_LIMITED_MAX; a longer one fails with ESP_ERR_INVALID_SIZE).
- *  deadline_us: absolute esp_timer time (0 = the standard 15 s). The caller holds the io lock of the service it works for. */
+ *  deadline_us: absolute esp_timer time (0 = the standard 15 s). For an API, hold the io lock of its service. */
 esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadline_us, svc_resp_t *r);
 
-/* ---- images (cover art): fetch + JPEG decode + fit to a key + small PSRAM cache, shared by all services ---- */
+/* ---- images (cover art): fetch + JPEG decode + fit to a key + cache in PSRAM and on the SD card (REQ-0059), shared by all services ---- */
 
 /** The picture behind `url` as a SVC_FACE_W x SVC_FACE_H RGB565 LE image: copied to out (SVC_FACE_PIXELS) and true when it is in
- *  the cache. Otherwise false and a background fetch is queued (once; a failed URL is retried after a minute), run under
- *  `owner`'s io lock, and a redraw is requested when it arrives. Never blocks on the network. */
-bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out);
-/** Cached? (no copy, no fetch) */
+ *  the memory. Otherwise false, it is read from the card or fetched in the background (once; a failed URL is retried after a minute), and a
+ *  redraw is requested when it arrives. Never blocks. */
+bool svc_image_get(const char *url, uint16_t *out);
+/** svc_image_get() for the picture of a candidate that knob (> 0) is choosing: fetched before all others that wait, once the knob rests. */
+bool svc_image_get_choosing(const char *url, uint16_t *out, int knob);
+/** The account behind the pictures changed: drop them, those on the card too. linked false: until the next call no picture is fetched. */
+void svc_image_forget(bool linked);
+/** In the memory? (no copy, no fetch) */
 bool svc_image_cached(const char *url);
 
 /* ---- keys (main.c) ---- */
 
-/** What the service of a configured key action wants that key to show (symbol / album art / caption). action: the key's action
- *  object; plain: the key has no label / icon of its own. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
-bool services_key_face(const cJSON *action, bool plain, uint16_t *img, svc_face_t *out);
+/** What the service of a configured key action wants that key to show (icon / album art / caption). action: the key's action
+ *  object; own: SVC_OWN_* of the key. false = draw the key as configured. img: SVC_FACE_PIXELS buffer. */
+bool services_key_face(const cJSON *action, unsigned own, uint16_t *img, svc_face_t *out);
+/** Scale a whole face picture (SVC_FACE_PIXELS) down to size x size with rounded corners on bg565. */
+void services_fit_art(const uint16_t *face, uint16_t *out, int size, uint16_t bg565);
+#define SVC_SIDE_ART 44              /* side of the square picture on a side screen */
+#define SVC_SIDE_ART_PIXELS (SVC_SIDE_ART * SVC_SIDE_ART)
+#define SVC_ART_RADIUS 4
+/** What the service dial on knob (1..6) of the active page shows besides its text. */
+typedef struct {
+    bool choosing;                   /* a candidate that is not chosen yet: pressing the knob decides */
+    bool art;                        /* the text belongs to a picture: leave the place for it even while it is not there yet */
+    bool tag;                        /* the knob has several modes: tell with the mode's symbol which one this is */
+    bool has_image;                  /* img was filled: SVC_SIDE_ART square, RGB565 LE, rounded corners on bg565 */
+    uint32_t sig;                    /* changes whenever the picture does; 0 = the text has none */
+} svc_side_face_t;
+/** The text of the service dial on knob (1..6) of the active page: is it a name (svc_view_t.name)? run: the whole of it when it is to move if
+ *  it does not fit (the song of now, a candidate), else "". candidate: it was not chosen yet. */
+bool services_side_name(int knob, char *run, size_t cap, bool *candidate);
+/** work: SVC_FACE_PIXELS buffer, img: SVC_SIDE_ART_PIXELS buffer. false = no service dial, or nothing but its text. Never blocks on the
+ *  network. */
+bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img, svc_side_face_t *out);
+/** The name of the candidate on this side screen (services_side_name()) moves and has been shown to its end in ms milliseconds: it is not dropped
+ *  before (the time without input that drops a candidate is not enough to read a long name; at most 30 s). Never blocks for long. */
+void services_dial_reading(int knob, const char *run, uint32_t ms);
 /** State of a configured key action for an on/off key: 1 on, 0 off, -1 not known or not something a service switches. text (cap bytes)
- *  gets what to show instead of "On" / "Off" ("" = nothing special). */
+ *  gets what to show in the place of the dot, up to 2 ASCII characters ("" = the dot). */
 int services_key_state(const cJSON *action, char *text, size_t cap);
+/** Why the action of this key cannot do anything now, a short ASCII text; NULL = it can, or it is not known (REQ-0062). */
+const char *services_key_blocked(const cJSON *action);
+/** The same for the service dial on knob (1..6) of the active page: is what its side screen shows such a reason? */
+bool services_side_blocked(int knob);
+/** Built-in icon (static name) for what the service dial on knob (1..6) of the active page does, to be shown when the knob has no icon of its
+ *  own; NULL = none. */
+const char *services_side_icon(int knob);
 /** A service page of keys (Spotify track list) is shown instead of the active config page. */
 bool services_vpage_active(void);
 bool services_vpage_key(int idx, uint16_t *img, svc_face_t *out);

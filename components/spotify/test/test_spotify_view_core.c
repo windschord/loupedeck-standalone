@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "spotify_view_core.h"
+#include "builtin_icons.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -25,44 +26,69 @@ static spotify_np_t mk(bool playing, bool shuffle, const char *repeat)
     return np;
 }
 
+/* REQ-0063 */
 static void test_icons(void)
 {
     spotify_icon_t ic;
     spotify_np_t pl = mk(true, false, "off"), pa = mk(false, true, "context"), one = mk(true, true, "track"), none;
     memset(&none, 0, sizeof(none));
-    CHECK(spotify_op_icon("play_pause", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PAUSE) && ic.state == SPOTIFY_ICON_PLAIN, "play_pause while playing = pause");
-    CHECK(spotify_op_icon("play_pause", true, &pa, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "play_pause while paused = play");
-    CHECK(spotify_op_icon("play_pause", false, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "unknown state = play");
-    CHECK(spotify_op_icon("play_pause", true, &none, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "inactive player = play");
-    CHECK(spotify_op_icon("play_pause", true, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "no state pointer");
-    CHECK(spotify_op_icon("play", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PLAY), "play");
-    CHECK(spotify_op_icon("pause", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_PAUSE), "pause");
-    CHECK(spotify_op_icon("next", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_NEXT), "next");
-    CHECK(spotify_op_icon("prev", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_PREV), "prev");
-    CHECK(spotify_op_icon("shuffle", true, &pa, &ic) && !strcmp(ic.symbol, SVC_SYM_SHUFFLE) && ic.state == SPOTIFY_ICON_ON, "shuffle on");
-    CHECK(spotify_op_icon("shuffle", true, &pl, &ic) && ic.state == SPOTIFY_ICON_DIM, "shuffle off");
-    CHECK(spotify_op_icon("shuffle", false, &pl, &ic) && ic.state == SPOTIFY_ICON_PLAIN, "shuffle unknown");
-    CHECK(spotify_op_icon("repeat", true, &pl, &ic) && !strcmp(ic.symbol, SVC_SYM_LOOP) && ic.state == SPOTIFY_ICON_DIM && !ic.caption[0], "repeat off");
-    CHECK(spotify_op_icon("repeat", true, &pa, &ic) && ic.state == SPOTIFY_ICON_ON && !ic.caption[0], "repeat context");
-    CHECK(spotify_op_icon("repeat", true, &one, &ic) && ic.state == SPOTIFY_ICON_ON && !strcmp(ic.caption, "1"), "repeat track = 1");
-    CHECK(spotify_op_icon("repeat", false, &one, &ic) && ic.state == SPOTIFY_ICON_PLAIN, "repeat unknown");
-    CHECK(spotify_op_icon("volume_up", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MAX), "volume up");
-    CHECK(spotify_op_icon("volume_down", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MID), "volume down");
-    CHECK(spotify_op_icon("volume_set", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_VOLUME_MID), "volume set");
-    CHECK(spotify_op_icon("play_track", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_AUDIO), "play track");
-    CHECK(spotify_op_icon("play_playlist", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_LIST), "play playlist");
-    CHECK(spotify_op_icon("track_list_page", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_LIST), "track list page");
-    CHECK(spotify_op_icon("transfer_device", false, NULL, &ic) && !strcmp(ic.symbol, SVC_SYM_WIFI), "device");
+    CHECK(spotify_op_icon("play_pause", true, &pl, &ic) && !strcmp(ic.icon, "pause") && ic.state == 0, "play_pause while playing = pause");
+    CHECK(spotify_op_icon("play_pause", true, &pa, &ic) && !strcmp(ic.icon, "play"), "play_pause while paused = play");
+    CHECK(spotify_op_icon("play_pause", false, &pl, &ic) && !strcmp(ic.icon, "play"), "unknown state = play");
+    CHECK(spotify_op_icon("play_pause", true, &none, &ic) && !strcmp(ic.icon, "play"), "inactive player = play");
+    CHECK(spotify_op_icon("play_pause", true, NULL, &ic) && !strcmp(ic.icon, "play"), "no state pointer");
+    CHECK(spotify_op_icon("play", true, &pl, &ic) && !strcmp(ic.icon, "play"), "play");
+    CHECK(spotify_op_icon("pause", true, &pl, &ic) && !strcmp(ic.icon, "pause"), "pause");
+    CHECK(spotify_op_icon("next", false, NULL, &ic) && !strcmp(ic.icon, "skip-forward"), "next");
+    CHECK(spotify_op_icon("prev", false, NULL, &ic) && !strcmp(ic.icon, "skip-back"), "prev");
+    CHECK(spotify_op_icon("shuffle", true, &pa, &ic) && !strcmp(ic.icon, "shuffle") && ic.state == 1, "shuffle on");
+    CHECK(spotify_op_icon("shuffle", true, &pl, &ic) && ic.state == -1, "shuffle off");
+    CHECK(spotify_op_icon("shuffle", false, &pl, &ic) && ic.state == 0, "shuffle unknown");
+    CHECK(spotify_op_icon("repeat", true, &pl, &ic) && !strcmp(ic.icon, "repeat") && ic.state == -1 && !ic.mark[0], "repeat off");
+    CHECK(spotify_op_icon("repeat", true, &pa, &ic) && ic.state == 1 && !ic.mark[0], "repeat context");
+    CHECK(spotify_op_icon("repeat", true, &one, &ic) && ic.state == 1 && !strcmp(ic.mark, "1"), "repeat track = 1");
+    CHECK(spotify_op_icon("repeat", false, &one, &ic) && ic.state == 0, "repeat unknown");
+    CHECK(spotify_op_icon("volume_up", false, NULL, &ic) && !strcmp(ic.icon, "volume-2"), "volume up");
+    CHECK(spotify_op_icon("volume_down", false, NULL, &ic) && !strcmp(ic.icon, "volume-1"), "volume down");
+    CHECK(spotify_op_icon("volume_set", false, NULL, &ic) && !strcmp(ic.icon, "volume-1"), "volume set");
+    CHECK(spotify_op_icon("play_track", false, NULL, &ic) && !strcmp(ic.icon, "music"), "play track");
+    CHECK(spotify_op_icon("play_playlist", false, NULL, &ic) && !strcmp(ic.icon, "list-music"), "play playlist");
+    CHECK(spotify_op_icon("track_list_page", false, NULL, &ic) && !strcmp(ic.icon, "list-music"), "track list page");
+    CHECK(spotify_op_icon("transfer_device", false, NULL, &ic) && !strcmp(ic.icon, "monitor-speaker"), "device");
     CHECK(!spotify_op_icon("now_playing", true, &pl, &ic), "now_playing has its own face");
     CHECK(!spotify_op_icon("bogus", true, &pl, &ic) && !spotify_op_icon(NULL, true, &pl, &ic) && !spotify_op_icon("next", true, &pl, NULL), "bad arguments");
     /* every op of the table either has an icon or is now_playing */
     for (int i = 0; i < SPOTIFY_NOPS; i++) {
         bool has = spotify_op_icon(SPOTIFY_OPS[i].id, true, &pl, &ic);
         CHECK(has || !strcmp(SPOTIFY_OPS[i].id, "now_playing"), "op %s has an icon", SPOTIFY_OPS[i].id);
+        CHECK(!has || builtin_icon_find(ic.icon), "op %s: this firmware has the icon '%s'", SPOTIFY_OPS[i].id, has ? ic.icon : "");
+    }
+    for (int i = 0; i < SPOTIFY_NMODES; i++) {
+        CHECK(SPOTIFY_MODES[i].builtin && builtin_icon_find(SPOTIFY_MODES[i].builtin), "mode %s has an icon", SPOTIFY_MODES[i].id);
     }
     CHECK(spotify_op_needs_state("play_pause") && spotify_op_needs_state("shuffle") && spotify_op_needs_state("repeat") &&
           spotify_op_needs_state("now_playing"), "state ops");
-    CHECK(!spotify_op_needs_state("next") && !spotify_op_needs_state("volume_up") && !spotify_op_needs_state(NULL), "stateless ops");
+    CHECK(spotify_op_needs_state("next") && spotify_op_needs_state("volume_up"), "ops that need a player");
+    CHECK(!spotify_op_needs_state("transfer_device") && !spotify_op_needs_state(NULL), "stateless ops");
+}
+
+/* REQ-0062 */
+static void test_needs_device(void)
+{
+    int without = 0;
+    for (int i = 0; i < SPOTIFY_NOPS; i++) {
+        without += !spotify_op_needs_device(SPOTIFY_OPS[i].id, false);
+    }
+    CHECK(without == 2 && !spotify_op_needs_device("transfer_device", false) && !spotify_op_needs_device("now_playing", false), "%d ops work without a player", without);
+    CHECK(!spotify_op_needs_device("track_list_page", true) && spotify_op_needs_device("play_playlist", true) && !spotify_op_needs_device(NULL, false),
+          "the page of a given list opens without a player");
+    static const struct { const char *id; bool idle, failed; } modes[] = {
+        { "track", true, true }, { "volume", true, true }, { "seek", true, true }, { "playlist", false, true }, { "song", false, true }, { "device", false, false },
+    };
+    CHECK(sizeof(modes) / sizeof(modes[0]) == SPOTIFY_NMODES, "every mode");
+    for (int i = 0; i < SPOTIFY_NMODES; i++) {
+        CHECK(spotify_mode_needs_device(modes[i].id, false) == modes[i].idle && spotify_mode_needs_device(modes[i].id, true) == modes[i].failed, "mode %s", modes[i].id);
+    }
 }
 
 /* REQ-0042 */
@@ -71,13 +97,13 @@ static void test_op_state(void)
     char t[16] = "x";
     spotify_np_t pl = mk(true, false, "off"), pa = mk(false, true, "context"), one = mk(true, true, "track"), none;
     memset(&none, 0, sizeof(none));
-    CHECK(spotify_op_state("play_pause", true, &pl, t, sizeof(t)) == 1 && !strcmp(t, "Playing"), "playing");
-    CHECK(spotify_op_state("play_pause", true, &pa, t, sizeof(t)) == 0 && !strcmp(t, "Paused"), "paused");
-    CHECK(spotify_op_state("shuffle", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "On"), "shuffle on");
-    CHECK(spotify_op_state("shuffle", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "shuffle off");
-    CHECK(spotify_op_state("repeat", true, &pl, t, sizeof(t)) == 0 && !strcmp(t, "Off"), "repeat off");
-    CHECK(spotify_op_state("repeat", true, &pa, t, sizeof(t)) == 1 && !strcmp(t, "All"), "repeat context");
-    CHECK(spotify_op_state("repeat", true, &one, t, sizeof(t)) == 1 && !strcmp(t, "One"), "repeat track");
+    CHECK(spotify_op_state("play_pause", true, &pl, t, sizeof(t)) == 1 && !t[0], "playing");
+    CHECK(spotify_op_state("play_pause", true, &pa, t, sizeof(t)) == 0 && !t[0], "paused");
+    CHECK(spotify_op_state("shuffle", true, &pa, t, sizeof(t)) == 1 && !t[0], "shuffle on");
+    CHECK(spotify_op_state("shuffle", true, &pl, t, sizeof(t)) == 0 && !t[0], "shuffle off");
+    CHECK(spotify_op_state("repeat", true, &pl, t, sizeof(t)) == 0 && !t[0], "repeat off");
+    CHECK(spotify_op_state("repeat", true, &pa, t, sizeof(t)) == 1 && !t[0], "repeat context");
+    CHECK(spotify_op_state("repeat", true, &one, t, sizeof(t)) == 1 && !strcmp(t, "1"), "repeat track: marked");
     static const char *const ops[] = { "play_pause", "shuffle", "repeat" };
     for (int i = 0; i < 3; i++) {
         CHECK(spotify_op_state(ops[i], false, &pl, t, sizeof(t)) == -1 && !t[0], "%s: no state yet", ops[i]);
@@ -209,20 +235,118 @@ static void test_tracks(void)
     size_t al = strlen(t[0].artist);
     CHECK(n == 1 && al < sizeof(t[0].artist) && (al < 2 || strcmp(t[0].artist + al - 2, ", ") != 0), "long artist list (%zu)", al);
     CHECK(al % 3 == 0 || strstr(t[0].artist, ", "), "multi-byte cut stays valid");
-    /* the separator is dropped when not even one character of the next name fits (cap 48: 15 chars of 3 bytes + ... ) */
-    char b2[600] = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"0123456789012345678901234567890123456789012345\"},{\"name\":\"ZZZ\"},{\"name\":\"QQQ\"}]}}]}";
+    /* the separator is dropped when not even one character of the next name fits */
+    const size_t max = sizeof(t[0].artist) - 1;
+    char first[sizeof(t[0].artist)], b2[600];
+    memset(first, 'a', max - 1);
+    first[max - 1] = 0;
+    const char *fmt = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"%s\"},{\"name\":\"ZZZ\"},{\"name\":\"QQQ\"}]}}]}";
+    snprintf(b2, sizeof(b2), fmt, first);
     n = spotify_parse_tracklist(b2, false, t, 11, NULL);
-    CHECK(n == 1 && !strcmp(t[0].artist, "0123456789012345678901234567890123456789012345"), "separator dropped when the name does not fit: '%s'", t[0].artist);
-    char b3[600] = "{\"items\":[{\"track\":{\"uri\":\"spotify:track:" TRK "\",\"name\":\"N\",\"artists\":[{\"name\":\"01234567890123456789012345678901234567890123\"},{\"name\":\"ZZZ\"}]}}]}";
-    n = spotify_parse_tracklist(b3, false, t, 11, NULL);
-    CHECK(n == 1 && (strlen(t[0].artist) == 44 || !strcmp(t[0].artist + 44, ", ") == 0), "no dangling separator: '%s'", t[0].artist);
-    CHECK(strlen(t[0].artist) < 2 || strcmp(t[0].artist + strlen(t[0].artist) - 2, ", ") != 0, "never ends with a separator: '%s'", t[0].artist);
+    CHECK(n == 1 && !strcmp(t[0].artist, first), "separator dropped when the name does not fit: '%s'", t[0].artist);
+    first[max - 3] = 0;
+    snprintf(b2, sizeof(b2), fmt, first);
+    n = spotify_parse_tracklist(b2, false, t, 11, NULL);
+    CHECK(n == 1 && strlen(t[0].artist) >= 2 && strcmp(t[0].artist + strlen(t[0].artist) - 2, ", ") != 0, "never ends with a separator: '%s'", t[0].artist);
 
     char art[SVC_IMG_URL_MAX];
     CHECK(spotify_parse_album_art("{\"images\":[{\"url\":\"https://i.scdn.co/image/m\",\"width\":300},{\"url\":\"https://i.scdn.co/image/l\",\"width\":640}]}", art, sizeof(art)) &&
           !strcmp(art, "https://i.scdn.co/image/m"), "album art");
     CHECK(!spotify_parse_album_art("{\"images\":[]}", art, sizeof(art)) && !art[0], "no images");
     CHECK(!spotify_parse_album_art("bad", art, sizeof(art)) && !spotify_parse_album_art(NULL, art, sizeof(art)) && !spotify_parse_album_art("{}", NULL, 0), "bad album art json");
+}
+
+/* REQ-0047 */
+static void test_songs(void)
+{
+    static spotify_track_t buf[SPOTIFY_SONGS_MAX], page[SPOTIFY_SONGS_PAGE];
+    for (int i = 0; i < SPOTIFY_SONGS_PAGE; i++) {
+        snprintf(page[i].uri, sizeof(page[i].uri), "spotify:track:%d", i);
+    }
+    spotify_songs_t l = { .t = buf };
+    CHECK(spotify_songs_count(&l) == 0 && !spotify_songs_match(&l, "", 0), "nothing loaded matches nothing");
+    spotify_songs_reset(&l, "spotify:playlist:" PLS, "朝", 7);
+    CHECK(l.t == buf && l.more && spotify_songs_match(&l, "spotify:playlist:" PLS, 7) && !strcmp(l.name, "朝"), "reset");
+    CHECK(!spotify_songs_match(&l, "spotify:playlist:" PLS, 8) && !spotify_songs_match(&l, "spotify:album:" PLS, 7), "another link / another list");
+    spotify_songs_add(&l, page, 17, SPOTIFY_SONGS_PAGE, 45);   /* 3 local files left out */
+    CHECK(l.n == 17 && l.next_offset == 20 && l.more, "the next page starts after the places read, not after the songs kept");
+    CHECK(!spotify_songs_near_end(&l, 6, false) && !l.want && spotify_songs_near_end(&l, 7, false) && l.want, "read on 10 before the end");
+    CHECK(!spotify_songs_near_end(&l, 16, true) && !l.want, "not right after a failure");
+    CHECK(spotify_retry_ms(0) == 3000 && spotify_retry_ms(-1) == 30000 && spotify_retry_ms(1) == 3000 && spotify_retry_ms(45) == 45000 && spotify_retry_ms(7200) == 7200000 && spotify_retry_ms(100000) == 86400000, "pause after a failure");
+    CHECK(spotify_songs_find(&l, "spotify:track:16") == 16 && spotify_songs_find(&l, "spotify:track:17") == -1 && spotify_songs_find(&l, "") == -1 &&
+          spotify_songs_find(&l, NULL) == -1, "find");
+    spotify_songs_add(&l, page, 20, SPOTIFY_SONGS_PAGE, 45);
+    CHECK(l.n == 37 && l.more && !l.want && !strcmp(l.t[17].uri, "spotify:track:0") && !strcmp(l.t[3].uri, "spotify:track:3"), "appended, old places unchanged");
+    spotify_songs_add(&l, page, 5, SPOTIFY_SONGS_PAGE, 45);
+    CHECK(l.n == 42 && !l.more && !spotify_songs_near_end(&l, 41, false), "complete");
+    /* unknown length: until a page without songs; at most SPOTIFY_SONGS_MAX */
+    spotify_songs_reset(&l, "x", NULL, 1);
+    for (int i = 0; i < 15; i++) {
+        spotify_songs_add(&l, page, 20, SPOTIFY_SONGS_PAGE, -1);
+    }
+    CHECK(l.n == SPOTIFY_SONGS_MAX && !l.more, "limit");
+    spotify_songs_reset(&l, "x", NULL, 1);
+    spotify_songs_add(&l, page, 0, SPOTIFY_SONGS_PAGE, -1);
+    CHECK(spotify_songs_count(&l) == 0 && !l.more, "empty");
+    spotify_songs_reset(&l, "x", NULL, 1);
+    l.unavailable = true;
+    CHECK(spotify_songs_count(&l) == 1 && !spotify_songs_near_end(&l, 0, false), "only as a whole");
+    CHECK(spotify_songs_missing("{\"total\":3}") && !spotify_songs_missing("{\"items\":[]}") && !spotify_songs_missing("x") && !spotify_songs_missing(NULL), "no items field");
+}
+
+/* REQ-0060: what a key shows while its operation still runs */
+static void test_op_expect(void)
+{
+    spotify_np_t np = { .active = true, .is_playing = true, .volume = 40, .repeat = "off" };
+    spotify_np_t was = np;
+    CHECK(spotify_op_expect("pause", &np) && !np.is_playing && spotify_op_expect("play", &np) && np.is_playing, "play, pause");
+    CHECK(spotify_op_expect("play_pause", &np) && !np.is_playing && spotify_op_expect("play_pause", &np) && np.is_playing, "toggled");
+    CHECK(spotify_op_expect("shuffle", &np) && np.shuffle && spotify_op_expect("shuffle", &np) && !np.shuffle, "shuffle");
+    CHECK(spotify_op_expect("repeat", &np) && !strcmp(np.repeat, spotify_repeat_next("off")) && np.is_playing && !np.shuffle, "repeat: %s", np.repeat);
+    was = np;
+    CHECK(!spotify_op_expect("next", &np) && !spotify_op_expect("volume_up", &np) && !spotify_op_expect("", &np) && !spotify_op_expect(NULL, &np) &&
+          !memcmp(&np, &was, sizeof(np)), "nothing to switch: unchanged");
+    np.active = false;
+    CHECK(!spotify_op_expect("play_pause", &np) && np.is_playing, "no player: nothing is promised");
+}
+
+/* REQ-0060: keys that are pressed before Spotify answered to the last one */
+static void test_asked(void)
+{
+    static spotify_asked_t q;
+    spotify_np_t np = { .active = true, .is_playing = true, .volume = 40, .repeat = "off" }, v = np;
+    CHECK(!spotify_asked(&q, "next", true) && !spotify_asked(&q, NULL, true) && q.n == 0, "nothing to show for a skip");
+    CHECK(spotify_asked(&q, "shuffle", true) && spotify_asked(&q, "play_pause", true) && spotify_asked(&q, "shuffle", true) && q.n == 3, "three keys");
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && !v.is_playing, "all of them at once: twice shuffle is none");
+    spotify_asked_done(&q, "shuffle");   /* Spotify did the first: np shows it */
+    np.shuffle = true;
+    v = np;
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && !v.is_playing, "the same picture as before");
+    CHECK(spotify_asked(&q, "shuffle", false) && q.n == 2 && !q.a[0].done, "over");
+    v = np;
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && !v.is_playing, "still the same");
+    CHECK(spotify_asked(&q, "play_pause", false) && q.n == 1, "failed");
+    v = np;
+    spotify_asked_apply(&q, &v);
+    CHECK(!v.shuffle && v.is_playing, "the old state is back");
+    CHECK(spotify_asked(&q, "shuffle", false) && !spotify_asked(&q, "shuffle", false) && q.n == 0, "all over");
+    spotify_asked_done(&q, "shuffle");
+    for (int i = 0; i < SPOTIFY_ASKED_MAX; i++) {
+        CHECK(spotify_asked(&q, "play_pause", true), "room for %d", i);
+    }
+    CHECK(!spotify_asked(&q, "play_pause", true) && q.n == SPOTIFY_ASKED_MAX, "full: only not shown");
+    for (int i = 0; i < SPOTIFY_ASKED_MAX; i++) {
+        CHECK(spotify_asked(&q, "play_pause", false), "over %d", i);
+    }
+    CHECK(q.n == 0, "empty");
+    spotify_asked(&q, "shuffle", true);
+    spotify_asked(&q, "shuffle", true);
+    spotify_asked_done(&q, "shuffle");
+    spotify_asked_done(&q, "shuffle");   /* a script was faster than the end of the first */
+    CHECK(q.a[0].done && q.a[1].done, "each of them once");
 }
 
 static void test_poll(void)
@@ -275,6 +399,29 @@ static void test_poll(void)
         spotify_poll_done(&p, now, false, 0);
     }
     CHECK(p.fails == 30, "fail counter is capped");
+    /* nothing plays: asked much less often, but not right after a command, and at once when it plays again */
+    memset(&p, 0, sizeof(p));
+    p.idle = true;
+    spotify_poll_done(&p, 100000, true, -1);
+    CHECK(!spotify_poll_due(&p, 100000 + SPOTIFY_POLL_IDLE_MS - 1, true) && spotify_poll_due(&p, 100000 + SPOTIFY_POLL_IDLE_MS, true), "30 s while nothing plays");
+    CHECK(SPOTIFY_POLL_IDLE_MS <= SPOTIFY_STATE_MAX_AGE_MS, "the state on the keys does not get too old in between");
+    spotify_poll_awake(&p, 110000);
+    CHECK(spotify_poll_due(&p, 110000, true), "a page that shows the state appears: the long interval is over");
+    spotify_poll_kick(&p, 200000, SPOTIFY_POLL_KICK_MS);
+    CHECK(!spotify_poll_due(&p, 200000 + SPOTIFY_POLL_KICK_MS - 1, true) && spotify_poll_due(&p, 200000 + SPOTIFY_POLL_KICK_MS, true), "after a command as fast as ever");
+    spotify_poll_begin(&p);
+    p.idle = true;
+    spotify_poll_done(&p, 201000, true, -1);
+    CHECK(!spotify_poll_due(&p, 201000 + SPOTIFY_POLL_MS - 1, true) && spotify_poll_due(&p, 201000 + SPOTIFY_POLL_MS, true), "and every 5 s for a while after it");
+    p.idle = true;
+    spotify_poll_done(&p, 200000 + SPOTIFY_POLL_AWAKE_MS, true, -1);
+    CHECK(!spotify_poll_due(&p, 200000 + SPOTIFY_POLL_AWAKE_MS + SPOTIFY_POLL_IDLE_MS - 1, true), "then the long interval again");
+    p.idle = false;
+    spotify_poll_done(&p, 300000, true, -1);
+    CHECK(spotify_poll_due(&p, 300000 + SPOTIFY_POLL_MS, true), "it plays: 5 s");
+    p.idle = true;
+    spotify_poll_done(&p, 400000, false, -1);
+    CHECK(spotify_poll_due(&p, 400000 + 2 * SPOTIFY_POLL_MS, true), "a failure is not the answer that nothing plays");
     /* 429: Retry-After wins over the normal interval, is capped, and a kick cannot break it */
     memset(&p, 0, sizeof(p));
     spotify_poll_done(&p, 50000, false, 20);
@@ -286,6 +433,29 @@ static void test_poll(void)
     CHECK(p.backoff_until_ms == 80000 + (int64_t)SPOTIFY_RETRY_AFTER_MAX_S * 1000, "retry-after capped");
     spotify_poll_done(&p, 90000, true, 5);   /* a success ends any back-off */
     CHECK(p.backoff_until_ms == 0, "success clears back-off");
+    /* the pause that another request was told of: what is shown gets too old meanwhile, although no poll failed */
+    memset(&p, 0, sizeof(p));
+    spotify_poll_done(&p, 100000, true, -1);
+    CHECK(!spotify_poll_lost(&p, 101000), "all is well");
+    spotify_poll_back_off(&p, 101000, 10);
+    CHECK(p.backoff_until_ms == 111000 && !spotify_poll_due(&p, 110999, true) && !spotify_poll_lost(&p, 101000), "a short pause");
+    spotify_poll_back_off(&p, 102000, 3600);
+    CHECK(spotify_poll_lost(&p, 102000) && !spotify_poll_due(&p, 200000, true), "a long one: the state is not known any more");
+    spotify_poll_back_off(&p, 103000, -1);
+    CHECK(p.backoff_until_ms == 102000 + 3600000, "never shorter");
+    memset(&p, 0, sizeof(p));
+    p.idle = true;
+    spotify_poll_done(&p, 100000, true, -1);
+    spotify_poll_back_off(&p, 110000, 3);
+    CHECK(!spotify_poll_lost(&p, 110000) && !spotify_poll_lost(&p, 120000) && !spotify_poll_lost(&p, 129999), "paused music and a pause that is over before the next poll");
+    spotify_poll_back_off(&p, 120000, 60);
+    CHECK(spotify_poll_lost(&p, 120000), "one that is not");
+    spotify_poll_kick(&p, 200000, SPOTIFY_POLL_KICK_MS);
+    CHECK(!spotify_poll_due(&p, 200100, true), "a command ended: not at once, when Spotify still reports the old state");
+    p.idle = true;
+    spotify_poll_reset(&p);
+    CHECK(spotify_poll_due(&p, 105000, true) && !spotify_poll_lost(&p, 105000) && !p.idle, "a new account does not wait for the old one");
+    memset(&p, 0, sizeof(p));
     spotify_poll_done(&p, 0, false, 0);
     CHECK(p.last_ms == 1, "time 0 never means never");
     spotify_poll_done(NULL, 0, true, 0);
@@ -311,14 +481,88 @@ static void test_poll(void)
     CHECK(spotify_poll_lost(&p, 32000), "a request that took too long");
 }
 
+/* REQ-0053 */
+static void test_covers(void)
+{
+    char url[200], name[48], art[SVC_IMG_URL_MAX];
+    CHECK(spotify_oembed_url("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", url, sizeof(url)) &&
+              !strcmp(url, "https://open.spotify.com/oembed?url=https%3A%2F%2Fopen.spotify.com%2Fplaylist%2F37i9dQZF1DXcBWIGoYBM5M"), "%s", url);
+    CHECK(!spotify_oembed_url("spotify:playlist:", url, sizeof(url)) && !spotify_oembed_url("spotify::x", url, sizeof(url)) &&
+              !spotify_oembed_url("spotify:playlist:a&b", url, sizeof(url)) && !spotify_oembed_url("spotify:a:b:c", url, sizeof(url)) &&
+              !spotify_oembed_url(NULL, url, sizeof(url)) && !spotify_oembed_url("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", url, 80), "not such a URI");
+    CHECK(spotify_parse_oembed("{\"title\":\"Jazz\",\"thumbnail_url\":\"https://i.scdn.co/image/a\"}", name, sizeof(name), art, sizeof(art)) &&
+              !strcmp(name, "Jazz") && !strcmp(art, "https://i.scdn.co/image/a"), "oembed");
+    CHECK(!spotify_parse_oembed("{\"title\":\"Jazz\",\"thumbnail_url\":null}", name, sizeof(name), art, sizeof(art)) && !strcmp(name, "Jazz") && !art[0],
+          "no picture");
+    CHECK(!spotify_parse_oembed("{\"thumbnail_url\":\"http://x/a\"}", name, sizeof(name), art, sizeof(art)) && !art[0], "only https");
+    CHECK(!spotify_parse_oembed("<html>", name, sizeof(name), art, sizeof(art)) && !spotify_parse_oembed(NULL, name, sizeof(name), art, sizeof(art)), "not JSON");
+
+    static spotify_cover_t c[3];
+    bool ask = false;
+    const spotify_cover_t *g = spotify_cover_get(c, 3, "a", 1000, 1, &ask);
+    CHECK(g && !g->art[0] && !g->name[0] && ask && spotify_cover_due(c, 3) == 0, "a new one is looked up");
+    CHECK(!spotify_cover_expired(c, 3, 1000), "already wanted: no redraw for it");
+    CHECK(spotify_cover_set(c, 3, "a", "Jazz", "https://1", 2000) && spotify_cover_due(c, 3) == -1, "found");
+    ask = false;
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", 3000, 2, &ask)->art, "https://1") && !strcmp(g->name, "Jazz") && !ask, "known: nobody is asked");
+    CHECK(!spotify_cover_set(c, 3, "a", "Jazz", "https://1", 4000), "the same: no redraw");
+    CHECK(spotify_cover_set(c, 3, "a", "Cool Jazz", "https://1", 4000) && !strcmp(g->name, "Cool Jazz"), "renamed");
+    const int64_t later = 4000 + SPOTIFY_COVER_FRESH_MS;
+    CHECK(!spotify_cover_expired(c, 3, later - 1) && spotify_cover_expired(c, 3, later) && !spotify_cover_expired(c, 3, later + 1), "one redraw when it is time");
+    CHECK(spotify_cover_due(c, 3) == -1, "not looked up while nothing on the screen asks for it");
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later, 3, &ask)->art, "https://1") && ask, "read again before the address expires, shown meanwhile");
+    CHECK(!spotify_cover_set(c, 3, "a", "", "", later) && !strcmp(g->name, "Cool Jazz"), "failed");
+    ask = false;
+    CHECK(!strcmp(spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS - 1, 4, &ask)->art, "https://1") && !ask, "what is known stays after a failure, with a pause");
+    CHECK(!spotify_cover_expired(c, 3, later + SPOTIFY_COVER_RETRY_MS - 1) && spotify_cover_expired(c, 3, later + SPOTIFY_COVER_RETRY_MS), "a redraw to try again");
+    spotify_cover_get(c, 3, "a", later + SPOTIFY_COVER_RETRY_MS, 5, &ask);
+    CHECK(ask, "tried again");
+    spotify_cover_set(c, 3, "a", NULL, NULL, 0);
+    spotify_cover_get(c, 3, "b", 0, 7, NULL);
+    CHECK(spotify_cover_set(c, 3, "b", "Name", "", 0) && !strcmp(c[1].name, "Name") && c[1].next_ms == SPOTIFY_COVER_RETRY_MS, "a name without a picture");
+    spotify_cover_get(c, 3, "c", 0, 8, NULL);
+    CHECK(!strcmp(c[0].uri, "a") && !strcmp(c[1].uri, "b") && !strcmp(c[2].uri, "c"), "free places first");
+    spotify_cover_get(c, 3, "a", 0, 9, NULL);
+    spotify_cover_get(c, 3, "d", 0, 10, NULL);
+    CHECK(!strcmp(c[1].uri, "d") && !c[1].name[0] && !c[1].art[0], "the longest unused one goes");
+    CHECK(!spotify_cover_set(c, 3, "b", "x", "https://2", 0), "an answer for one that is gone");
+    static spotify_cover_t p[2];
+    spotify_cover_get(p, 2, "slow", 0, 1, NULL);
+    spotify_cover_get(p, 2, "next", 0, 2, NULL);
+    spotify_cover_put_off(p, 2, "slow", 90000);
+    CHECK(spotify_cover_due(p, 2) == 1, "one that is put off lets the others go first");
+    spotify_cover_get(p, 2, "slow", 89999, 3, NULL);
+    CHECK(!p[0].want && !spotify_cover_expired(p, 2, 89999) && spotify_cover_expired(p, 2, 90000), "and comes back later");
+    spotify_cover_put_off(NULL, 2, "slow", 0);
+    CHECK(!spotify_cover_get(NULL, 3, "a", 0, 0, NULL) && !spotify_cover_get(c, 3, "", 0, 0, NULL) && spotify_cover_due(NULL, 3) == -1 &&
+              !spotify_cover_expired(NULL, 3, 0), "nothing");
+}
+
+/* REQ-0050: which playlist a knob shows while nobody chooses */
+static void test_idle_list(void)
+{
+    static const char P[] = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", A[] = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy", C[] = "chosen", F[] = "first";
+    CHECK(spotify_idle_list(P, false, C, F) == P, "the playlist that plays, also when it is in no list");
+    CHECK(spotify_idle_list(A, false, C, F) == C && spotify_idle_list(A, true, C, F) == A, "an album only when the knob has it in its list");
+    CHECK(spotify_idle_list("", true, C, F) == C && spotify_idle_list(NULL, false, C, F) == C, "nothing plays: the one chosen last");
+    CHECK(spotify_idle_list("", false, "", F) == F && spotify_idle_list("", false, NULL, F) == F, "nothing chosen yet: the first");
+    CHECK(!spotify_idle_list("", false, "", "")[0] && !spotify_idle_list(NULL, false, NULL, NULL)[0], "no list");
+}
+
 int main(void)
 {
+    test_covers();
+    test_idle_list();
     test_icons();
     test_op_state();
+    test_needs_device();
     test_caption();
     test_layout();
     test_urls();
     test_tracks();
+    test_songs();
+    test_op_expect();
+    test_asked();
     test_poll();
     printf("spotify_view_core: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

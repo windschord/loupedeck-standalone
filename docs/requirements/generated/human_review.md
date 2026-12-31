@@ -44,7 +44,31 @@
 | 未確認 | REQ-0041 | acceptance(実機で Spotify を再生し、音量のダイヤルを回す。次に、スマホなど別の機器で音量を変える, device) 未確認 |
 | 未確認 | REQ-0042 | acceptance(実機で、Spotify の再生のキーをオン・オフを切り替えるキーに設定し、再生、一時停止、Spotify との連携の解除を順に行う, device) 未確認 |
 | 未確認 | REQ-0043 | acceptance(設定ファイルのない SD カードを挿して、実機を起動する。次に、自分の設定が入ったカードで起動する, device) 未確認 |
+| 検証手段の確認 | REQ-0044 | review(components/spotify の redirect URI が 127.0.0.1 のままで、許可コードを受け取る入口が POST /api/services/<id>/auth/finish だけであることをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 要求の確定待ち | REQ-0045 | draft のまま。active にするか判断が必要 |
+| 未確認 | REQ-0046 | acceptance(実機で Spotify を再生しながら、プレイリストのノブを回して5秒待つ。次に、もう一度回して押す, device) 未確認 |
+| 未確認 | REQ-0047 | acceptance(実機で、プレイリストのノブと曲のノブを同じページの別々の位置に置く。プレイリストのノブを回し、押さずに曲のノブを回して、押す。次に、Spotify が作ったプレイリストを候補にして同じ操作をする, device) 未確認 |
+| 検証手段の確認 | REQ-0048 | review(main/main.c の redraw_all と on_ld_event が、選んでいる候補を参照しないことをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0048 | acceptance(実機で、再生のキーとプレイリストのノブを同じページに置き、ノブを回して候補を出したまま、再生のキーを押す, device) 未確認 |
+| 未確認 | REQ-0049 | acceptance(実機で、音量の役割だけのノブに、再生と一時停止を切り替えるアクションを押し込みとして設定し、再生中に2回押す, device) 未確認 |
+| 未確認 | REQ-0050 | acceptance(実機を再起動し、プレイリストのノブと曲のノブを、どちらも回さずに見る。次に、それぞれを回して、少し待ち、候補を押して決める。最後に、役割を2つ割り当てたノブを、回さずに押して切り替える, device) 未確認 |
 | 検証手段の確認 | REQ-0051 | review(main/main.c の app_main が、nvs_keep_init と storage_mount の後、保存したデータを使うものを起動する前に、古いファームウェアかどうかを確かめて止めることをコードで確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0051 | manual(docs/TESTING.md 7章の「古いファームウェアを止める」と「NVS の形式が新しすぎる時」の手順で、キーに案内が出て Web UI につながらないこと、新しいほうを書き込み直すと設定・パスワード・連携がそのまま使えること、開発中のビルドは止まらないことを確認する, device) 未確認 |
 | 未確認 | REQ-0052 | manual(実機で、バックアップファイルの config の format を 99 に書き換えて読み込み、ファームウェアを新しくしてから読み込み直す案内が出て、今の設定が変わらないことを確認する, device) 未確認 |
+| 未確認 | REQ-0053 | acceptance(実機で、四辺に模様か文字のあるジャケットのプレイリストを、ラベルのあるキーと、上・中・下のノブに割り当てる。正面と、普段座る位置から見る, device) 未確認 |
+| 未確認 | REQ-0054 | acceptance(Web UI で、ラベルもアイコンも付けずに、キーに「次の曲」、ノブに Spotify のプレイリストを割り当てて「反映」を押す, manual) 未確認 |
 | 未確認 | REQ-0055 | manual(docs/TESTING.md 7章の「NVS に保存できない時の表示」の手順で、Web UI の上と本体のキーに、保存できないことと次にすることが読める形で出ることを確認する, device) 未確認 |
+| 未確認 | REQ-0056 | acceptance(実機で、キーに大きさ「小」で「Meeting」「Speaker」、大きさ「中」で「Smart Home」「SmartHome」と設定し、ノブに大きさ「小」で「Volume」を、文字だけ、内蔵アイコン付き、値のバー付きで設定して、普段座る位置から見る。日本語のフォントを入れて、もう一度見る, device) 未確認 |
+| 検証手段の確認 | REQ-0057 | review(ファームウェアのビルドの CI（build.yml）で、scripts/check_label_font.py が、Web 画面の文字の幅と行の高さを、ファームウェアに入るフォントと比べる) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0057 | acceptance(ブラウザで Web 画面を開き、キーのラベルを「SmartHome」「Living Room Light」、ノブのラベルを「Dimmer」にして保存し、本体と見比べる, device) 未確認 |
+| 検証手段の確認 | REQ-0058 | review(main/main.c の in_use と components/render/render.c の put_run が、流す名前を、今の曲、選んでいる候補、操作しているキーとノブの名前だけに絞ることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0058 | acceptance(実機で、収まらない長さの日本語と英語の曲を再生し、ノブの横と、再生中の曲のキーを見る。次に、プレイリストのノブを回して長い名前の候補で止める。最後に、大きさ「中」で「Living Room Ceiling Light Switch」と付けたキーに触れて、すぐ離す。流れている間に、音量のノブを回し、別のキーを押す, device) 未確認 |
+| 検証手段の確認 | REQ-0059 | review(components/services/svc_img.c の card_worker と net_worker が、カードにある画像を取得の終わりを待たずに読み、カードへの書き込みを取得した時だけ行い、失敗しても設定の保存に関わる処理を呼ばないことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0059 | acceptance(実機で、プレイリストのノブを端まで回して、初めてのジャケットが出るまでを見る。次に、逆に回して戻る。1 分待って電源を入れ直し、時計が合ってから同じように回す。最後に連携を解除し、SD カードの loupedeck/cache を見る, device) 未確認 |
+| 検証手段の確認 | REQ-0060 | review(components/actions/actions.c が、キューに入れる前に queued(on) を、実行し終わった時と入れられなかった時に queued(off) を呼び、components/spotify/spotify.c の sp_queued と optimistic が、失敗した時に元の状態へ戻すことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0060 | acceptance(実機で、オン・オフを切り替えるキーにしたシャッフルと再生を押す。次に、ルーターの電源を抜いて、30 秒以内にもう一度押す, device) 未確認 |
+| 検証手段の確認 | REQ-0061 | review(components/spotify/spotify.c で、Spotify への要求がどれも api か fetch_cover を通り、トークンの更新と oEmbed を含む 429 の答えのたびに back_off を呼び、poll_once、lists_work、songs_work、covers_work が、その時刻まで要求を送らないことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 検証手段の確認 | REQ-0062 | review(components/spotify/spotify.c の no_device が、状態を読めていない時と古い時に偽になることを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0062 | acceptance(実機で、Spotify をどの機器でも開いていない状態にして、Music のページを見る。音量のノブを回し、シャッフルのキーを押す。次に、スマホで Spotify を開いて、Player のノブで選ぶ, device) 未確認 |
+| 検証手段の確認 | REQ-0063 | review(components/render/render.c の render_key_face が、サービスのアイコンを、設定した内蔵アイコンと同じ draw_icon_key で描くことを、コードで確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 未確認 | REQ-0063 | acceptance(実機で、ラベルもアイコンもない Spotify のキー（再生、シャッフル、曲の一覧）と、アイコンのない音量のノブを設定し、最初から入っている設定のページと見比べる。シャッフルを切り替え、曲の一覧を開く, device) 未確認 |
