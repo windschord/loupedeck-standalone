@@ -64,6 +64,14 @@ void spotify_last_error(char *out, size_t len)
     svc_last_error(&SPOTIFY, out, len);
 }
 
+/* The list of the players was read before: none of them is the one that plays now. CACHE_LOCK held. */
+static void forget_active(void)
+{
+    for (int i = 0; i < s_ndev; i++) {
+        s_dev[i].active = false;
+    }
+}
+
 /* REQ-0061: Spotify said that there is no player to control. Known at once, without asking for the state. */
 static void set_noactive(void)
 {
@@ -75,6 +83,7 @@ static void set_noactive(void)
     s_np_valid = true;
     s_np_us = s_np_read_us = esp_timer_get_time();
     s_np_gen = gen;
+    forget_active();
     CACHE_UNLOCK();
 }
 
@@ -194,6 +203,9 @@ static esp_err_t fetch_state(spotify_np_t *out)
     s_np_valid = true;
     s_np_us = s_np_read_us = esp_timer_get_time();
     s_np_gen = gen;
+    if (!np.active) {
+        forget_active();
+    }
     CACHE_UNLOCK();
     if (out) {
         *out = np;
@@ -1688,9 +1700,6 @@ static void worker(void *arg)
         if ((tl_wait || more) && wait > 100) {
             wait = 100;
         }
-        if (dark && wait > SPOTIFY_POLL_MS) {
-            wait = SPOTIFY_POLL_MS;
-        }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait > 0 ? wait : 20));
     }
 }
@@ -1793,6 +1802,9 @@ static int sp_dial_step(const svc_service_t *s, int knob, const svc_mode_t *m, c
     }
     if (e == ESP_OK) {
         poll_kick();   /* the state shown on a key / side screen changed (volume, position, track) */
+    } else if (no_device()) {   /* the others show the reason, too, at once */
+        ui_changed();
+        poll_kick();
     }
     return e == ESP_OK ? 0 : (int)e;
 }
@@ -2078,8 +2090,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
         } else if (s_np_valid && s_np.active && s_np.device[0]) {
             view_name(out, s_np.device);
         } else {
-            /* the list is only read when the knob needs it: it may still name a player that is gone */
-            const int a = none_active() ? -1 : spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
+            const int a = spotify_active_device(s_dev, s_ndev > 0 ? s_ndev : 0);
             if (a >= 0) {
                 view_name(out, s_dev[a].name);
             } else {
