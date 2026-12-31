@@ -71,20 +71,6 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           scripts/build_flash_encryption.sh /tmp/flashenc
-      - name: TEMPORARY measurements
-        if: always()
-        shell: bash {0}
-        run: |
-          . $IDF_PATH/export.sh > /dev/null 2>&1
-          d=/tmp/xe; mkdir -p $d; printf 'CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y\nCONFIG_BOOTLOADER_LOG_LEVEL_ERROR=y\n' > $d/m
-          idf.py -B $d -DIDF_TARGET=esp32p4 -DSDKCONFIG=$d/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.flashenc;$d/m" bootloader > /tmp/xe.txt 2>&1
-          echo "MEASURE ERROR $(grep -c LOG_LEVEL_ERROR=y $d/sdkconfig) $(ls -l $d/bootloader/bootloader.bin | awk '{print $5}')"
-          N=$IDF_PATH/components/nvs_flash; echo "NVSPAGE"; sed -n '/Page::mLoadEntryTable/,/^}/p' $N/src/nvs_page.cpp; echo "NVSREAD"; sed -n '/Page::readEntry(/,/^}/p' $N/src/nvs_page.cpp; echo "ENCPART"; sed -n '/NVSEncryptedPartition::read/,/^}/p' $N/src/nvs_encrypted_partition.cpp
-          echo "KCONFIG"; grep -rn -A14 "config SECURE_FLASH_REQUIRE_ALREADY_ENABLED\|config SPIRAM_ENC_EXEMPT\|config SECURE_FLASH_ENCRYPT_ONLY_IMAGE" $IDF_PATH/components --include=Kconfig* | cut -c1-220
-          echo "PSRAMENC"; grep -rln "spiram.*encrypt\|psram.*encrypt\|SPIRAM_ENC" $IDF_PATH/components/esp_psram $IDF_PATH/components/esp_mm $IDF_PATH/components/bootloader_support/src | head; grep -rn "encrypt" $IDF_PATH/components/esp_psram/*.c $IDF_PATH/components/esp_psram/system_layer/*.c | head -20
-          echo "CONTENTS"; sed -n '/^esp_err_t esp_flash_encrypt_contents/,/^}/p;/^static esp_err_t encrypt_bootloader/,/^}/p;/^static esp_err_t encrypt_partition(/,/^}/p;/^esp_err_t esp_flash_encrypt_enable/,/^}/p' $IDF_PATH/components/bootloader_support/src/flash_encryption/flash_encrypt.c
-          grep -n "esp_flash_encryption_set_release_mode" -A60 $IDF_PATH/components/bootloader_support/src/flash_encrypt.c | head -90
-          true
       - name: Collect dependency lock (resolved versions)
         if: always()
         run: cp dependencies.lock dependencies.lock.txt 2>/dev/null || echo "no dependencies.lock" > dependencies.lock.txt

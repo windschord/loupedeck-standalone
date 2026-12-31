@@ -9,6 +9,11 @@ if grep -Eq '^CONFIG_(SECURE_FLASH_ENC_ENABLED|SECURE_BOOT|NVS_ENCRYPTION)=y' sd
     echo "::error::the normal build has a security feature that changes the chip for good"
     exit 1
 fi
+rows() { sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$1"; }
+if ! diff <(rows partitions.csv) <(rows partitions_flashenc.csv | grep -v '^nvs_keys,'); then
+    echo "::error::partitions_flashenc.csv is not partitions.csv plus nvs_keys"
+    exit 1
+fi
 for mode in DEVELOPMENT RELEASE; do
     b=$out/$mode
     mkdir -p "$b"
