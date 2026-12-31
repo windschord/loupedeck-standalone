@@ -416,6 +416,7 @@ static int small_h(void)
 #define KEY_EDGE 7
 #define SIDE_EDGE 7        /* left and right */
 #define SIDE_EDGE_Y 8
+#define SIDE_VISIBLE 6     /* left and right: what the frame hides */
 /* Smallest size (rt_fit()): a name, of the user's or from a service, keeps its size, is broken inside a word where it must be, and loses its end when
  * that is not enough; the words and numbers of the device itself
  * get as small as it takes to be whole. */
@@ -789,19 +790,6 @@ static void put_line(lv_obj_t *root, const surface_t *sf, const char *text, int 
     put_small(root, sf, text, min, color, x, y, w, small_h(), align);
 }
 
-/* A number from fit_number() in a line of the small font at x, y. */
-static void put_number(lv_obj_t *root, const surface_t *sf, const char *num, int size, lv_color_t color, int x, int y, int w, lv_text_align_t align)
-{
-    if (size < 0) {
-        size = 0;
-    }
-    lv_obj_t *lb = new_label(root, sf, w, size, num, false);
-    lv_label_set_long_mode(lb, LV_LABEL_LONG_CLIP);
-    lv_obj_set_style_text_color(lb, color, 0);
-    lv_obj_set_style_text_align(lb, align, 0);
-    lv_obj_set_pos(lb, x, y + (small_h() - line_h(size)) / 2 - line_up(size));
-}
-
 /* REQ-0040: built-in icon with the label below it, small: in one line, or in the room below an icon that stands at the top */
 static void draw_icon_key(lv_obj_t *root, const surface_t *sf, const builtin_icon_t *ic, const char *label)
 {
@@ -942,7 +930,7 @@ static void draw_art_side(lv_obj_t *root, const surface_t *sf, const char *label
 }
 
 /* REQ-0040 / REQ-0041: side screen with a built-in icon. The symbol a service dial sends as its first line is left out (the icon
- * takes its place). Without a value: icon, text below. With a value: icon, number beside it, label, and the amount as a bar. */
+ * takes its place). Without a value: icon, text below. With a value: icon, the number large, and the amount as a bar. */
 static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_icon_t *ic, const char *label)
 {
     const lv_color_t color = sf->dimmed ? DIM_GREY : lv_color_make(sf->ir, sf->ig, sf->ib);
@@ -987,43 +975,37 @@ static void draw_icon_side(lv_obj_t *root, const surface_t *sf, const builtin_ic
         }
         return;
     }
+    /* REQ-0041: with a number no label: the icon tells what it is */
     const lv_color_t track = lv_color_make(0x33, 0x36, 0x3d);
-    char num[16];
+    int nx = SIDE_VISIBLE, nw = sf->w - 2 * SIDE_VISIBLE, top = SIDE_EDGE_Y, bottom = sf->h - SIDE_EDGE_Y;   /* the outer digits keep their own distance */
     if (sf->bar == CONFIG_BAR_VERTICAL) {
-        const int bw = 8, bx = sf->w - bw - SIDE_EDGE, bh = sf->h - 2 * SIDE_EDGE_Y, n = ld_bar_fill(sf->value, sf->vmin, sf->vmax, bh);
-        new_rect(root, bx, SIDE_EDGE_Y, bw, bh, track);
+        const int bw = 8, bx = sf->w - bw - SIDE_EDGE, bh = bottom - top, n = ld_bar_fill(sf->value, sf->vmin, sf->vmax, bh);
+        new_rect(root, bx, top, bw, bh, track);
         if (n > 0) {
-            new_rect(root, bx, SIDE_EDGE_Y + bh - n, bw, n, color);
+            new_rect(root, bx, top + bh - n, bw, n, color);
         }
-        put_icon(root, ic, BUILTIN_ICON_SMALL, color, (SIDE_EDGE + bx - BUILTIN_ICON_SMALL) / 2, 14);
-        const int nw = bx - SIDE_EDGE - 1, size = fit_number(num, sizeof(num), sf->value, RT_14, nw);
-        put_number(root, sf, num, size, text_color, SIDE_EDGE, 52, nw, LV_TEXT_ALIGN_CENTER);
-        return;
-    }
-    const int ix = SIDE_EDGE - 2;   /* the drawing itself starts 2 px inside its square */
-    const int nx = ix + BUILTIN_ICON_SMALL, beside = sf->w - SIDE_EDGE - nx, size = fit_number(num, sizeof(num), sf->value, RT_14, beside);
-    put_icon(root, ic, BUILTIN_ICON_SMALL, color, ix, 7);
-    if (size >= 0) {
-        put_number(root, sf, num, size, text_color, nx, 7 + (BUILTIN_ICON_SMALL - lh) / 2, beside, LV_TEXT_ALIGN_RIGHT);
-    } else {
-        fit_number(num, sizeof(num), sf->value, RT_14, w);   /* too wide for its place: in the line of the label */
-        text = num;
-    }
-    char head[48];
-    snprintf(head, sizeof(head), "%.*s", (int)rt_first_line_len(text), text);
-    const int y = 47 - (44 - lh) / 2;   /* one line at 47, or two between the icon and the bar */
-    if (text == num || (service && !sf->name)) {
-        put_line(root, sf, head, WORDS, text_color, SIDE_EDGE, 47, w, LV_TEXT_ALIGN_CENTER);
-    } else if (!put_long(sf, head, &(place_t){ RT_14, text_color, behind(sf, false), SIDE_EDGE, y, w, 44, CONFIG_LABEL_CENTER, .own = !service })) {
-        put_small(root, sf, head, NAME, text_color, SIDE_EDGE, y, w, 44, LV_TEXT_ALIGN_CENTER);
-    }
-    if (sf->bar == CONFIG_BAR_HORIZONTAL) {
-        const int n = ld_bar_fill(sf->value, sf->vmin, sf->vmax, w);
-        new_rect(root, SIDE_EDGE, sf->h - 15, w, 7, track);
+        nw = bx - 1 - nx;
+    } else if (sf->bar == CONFIG_BAR_HORIZONTAL) {
+        const int bh = 7, n = ld_bar_fill(sf->value, sf->vmin, sf->vmax, w);
+        new_rect(root, SIDE_EDGE, bottom - bh, w, bh, track);
         if (n > 0) {
-            new_rect(root, SIDE_EDGE, sf->h - 15, n, 7, color);
+            new_rect(root, SIDE_EDGE, bottom - bh, n, bh, color);
         }
+        bottom -= bh;
     }
+    char num[16];
+    /* the size at which the ends of the range fit, too: it does not change while the knob is turned */
+    int size = fit_number(num, sizeof(num), sf->vmin, RT_28, nw);
+    size = fit_number(num, sizeof(num), sf->vmax, size < 0 ? 0 : size, nw);
+    size = fit_number(num, sizeof(num), sf->value, size < 0 ? 0 : size, nw);
+    size = size < 0 ? 0 : size;
+    /* a line of the large font under the icon, whatever the size: neither moves when a digit more makes the number smaller */
+    const int nh = line_h(RT_28), space = (bottom - top - BUILTIN_ICON_SMALL - nh) / 3;   /* above, between and below */
+    put_icon(root, ic, BUILTIN_ICON_SMALL, color, nx + (nw - BUILTIN_ICON_SMALL) / 2, top + space);
+    lv_obj_t *lb = new_label(root, sf, nw, size, num, false);
+    lv_label_set_long_mode(lb, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_color(lb, text_color, 0);
+    lv_obj_set_pos(lb, nx, bottom - space - (nh + line_h(size)) / 2 - line_up(size));
 }
 
 /* Start with an empty screen in the background colour; returns the w x h container to draw into: alignment is relative to it, not to the
