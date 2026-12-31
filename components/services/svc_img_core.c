@@ -81,8 +81,18 @@ bool svc_img_fit_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int 
 
 uint64_t svc_img_key(const char *url)
 {
+    static const char *const CDN[] = { ".scdn.co", ".spotifycdn.com" };
     uint64_t h = 1469598103934665603ULL;
-    for (const unsigned char *p = (const unsigned char *)(url ? url : ""); *p; p++) {
+    const char *name = url ? url : "";
+    const char *path = strncmp(name, "https://", 8) == 0 ? strchr(name + 8, '/') : NULL;
+    for (size_t i = 0; path && i < sizeof(CDN) / sizeof(CDN[0]); i++) {
+        const size_t n = strlen(CDN[i]);
+        if ((size_t)(path - name) > 8 + n && !strncmp(path - n, CDN[i], n)) {
+            name = path;
+            break;
+        }
+    }
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
         h = (h ^ *p) * 1099511628211ULL;
     }
     return h ? h : 1;
@@ -165,7 +175,7 @@ void svc_imgq_drop(svc_imgq_t *q, int chooser, uint64_t keep)
     }
 }
 
-bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *url, int chooser)
+bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const char *url, int chooser)
 {
     if (chooser) {
         svc_imgq_drop(q, chooser, key);
@@ -190,7 +200,6 @@ bool svc_imgq_put(svc_imgq_t *q, uint64_t key, const void *owner, const char *ur
     memmove(&q->j[at + 1], &q->j[at], sizeof(q->j[0]) * (size_t)(q->n - at));
     q->n++;
     q->j[at].key = key;
-    q->j[at].owner = owner;
     q->j[at].chooser = chooser;
     snprintf(q->j[at].url, sizeof(q->j[at].url), "%s", url);
     return true;

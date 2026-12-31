@@ -934,6 +934,13 @@ static void test_token_and_error_json(void)
 
 static void test_deadline_and_tail(void)
 {
+    char host[SVC_HOST_MAX], big[SVC_HOST_MAX + 16];
+    CHECK(svc_url_host("https://i.scdn.co/image/a", host, sizeof(host)) && !strcmp(host, "i.scdn.co"), "host");
+    CHECK(svc_url_host("https://a.example:8443?x=/", host, sizeof(host)) && !strcmp(host, "a.example:8443"), "with a port, without a path");
+    CHECK(!svc_url_host("http://i.scdn.co/", host, sizeof(host)) && !svc_url_host("https:///x", host, sizeof(host)) &&
+          !svc_url_host("https://u@h/x", host, sizeof(host)) && !svc_url_host(NULL, host, sizeof(host)), "no plain host of an https URL");
+    snprintf(big, sizeof(big), "https://%0*d/", SVC_HOST_MAX, 1);
+    CHECK(!svc_url_host(big, host, sizeof(host)), "never cut: another host would be meant");
     CHECK(svc_time_left_ms(0, 0, 15000, 5000) == 5000, "full per-op budget at the start");
     CHECK(svc_time_left_ms(0, 11000 * 1000LL, 15000, 5000) == 4000, "remaining time caps the per-op budget");
     CHECK(svc_time_left_ms(0, 15000 * 1000LL, 15000, 5000) == 0 && svc_time_left_ms(0, 99000 * 1000LL, 15000, 5000) == 0, "deadline passed");

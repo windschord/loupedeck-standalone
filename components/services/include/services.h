@@ -55,6 +55,7 @@ typedef struct {
     char *body;        /* malloc'd, NUL terminated (may be empty) */
     size_t len;
     int retry_after;   /* seconds; -1 = absent / not a plain number of seconds (unknown) */
+    int connect_ms;    /* how long connecting took; -1 = an open connection was used */
 } svc_resp_t;
 void svc_resp_free(svc_resp_t *r);
 /** One HTTPS request (certificate bundle verified, 5 s per socket operation and a hard 15 s for the whole request: it runs on a helper task and returns ESP_ERR_TIMEOUT at the deadline whatever
@@ -74,15 +75,17 @@ esp_err_t svc_api_call(const svc_service_t *s, svc_http_method_t m, const char *
  *  deadline_us: absolute esp_timer time (0 = the standard 15 s). The caller holds the io lock of the service it works for. */
 esp_err_t svc_http_get_limited(const char *url, size_t max_bytes, int64_t deadline_us, svc_resp_t *r);
 
-/* ---- images (cover art): fetch + JPEG decode + fit to a key + small PSRAM cache, shared by all services ---- */
+/* ---- images (cover art): fetch + JPEG decode + fit to a key + cache in PSRAM and on the SD card (REQ-0059), shared by all services ---- */
 
 /** The picture behind `url` as a SVC_FACE_W x SVC_FACE_H RGB565 LE image: copied to out (SVC_FACE_PIXELS) and true when it is in
- *  the cache. Otherwise false and a background fetch is queued (once; a failed URL is retried after a minute), run under
- *  `owner`'s io lock, and a redraw is requested when it arrives. Never blocks on the network. */
-bool svc_image_get(const svc_service_t *owner, const char *url, uint16_t *out);
+ *  the memory. Otherwise false, it is read from the card or fetched in the background (once; a failed URL is retried after a minute), and a
+ *  redraw is requested when it arrives. Never blocks. */
+bool svc_image_get(const char *url, uint16_t *out);
 /** svc_image_get() for the picture of a candidate that knob (> 0) is choosing: fetched before all others that wait, once the knob rests. */
-bool svc_image_get_choosing(const svc_service_t *owner, const char *url, uint16_t *out, int knob);
-/** Cached? (no copy, no fetch) */
+bool svc_image_get_choosing(const char *url, uint16_t *out, int knob);
+/** The account behind the pictures changed: drop them, those on the card too. */
+void svc_image_forget(void);
+/** In the memory? (no copy, no fetch) */
 bool svc_image_cached(const char *url);
 
 /* ---- keys (main.c) ---- */

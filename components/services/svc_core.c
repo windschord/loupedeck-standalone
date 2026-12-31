@@ -1327,6 +1327,20 @@ void svc_parse_api_error(const char *json, char *out, size_t cap)
     cJSON_Delete(root);
 }
 
+bool svc_url_host(const char *url, char *out, size_t cap)
+{
+    if (!url || strncmp(url, "https://", 8) != 0) {
+        return false;
+    }
+    const size_t n = strcspn(url + 8, "/?#");
+    if (n == 0 || n >= cap || memchr(url + 8, '@', n)) {
+        return false;
+    }
+    memcpy(out, url + 8, n);
+    out[n] = 0;
+    return true;
+}
+
 int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_ms)
 {
     int64_t left = (int64_t)total_ms - (now_us - start_us) / 1000;

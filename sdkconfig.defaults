@@ -33,6 +33,9 @@ CONFIG_HTTPD_MAX_URI_LEN=512
 CONFIG_ETH_ENABLED=y
 CONFIG_ETH_USE_ESP32_EMAC=y
 
+# HTTPS connections that stay open for the next download (components/services/services.c, KEEP_MAX) come on top of the web server's
+CONFIG_LWIP_MAX_SOCKETS=16
+
 # mDNS
 CONFIG_MDNS_MAX_SERVICES=4
 

@@ -97,7 +97,6 @@ static uint32_t fnv(const char *s)
 /* The pictures beside the texts of the active page's dials: written by this task, read by the UI task when it draws. */
 typedef struct {
     int page;                      /* -1 = nothing */
-    const svc_service_t *svc;
     bool choosing, art, tag;
     char url[SVC_IMG_URL_MAX];
 } side_t;
@@ -118,7 +117,6 @@ static void side_set(const dial_t *d, const svc_view_t *v, bool choosing)
         return;
     }
     o->page = d->page;
-    o->svc = d->svc;
     o->choosing = choosing;
     o->art = v->art;
     o->tag = v->art && !choosing && d->st.n > 1;
@@ -162,7 +160,7 @@ bool services_side_face(int knob, uint16_t bg565, uint16_t *work, uint16_t *img,
     out->art = o.art;
     out->tag = o.tag;
     if (o.art && o.url[0]) {
-        out->has_image = (o.choosing ? svc_image_get_choosing(o.svc, o.url, work, knob) : svc_image_get(o.svc, o.url, work));
+        out->has_image = (o.choosing ? svc_image_get_choosing(o.url, work, knob) : svc_image_get(o.url, work));
         out->sig = fnv(o.url);
     }
     if (out->has_image) {

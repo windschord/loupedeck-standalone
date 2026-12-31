@@ -27,5 +27,9 @@ else
     cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" \
        "$here/test_svc_img_core.c" "$here/../svc_img_core.c" -o "$out/test_svc_img_core"
 fi
+# shellcheck disable=SC2086
+cc -std=gnu99 $flags -Wall -Wextra -Werror -I"$here/../include" -I"$here/../../storage/include" -I"$here/../../config/test/stubs" \
+   "$here/test_svc_img_card.c" "$here/../svc_img_card.c" -o "$out/test_svc_img_card"
 "$out/test_svc_core"
 "$out/test_svc_img_core"
+(cd "$out" && ./test_svc_img_card)
