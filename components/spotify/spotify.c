@@ -1479,9 +1479,9 @@ static bool np_changed(const spotify_np_t *a, const spotify_np_t *b)
 static void state_lost(void)
 {
     CACHE_LOCK();
-    const bool shown = s_np_shown_valid || s_np_valid;   /* a dial or a script may have read it again */
+    const bool shown = s_np_shown_valid || s_np_valid || s_np_dropped;   /* a dial or a script may have read it again */
     s_np_valid = false;
-    s_np_shown_valid = false;
+    s_np_shown_valid = s_np_dropped = false;
     CACHE_UNLOCK();
     if (shown) {
         ui_changed();
