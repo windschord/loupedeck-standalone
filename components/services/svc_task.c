@@ -146,9 +146,10 @@ void services_fit_art(const uint16_t *face, uint16_t *out, int size, uint16_t bg
     }
 }
 
-bool services_side_name(int knob, char *run, size_t cap)
+bool services_side_name(int knob, char *run, size_t cap, bool *candidate)
 {
     run[0] = 0;
+    *candidate = false;
     if (knob < 1 || knob >= KNOBS || !s_side_mx) {
         return false;
     }
@@ -156,6 +157,7 @@ bool services_side_name(int knob, char *run, size_t cap)
     xSemaphoreTake(s_side_mx, portMAX_DELAY);
     if (s_side[knob].page >= 0 && s_side[knob].page == config_active_page()) {
         name = s_side[knob].name;
+        *candidate = s_side[knob].choosing;
         strlcpy(run, s_side[knob].run.text, cap);
     }
     xSemaphoreGive(s_side_mx);
