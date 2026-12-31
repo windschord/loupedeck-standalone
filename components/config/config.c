@@ -864,6 +864,14 @@ bool config_get_knob_display(int page, int knob_id, config_knob_disp_t *out)
     return out->present;
 }
 
+bool config_get_knob_source(int page, int knob_id, config_knob_source_t *out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool has = config_knob_source_from_json(find_idx(cJSON_GetObjectItem(page_at(page), "knobs"), knob_id), out);
+    xSemaphoreGive(s_lock);
+    return has;
+}
+
 static cJSON *dup_item(const cJSON *it)
 {
     return (it && cJSON_IsObject(it)) ? cJSON_Duplicate(it, true) : NULL;

@@ -818,7 +818,7 @@ requirements:
       why: 音量が今どのくらいかを、回す前にひと目で分かるようにするため
       source: 2026-12-23 の所有者の決定（音量は、見本の案3のように実際のバーを表示する）、2026-12-31 の所有者の決定（アイコンと数字が出ていれば、説明の文字はいらない）
       decided_at: "2026-12-23"
-      tradeoff: 同じアイコンのノブを並べると、数字が出ている間は、どちらがどちらか文字では分からない。アイコンか色を変えて見分ける。アイコンのないノブでは、何の数字か分からなくなるので、ラベルを残す。量が分かるのは、Spotify の音量のダイヤルと、スクリプトが ld.knob_value() で渡した値だけ。PC の音量は PC エージェントが値を送らないため、バーを表示しない
+      tradeoff: 同じアイコンのノブを並べると、数字が出ている間は、どちらがどちらか文字では分からない。アイコンか色を変えて見分ける。アイコンのないノブでは、何の数字か分からなくなるので、ラベルを残す。量が分かるのは、Spotify の音量のダイヤル、MQTT で届く値（REQ-0065）、スクリプトが ld.knob_value() で渡した値だけ。PC の音量は PC エージェントが値を送らないため、バーを表示しない
     verification:
       - kind: test
         ref: components/config/test/test_config.c::test_builtin_icon_refs
@@ -1219,6 +1219,34 @@ requirements:
       - kind: acceptance
         ref: 実機で、ラベルもアイコンもない Spotify のキー（再生、シャッフル、曲の一覧）と、アイコンのない音量のノブを設定し、最初から入っている設定のページと見比べる。シャッフルを切り替え、曲の一覧を開く
         observable: アイコンの大きさと位置が、ほかのキーとノブと同じ。シャッフルがオンの間はキー全体が緑で、右上に点が付く。音量の数字とバーは、アイコンを設定したノブと同じ大きさ。曲の一覧は、ジャケットが届く前も後も、曲名の位置が変わらない
+        method: device
+  - id: REQ-0065
+    title: MQTT で届く値の表示
+    statement: 利用者がノブに「今の値が届くトピック」を設定した時、システムは、そこに届いた最新の値を、設定した最小と最大に合わせた数字とバーで、ノブの横の画面に表示しなければならない。値がまだ届いていない間、MQTT のサーバーとつながっていない間、届いたものが数でない時は、数字もバーも表示してはならない。届いた値によって、キーやノブの動作を実行してはならない
+    type: functional
+    status: active
+    priority: must
+    stories:
+      - US-004
+    depends_on:
+      - REQ-0041
+    rationale:
+      why: 照明や温度は、壁のスイッチやスマホからも変わるので、本体の数字は、どこで変えても機器の今の値であるべきため。受け取るだけの設定が、機器を動かすきっかけになってはならない
+      source: 2027-01-01 の所有者の決定（照明の明るさと温度は MQTT で受け取る）。文は所有者の承認待ち
+      decided_at: "2027-01-01"
+      tradeoff: サーバーが黙って落ちた時は、気づくまで（30秒ほど）前の数字が残る。機器だけが止まった時は、機器かホームオートメーションが「分からない」と知らせない限り、本体には分からない。何台もの値が混ざるので、トピックにワイルドカードは使えない。JSON で一部の項目だけが届く機器があるので、設定した項目のない JSON では前の値を残す
+    verification:
+      - kind: test
+        ref: components/actions/test/test_mqtt_value.c::test_values
+      - kind: test
+        ref: components/actions/test/test_mqtt_value.c::test_parse
+      - kind: test
+        ref: components/config/test/test_config.c::test_knob_value
+      - kind: review
+        ref: components/actions/act_mqtt.c の on_event が、届いた値を覚えて描き直しを頼むだけで、アクションを実行しないことと、切断で値を忘れることを、コードで確認する
+      - kind: acceptance
+        ref: 実機で、ノブに照明の明るさのトピックを設定し、スマホから明るさを変える。次に、MQTT のサーバーを止める
+        observable: 数字とバーが、変えた明るさに合う。サーバーを止めると、数字とバーが消えて名前に戻る
         method: device
   - id: REQ-0055
     title: 本体に保存できない時の知らせ

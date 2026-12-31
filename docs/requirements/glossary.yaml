@@ -54,6 +54,7 @@ policy:
     - components/upgrade
     - components/webui
   trace_tests:
+    - components/actions/test
     - components/loupedeck/test
     - components/script/test
     - components/render/test

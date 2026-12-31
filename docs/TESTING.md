@@ -46,7 +46,8 @@ components/render/test/run_host_test.sh          # ラベルの純粋ヘルパ (
 components/backup/test/run_host_test.sh        # 設定バックアップ (base64、連携情報の封筒、AES-256-GCM の既知解、改ざん検出)。docs/BACKUP.md
 components/pclink/test/run_host_test.sh         # PC エージェントとの接続 (暗号、WebSocket、プロトコル、ペアリング記録)
 components/ipscreen/test/run_host_test.sh       # 本体の IP アドレスの画面 (開閉の判定、キーごとの表示)
-scripts/host_tests_hardening.sh                 # storage / crashlog / config / web UI / auth / services / spotify / render / backup / ipscreen の各テスト
+components/actions/test/run_host_test.sh        # MQTT で届く値 (数の読み方、JSON の項目、分かれて届くもの、つながりが切れた時)
+scripts/host_tests_hardening.sh                 # storage / crashlog / config / actions / web UI / auth / services / spotify / render / backup / ipscreen の各テスト
 scripts/host_coverage.sh [出力先]               # カバレッジ付きの一式 + gcovr (pip install gcovr)。storage と crashlog は含まない
 ```
 
@@ -94,7 +95,7 @@ scripts/host_coverage.sh [出力先]               # カバレッジ付きの一
 | モジュール | 規模 | 内容 | ホストでのテスト方法の案 |
 |---|---|---|---|
 | `components/config` (config.c) | - | 設定の保存/読込、オーバーレイ、ページ/キー参照 (検証とパースは `config_validate.c` に分離してテスト済み) | ファイル操作は `storage_fs.c` 経由なので、cJSON と FreeRTOS のスタブを足せば tmpdir でテストできる |
-| `components/actions` (actions.c, act_http/mqtt/wol/page/script) | 約 460 行 | アクション種別のディスパッチ | 各 act_* をスタブ (esp_http_client, mqtt, socket) に差し替えて、設定 JSON から呼び出し引数を検証。WoL のマジックパケット生成は純粋関数として単体テスト可能 |
+| `components/actions` (actions.c, act_http/mqtt/wol/page/script。`mqtt_value.c` はテスト済み) | 約 600 行 | アクション種別のディスパッチ、MQTT の購読 | 各 act_* をスタブ (esp_http_client, mqtt, socket) に差し替えて、設定 JSON から呼び出し引数を検証。WoL のマジックパケット生成は純粋関数として単体テスト可能 |
 | `components/render` (render.c) | 233 行 | LVGL v9 でキーラベル描画 | LVGL をホスト (ヘッドレス ARGB バッファ) でビルドし、ゴールデン画像と比較 |
 | `components/webui` (webui.c, www/index.html) | 509 行 | HTTP API と UI | ハンドラの JSON 入出力を esp_http_server スタブ越しにテスト。フロントは別途 JS の lint/ブラウザテスト |
 | `components/netif_eth` (netif_eth.c) | 115 行 | Ethernet/mDNS 初期化 | ハードウェア依存が強く、ESP-IDF の QEMU/実機 (Unity on target) での起動テスト。ホストではロジックが薄いため優先度低 |

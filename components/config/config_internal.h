@@ -6,7 +6,6 @@
 #include <stdbool.h>
 #include "config.h"
 
-#define CONFIG_KNOB_SLOTS 6
 
 /* Runtime overlay of one side screen (per page and knob id 1..6); guarded by config.c's lock. */
 typedef struct {

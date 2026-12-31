@@ -49,6 +49,12 @@ esp_err_t actions_mqtt_init(void);
 
 /** (Re)configure the shared MQTT client; empty/NULL uri disables it. Safe to call repeatedly. */
 esp_err_t actions_mqtt_set_uri(const char *uri);
+/** Subscribe to the topics the knobs of every page show (knobs[].value, REQ-0065), and to no other. Call it when the config changed. */
+esp_err_t actions_mqtt_watch_config(void);
+/** The latest number that arrived; false = not known (nothing arrived yet, not a number, or no connection to the server). */
+bool actions_mqtt_value(const char *topic, const char *field, double *out);
+/** `cb` is called when a value changed, came or went (from the MQTT task: must not block). Set it before the client starts. */
+void actions_mqtt_on_value(void (*cb)(void));
 /** Queue a publish on the shared MQTT client (non-blocking). ESP_ERR_INVALID_STATE if no client. */
 esp_err_t actions_mqtt_publish(const char *topic, const char *payload, int qos, bool retain);
 /** Send a Wake-on-LAN magic packet (UDP 9). broadcast may be NULL (255.255.255.255). */
