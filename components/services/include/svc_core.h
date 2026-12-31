@@ -343,6 +343,10 @@ int svc_inq_drop_presses(svc_inq_t *q, int page, int knob);
 /** strlcpy that never cuts a UTF-8 sequence in half. */
 void svc_utf8_copy(char *dst, size_t cap, const char *src);
 
+#define SVC_HOST_MAX 64
+/** Host (and port, if the URL names one) of an https:// URL. false: no such URL, or a host that does not fit. */
+bool svc_url_host(const char *url, char *out, size_t cap);
+
 /** Time budget of the next socket operation of a request with an overall deadline: min(per_op_ms, time left of total_ms since
  *  start_us), 0 when the deadline has passed (the caller aborts). */
 int svc_time_left_ms(int64_t start_us, int64_t now_us, int total_ms, int per_op_ms);

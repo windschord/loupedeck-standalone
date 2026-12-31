@@ -240,7 +240,7 @@ void svc_resp_free(svc_resp_t *r)
  * Bound: one svc_http() returns within HTTP_TOTAL_MS (+ scheduling jitter) whatever the server does. */
 
 #define HTTP_TASK_STACK   12288
-#define HTTP_MAX_INFLIGHT 2    /* helpers alive at once: one running + one still draining a timed-out request */
+#define HTTP_MAX_INFLIGHT 4    /* helpers alive at once: an API call and a picture, and one each still draining a timed-out request */
 #define HTTP_READ_UNIT    64   /* bytes per esp_http_client_read(): one call cannot drip for long, the abandon flag is seen soon */
 
 static int s_http_inflight;
@@ -256,7 +256,7 @@ typedef struct {
     int total_ms;
     size_t cap;                        /* largest body accepted (BODY_MAX, or the caller's limit for binary downloads) */
     esp_err_t e;
-    int status, retry_after;
+    int status, retry_after, connect_ms;
     char *rbody;
     size_t rlen;
 } hjob_t;
@@ -301,23 +301,67 @@ static esp_err_t resp_event(esp_http_client_event_t *ev)
     return ESP_OK;
 }
 
-static void http_run(hjob_t *j)
+/* Connections that stay open for the next GET of the same host. Connecting (DNS, TCP, TLS with its certificate) takes several times as long
+ * as a small answer, and a list that nobody looked at yet needs up to three requests until its picture is there. Only GET: when the server has
+ * closed the connection meanwhile, the request is simply sent again, which a "next track" must never be. */
+#define KEEP_MAX     4             /* the API, oEmbed and the two or three hosts of the pictures */
+#define KEEP_IDLE_US (30 * 1000000LL)
+typedef struct {
+    esp_http_client_handle_t c;    /* NULL = free */
+    char host[SVC_HOST_MAX];
+    int64_t since_us;
+} keep_t;
+static keep_t s_keep[KEEP_MAX];
+static portMUX_TYPE s_keep_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* An open connection to host for the caller alone, or NULL. */
+static esp_http_client_handle_t keep_take(const char *host)
 {
-    esp_http_client_config_t cfg = {
-        .url = j->url,
-        .method = j->method,
-        .timeout_ms = HTTP_TIMEOUT_MS,
-        .buffer_size = 2048,
-        .buffer_size_tx = 1536,   /* URL + "Authorization: Bearer <~300 chars>" must fit */
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .event_handler = resp_event,
-        .user_data = j,
-    };
-    esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    if (!c) {
-        j->e = ESP_ERR_NO_MEM;
-        return;
+    esp_http_client_handle_t c = NULL, old[KEEP_MAX] = { 0 };   /* old: of any host, nobody used them for a while */
+    const int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_keep_mux);
+    for (int i = 0; i < KEEP_MAX; i++) {
+        if (s_keep[i].c && now - s_keep[i].since_us >= KEEP_IDLE_US) {
+            old[i] = s_keep[i].c;
+            s_keep[i].c = NULL;
+        } else if (!c && s_keep[i].c && !strcmp(s_keep[i].host, host)) {
+            c = s_keep[i].c;
+            s_keep[i].c = NULL;
+        }
     }
+    portEXIT_CRITICAL(&s_keep_mux);
+    for (int i = 0; i < KEEP_MAX; i++) {
+        if (old[i]) {
+            esp_http_client_cleanup(old[i]);
+        }
+    }
+    return c;
+}
+
+static void keep_put(const char *host, esp_http_client_handle_t c)
+{
+    esp_http_client_set_user_data(c, NULL);
+    esp_http_client_delete_header(c, "Authorization");
+    portENTER_CRITICAL(&s_keep_mux);
+    keep_t *k = &s_keep[0];
+    for (int i = 0; i < KEEP_MAX && k->c; i++) {
+        if (!s_keep[i].c || s_keep[i].since_us < k->since_us) {
+            k = &s_keep[i];
+        }
+    }
+    esp_http_client_handle_t old = k->c;
+    k->c = c;
+    k->since_us = esp_timer_get_time();
+    memcpy(k->host, host, sizeof(k->host));
+    portEXIT_CRITICAL(&s_keep_mux);
+    if (old) {
+        esp_http_client_cleanup(old);
+    }
+}
+
+/* The request on c, which is new, or (kept) open since the last one. The answer has been read to its end when this returns ESP_OK. */
+static esp_err_t http_exchange(hjob_t *j, esp_http_client_handle_t c, bool kept)
+{
     esp_err_t e = ESP_OK;
     if (j->auth) {
         e = esp_http_client_set_header(c, "Authorization", j->auth);
@@ -332,7 +376,15 @@ static void http_run(hjob_t *j)
             e = ESP_ERR_TIMEOUT;
         } else {
             esp_http_client_set_timeout_ms(c, left);
-            e = esp_http_client_open(c, blen);   /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
+            if (kept) {   /* esp_http_client_open() would connect again */
+                e = esp_http_client_prepare(c);
+                e = e == ESP_OK ? esp_http_client_request_send(c, 0) : e;
+                j->connect_ms = -1;
+            } else {
+                const int64_t t0 = esp_timer_get_time();
+                e = esp_http_client_open(c, blen);   /* blen == 0 sends "Content-Length: 0" for PUT/POST, which Spotify requires */
+                j->connect_ms = (int)((esp_timer_get_time() - t0) / 1000);
+            }
         }
     }
     if (e == ESP_OK && blen && esp_http_client_write(c, j->body, blen) != blen) {
@@ -389,8 +441,6 @@ static void http_run(hjob_t *j)
                       : (t < 0 || !esp_http_client_is_complete_data_received(c) ? ESP_FAIL : ESP_OK);   /* a failed / timed out read: incomplete */
         }
     }
-    esp_http_client_close(c);
-    esp_http_client_cleanup(c);
     if (e == ESP_OK) {
         j->rbody[n] = 0;
         j->rlen = n;
@@ -398,7 +448,48 @@ static void http_run(hjob_t *j)
         free(j->rbody);
         j->rbody = NULL;
     }
-    j->e = e;
+    return e;
+}
+
+static void http_run(hjob_t *j)
+{
+    char host[SVC_HOST_MAX];
+    const bool keep = j->method == HTTP_METHOD_GET && svc_url_host(j->url, host, sizeof(host));
+    esp_http_client_handle_t c = keep ? keep_take(host) : NULL;
+    if (c) {
+        esp_http_client_set_user_data(c, j);
+        j->e = esp_http_client_set_url(c, j->url);
+        j->e = j->e == ESP_OK ? http_exchange(j, c, true) : j->e;
+        if (j->e != ESP_OK) {
+            esp_http_client_cleanup(c);
+            c = NULL;
+            if (j->status) {
+                return;   /* it was answered: not the connection's fault */
+            }
+        }
+    }
+    if (!c) {
+        esp_http_client_config_t cfg = {
+            .url = j->url,
+            .method = j->method,
+            .timeout_ms = HTTP_TIMEOUT_MS,
+            .buffer_size = 2048,
+            .buffer_size_tx = 1536,   /* URL + "Authorization: Bearer <~300 chars>" must fit */
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .event_handler = resp_event,
+            .user_data = j,
+        };
+        c = esp_http_client_init(&cfg);
+        j->e = c ? http_exchange(j, c, false) : ESP_ERR_NO_MEM;
+    }
+    if (!c) {
+        return;
+    }
+    if (keep && j->e == ESP_OK && esp_http_client_is_persistent_connection(c)) {
+        keep_put(host, c);
+    } else {
+        esp_http_client_cleanup(c);   /* closes it, too */
+    }
 }
 
 static void http_task(void *arg)
@@ -473,6 +564,7 @@ static esp_err_t http_do_cap(svc_http_method_t m, const char *url, const char *b
         if (e == ESP_OK) {
             r->status = j->status;
             r->retry_after = j->retry_after;
+            r->connect_ms = j->connect_ms;
             r->body = j->rbody;   /* ownership moves to the caller */
             r->len = j->rlen;
             j->rbody = NULL;

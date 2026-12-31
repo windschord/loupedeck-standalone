@@ -513,6 +513,7 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 * スクリプトのセーフモードの印と、落ちた理由の要点 (落ちた時と解除した時だけ書く)
 * これまでに動いた最も新しいリリースの番号 (新しいリリースが初めて起動した時に 1 回だけ書く)。古いリリースを動かさないため。
 * PC エージェントとのペアリングを解除した印 (最初の解除か全消去の時に 1 回だけ書く)。別のカードを挿した時に、以前のファームウェアのペアリングが戻らないようにする
+* SD カードに残すジャケットの画像を読むための鍵 (最初に残す時に 1 回だけ書く。連携を解除すると消す)
 * パスワードと API トークンの記録 ([docs/AUTH.md](docs/AUTH.md))、外部サービスの Client ID と refresh token ([docs/SERVICES.md](docs/SERVICES.md))。抜けるカードに置くと他の機器で読めてしまうことと、全消去でパスワードまで消えないようにするため
 
 | SD カードのパス | 中身 |
@@ -526,6 +527,7 @@ CSRF 対策は認証と組み合わせて働く (Cookie で認証した変更操
 | `loupedeck/scripts/*.be` | スクリプト |
 | `loupedeck/script-data.json` | スクリプトが `ld.save` した値 (1 行に 1 つ) |
 | `loupedeck/crash/NNNNNN/` | 落ちた時の記録 (`report.txt`) とその時のスクリプト。直近 20 件 |
+| `loupedeck/cache/covers.bin` | 一度表示したジャケットの画像 (8 MB 固定、暗号化)。消してもよい。次に表示する時に取り直す ([docs/SPOTIFY.md](docs/SPOTIFY.md)) |
 | `loupedeck/pclink.tok` | PC エージェントとのペアリングの記録 (接続用のトークンを含む。カードを人に渡す前に、`DELETE /api/pc` で解除するか全消去する) |
 | `loupedeck/flash-taken-over.txt` | 内蔵フラッシュからの引き継ぎが済んだ印 (消すと、`config.json` がない時に古い設定が戻る) |
 

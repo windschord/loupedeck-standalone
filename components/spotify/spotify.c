@@ -913,7 +913,7 @@ static bool tl_vp_key(int idx, uint16_t *img, svc_face_t *out)
         out->symbol = SVC_SYM_WARNING;
     } else if (t.art[0]) {
         out->cover = true;
-        out->has_image = svc_image_get(&SPOTIFY, t.art, img);
+        out->has_image = svc_image_get(t.art, img);
     } else {
         out->symbol = SVC_SYM_AUDIO;
     }
@@ -1000,7 +1000,7 @@ static void list_info(const char *uri, const char **name, const char **art)
 }
 
 /* REQ-0053: a key that plays a playlist always shows the picture of it; until it is there, the key looks as configured. */
-static bool playlist_face(const svc_service_t *s, const cJSON *action, uint16_t *img, svc_face_t *out)
+static bool playlist_face(const cJSON *action, uint16_t *img, svc_face_t *out)
 {
     const cJSON *p = cJSON_GetObjectItem(action, "uri");
     char uri[SPOTIFY_URI_MAX], art[SVC_IMG_URL_MAX];
@@ -1012,7 +1012,7 @@ static bool playlist_face(const svc_service_t *s, const cJSON *action, uint16_t 
     list_info(uri, &known_name, &known_art);
     strlcpy(art, known_art, sizeof(art));
     CACHE_UNLOCK();
-    if (!art[0] || !svc_image_get(s, art, img)) {
+    if (!art[0] || !svc_image_get(art, img)) {
         return false;
     }
     out->has_image = out->cover = true;
@@ -1038,7 +1038,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         bool active = valid && np.active;
         if (active && np.art[0]) {
             out->cover = true;
-            out->has_image = svc_image_get(s, np.art, img);   /* false: not loaded (yet) */
+            out->has_image = svc_image_get(np.art, img);   /* false: not loaded (yet) */
         } else {
             out->symbol = SVC_SYM_AUDIO;   /* nothing playing */
         }
@@ -1050,7 +1050,7 @@ static bool sp_key_face(const svc_service_t *s, const char *op, const cJSON *act
         out->sig = h;
         return true;
     }
-    if (!strcmp(op, "play_playlist") && !(own & SVC_OWN_ICON) && playlist_face(s, action, img, out)) {
+    if (!strcmp(op, "play_playlist") && !(own & SVC_OWN_ICON) && playlist_face(action, img, out)) {
         return true;
     }
     spotify_icon_t ic;
@@ -1550,6 +1550,13 @@ static bool covers_work(void)
     return i >= 0;
 }
 
+static bool linked_now(void)
+{
+    svc_status_t st;
+    services_status(&SPOTIFY, &st);
+    return st.linked && !st.unlink_pending;
+}
+
 /* The link changed (unlinked, re-linked, client id changed): drop everything shown or cached for the old account, close the track
  * list and ask for one redraw (nothing else would redraw an unlinked device). */
 static void link_changed(void)
@@ -1581,6 +1588,7 @@ static void link_changed(void)
     }
     bool had_list = s_tl.active;
     CACHE_UNLOCK();
+    svc_image_forget(linked_now());
     tl_close();   /* redraws when it was open */
     if (!had_list) {
         ui_changed();
@@ -1940,7 +1948,7 @@ static void sp_dial_view(const svc_service_t *s, int knob, const svc_mode_t *m, 
             strlcpy(out->text, "--", sizeof(out->text));
         }
     } else if (is_mode(m, "track") || is_mode(m, "song")) {
-        if (s_np_valid && s_np.active && s_np.title[0]) {
+        if (s_np_valid && s_np_gen == services_link_gen(&SPOTIFY) && s_np.active && s_np.title[0]) {
             char both[200];
             snprintf(both, sizeof(both), s_np.artist[0] ? "%s - %s" : "%s", s_np.title, s_np.artist);
             svc_utf8_copy(out->text, sizeof(out->text), both);
@@ -2056,6 +2064,9 @@ esp_err_t spotify_start(void)
     }
     /* The worker reads the config at once (display_needs_state): it may only exist after config_init() created its lock. */
     s_seen_link_gen = services_link_gen(&SPOTIFY);
+    if (!linked_now()) {
+        svc_image_forget(false);   /* the power may have failed right after the link was removed */
+    }
     s_covers = heap_caps_calloc(SPOTIFY_COVERS_MAX, sizeof(*s_covers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (xTaskCreate(worker, "sp_worker", WORKER_STACK, NULL, 3, &s_worker) != pdPASS) {
         s_worker = NULL;
