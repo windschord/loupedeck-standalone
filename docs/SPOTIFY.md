@@ -98,7 +98,7 @@ Spotify の許可は、許可した時から **6 か月**で切れ、使い続�
 4. 「認可を開始」→ 出てきたリンクを開き、Spotify にログインして「同意する」。
 5. ブラウザがエラーになったら、アドレスバーの URL 全体をコピーして貼り付け、「連携を完了」。
 6. 「動作テスト」の各ボタンで確認する (スマホなどで Spotify を一度再生してから)。
-7. キー編集パネルの種類「サービス」(→ Spotify)、またはノブ編集パネルの「ダイヤル」で設定する。`config.json` に直接書いてもよい (下記)。
+7. 「キーとノブ」の画面で、一覧の「音楽」の機能をキーかノブへ引いて置く。`config.json` に直接書いてもよい (下記)。
 
 所有者以外のアカウントで使う場合は、Dashboard の **User Management** にそのアカウントのメールアドレスを追加しておく (最大 5 人。所有者本人は不要)。
 
@@ -407,6 +407,6 @@ refresh()
 * `components/spotify/test/test_spotify_view_core.c` (同じスクリプト、ASan+UBSan): コントロールキーのアイコン選択 (状態追従、シャッフル / リピートの色)、キャプション、曲リストのレイアウトとページ送り (キーの役割、ページ数、輪)、トラック一覧 JSON の解析 (`track` / `item`、削除・ローカル、エピソード、アルバム)、リクエスト URL と `context_uri + offset.uri` の本文、ポーリングの間隔・失敗時の延長・`Retry-After`・操作後の追加ポーリング。`test_spotify_core.c` はジャケット画像の選択 (幅 90px 以上で最小 / 無ければ最大) と `GET /me/player` の `item.album.images` / `context.uri` の解析も検証する。
 * ジャケットのキャッシュキー・LRU・縮小 (全体を収める + 箱型フィルタ)・デコード縮小率の選択は `components/services/test/test_svc_img_core.c`、カードのファイルは `test_svc_img_card.c`、画像をいつ取得し、いつ消すかは `test_svc_img.c` (タスク・時計・通信・暗号・JPEG は代わりの部品)。
 * PKCE / OAuth ヘルパ (RFC 7636 付録 B のベクタ等) とダイヤル状態機械は共通側の `components/services/test` で検証する。
-* Berry の `spotify` モジュールはスタブのホストで `host_smoke` / `host_hardening` が検証する。Web UI のフォームとダイヤルエディタの変換は `components/webui/test/test_action_form.js`。
+* Berry の `spotify` モジュールはスタブのホストで `host_smoke` / `host_hardening` が検証する。Web UI のフォームとダイヤルの変換は `components/webui/test/test_action_form.js`。
 
 `spotify.c` / `services.c` / `svc_task.c` と、`svc_img.c` の PSA・`esp_jpeg` の部分 (NVS、`esp_http_client`、FreeRTOS)、Web UI のハンドラはホストでは実行できず、ファームウェアのビルド (`-Werror`) と実機で確認する。**実際の Spotify との通信は未検証** (開発環境から Spotify に到達できないため)。既知の割り切り: プレイリストモードの現在位置は再生中のコンテキストからは決めず先頭から始まる / 取得するプレイリストは先頭 50 件。

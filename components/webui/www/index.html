@@ -9,7 +9,8 @@
  :root{color-scheme:light dark;--bg:#d8d8d4;--card:#fff;--soft:#f1f1ee;--soft2:#e4e4df;--line:#c9c9c3;--ink:#171715;--sub:#5b5b55;--key:#ffe600;--bad:#b3261e;--good:#116b3a;--warn:#8a5a00;--focus:#1b63d6;--link:#1b57b8}
  @media(prefers-color-scheme:dark){:root{--bg:#121211;--card:#1f1f1d;--soft:#2a2a27;--soft2:#38382f;--line:#3d3d39;--ink:#f2f2ee;--sub:#b0b0a8;--bad:#ff8a80;--good:#6fd99a;--warn:#ffc46b;--focus:#8ab8ff;--link:#9cc4ff}}
  *{box-sizing:border-box}
- body{font:15px/1.55 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif;margin:0;background:var(--bg);color:var(--ink);min-height:100vh;display:flex;flex-direction:column}
+ body{font:15px/1.55 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif;margin:0;background:var(--bg);color:var(--ink);height:100vh;display:flex;flex-direction:column}
+ html{scroll-padding:8px 0 84px;overscroll-behavior-x:none}
  a{color:var(--link)} h2{font-size:19px;line-height:1.3;margin:0 0 10px} h3{font-size:15px;margin:16px 0 6px} p{margin:6px 0}
  :focus-visible{outline:3px solid var(--focus);outline-offset:2px}
  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -26,12 +27,12 @@
  header b{font-size:16px} header .hint{margin-left:auto}
  .tabs{display:flex;gap:2px} .tabs button{background:none;color:var(--sub);font-size:15px} .tabs button[aria-pressed=true]{background:var(--soft);color:var(--ink)}
  #nvsWarn{white-space:pre-line;padding:0 16px;background:var(--card)} #nvsWarn:empty{display:none}
- main,.split{width:100%;flex:1;background:var(--card)}
- main{display:flex;flex-wrap:wrap;gap:24px;padding:16px;align-content:flex-start}
+ main,.split{width:100%;flex:1;min-height:0;background:var(--card)} header,#saveBar,#nvsWarn{flex:none}
+ main{display:grid;grid-template-columns:minmax(0,1fr) 330px} .left{padding:16px 20px 24px;overflow:auto} .right{border-left:1px solid var(--line);padding:14px;overflow:auto}
  /* ---- 連携 / 本体の設定: the list on the left, one section on the right ---- */
  .split{display:grid;grid-template-columns:220px minmax(0,1fr)}
  .split nav{display:grid;gap:2px;align-content:start;padding:14px 10px;border-right:1px solid var(--line)} .split nav button{background:none;text-align:left;min-height:42px} .split nav button[aria-pressed=true]{background:var(--ink);color:var(--card)}
- .split>div{padding:20px 24px 32px} .sec{max-width:760px}
+ .split nav{overflow:auto} .split>div{padding:20px 24px 32px;overflow:auto} .sec{max-width:760px}
  .bk{border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 12px} .bk h3:first-child{margin-top:0}
  .bk label.inl{display:inline-block;margin:4px 12px 4px 0}
  .bk.danger{border-color:var(--bad)}
@@ -40,44 +41,66 @@
  table.tok{border-collapse:collapse;width:100%;margin-top:6px;font-size:14px} table.tok td,table.tok th{border-bottom:1px solid var(--line);padding:6px;text-align:left}
  #newTok{display:none;margin:8px 0;padding:10px;border:2px solid var(--good);border-radius:9px;word-break:break-all} #newTok code{user-select:all;-webkit-user-select:all}
  /* ---- bottom: what the device holds, and the only button that writes the settings ---- */
- #saveBar{position:sticky;bottom:0;z-index:9;display:flex;gap:10px;align-items:center;padding:10px 16px;background:var(--card);border-top:1px solid var(--line)} #msg{flex:1;min-width:0} #msg.err{font-weight:600}
+ #saveBar{position:sticky;bottom:0;z-index:9;display:flex;gap:10px;align-items:center;padding:10px 16px;background:var(--card);border-top:1px solid var(--line)} #saveBar .st{flex:1;min-width:0} #chg{background:none;padding:0;min-height:24px;text-align:left} .dirty #chg{text-decoration:underline;text-underline-offset:3px}
+ #saveBar.dirty{background:var(--ink);color:var(--card);border-color:var(--ink)} .dirty .hint{color:inherit;opacity:.8} .dirty button{background:color-mix(in srgb,var(--ink),var(--card) 18%);color:var(--card)} .dirty #chg{background:none} .dirty button:disabled{background:none;color:inherit} .dirty button.go{background:var(--card);color:var(--ink)}
+ /* what just happened; an error stays until it is pressed or replaced */
+ #msg{position:absolute;right:16px;bottom:calc(100% + 10px);max-width:min(270px,calc(100% - 32px));background:#171715;color:#fff;border-radius:10px;padding:10px 16px;font-size:14px;box-shadow:0 0 0 1px #fff3;white-space:pre-line;cursor:pointer} #msg:empty{display:none} #msg.err{background:#8c1d14}
  .locked>*{display:none!important}
  #authScreen{display:none;max-width:420px;margin:48px auto;padding:20px;background:var(--card);border-radius:12px}
  .locked>#authScreen{display:block!important}
  #authScreen input{width:100%}
- /* ---- the picture of the device ---- */
- .grid{display:grid;grid-template-columns:repeat(4,90px);gap:4px;background:#000;padding:4px;width:min-content}
- .key{width:90px;height:90px;background:#222;border:2px solid #333;color:#fff;font-size:11px;
-      display:flex;align-items:flex-end;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
- .key.sel{border-color:var(--key)}
+ /* ---- the picture of the device: 90x90 px for a key like on the device, made smaller as a whole where there is no room (--z) ---- */
+ .dev{--z:1;zoom:var(--z);background:#24252a;border-radius:18px;padding:14px 12px 12px;display:grid;grid-template-columns:auto auto auto;justify-content:center;gap:10px;width:max-content;margin:0 auto;color:#fff;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+ .deck{display:grid;grid-template-columns:60px repeat(4,90px) 60px;gap:6px 4px;background:#000;padding:4px;border-radius:5px;width:min-content}
+ .deck .grid,.kcol{display:contents} /* one grid for the keys and the knobs, so that a row is as high as its longest text */
+ .cell{display:flex;flex-direction:column;cursor:pointer;touch-action:manipulation;border-radius:4px}
+ .key,.knob{height:90px;border:2px solid #333;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+ .key{width:90px;background:#222} .knob{width:60px;background:#111} .plus{color:#d0d2da} .empty{background:#0b0b0d!important;border-color:#4b4d57}
+ .key canvas,.knob canvas{position:absolute;inset:0;width:100%;height:100%}
  .bi{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;line-height:16px}
  .bi svg{flex:none}
  @font-face{font-family:LDLabel;font-weight:500;font-display:swap;src:url(label.woff2?v=7c53de6a) format("woff2")} /* the font of the firmware: Montserrat, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat), SIL Open Font License 1.1 (https://openfontlicense.org) */
  .bi div,.lf{white-space:pre;text-align:center;font-family:LDLabel,system-ui,sans-serif;font-weight:500;font-kerning:none;font-variant-ligatures:none}
  .bi.nm{gap:10px;padding-top:8px} .bi.sd{gap:5px}
  /* a label of two lines */ .bi.nm.l2{gap:2px;padding-top:5px;justify-content:flex-start}
- .key canvas{position:absolute;inset:0;width:100%;height:100%}
  .lf{position:absolute;text-shadow:0 0 3px #000,0 0 3px #000}
- .panel{min-width:300px;max-width:560px;flex:1}
- /* one grid for the keys and the knobs, so that a row is as high as its longest text */
- .deck{display:grid;grid-template-columns:60px repeat(4,90px) 60px;gap:6px 4px;background:#000;padding:4px;width:min-content}
- .deck .grid,.kcol{display:contents}
- .cell{display:flex;flex-direction:column}
- /* the assigned function below each key / side screen */
- .cell .fn{flex:1;min-height:13px;margin-top:2px;font-size:10px;line-height:13px;color:#9fd3ff;text-align:center;overflow-wrap:anywhere;white-space:pre-line;cursor:pointer}
- .auto{position:relative;color:#888;font-size:10px;text-align:center}
- .done{color:var(--good);margin-left:8px;align-self:center} .done.err{color:var(--bad)}
- .knob{width:60px;height:90px;background:#111;border:2px solid #333;color:#fff;font-size:11px;
-      display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;overflow:hidden}
- .knob.sel{border-color:var(--key)}
- .knob canvas{position:absolute;inset:0;width:100%;height:100%}
- .af{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:4px 0}
- .af .fe{color:var(--bad);font-size:13px;min-height:0}
- .af label{margin:4px 0 2px}
- .knob i{position:absolute;left:2px;top:1px;font:9px monospace;color:#888;font-style:normal}
- @media(max-width:860px){header{padding:8px 12px} .tabs button{padding:6px 10px;font-size:14px}
+ /* the assigned function below each key / side screen (REQ-0054); as big on a phone as on a computer */
+ .cell .fn{flex:1;min-height:14px;margin-top:2px;font-size:calc(11px/var(--z));line-height:1.25;color:#b9ddff;text-align:center;overflow-wrap:anywhere;white-space:pre-line}
+ .auto{position:relative;color:#a5a7b0;font-size:10px;text-align:center}
+ .sel .key,.sel .knob,.dials .sel{border-color:var(--key);box-shadow:0 0 0 2px var(--key)} .grp .key,.grp .knob{border-color:#fff}
+ .drop .key,.drop .knob{outline:3px dashed #fff;outline-offset:1px} .no .key,.no .knob{outline:3px solid #ff6b6b;outline-offset:1px} .src{opacity:.35}
+ .dev.dk .kcell .key,.dev.dn .ncell .knob{border-color:var(--key)} .dev.dn .kcell{opacity:.35}
+ .fl .key,.fl .knob{animation:fl 1.2s ease-out} @keyframes fl{0%,45%{box-shadow:0 0 0 8px var(--key)}100%{box-shadow:0 0 0 0 #ffe60000}} @media(prefers-reduced-motion:reduce){.fl .key,.fl .knob{animation:none}}
+ .dials{display:grid;gap:6px;align-items:start;padding-top:28px} .dials button{width:40px;height:40px;min-height:0;padding:0;border-radius:50%;background:#121316;border:3px solid #4b4d55}
+ .rnd{grid-column:1/-1;display:flex;justify-content:center;gap:16px} .rnd button{width:38px;height:38px;min-height:0;padding:0;border-radius:50%;background:#121316;border:4px solid #35373d;color:#a5a7b0;font-size:14px} .rnd button[aria-pressed=true]{color:#fff} .rnd button:disabled{background:#121316;color:#a5a7b0}
+ .pgs{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-bottom:12px} .pgs .pg{background:none;color:var(--sub)} .pgs .pg[aria-pressed=true]{background:var(--ink);color:var(--card)} .over{outline:3px solid var(--key)!important}
+ .ico{width:40px;padding:0;display:inline-grid;place-items:center} .ico svg,.fn svg,.btn svg{flex:none} button.bad{color:var(--bad)}
+ .ghost{z-index:99;background:#17181f;color:#fff;border-radius:9px;padding:8px 12px;font-size:14px;font-weight:600;display:flex;gap:8px;align-items:center;transform:translate(-50%,-125%);box-shadow:0 0 0 1px #fff5,0 6px 20px #0006;max-width:280px} .ghost small{display:block;font-weight:400;color:#d4d4d8} .ghost.bad{background:#7a1f18}
+ /* ---- the list of functions ---- */
+ .to{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--soft);margin-bottom:10px;line-height:1.35;min-height:60px} .to b{flex:1} .to.on{background:var(--key);color:#171715} .to.on button{background:none;color:#171715}
+ .loc{display:grid;grid-template-columns:4px repeat(4,8px) 4px;gap:2px;background:#111;padding:4px;border-radius:4px;flex:none} .loc i{height:8px;background:#50525c;border-radius:1px} .loc .me{background:var(--key)}
+ #q{width:100%} .seg{display:inline-flex;background:var(--soft);border-radius:10px;padding:3px;gap:2px;margin-top:8px} .seg button{background:none;color:var(--sub);min-height:36px;padding:5px 12px} .seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+ #fns h3{font-size:13px;color:var(--sub);margin:14px 0 4px} #fns .fn{display:flex;align-items:center;gap:10px;width:100%;padding:5px 8px;min-height:44px;background:none;font-weight:500;text-align:left;line-height:1.3;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none} #fns .fn:hover{background:var(--soft)} #fns .fn.armed{background:var(--key);color:#171715}
+ #fns .set{background:var(--soft);margin-bottom:6px} .fn small{display:block;color:var(--sub);font-weight:400} .armed small{color:#3d3a00}
+ .chip{width:34px;height:34px;border-radius:7px;background:#17181f;display:grid;place-items:center;flex:none}
+ .grip{width:10px;height:16px;margin-left:auto;flex:none;opacity:.45;background:radial-gradient(circle,currentColor 1.3px,#0000 1.7px) 0 0/5px 5.3px}
+ .mini{display:grid;grid-template-columns:repeat(4,8px);gap:2px;background:#000;padding:4px;border-radius:5px;flex:none} .mini i{height:8px;background:#33353d;border-radius:1px}
+ /* ---- the settings of the selected place ---- */
+ #ins{max-width:680px;margin:0 auto} #ins:not(:empty){margin-top:18px;border-top:1px solid var(--line);padding-top:14px} #ins .hd{display:flex;gap:12px;align-items:center;margin-bottom:12px} #ins .hd h2{flex:1;margin:0;font-size:17px}
+ .slot{display:grid;gap:4px;margin-bottom:10px} .slot>span{font-size:14px;font-weight:600} .slot>div{display:flex;gap:8px} .slot .f{flex:1;display:flex;align-items:center;gap:12px;min-height:56px;padding:7px 12px 7px 8px;font-size:16px;text-align:left} .slot .f b{flex:1;line-height:1.3} .slot .f small{text-decoration:underline;text-underline-offset:3px}
+ .slot .f.emp{background:none;border:2px dashed var(--sub);justify-content:center} .slot .f.emp b{flex:none} .slot .f[aria-expanded=true]{box-shadow:0 0 0 3px var(--ink)}
+ details{border-top:1px solid var(--line)} summary{cursor:pointer;padding:11px 0;font-weight:600;font-size:14px} details>div{padding-bottom:12px}
+ .icons{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:4px;max-height:142px;overflow:auto} .icons button{height:42px;padding:0;display:grid;place-items:center;background:none} .icons button:hover{background:var(--soft)} .icons button[aria-pressed=true]{background:var(--ink);color:var(--card)}
+ .imgs{display:flex;gap:6px;flex-wrap:wrap} .imgs button[aria-pressed=true]{background:var(--ink);color:var(--card)}
+ .af{margin:0 0 12px} .af:not(.plain){border:1px solid var(--line);border-radius:9px;padding:8px 10px} .af.plain .adv{display:none}
+ .fe{color:var(--bad);font-size:13px} .af label{margin:4px 0 2px} .af input:not([type=checkbox]):not([type=radio]):not([type=color]){width:min(100%,420px)} .af .row input:not([type=checkbox]):not([type=radio]){width:auto}
+ .narrow{display:none}
+ #diff{position:absolute;bottom:100%;left:0;right:0;max-height:40vh;overflow:auto;background:var(--card);border-top:1px solid var(--line);padding:12px 16px} #diff ul{margin:0;padding-left:20px}
+ @media(max-width:860px){body{height:auto;min-height:100vh} header{padding:8px 12px} header .hint{order:9;margin:0} #logout{margin-left:auto} .tabs button{padding:6px 10px;font-size:14px}
   .split{grid-template-columns:minmax(0,1fr);align-content:start} .split nav{display:flex;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:8px 12px} .split nav button{flex:none} .split>div{padding:16px 14px 28px}
-  #saveBar{padding:8px 12px;flex-wrap:wrap}}
+  main{grid-template-columns:minmax(0,1fr);align-content:start} .left{padding:12px} .left,.right,.split>div{overflow:visible} .right{border:0;padding:0 12px 16px} main[data-ph=ins] .right,main[data-ph=lib] #ins{display:none} .wide{display:none} .narrow{display:inline} .grip{display:none} #fns .fn{cursor:pointer}
+  #saveBar{padding:8px 12px} #saveBar .lbl{display:none}}
+ @media(max-width:600px){.dials{display:none}.dev{padding:8px}.rnd{gap:10px}}
 </style>
 </head>
 <body>
@@ -97,93 +120,21 @@
  <p id="authCodeHint" class="hint">本体の画面に表示されたコードを入力してください（Loupedeck の画面中段に表示されます。本体を操作できる人だけが設定できるようにするためのコードです）。</p>
  <p><button id="authGo"></button> <span id="authMsg" class="err"></span></p>
 </div>
-<main id="mainCfg">
- <div>
-  <div class="row">
-   <select id="page"></select>
-   <button id="addPage">+ページ</button>
-   <button id="delPage">-ページ</button>
-   <input id="pageName" size="12" placeholder="ページ名">
-  </div>
-  <div class="row">
-   <label>ボタン色 <input id="pageBtnColor" type="color" value="#ffffff"></label>
-   <button id="pageBtnDefault" title="button_color を削除して既定のパレット色に戻す">既定色</button>
-   <span id="btnPreview" style="display:flex;gap:4px;align-items:center"></span>
-  </div>
-  <p class="hint">下の丸ボタン i はページ i を選択します (濃い=このページ / 薄い=他ページ / 黒=ページなし)。</p>
-  <div class="deck"><div class="kcol" id="kleft"></div><div class="grid" id="grid"></div><div class="kcol" id="kright"></div></div>
-  <p class="hint">左右の細い枠がダイヤル (左: TL/CL/BL = 1〜3, 右: TR/CR/BR = 4〜6)。クリックでダイヤルを編集。</p>
+<main id="mainCfg" data-ph="lib">
+ <div class="left">
+  <div class="pgs" id="pgs" role="group" aria-label="ページ"></div>
+  <div class="bk" id="pgSet" style="display:none"><div class="row">
+   <label>ページの名前 <input id="pageName" size="16"> <span id="pageNameN" class="hint"></span></label>
+   <label>丸ボタンの色 <input id="pageBtnColor" type="color" value="#ffffff"></label>
+   <button id="pageBtnDefault">色を最初に戻す</button><button id="delPage" class="bad">このページを消す</button></div>
+   <p class="hint">本体の下の丸ボタンは、左から順に 1 番目からのページを開きます。</p></div>
+  <div class="dev" id="dev"><div class="dials" id="dialL"></div>
+   <div class="deck"><div class="kcol" id="kleft"></div><div class="grid" id="grid"></div><div class="kcol" id="kright"></div></div>
+   <div class="dials" id="dialR"></div><div class="rnd" id="rnd"></div></div>
+  <p id="kNoDisp" class="warn" style="display:none">この機種 (Live S) にはノブの横の画面がないため、ノブの文字と絵は本体に出ません。</p>
+  <div id="ins"></div>
  </div>
- <div class="panel" id="knobPanel" style="display:none">
-  <h3>選択ダイヤル: <span id="kSelName">-</span></h3>
-  <div id="kDisp">
-   <label>背景色 <input id="kbg" type="color" value="#000000"></label>
-   <label>ラベル (UTF-8 47バイトまで。横画面は幅60px) <input id="klabel"> <span id="klbytes" class="hint"></span></label>
-   <div class="row">
-    <label>文字色 <input id="klcolor" type="color" value="#ffffff"></label>
-    <label>サイズ <select id="klsize"><option value="small" selected>small (14)</option><option value="medium">medium (20)</option><option value="large">large (28)</option></select></label>
-    <label>位置 <select id="klpos"><option value="top">top</option><option value="center" selected>center</option><option value="bottom">bottom</option></select></label>
-    <label>バー <select id="kbar"><option value="horizontal" selected>horizontal (下に横バー)</option><option value="vertical">vertical (右端に縦バー)</option><option value="none">none (数字だけ)</option></select></label>
-   </div>
-   <label>アイコン (60x90)
-    <select id="kicon"><option value="">(なし)</option></select>
-   </label>
-   <div class="row"><label>内蔵アイコンとバーの色 <input id="kicolor" type="color" value="#ffffff"></label></div>
-   <div class="row">
-    <input id="kfile" type="file" accept="image/*">
-    <input id="kiconName" size="12" placeholder="名前 (英数_-)">
-    <button id="kupload">60x90に変換してアップロード</button>
-    <button id="kdelIcon">アイコン削除</button>
-   </div>
-  </div>
-  <p id="kNoDisp" class="warn" style="display:none">この機種 (Live S) にはダイヤル横の画面がないため、表示の項目は使われません。アクションだけ設定できます。</p>
-  <h4 style="margin:10px 0 4px">サービスダイヤル (回して操作・押して決定)</h4>
-  <div class="row"><label>サービス <select id="kdSvc"></select></label></div>
-  <div id="kdModes"></div>
-  <div class="fe" id="kdErr"></div>
-  <p class="hint" id="kdHint">サービスを選ぶと、回す操作はサービスのものになり、下の右回し・左回しのアクションは使われません。「回して選択」のモードは、回して候補を選び、<b>押すと決まります</b> (5 秒さわらないと取り消し。長い名前は流し終わるまで待つ)。モードを 2 つ以上選ぶと、候補を選んでいない時に押すと次のモードに切り替わります。1 つだけなら、その時の押し込みに下の「押し込み press」のアクションを使えます。現在のモードと値は横の画面に出ます。</p>
-  <label>回転の実行回数 (repeat)
-   <select id="krepeat"><option value="step" selected>step (ひとコマごとに実行。1回の回転で最大10回)</option><option value="once">once (1回の回転イベントにつき1回だけ)</option></select>
-  </label>
-  <label>右回し cw</label>
-  <div id="kcwForm"></div>
-  <div class="row"><button class="ktest" data-t="cw">右回しをテスト実行</button></div>
-  <label>左回し ccw</label>
-  <div id="kccwForm"></div>
-  <div class="row"><button class="ktest" data-t="ccw">左回しをテスト実行</button></div>
-  <label>押し込み press</label>
-  <div class="hint" id="kpNote"></div>
-  <div id="kpressForm"></div>
-  <div class="row"><button class="ktest" data-t="press">押し込みをテスト実行</button></div>
-  <div class="row" style="margin-top:8px"><button id="kapply">ダイヤルに反映</button><button id="kclear">ダイヤル削除</button><span class="done" id="kdone" role="status"></span></div>
-  <p class="hint">action は種類「なし」なら未設定。「詳細 (JSON)」で生の JSON も編集できる。値の表示 (数字+バー) は Berry の <code>ld.knob_value()</code> で渡す (README参照)。「反映」「削除」のあとは下の「本体に保存」で書き込む。</p>
- </div>
- <div class="panel" id="keyPanel">
-  <h3>選択キー: <span id="selName">-</span></h3>
-  <label>背景色 <input id="bg" type="color" value="#000000"></label>
-  <label>ラベル (UTF-8 47バイトまで。日本語はフォントのアップロードが必要) <input id="label"> <span id="lbytes" class="hint"></span></label>
-  <div class="row">
-   <label>文字色 <input id="lcolor" type="color" value="#ffffff"></label>
-   <label>サイズ <select id="lsize"><option value="small">small (14)</option><option value="medium" selected>medium (20)</option><option value="large">large (28)</option></select></label>
-   <label>位置 <select id="lpos"><option value="top">top</option><option value="center" selected>center</option><option value="bottom">bottom</option></select></label>
-  </div>
-  <label>アイコン (内蔵アイコンの文字は、下に小さく1行で出ます)
-   <select id="icon"><option value="">(なし)</option></select>
-  </label>
-  <div class="row"><label>内蔵アイコンと、オンの時の色 <input id="icolor" type="color" value="#ffffff"></label></div>
-  <div class="row"><label><input id="ktoggle" type="checkbox"> オン・オフを切り替えるキー (今の状態を表示する)</label></div>
-  <p class="hint">状態は Spotify の再生・シャッフル・リピート、PC のミュート、またはスクリプトの <code>ld.key_state()</code> から届きます。オンの間は色で塗り、オンとオフの間は右上に点が付きます。届いていない間は、塗りも点も付きません。</p>
-  <div class="row">
-   <input id="file" type="file" accept="image/*">
-   <input id="iconName" size="12" placeholder="名前 (英数_-)">
-   <button id="upload">90x90に変換してアップロード</button>
-   <button id="delIcon">アイコン削除</button>
-  </div>
-  <label>action</label>
-  <div id="actionForm"></div>
-  <div class="row"><button id="apply">キーに反映</button><button id="test">actionテスト実行</button><button id="clear">キー削除</button><span class="done" id="done" role="status"></span></div>
-  <p class="hint">種類 (http / mqtt / wol / page / script / サービス) を選んで入力。「詳細 (JSON)」で生の JSON も編集できる。ダイヤルは左右の細い枠をクリックして編集。下の丸ボタンはページ切替専用です。</p>
- </div>
+ <div class="right" id="lib"><div id="libHead"></div><input type="search" id="q" placeholder="機能をさがす" aria-label="機能をさがす"><div id="libKind"></div><div id="fns"></div></div>
 </main>
 <div class="split" id="mainLink" style="display:none"><nav><button data-sec="sp">Spotify</button><button data-sec="pc">パソコン</button><button data-sec="mqtt">家の機器</button><button data-sec="api">ほかのアプリからの操作</button></nav>
 <div>
@@ -220,7 +171,7 @@
 <div class="split" id="mainDev" style="display:none"><nav><button data-sec="dev">画面と振動</button><button data-sec="login">ログイン</button><button data-sec="hist">前の設定に戻す</button><button data-sec="bk">バックアップ</button><button data-sec="reset">最初の状態に戻す</button><button data-sec="scr">スクリプト</button><button data-sec="crash">落ちた記録</button></nav>
 <div>
 <section class="sec" id="sec-dev"><h2>画面と振動</h2>
- <div class="bk"><label>画面の明るさ (0〜10) <input id="bright" type="number" min="0" max="10" style="width:80px"></label>
+ <div class="bk"><label>画面の明るさ <b id="brightN"></b> / 10<br><input id="bright" type="range" min="0" max="10" style="width:min(100%,360px);padding:0"></label>
   <label><input id="hapOn" type="checkbox"> 押した時に振動する</label>
   <label>振動の強さ <select id="hapStr"><option value="short">短</option><option value="medium">中</option><option value="long">長</option></select></label></div>
  <p class="hint">ここを変えたら、下の「本体に保存」を押してください。</p>
@@ -232,6 +183,7 @@
    <button id="fontDel">フォント削除</button>
   </div>
  </div>
+ <div class="bk"><h3>追加した画像</h3><div id="iconList"></div></div>
 </section>
 <section class="sec" id="sec-login"><h2>ログイン</h2>
  <div class="bk"><h3>パスワードの変更</h3>
@@ -324,16 +276,18 @@
 </section>
 </div></div>
 <footer id="saveBar">
- <span id="msg" role="status"></span>
- <span id="savedAt" class="hint"></span>
- <button id="save" class="go">本体に保存</button>
+ <div id="msg" role="status"></div><div id="diff" style="display:none"></div>
+ <div class="st"><button id="chg" aria-controls="diff"></button><div id="savedAt" class="hint"></div></div>
+ <button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="save" class="go">本体に保存</button>
 </footer>
 <script src="icons.js"></script><!-- BUILTIN_ICONS: the icons of the firmware as SVG -->
+<script src="place.js"></script><!-- the functions that can be assigned, and what putting them somewhere does to the settings -->
+<script src="drag.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 /* a placeholder until the settings are loaded; it must never be saved */
 const blankCfg=()=>({unloaded:true,pages:[{name:'Home',keys:[]}],brightness:6,mqtt:{uri:''},active_page:0});
-let cfg=blankCfg(), pg=0, sel=-1, ksel=0, icons=[], sideIcons=[], hasSide=true;
+let cfg=blankCfg(), pg=0, pick=null, grouped='', icons=[], sideIcons=[], hasSide=true;   /* pick: the selected place {t:'k'|'n', i} */
 const iconCache={}, sideCache={};
 function fmtTime(t){return t?new Date(t*1000).toLocaleString('ja-JP'):'日時不明';}
 let saves=0;   /* so that a slow /api/state from before a save does not bring the old time back */
@@ -344,7 +298,9 @@ function noHist(r){return r.history===false?' ('+NO_HIST+')':'';}
 function afterSave(t){saves++;showSaved(t);loadHist();}
 /* every request: the CSRF header (a custom header forces a CORS preflight) and the browser's clock, which dates saves */
 const ldHeaders=()=>({'X-LD-Request':'1','X-LD-Time':String(Math.floor(Date.now()/1000))});
-function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
+let msgT=0;
+function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';clearTimeout(msgT);if(t&&!err)msgT=setTimeout(()=>{m.textContent='';},8000);}
+$('msg').onclick=()=>msg('');
 /* ==API-ERR-BEGIN== (tested by components/webui/test/test_backup_ui.js) */
 /* REQ-0052: settings of a newer format are refused; what helps is a newer firmware */
 const NEWER_HINT='ファームウェアを新しくしてから読み込み直してください';
@@ -360,18 +316,14 @@ function builtinSvg(v,size,color){const n=builtinName(v);if(!n||!Object.prototyp
  return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="'+color+'" color="'+color+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+BUILTIN_ICONS[n]+'</svg>';}
 /* a name that this firmware does not have is drawn like no icon */
 const knownIcon=v=>builtinSvg(v,1,'#000000')!=='';
-/* fields of a key / knob entry from the icon inputs: icon_color only where it is used (a built-in icon, an on/off key), and only if it differs from the text colour */
-function iconFields(icon,color,labelColor,toggle){const o={};if(icon)o.icon=icon;if((builtinName(icon)||toggle)&&color!==labelColor)o.icon_color=color;if(toggle)o.toggle=true;return o;}
 /* ==ICON-PURE-END== */
+/* an icon of this page itself, in the colour of the text around it */
+const UI_ICONS={plus:'<path d="M5 12h14M12 5v14"/>',x:'<path d="M18 6 6 18M6 6l12 12"/>',up:'<path d="m18 15-6-6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',dots:'<path d="M5 12h.01M12 12h.01M19 12h.01"/>'};
+const ico=(n,size)=>'<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+(UI_ICONS[n]||BUILTIN_ICONS[n]||'')+'</svg>';
 /* preview of a key / side screen with a built-in icon */
 function builtinView(k,size){const side=size===26,d=document.createElement('div');d.className='bi'+(side?' sd':k.label?' nm':'');d.innerHTML=builtinSvg(k.icon,size,k.icon_color||k.label_color||'#ffffff');
  const line=t=>{const l=document.createElement('div'),f=side?iconSideFit(t):labelFit(fitClean(t),2,76,36);if(!side&&f.lines.length>1)d.className+=' l2';l.textContent=f.lines.join('\n');l.style.fontSize=f.px+'px';l.style.lineHeight=(side?f.lh:16)+'px';l.style.color=k.label_color||'#fff';d.appendChild(l);};
  if(k.label)line(k.label);return d;}
-/* the icon list: none, the files on the card, the built-in icons */
-function iconOptions(s,files){const cur=s.value;s.innerHTML='<option value="">(なし)</option>';const add=(p,v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;p.appendChild(o);};
- files.forEach(n=>add(s,n,n));const g=document.createElement('optgroup');g.label='内蔵アイコン';Object.keys(BUILTIN_ICONS).forEach(n=>add(g,'builtin:'+n,n));s.appendChild(g);setIcon(s,cur);}
-/* an icon that is not in the list (a file that is gone, a built-in icon of a newer firmware) stays selectable: "反映" must not drop it */
-function setIcon(s,v){s.value=v;if(v&&s.value!==v){const o=document.createElement('option');o.value=v;o.textContent=v+' (この機器にない)';s.appendChild(o);s.value=v;}}
 /* ==LABELFIT-PURE-BEGIN== the size and the line breaks of a label as the device draws it (REQ-0057): the same steps as rt_fit() in
    components/render/render_text.c, compared by test/test_label_fit.js. Widths and line heights are those of the fonts in the firmware, for
    ' '..'~', '°' and '•', a base-36 digit of px each (checked by scripts/check_label_font.py in the firmware build). */
@@ -423,7 +375,6 @@ function drawLabel(d,k,side){if(!k||!k.label)return;const row=!side&&k.toggle&&(
  const top=y+FIT_LH[size]+2,a=t.slice(0,i),b=t.slice(i+1).replace(/\n/g,' ');
  if(!labelFit(a,size,w,FIT_LH[size]).whole||!labelFit(b,size,w,90-y-top).whole){put(t,size,y,h);return;}
  put(a,size,y,FIT_LH[size]);put(b,size,top,90-y-top);}
-function key(i){return (cfg.pages[pg].keys||[]).find(k=>k.index===i);}
 async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
  if(ab.byteLength!==16200)return null;/* 60x90 side-screen icon: not a key icon */const b=new Uint16Array(ab);
@@ -431,55 +382,61 @@ async function loadIcon(name){ if(iconCache[name])return iconCache[name];
  for(let i=0;i<8100;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);iconCache[name]=c;return c;}
 /* a key / side screen (d) with the assigned function below it (REQ-0054) */
-function cell(d,fn,row,col,pick){const c=document.createElement('div');c.className='cell';c.style.gridArea=row+' / '+col;
- const f=document.createElement('div');f.className='fn';f.textContent=fn;
- d.onclick=f.onclick=pick;c.append(d,f);return c;}
+function cell(d,fn,row,col,t,i){const c=document.createElement('div'),x=getAt(cfg.pages[pg],t,i);c.className='cell '+t+'cell'+(pick&&pick.t===t&&pick.i===i?' sel':'')+(grouped&&usesSvc(x,grouped)?' grp':'');c.style.gridArea=row+' / '+col;
+ c.dataset.cell=t+i;c.tabIndex=0;c.setAttribute('role','button');c.setAttribute('aria-label',posName(t,i)+' '+(fn||(x?'機能なし':'空き')));
+ const f=document.createElement('div');f.className='fn';f.textContent=fn;c.append(d,f);return c;}
+/* below the picture there is little room: the name of a service is left out while there is only one */
+const caption=t=>SVC.length===1?t.split(SVC[0].name+': ').join(''):t;
+/* an empty place invites to be filled */
+function plus(d){d.className+=' empty';const s=document.createElement('span');s.className='plus';s.innerHTML=ico('plus',26);d.appendChild(s);}
 /* the device draws something here by itself (a cover, the state, the mode of a dial); the page does not know what */
 function autoNote(){const s=document.createElement('span');s.className='auto';s.textContent='本体で表示';return s;}
 let gridGen=0;
 async function drawGrid(){
- const gen=++gridGen;/* a newer redraw supersedes this one */
- const g=$('grid');g.innerHTML='';
- for(let i=0;i<12;i++){const k=key(i);const d=document.createElement('div');d.className='key'+(i===sel?' sel':'');
-  d.style.background=k&&k.bg||'#222';
-  const c0=cell(d,fnKey(k,pageNames()),1+(i>>2),2+i%4,()=>{sel=i;ksel=0;fillForm();fillKnob();drawGrid();drawKnobs();});
-  if(k&&knownIcon(k.icon)){d.appendChild(builtinView(k,40));g.appendChild(c0);continue;}
-  if(k&&!k.icon&&!k.label&&k.action&&k.action.type==='service'){d.appendChild(autoNote());g.appendChild(c0);continue;}
-  if(k&&k.icon&&!builtinName(k.icon)){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
-  drawLabel(d,k,false);g.appendChild(c0);}
-}
-function knob(i){return (cfg.pages[pg].knobs||[]).find(k=>k.index===i);}
+ const gen=++gridGen,p=cfg.pages[pg],l=[];/* a newer redraw supersedes this one; the old picture stays until this one is complete */
+ for(let i=0;i<12;i++){const k=getAt(p,'k',i);const d=document.createElement('div');d.className='key';
+  d.style.background=k&&k.bg||(k?'#17181f':'');
+  const c0=cell(d,caption(fnKey(k,pageNames())),1+(i>>2),2+i%4,'k',i);l.push(c0);
+  if(!k){plus(d);continue;}
+  if(knownIcon(k.icon)){d.appendChild(builtinView(k,40));continue;}
+  if(!k.icon&&!k.label&&k.action&&k.action.type==='service'){d.appendChild(autoNote());continue;}
+  if(k.icon&&!builtinName(k.icon)){const ic=await loadIcon(k.icon);if(gen!==gridGen)return;if(ic){const c=document.createElement('canvas');c.width=c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+  drawLabel(d,k,false);}
+ $('grid').replaceChildren(...l);}
 async function loadSideIcon(name){ if(sideCache[name])return sideCache[name];
  let ab;try{const r=await fetch('/api/icons/'+name,{headers:ldHeaders()});if(!r.ok)return null;ab=await r.arrayBuffer();}catch(e){return null;}/* network error: draw without the icon */
  if(ab.byteLength!==10800)return null;/* 90x90 key icon: not a side-screen icon */const b=new Uint16Array(ab);
  const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');const d=x.createImageData(60,90);
  for(let i=0;i<5400;i++){const v=b[i];d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=255;}
  x.putImageData(d,0,0);sideCache[name]=c;return c;}
-const KNOB_TAG={1:'TL',2:'CL',3:'BL',4:'TR',5:'CR',6:'BR'};
 let knobGen=0;
 async function drawKnobs(){
- const gen=++knobGen;/* a newer redraw supersedes this one: stale slots must not be appended after the awaits */
- for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const g=$(col);g.innerHTML='';
-  for(const i of ids){const k=knob(i);const d=document.createElement('div');d.className='knob'+(i===ksel?' sel':'');
-   d.style.background=(k&&k.bg)||'#111';
-   if(k&&knownIcon(k.icon)&&hasSide){d.appendChild(builtinView(k,26));}
-   else if(k&&k.icon&&!builtinName(k.icon)&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
-   const t=document.createElement('i');t.textContent=i+' '+KNOB_TAG[i];d.appendChild(t);
-   const c0=cell(d,fnKnob(k,pageNames()),1+(i-1)%3,i<4?1:6,()=>{ksel=i;sel=-1;fillKnob();drawGrid();drawKnobs();});
-   if(k&&k.dial&&hasSide&&!k.icon){d.appendChild(autoNote());g.appendChild(c0);continue;}   /* the dial takes the place of the label */
-   if(!(k&&hasSide&&(knownIcon(k.icon)||k.dial)))drawLabel(d,k,true);
-   g.appendChild(c0);}}
+ const gen=++knobGen,p=cfg.pages[pg];/* a newer redraw supersedes this one: stale slots must not be appended after the awaits */
+ for(const [col,ids] of [['kleft',[1,2,3]],['kright',[4,5,6]]]){const l=[];
+  for(const i of ids){const k=getAt(p,'n',i);const d=document.createElement('div');d.className='knob';
+   d.style.background=(k&&k.bg)||'';
+   const c0=cell(d,caption(fnKnob(k,pageNames())),1+(i-1)%3,i<4?1:6,'n',i);l.push(c0);
+   if(!k){plus(d);continue;}
+   if(knownIcon(k.icon)&&hasSide){d.appendChild(builtinView(k,26));}
+   else if(k.icon&&!builtinName(k.icon)&&hasSide){const ic=await loadSideIcon(k.icon);if(gen!==knobGen)return;if(ic){const c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').drawImage(ic,0,0);d.appendChild(c);}}
+   if(k.dial&&hasSide&&!k.icon){d.appendChild(autoNote());continue;}   /* the dial takes the place of the label */
+   if(!(hasSide&&(knownIcon(k.icon)||k.dial)))drawLabel(d,k,true);}
+  $(col).replaceChildren(...l);}
 }
 /* ---- action form: pure functions (form model <-> action JSON). Extracted and unit-tested by components/webui/test/test_action_form.js ---- */
 /* ==ACTFORM-PURE-BEGIN== */
-const ACT_TYPES=['http','mqtt','wol','page','script','service'];
-const ACT_LABELS={http:'http',mqtt:'mqtt',wol:'wol',page:'page',script:'script',service:'サービス'};
-const ACT_KNOWN={http:['method','url','body','headers','timeout_ms'],mqtt:['topic','payload','qos','retain'],wol:['mac','broadcast'],page:['page','delta'],script:['fn','args'],service:['service','op']};   /* service: + the op's parameters (svcKnown) */
+const ACT_TYPES=['http','mqtt','wol','page','script','service','pc'];
+const ACT_LABELS={http:'HTTP',mqtt:'MQTT',wol:'WoL (PCの起動)',page:'ページ',script:'スクリプト',service:'サービス',pc:'パソコン'};
+const PC_FIELD={hotkey:'keys',text:'text',launch:'open',media:'action',run:'id'};   /* cmd -> its field (act_pc.c) */
+const ACT_KNOWN={http:['method','url','body','headers','timeout_ms'],mqtt:['topic','payload','qos','retain'],wol:['mac','broadcast'],page:['page','delta'],script:['fn','args'],service:['service','op'],pc:['cmd']};   /* service: + the op's parameters (svcKnown) */
 /* service schemas from GET /api/services (the forms are generated from them; set by svcSet) */
 let SVC=[];
 function svcSet(l){SVC=Array.isArray(l)?l:[];}
 const svcFind=id=>SVC.find(s=>s.id===id), opFind=(s,id)=>s?s.ops.find(o=>o.id===id):undefined, modeFind=(s,id)=>s?s.modes.find(o=>o.id===id):undefined;
 const svcKnown=a=>{const o=opFind(svcFind(a.service),a.op);return ['service','op',...(o?o.params.map(p=>p.name):[])];};
+/* the keys of a shortcut <-> text: ['cmd','='] is "cmd + ="; "+" itself is the last one in "cmd + +" */
+const keysText=k=>k.join(' + ');
+function keysOf(t){t=t.trim();const plus=/(^|\+)\s*\+$/.test(t);if(plus)t=t.replace(/\+\s*\+$|\+$/,'');const l=t.split('+').map(x=>x.trim()).filter(x=>x!=='');if(plus)l.push('+');return l;}
 /* parameter value (JSON) <-> form text; null = not representable */
 function pToForm(p,v){if(p.type==='int')return typeof v==='number'?String(v):null;
  if(p.type==='urilist')return Array.isArray(v)&&v.every(x=>typeof x==='string')?v.join('\n'):null;return typeof v==='string'?v:null;}
@@ -518,12 +475,13 @@ function fnKnob(k,pages){if(!k)return '';
  const p=[[same?'回す':'右',k.cw],['左',same?null:k.ccw],['押す',k.press]].filter(x=>x[1]).map(([n,a])=>[n,...fnParts(a,pages)]);
  const via=p.length>1&&p[0][1]&&p.every(x=>x[1]===p[0][1])?p[0][1]:'';
  return (via?[via]:[]).concat(p.map(x=>x[0]+' '+(!via&&x[1]?x[1]+': ':'')+x[2])).join('\n');}
+const PC_KEY=/^(ctrl|control|alt|option|opt|shift|meta|cmd|command|win|super|enter|esc|tab|space|backspace|delete|home|end|pageup|pagedown|up|down|left|right|f[1-9]|f1[0-2])$/i;   /* pl_proto.c: hotkey_name_ok; or one character */
 const HTTP_METHODS=['GET','POST','PUT','PATCH','DELETE','HEAD'];   /* act_http.c parse_method (case-insensitive) */
 const ACT_HTTP_TIMEOUT_MAX=10000, SCRIPT_MAX_ARGS=8, SCRIPT_FN_MAX=63;
 const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 function actEmpty(type){return {type,extra:{},had:{},method:'',url:'',body:'',headers:[],timeout:'',topic:'',payload:'',qos:'0',retain:false,
  mac:'',broadcast:'',pageMode:'page',page:'i:0',delta:'1',fn:'',args:[],
- service:type==='service'&&SVC.length?SVC[0].id:'',op:type==='service'&&SVC.length&&SVC[0].ops.length?SVC[0].ops[0].id:'',params:{}};}
+ service:type==='service'&&SVC.length?SVC[0].id:'',op:type==='service'&&SVC.length&&SVC[0].ops.length?SVC[0].ops[0].id:'',params:{},cmd:'hotkey',pcArg:''};}
 function actNum(s){const t=String(s).trim();if(t===''||!isFinite(Number(t)))return null;return Number(t);}
 function argRow(v){if(typeof v==='string')return {t:'str',v};if(typeof v==='number')return {t:'num',v:String(v)};
  if(typeof v==='boolean')return {t:'bool',v:String(v)};if(v===null)return {t:'null',v:''};return {t:'json',v:JSON.stringify(v)};}
@@ -534,7 +492,7 @@ function actToForm(a){
  if(!isObj(a))return {ok:false,reason:'action がオブジェクトではありません'};
  const t=a.type;
  if(!ACT_TYPES.includes(t))return {ok:false,reason:'type が '+ACT_TYPES.join(' / ')+' のいずれでもありません'};
- const m=actEmpty(t),known=t==='service'?svcKnown(a):ACT_KNOWN[t];
+ const m=actEmpty(t),known=t==='service'?svcKnown(a):t==='pc'?['cmd',PC_FIELD[a.cmd]]:ACT_KNOWN[t];
  for(const k of Object.keys(a)){if(k==='type')continue;if(known.includes(k))m.had[k]=true;else m.extra[k]=a[k];}
  const bad=f=>({ok:false,reason:f+' の型がフォームで扱えません'});
  const isS=k=>a[k]===undefined||typeof a[k]==='string', isN=k=>a[k]===undefined||typeof a[k]==='number';
@@ -567,6 +525,9 @@ function actToForm(a){
   if(!o)return {ok:false,reason:'未知のサービス / 操作です (サービス一覧を取得できていないか、ファームウェアが対応していません)'};
   m.service=a.service;m.op=a.op;
   for(const p of o.params){if(a[p.name]===undefined)continue;const v=pToForm(p,a[p.name]);if(v===null)return bad(p.name);m.params[p.name]=v;}
+ }else if(t==='pc'){
+  const k=Object.prototype.hasOwnProperty.call(PC_FIELD,a.cmd)?PC_FIELD[a.cmd]:'';if(!k)return bad('cmd');const v=a[k];m.cmd=a.cmd;
+  if(k==='keys'){if(v!==undefined&&(!Array.isArray(v)||v.some(x=>typeof x!=='string')))return bad(k);m.pcArg=keysText(v||[]);}else if(!isS(k))return bad(k);else m.pcArg=v??'';
  }
  return {ok:true,m};
 }
@@ -609,7 +570,7 @@ function actBuild(m){
   a.service=m.service;a.op=m.op;
   const o=opFind(svcFind(m.service),m.op);
   for(const p of (o?o.params:[])){const v=pFromForm(p,m.params[p.name],errs);if(v!==undefined)a[p.name]=v;}
- }
+ }else if(t==='pc'){a.cmd=m.cmd;a[PC_FIELD[m.cmd]]=m.cmd==='hotkey'?keysOf(m.pcArg):m.cmd==='text'?m.pcArg:m.pcArg.trim();}
  for(const k of Object.keys(m.extra||{}))if(!(k in a))a[k]=m.extra[k];   /* unknown keys survive the round trip */
  return {a,errs};
 }
@@ -620,7 +581,7 @@ function actCheck(a){
  const t=a.type,has=k=>a[k]!==undefined,isS=k=>typeof a[k]==='string',isN=k=>typeof a[k]==='number'&&isFinite(a[k]);
  if(!ACT_TYPES.includes(t)){e('type','type は '+ACT_TYPES.join(' / ')+' のいずれかを指定してください');return E;}
  if(t==='service'){
-  const sv=svcFind(a.service);if(!sv){e('service','サービスを選択してください');return E;}
+  const sv=svcFind(a.service);if(!sv){e('service',SVC.length?'サービスを選択してください':'本体からサービスの一覧を読めませんでした。画面を開き直してください');return E;}
   const o=opFind(sv,a.op);if(!o){e('op','操作を選択してください');return E;}
   for(const p of o.params)pCheck(p,a[p.name],e);
   for(const k of Object.keys(a))if(!svcKnown(a).includes(k)&&k!=='type')e('','不明なキー「'+k+'」はこの操作では使えません');
@@ -628,25 +589,33 @@ function actCheck(a){
  }
  if(t==='http'){
   if(has('timeout_ms')&&!isN('timeout_ms'))e('timeout_ms','timeout_ms は数値で指定してください');
-  if(!isS('url')||a.url==='')e('url','URL は必須です');
+  if(!isS('url')||a.url==='')e('url','アドレスを入れてください');
   else if(!/^https?:\/\//.test(a.url))e('url','URL は http:// か https:// で始めてください');
   if(has('method')&&(!isS('method')||!HTTP_METHODS.includes(a.method.toUpperCase())))e('method','method は '+HTTP_METHODS.join(' / ')+' のいずれかです');
   if(has('body')&&!isS('body'))e('body','body は文字列で指定してください');
   if(has('headers')){if(!isObj(a.headers))e('headers','headers はオブジェクトで指定してください');
    else if(Object.values(a.headers).some(v=>typeof v!=='string'))e('headers','ヘッダの値は文字列で指定してください');}
  }else if(t==='mqtt'){
-  if(!isS('topic')||a.topic==='')e('topic','topic は必須です');
+  if(!isS('topic')||a.topic==='')e('topic','宛先を入れてください');
   if(has('payload')&&!isS('payload'))e('payload','payload は文字列で指定してください');
   if(has('qos')&&(!isN('qos')||a.qos<0||a.qos>2))e('qos','qos は 0〜2 です');
   if(has('retain')&&typeof a.retain!=='boolean')e('retain','retain は真偽値で指定してください');
  }else if(t==='wol'){
-  if(!isS('mac')||!/^[0-9a-f]{1,2}([:-][0-9a-f]{1,2}){5}$/i.test(a.mac.trim()))e('mac','MAC アドレスは aa:bb:cc:dd:ee:ff の形式で指定してください');
+  if(!isS('mac')||!/^[0-9a-f]{1,2}([:-][0-9a-f]{1,2}){5}$/i.test(a.mac.trim()))e('mac','MAC アドレスを aa:bb:cc:dd:ee:ff の形で入れてください');
   if(has('broadcast')&&(!isS('broadcast')||!/^(\d{1,3})(\.\d{1,3}){3}$/.test(a.broadcast)||a.broadcast.split('.').some(x=>+x>255)))e('broadcast','broadcast は IPv4 アドレス (例 192.168.1.255) で指定してください');
  }else if(t==='page'){
   if(!(typeof a.page==='number'||typeof a.page==='string'||typeof a.delta==='number'))e('page','page (番号/名前) か delta (+1/-1) を指定してください');
   else if(typeof a.page==='string'&&a.page==='')e('page','ページ名が空です');
+ }else if(t==='pc'){   /* pl_proto.c: pl_valid_* */
+  const v=a[PC_FIELD[a.cmd]],len=typeof v==='string'?new TextEncoder().encode(v).length:0;
+  if(a.cmd==='hotkey'){if(!Array.isArray(v)||!v.length)e('keys','押すキーを入れてください');else if(v.length>6)e('keys','同時に押すキーは 6 つまでです');else{const w=v.filter(k=>typeof k!=='string'||!PC_KEY.test(k)&&[...k].length!==1);if(w.length)e('keys','「'+w.join('」「')+'」というキーはありません');}}
+  else if(a.cmd==='text'){if(len<1||len>2048)e('text','入力する文を入れてください (2048 バイトまで)');}
+  else if(a.cmd==='launch'){if(len<1||len>1024)e('open','開くアプリの名前か、アドレスを入れてください');}
+  else if(a.cmd==='media'){if(!Object.prototype.hasOwnProperty.call(PC_MEDIA,v))e('action','操作を選んでください');}
+  else if(a.cmd==='run'){if(typeof v!=='string'||!/^[A-Za-z0-9_.-]{1,64}$/.test(v))e('id','操作の名前を入れてください (英数字と _ . -、64 文字まで)');}
+  else e('cmd','cmd は '+Object.keys(PC_FIELD).join(' / ')+' のいずれかです');
  }else if(t==='script'){
-  if(!isS('fn')||!/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.fn))e('fn','fn は関数名 (英数字と _ 、先頭は数字以外) で指定してください');
+  if(!isS('fn')||!/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.fn))e('fn','呼び出す機能の名前を入れてください (英数字と _ 、先頭は数字以外)');
   else if(a.fn.length>SCRIPT_FN_MAX)e('fn','fn が長すぎます (最大 '+SCRIPT_FN_MAX+' 文字)');
   if(has('args')&&(!Array.isArray(a.args)||a.args.length>SCRIPT_MAX_ARGS))e('args','args は配列で最大 '+SCRIPT_MAX_ARGS+' 個までです');
  }
@@ -674,7 +643,7 @@ function dialPressUse(m){const n=m.items.filter(i=>i.on).length;return !m.servic
 /* model -> {d: dial|undefined, errs}; checks what the firmware checks (svc_validate_dial) */
 function dialBuild(m){
  const errs=[];if(!m.service)return {d:undefined,errs};
- const sv=svcFind(m.service);if(!sv)return {d:undefined,errs:[{f:'service',msg:'サービスを選択してください'}]};
+ const sv=svcFind(m.service);if(!sv)return {d:undefined,errs:[{f:'service',msg:SVC.length?'サービスを選択してください':'本体からサービスの一覧を読めませんでした。画面を開き直してください'}]};
  const modes=[];
  for(const it of m.items){if(!it.on)continue;const md=modeFind(sv,it.mode);if(!md)continue;const o={mode:it.mode};
   for(const p of md.params){const v=pFromForm(p,it.params[p.name],errs);if(v!==undefined)o[p.name]=v;}
@@ -697,9 +666,10 @@ function svcInput(p,store,changed){
  i=h('input',{value:store[p.name]||'',placeholder:p.type==='int'?String(p.default):(p.hint||''),size:p.type==='int'?6:40});
  i.oninput=()=>{store[p.name]=i.value;changed();};return i;
 }
-/* ---- action form component: afCreate(host,{pages:()=>[names]}) -> {set(action), get(show)->{action,errors}, refresh()} ---- */
+/* ---- action form component: afCreate(host,{pages:()=>[names],plain,change}) -> {set(action), get(show)->{action,errors}} ----
+ * plain: without the choice of the type, the service and the operation, and without the fields that are rarely used and not used here.
+ * change({action,errors}): after each input; an error with build:true means that the text cannot be read, and action lacks it. */
 let afSeq=0;
-const afAll=[];
 function afCreate(host,opts){
  const uid=++afSeq;let mode='form',m=actEmpty(''),shown=false;
  const h=(tag,p,...kids)=>{const e=document.createElement(tag);Object.assign(e,p||{});kids.forEach(k=>e.append(k));return e;};
@@ -707,9 +677,9 @@ function afCreate(host,opts){
  const jsonChk=h('input',{type:'checkbox'});
  const body=h('div'),ta=h('textarea',{spellcheck:false}),noteBox=h('div',{className:'fe'}),errBox=h('div',{className:'fe'});
  ta.style.height='110px';
- const root=h('div',{className:'af'},h('div',{className:'row'},h('label',{},'種類 ',typeSel),h('label',{},jsonChk,' 詳細 (JSON)')),body,ta,noteBox,errBox);
+ const root=h('div',{className:'af'+(opts.plain?' plain':'')},h('div',{className:'row adv'},h('label',{},'種類 ',typeSel),h('label',{},jsonChk,' 詳細 (JSON)')),body,ta,noteBox,errBox);
  host.append(root);
- function fld(name,text,input,hint){const w=h('div',{},h('label',{},text+' ',input));const e=h('div',{className:'fe'});e.dataset.f=name;w.append(e);if(hint)w.append(h('div',{className:'hint',textContent:hint}));return w;}
+ function fld(name,text,input,hint,adv){const w=h('div',{className:adv?'adv':''},h('label',{},text+' ',input));const e=h('div',{className:'fe'});e.dataset.f=name;w.append(e);if(hint)w.append(h('div',{className:'hint',textContent:hint}));return w;}
  function txt(key,ph,size){const i=h('input',{value:m[key],placeholder:ph||''});if(size)i.size=size;i.oninput=()=>{m[key]=i.value;changed();};return i;}
  function sel(key,list,onch){const s=h('select');const vals=list.map(x=>x[0]);if(!vals.includes(m[key]))list=[...list,[m[key],m[key]+' (現在値)']];
   list.forEach(([v,l])=>s.append(new Option(l,v)));s.value=m[key];s.onchange=()=>{m[key]=s.value;if(onch)onch();changed();};return s;}
@@ -727,15 +697,15 @@ function afCreate(host,opts){
     k.oninput=()=>{r.k=k.value;changed();};v.oninput=()=>{r.v=v.value;changed();};
     return h('div',{className:'row'},k,v,btn('×',()=>{m.headers.splice(i,1);render();changed();}));});
    const hw=h('div',{},h('label',{},'ヘッダ'),hb);const he=h('div',{className:'fe'});he.dataset.f='headers';hw.append(he);
-   body.append(fld('method','method',ms),fld('url','URL',txt('url','http://host/path',40)),fld('body','body',bd),hw,
-    fld('timeout_ms','timeout_ms (ミリ秒)',txt('timeout','5000',8),'空欄で 5000。最大 10000 (超えると 10000 に丸められる)'));
+   if(!m.headers.length)hw.className='adv';
+   body.append(fld('url','呼び出すアドレス (URL)',txt('url','http://host/path',40)),fld('method','送り方',ms),fld('body','送る内容',bd),hw,
+    fld('timeout_ms','待つ時間 (ミリ秒)',txt('timeout','5000',8),'空欄で 5000。最大 10000 (超えると 10000 に丸められる)',m.timeout===''));
   }else if(t==='mqtt'){
    const rc=h('input',{type:'checkbox',checked:m.retain});rc.onchange=()=>{m.retain=rc.checked;changed();};
-   body.append(fld('topic','topic',txt('topic','home/lamp',30)),fld('payload','payload',txt('payload','',30)),
-    fld('qos','qos',sel('qos',[['0','0'],['1','1'],['2','2']])),fld('retain','retain',rc),
-    h('div',{className:'hint',textContent:'つなぎ先は「連携」の「家の機器」で決めます'}));
+   body.append(fld('topic','宛先 (トピック)',txt('topic','home/lamp',30)),fld('payload','送る内容',txt('payload','toggle',30)),
+    fld('qos','届け方 (QoS)',sel('qos',[['0','0: 1 回送るだけ'],['1','1: 届くまで送る'],['2','2: ちょうど 1 回届ける']]),'',m.qos==='0'),fld('retain','最後の内容を残す (retain)',rc,'',!m.retain));
   }else if(t==='wol'){
-   body.append(fld('mac','MAC アドレス',txt('mac','aa:bb:cc:dd:ee:ff',20)),fld('broadcast','broadcast (省略可)',txt('broadcast','255.255.255.255',16),'空欄で 255.255.255.255'));
+   body.append(fld('mac','起動するパソコンの MAC アドレス',txt('mac','aa:bb:cc:dd:ee:ff',20)),fld('broadcast','送り先 (broadcast)',txt('broadcast','255.255.255.255',16),'空欄で 255.255.255.255',m.broadcast===''));
   }else if(t==='page'){
    const pn=opts.pages();const pl=pn.map((n,i)=>['i:'+i,i+': '+n]);
    if(m.page.startsWith('n:'))pl.push([m.page,'名前: '+m.page.slice(2)]);
@@ -747,7 +717,8 @@ function afCreate(host,opts){
     r.onchange=()=>{if(!r.checked)return;m.pageMode=v;delete m.extra.page;delete m.extra.delta;render();changed();};return h('label',{},r,' '+text+' ');};
    ps.disabled=m.pageMode!=='page';ds.disabled=m.pageMode!=='delta';
    const pe=h('div',{className:'fe'});pe.dataset.f='page';const de=h('div',{className:'fe'});de.dataset.f='delta';
-   body.append(h('div',{className:'row'},mk('page','ページを指定'),ps),pe,h('div',{className:'row'},mk('delta','前後に移動'),ds),de,
+   if(opts.plain)body.append(...(m.pageMode==='page'?[h('label',{},'開くページ ',ps),pe]:['1','-1'].includes(m.delta)?[]:[h('label',{},'動かす数 ',ds),de]));
+   else body.append(h('div',{className:'row'},mk('page','ページを指定'),ps),pe,h('div',{className:'row'},mk('delta','前後に移動'),ds),de,
     h('div',{className:'hint',textContent:'前後移動は端でループする'}));
   }else if(t==='script'){
    const fnI=txt('fn','toggle_light',24);fnI.maxLength=SCRIPT_FN_MAX;
@@ -758,39 +729,45 @@ function afCreate(host,opts){
     else if(r.t==='null')vi=h('span',{textContent:'null',className:'hint'});
     else{vi=h('input',{value:r.v,size:24});vi.oninput=()=>{r.v=vi.value;changed();};}
     return h('div',{className:'row'},h('span',{textContent:'#'+(i+1),className:'hint'}),ts,vi,btn('×',()=>{m.args.splice(i,1);render();changed();}));},SCRIPT_MAX_ARGS);
-   const aw=h('div',{},h('label',{},'args (最大 '+SCRIPT_MAX_ARGS+' 個)'),ab);const ae=h('div',{className:'fe'});ae.dataset.f='args';aw.append(ae);
-   body.append(fld('fn','fn (Berry のグローバル関数名)',fnI),aw);
+   const aw=h('div',{},h('label',{},'渡す値 (最大 '+SCRIPT_MAX_ARGS+' 個)'),ab);const ae=h('div',{className:'fe'});ae.dataset.f='args';aw.append(ae);
+   if(!m.args.length)aw.className='adv';body.append(fld('fn','呼び出す機能の名前 (スクリプトの関数)',fnI),aw);
   }else if(t==='service'){
    const sv=svcFind(m.service),inp=opts.input;
    const ss=h('select');SVC.forEach(x=>ss.append(new Option(x.name,x.id)));if(!sv)ss.append(new Option('(未選択)',''));ss.value=sv?m.service:'';
    ss.onchange=()=>{m.service=ss.value;const x=svcFind(m.service);m.op=x&&x.ops.length?x.ops[0].id:'';m.params={};render();changed();};
    const os=h('select');(sv?sv.ops:[]).forEach(o=>os.append(new Option(o.label+(!inp||o.inputs.includes(inp)?'':' (この入力には不向き)'),o.id)));os.value=m.op;
    os.onchange=()=>{m.op=os.value;m.params={};render();changed();};
-   body.append(fld('service','サービス',ss),fld('op','操作',os));
+   body.append(fld('service','サービス',ss,'',true),fld('op','操作',os,'',true));
    const o=opFind(sv,m.op);
    for(const p of (o?o.params:[]))body.append(fld(p.name,p.label+(p.required?' *':''),svcInput(p,m.params,changed),svcHint(p)));
    if(!SVC.length)body.append(h('div',{className:'hint',textContent:'サービスが登録されていません (ファームウェアが対応していないか、取得に失敗しました)'}));
-   else body.append(h('div',{className:'hint',textContent:'連携が必要なサービスは「連携」タブで接続してください'}));
+  }else if(t==='pc'){
+   const cs=h('select');Object.keys(PC_FIELD).forEach(c=>cs.append(new Option({hotkey:'ショートカットキー',text:'文を入力',launch:'開く',media:'再生と音量',run:'登録した操作'}[c],c)));cs.value=m.cmd;cs.onchange=()=>{m.cmd=cs.value;m.pcArg=m.cmd==='media'?'play_pause':'';render();changed();};
+   body.append(fld('cmd','操作',cs,'',true));const mute=m.cmd==='media'&&m.pcArg==='mute';
+   if(m.cmd==='media')body.append(fld('action','操作',sel('pcArg',Object.entries(PC_MEDIA)),'',mute));
+   else if(m.cmd==='text'){const x=h('textarea',{value:m.pcArg});x.style.height='70px';x.oninput=()=>{m.pcArg=x.value;changed();};body.append(fld('text','入力する文',x));}
+   else body.append(m.cmd==='hotkey'?fld('keys','押すキー',txt('pcArg','ctrl + shift + m',24),'「+」で区切ります。ctrl、shift、alt、cmd、enter、esc、tab、space、up、f1 など'):m.cmd==='launch'?fld('open','アプリの名前かアドレス',txt('pcArg','https://example.com',40),'アプリは、パソコン側のアプリで許可したものだけ開けます'):fld('id','操作の名前',txt('pcArg','lock',24),'パソコン側のアプリに登録した名前です'));
+   if(!SVC_PC.paired)body.append(h('div',{className:'hint',textContent:'パソコンのアプリとつなぐと動きます (「連携」の「パソコン」)'}));
   }
   if(t){const te=h('div',{className:'fe'});te.dataset.f='type';body.append(te);}
  }
  function current(){
-  if(mode==='form'){const r=actBuild(m);const errs=r.errs.slice();
+  if(mode==='form'){const r=actBuild(m);const errs=r.errs.map(e=>({...e,build:true}));
    if(r.a)for(const x of actCheck(r.a))if(!errs.some(y=>y.f===x.f))errs.push(x);
    return {action:r.a,errors:errs};}
   const t=ta.value.trim();if(!t)return {action:undefined,errors:[]};
-  let a;try{a=JSON.parse(t);}catch(e){return {action:undefined,errors:[{f:'',msg:'JSON が不正です: '+e.message}]};}
+  let a;try{a=JSON.parse(t);}catch(e){return {action:undefined,errors:[{f:'',msg:'JSON が不正です: '+e.message,build:true}]};}
   return {action:a,errors:actCheck(a)};
  }
  function showErr(){const r=current();root.querySelectorAll('.fe[data-f]').forEach(e=>e.textContent='');const left=[];
   if(shown)for(const e of r.errors){const t=mode==='form'&&root.querySelector('.fe[data-f="'+e.f+'"]');
    if(t)t.textContent+=(t.textContent?' / ':'')+e.msg;else left.push(e.msg);}
   errBox.textContent=left.join(' / ');}
- function changed(){shown=true;noteBox.textContent='';showErr();}
+ function changed(){shown=true;noteBox.textContent='';showErr();if(opts.change)opts.change(current());}
  function render(){const js=mode==='json';typeSel.value=js?'*':m.type;typeSel.disabled=js;jsonChk.checked=js;
   body.replaceChildren();body.style.display=js?'none':'';ta.style.display=js?'':'none';if(!js)build();showErr();}
- typeSel.onchange=()=>{m=actEmpty(typeSel.value);shown=false;noteBox.textContent='';render();};
- ta.oninput=()=>{noteBox.textContent='';shown=true;showErr();};
+ typeSel.onchange=()=>{m=actEmpty(typeSel.value);noteBox.textContent='';render();changed();};
+ ta.oninput=changed;
  jsonChk.onchange=()=>{
   if(jsonChk.checked){const r=actBuild(m);ta.value=r.a?JSON.stringify(r.a,null,1):'';mode='json';noteBox.textContent='';render();return;}
   const t=ta.value.trim();let a;
@@ -802,153 +779,267 @@ function afCreate(host,opts){
   set(a){shown=false;noteBox.textContent='';const r=actToForm(a);
    if(r.ok){mode='form';m=r.m;}else{mode='json';m=actEmpty('');ta.value=JSON.stringify(a,null,1);noteBox.textContent='フォームで扱えない形式のため JSON 表示です: '+r.reason;}
    render();},
-  get(show){if(show)shown=true;const r=current();showErr();return r;},
-  refresh(){render();}};
- afAll.push(api_);render();return api_;
+  get(show){if(show)shown=true;const r=current();showErr();return r;}};
+ render();return api_;
 }
-const afMsg=(label,errors)=>label+': '+errors.map(e=>e.msg).join(' / ');
-async function afTest(c){const r=c.get(true);if(r.errors.length)return msg(afMsg('入力エラー',r.errors),1);if(!r.action)return msg('action が空です',1);
- try{await api('/api/actions/test',{method:'POST',body:JSON.stringify(r.action)});msg('実行OK');}catch(e){msg('テスト失敗: '+e.message,1);}}
-const pageNames=()=>cfg.pages.map(p=>p.name);
-/* the answer to a press of 反映, next to the button: what the page shows is not on the device until 保存 */
-function done(id,t,err){const e=$(id);e.textContent=t;e.className='done'+(err?' err':'');}
-function fail(id,t){msg(t,1);done(id,t,1);}
-const AFO=input=>({pages:pageNames,input});
-const afKey=afCreate($('actionForm'),AFO('key')), afKnob={cw:afCreate($('kcwForm'),AFO('rotate')),ccw:afCreate($('kccwForm'),AFO('rotate')),press:afCreate($('kpressForm'),AFO('press'))};
-/* ---- service dial editor (schema-driven: modes and their options come from GET /api/services) ---- */
-let dialM={service:'',items:[]}, dialRaw=null;   /* dialRaw: a stored dial the form cannot show; kept as is until changed or cleared */
-function dialRender(){
- const sel=$('kdSvc');sel.replaceChildren(new Option('(なし: 右回し / 左回し / 押し込みのアクションを使う)',''));
- SVC.filter(x=>x.modes.length).forEach(x=>sel.append(new Option(x.name,x.id)));sel.value=dialM.service&&svcFind(dialM.service)?dialM.service:'';
- if(dialRaw){sel.append(new Option('(現在の設定を保持: フォームで表示できません)','__keep'));sel.value='__keep';}   /* distinct from "なし", which clears it */
- const box=$('kdModes');box.replaceChildren();$('kdErr').textContent='';
- const pressNote=()=>{$('kpNote').textContent={mode:'モードを 2 つ以上選んでいるので、このアクションは使われません (押すと次のモードに切り替わります)。',free:'候補を選んでいない時に押すと、このアクションが動きます。'}[dialPressUse(dialM)]||'';};pressNote();
- const h=(tag,o,...kids)=>{const e=Object.assign(document.createElement(tag),o||{});kids.forEach(k=>e.append(k));return e;};
- if(dialRaw){box.append(h('p',{className:'fe',textContent:'この設定はフォームで表示できません ('+dialRaw.reason+')。そのまま保持されます。サービスを選ぶと置き換わり、「なし」を選ぶと解除されます。'}));return;}
- const sv=svcFind(dialM.service);if(!sv)return;
- const upd=()=>{const r=dialBuild(dialM);$('kdErr').textContent=r.errs.map(e=>e.msg).join(' / ');pressNote();};
- dialM.items.forEach((it,i)=>{const md=modeFind(sv,it.mode);if(!md)return;
-  const on=h('input',{type:'checkbox',checked:it.on});on.onchange=()=>{it.on=on.checked;upd();};
-  const mv=d=>h('button',{type:'button',textContent:d<0?'↑':'↓',onclick:()=>{const j=i+d;if(j<0||j>=dialM.items.length)return;[dialM.items[i],dialM.items[j]]=[dialM.items[j],dialM.items[i]];dialRender();}});
-  const row=h('div',{className:'row'},h('label',{},on,' '+md.label+(md.kind==='select'?' (回して選択)':'')),mv(-1),mv(1));
-  md.params.forEach(p=>row.append(h('label',{},p.label+' ',svcInput(p,it.params,()=>{if(!it.on){it.on=true;on.checked=true;}upd();}))));
-  box.append(row);});
-}
-$('kdSvc').onchange=()=>{if($('kdSvc').value==='__keep')return;dialRaw=null;dialM=dialEmpty($('kdSvc').value);dialM.items.forEach(it=>it.on=true);dialRender();};
-function dialSet(d){const r=dialToForm(d);dialRaw=null;if(r.ok)dialM=r.m;else{dialM={service:'',items:[]};dialRaw={d,reason:r.reason};}dialRender();}
-function fillKnob(){done('kdone','');const k=knob(ksel);const on=ksel>0;$('knobPanel').style.display=on?'':'none';$('keyPanel').style.display=on?'none':'';
- if(!on)return;$('kSelName').textContent=ksel+' ('+KNOB_TAG[ksel]+')';
- $('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';
- $('kbg').value=(k&&k.bg)||'#000000';$('klabel').value=(k&&k.label)||'';klbl();setIcon($('kicon'),(k&&k.icon)||'');
- $('klcolor').value=(k&&k.label_color)||'#ffffff';$('klsize').value=(k&&k.label_size)||'small';$('klpos').value=(k&&k.label_pos)||'center';
- $('kicolor').value=(k&&(k.icon_color||k.label_color))||'#ffffff';
- $('kbar').value=(k&&k.bar)||'horizontal';$('krepeat').value=(k&&k.repeat)||'step';
- for(const f of ['cw','ccw','press'])afKnob[f].set(k&&k[f]);
- dialSet(k&&k.dial);}
-function fillForm(){done('done','');const k=key(sel);$('selName').textContent=sel<0?'-':sel;
- $('bg').value=(k&&k.bg)||'#000000';$('label').value=(k&&k.label)||'';lbl();setIcon($('icon'),(k&&k.icon)||'');
- $('lcolor').value=(k&&k.label_color)||'#ffffff';$('lsize').value=(k&&k.label_size)||'medium';$('lpos').value=(k&&k.label_pos)||'center';
- $('icolor').value=(k&&(k.icon_color||k.label_color))||'#ffffff';$('ktoggle').checked=!!(k&&k.toggle);
- afKey.set(k&&k.action);}
+/* ---- キーとノブ (REQ-0070): the picture of the device, the list of functions, and the settings of the selected place ----
+ * Whatever is changed here is in cfg and in the picture at once; the device gets it with "本体に保存" only. */
+const page=()=>cfg.pages[pg], cur=()=>pick?getAt(page(),pick.t,pick.i):undefined, pageNames=()=>cfg.pages.map(p=>p.name);
+const MOD=/Mac|iPhone|iPad/.test(navigator.platform)?'cmd':'ctrl', SETS=setsOf(MOD);
+let FNS=[];
+const fnById=id=>FNS.find(f=>f.id===id);
+const el=(tag,o,...kids)=>{const e=document.createElement(tag);for(const [k,v] of Object.entries(o||{}))if(k==='data')Object.assign(e.dataset,v);else if(k==='css')e.style.cssText=v;else if(k.startsWith('aria'))e.setAttribute(k.replace('_','-'),v);else e[k]=v;e.append(...kids.filter(k=>k!==null&&k!==undefined&&k!==''));return e;};
+const icoBtn=(name,label,fn,o)=>el('button',{type:'button',className:'ico',title:label,aria_label:label,innerHTML:ico(name,18),onclick:fn,...o});
+const btn=(text,fn,o)=>el('button',{type:'button',textContent:text,onclick:fn,...o});
+const chip=(icon,color)=>el('span',{className:'chip',innerHTML:builtinSvg('builtin:'+icon,22,color)||ico('dots',22)});
+/* pick: the selected place. slot: which function of a knob the list is for. swapping: the list replaces a function that is there.
+ * arm: a function (id) or a set ('set:'+id) that waits for its place. grouped: the service whose places move together. pairAt: a knob whose two directions get their own functions */
+let slot='', swapping=false, arm='', wantKind='k', pairAt='';
+let past=[], ahead=[], lastTag='', kept='null';   /* kept: the settings as the device has them */
+const keep=()=>{kept=JSON.stringify(cfg);};
+/* how much more fits into a text field, next to it */
+function room(s,v,max){const n=max-bytesOf(v);s.textContent=n<0?'長すぎます ('+-n+' バイト減らしてください)':n<max/3?'あと '+n+' バイト':'';s.className=n<0?'err':'hint';}
+/* every change of the settings goes through here, so that it can be undone (REQ-0071). tag: typing in one field is one step */
+const noCfg=()=>{if(cfg.unloaded)msg('本体の設定を読み込めていないので、変えられません。少し待っても変わらない時は、画面を開き直してください',1);return !!cfg.unloaded;};
+function edit(fn,tag){if(noCfg())return false;const b=JSON.stringify(cfg);fn();if(JSON.stringify(cfg)===b)return false;
+ if(!tag||tag!==lastTag){past.push(b);if(past.length>60)past.shift();}lastTag=tag||'';ahead=[];drawSave();return true;}
+function step(from,to){if(!from.length||cfg.unloaded||bkBusy)return;to.push(JSON.stringify(cfg));cfg=JSON.parse(from.pop());lastTag='';if(pg>=cfg.pages.length)pg=cfg.pages.length-1;showAll();}
+function showAll(){fillDevice();drawPages();drawGrid();drawKnobs();drawList();drawIns();drawSave();}
+const redraw=()=>{drawGrid();drawKnobs();drawList();drawIns();};
+/* the beginning of the settings of the selected place comes into view; on a phone they take the place of the list */
+function peek(){const b=$('ins'),l=b.parentElement;if(pick&&cur()&&innerWidth>860)l.scrollTop=Math.max(l.scrollTop,b.offsetTop-l.offsetTop+190-l.clientHeight);else if(pick&&innerWidth<=860)(cur()?b:$('lib')).scrollIntoView({block:'nearest'});}
+function forget(){pick=null;slot='';swapping=false;arm='';pairAt='';grouped='';}
+function select(t,i,s){pick=t?{t,i}:null;slot=t==='n'?(s||'turn'):'';swapping=false;arm='';if(!(t==='n'&&pairAt===pg+'/'+i))pairAt='';}
+/* ---- pages ---- */
 const BTN_PALETTE=['#ffffff','#ff0000','#00c800','#0064ff','#ffc800','#c800ff','#00c8c8','#ff6400'];
-const btnColor=i=>(cfg.pages[i]&&cfg.pages[i].button_color)||BTN_PALETTE[i];
+const btnColor=i=>(cfg.pages[i]&&cfg.pages[i].button_color)||BTN_PALETTE[i]||'#ffffff';
 function dimHex(h){const c=[1,3,5].map(o=>parseInt(h.substr(o,2),16)).map(v=>v?Math.max(Math.floor(v*25/100),Math.min(v,16)):0);return '#'+c.map(v=>v.toString(16).padStart(2,'0')).join('');}
-/* preview of the 8 round buttons: button i selects page i; lit in the page colour (full when it is the page being edited, dimmed otherwise), black = no page */
-function drawBtnPreview(){const p=$('btnPreview');p.innerHTML='';
- for(let i=0;i<8;i++){const d=document.createElement('div');const has=i<cfg.pages.length;
-  d.style.cssText='width:22px;height:22px;border-radius:50%;border:2px solid '+(i===pg?'#fff':'#444')+';box-sizing:border-box;font-size:10px;display:flex;align-items:center;justify-content:center;color:#888';
-  d.style.background=has?(i===pg?btnColor(i):dimHex(btnColor(i))):'#000';d.title=has?('ボタン'+i+' → ページ'+i+': '+cfg.pages[i].name):('ボタン'+i+': ページなし (消灯)');
-  if(!has)d.textContent=i;p.appendChild(d);}
- $('pageBtnColor').value=btnColor(pg);}
-function fillPages(){const s=$('page');s.innerHTML='';cfg.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=i+': '+p.name;s.appendChild(o);});
- afAll.forEach(f=>f.refresh());s.value=pg;drawBtnPreview();$('pageName').value=cfg.pages[pg].name;$('bright').value=cfg.brightness??6;$('histKeep').value=cfg.history??10;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';
- $('hapOn').checked=!(cfg.haptic&&cfg.haptic.enabled===false);$('hapStr').value=(cfg.haptic&&cfg.haptic.strength)||'short';}
+const goPage=i=>{pg=i;select();drawPages();redraw();};
+let pageOpen=false;
+function drawPages(){const n=cfg.pages.length;
+ $('pgs').replaceChildren(...cfg.pages.map((p,i)=>btn(p.name||'(名前なし)',()=>goPage(i),{className:'pg',data:{pg:i},aria_pressed:i===pg})),
+  icoBtn('plus','ページを足す',()=>{if(noCfg())return;edit(()=>cfg.pages.push({name:'Page '+(n+1),keys:[],knobs:[]}));goPage(n);},{disabled:n>=16}),icoBtn('settings','ページの名前と色',()=>{pageOpen=!pageOpen;drawPages();},{aria_expanded:pageOpen}));
+ $('pgSet').style.display=pageOpen?'':'none';if(document.activeElement!==$('pageName'))$('pageName').value=page().name;room($('pageNameN'),page().name,NAME_MAX);$('pageBtnColor').value=btnColor(pg);$('delPage').disabled=n<2;
+ /* the 8 round buttons of the device open the first 8 pages; lit in the colour of the page, dimmed for the pages that are not shown */
+ $('rnd').replaceChildren(...Array.from({length:8},(_,i)=>{const p=cfg.pages[i],b=btn(String(i+1),()=>goPage(i),{data:p?{pg:i}:{},disabled:!p,aria_pressed:i===pg,aria_label:'丸ボタン '+(i+1)+(p?': ページ「'+p.name+'」':': ページなし')});if(p)b.style.borderColor=i===pg?btnColor(i):dimHex(btnColor(i));return b;}));
+ for(const [id,l] of [['dialL',[1,2,3]],['dialR',[4,5,6]]])$(id).replaceChildren(...l.map(i=>el('button',{type:'button',tabIndex:-1,aria_hidden:true,data:{cell:'n'+i}})));}
+$('pageName').oninput=e=>{edit(()=>{page().name=e.target.value;},'name'+pg);drawPages();drawGrid();drawKnobs();};
+$('pageBtnColor').oninput=e=>{edit(()=>{page().button_color=e.target.value;},'color'+pg);drawPages();};
+$('pageBtnDefault').onclick=()=>{edit(()=>{delete page().button_color;});drawPages();};
+$('delPage').onclick=()=>{if(cfg.pages.length<2)return;const n=page().name;edit(()=>cfg.pages.splice(pg,1));goPage(Math.max(0,pg-1));msg('ページ「'+n+'」を消しました。「元に戻す」で戻せます');};
+/* ---- the list of functions: only what fits the selected place ---- */
+const need=()=>!pick?wantKind:pick.t==='n'&&slot==='turn'?'n':'k';
+const fits=f=>f.t===need()&&(!pick?f.t==='n'||f.key||f.press:!slotFor(f,pick.t,pick.t==='n'?slot:'').no);
+const SLOT_NAME={key:'を押した時',turn:'を回した時',press:'を押した時',cw:'を右に回した時',ccw:'を左に回した時'};
+const miniMap=(t,i)=>el('span',{className:'loc',aria_hidden:true},...[0,1,2].flatMap(r=>['n'+(r+1),'k'+r*4,'k'+(r*4+1),'k'+(r*4+2),'k'+(r*4+3),'n'+(r+4)]).map(c=>el('i',{className:c===t+i?'me':''})));
+const setById=id=>SETS.find(s=>'set:'+s.id===id), svcOfCat=c=>c==='music'?'spotify':c.startsWith('svc:')?c.slice(4):'';
+const armedName=()=>arm.startsWith('set:')?setById(arm).name:(fnById(arm)||{}).name;
+const shut=()=>{select();redraw();};
+function drawList(){const kids=[],say=(on,...k)=>el('div',{className:'to'+(on?' on':'')},...k);
+ if(arm)kids.push(say(1,el('b',{textContent:'「'+armedName()+'」を置く場所を押してください'}),btn('やめる',()=>{arm='';redraw();})));
+ else if(!pick)kids.push(say(0,el('b',{},el('span',{className:'wide',textContent:'機能を、置きたいキーかノブへ引いてください'}),el('span',{className:'narrow',textContent:'上の絵の＋を押すか、下の機能を先に選んでください'}))));
+ else{const x=cur(),full=pick.t==='k'?!!(x&&x.action):slot==='turn'?!!fnOfTurn(x):!!(x&&x[slot]);
+  kids.push(say(1,miniMap(pick.t,pick.i),el('b',{textContent:posName(pick.t,pick.i)+SLOT_NAME[pick.t==='k'?'key':slot]+'の機能を'+(full?'取り替えられます':'選んでください')}),swapping?btn('戻る',()=>{swapping=false;redraw();}):icoBtn('x','やめる',shut)));}
+ $('libHead').replaceChildren(...kids);
+ const kind=need(),kinds=pick&&pick.t==='k'||slot==='cw'||slot==='ccw'?[]:pick?[['turn','ノブを回すと'],['press','ノブを押すと']]:[['k','押す機能'],['n','回す機能 (ノブ)']];
+ $('libKind').replaceChildren(...(kinds.length?[el('div',{className:'seg',role:'group'},...kinds.map(([v,name])=>btn(name,()=>{if(pick)slot=v;else{wantKind=v;arm='';}redraw();},{aria_pressed:v===(pick?slot:wantKind)})))]:[]));
+ const q=$('q').value.trim().toLowerCase(),out=[],row=(id,cls,...k)=>el('button',{type:'button',className:'fn'+cls+(arm===id?' armed':''),data:{fn:id}},...k,el('i',{className:'grip'}));
+ for(const c of [...new Set([...Object.keys(CATS),...FNS.map(f=>f.cat)])]){const [name,color]=catOf(c,SVC),l=FNS.filter(f=>f.cat===c&&fits(f)&&(!q||(f.name+' '+f.label+' '+name).toLowerCase().includes(q)));if(!l.length)continue;
+  const s=svcFind(svcOfCat(c)),off=s&&s.auth!=='none'&&s.status&&!s.status.linked;out.push(el('h3',{textContent:name+(c==='music'?' (Spotify)':'')}));
+  if(off)out.push(el('p',{className:'hint'},'まだつながっていません。',btn('つなぐ',()=>showTab('link','sp'))));
+  out.push(...l.map(f=>row(f.id,'',chip(f.icon,color),el('span',{textContent:f.name}))));}
+ if(!out.length)out.push(el('p',{className:'hint',textContent:q?'見つかりません。別の言葉でさがしてください。':'ここに置ける機能はありません。'}));
+ const sets=kind==='k'&&!q&&(!pick||pick.t==='k')?SETS.filter(s=>s.keys.every(k=>fnById(k[2]))):[];
+ if(sets.length)out.push(el('h3',{textContent:'まとめて置く'}),...sets.map(s=>{const on=s.keys.map(k=>k[0]+k[1]*4);return row('set:'+s.id,' set',el('span',{className:'mini'},...Array.from({length:12},(_,i)=>{const e=el('i');if(on.includes(i))e.style.background=CATS[s.cat][1];return e;})),el('span',{},s.name,el('small',{textContent:s.note})));}));
+ $('fns').replaceChildren(...out);
+ const lit=arm?(arm.startsWith('set:')?'k':fnById(arm).t):'';$('dev').className='dev'+(lit?' d'+lit:'');
+ $('mainCfg').dataset.ph=pick&&cur()&&!swapping&&!arm?'ins':'lib';}
+$('q').oninput=drawList;
+/* ---- put, take, move ---- */
+let flashT=0;
+function flash(t,i){clearTimeout(flashT);flashT=setTimeout(()=>{const c=document.querySelector('.deck [data-cell='+t+i+']');if(!c)return;c.classList.add('fl');setTimeout(()=>c.classList.remove('fl'),1300);},30);}
+function put(id,t,i,s){if(noCfg())return;
+ if(id.startsWith('set:')){const set=setById(id);if(t!=='k')return msg('セットは、キーの上に置いてください',1);let over=0;edit(()=>{over=placeSet(page(),i,set,FNS,SVC);});const at=setKeys(set,i)[0];select('k',at);redraw();msg('「'+set.name+'」を置きました'+(over?'。'+over+'つを置き換えました (「元に戻す」で戻せます)':''));return;}
+ const f=fnById(id),r=slotFor(f,t,s||'');if(r.no)return msg(r.no,1);
+ const fresh=t==='n'&&!getAt(page(),t,i);let vol=false;
+ edit(()=>{placeFn(page(),t,i,f,s||'',SVC);if(fresh&&id==='dial:spotify:volume'){vol=true;placeFn(page(),t,i,fnById('op:spotify:play_pause'),'press',SVC);}});   /* a new volume knob: the press pauses, like on most players */
+ pairAt=id==='turn:pair'?pg+'/'+i:'';select(t,i,r);if(id==='turn:pair')pairAt=pg+'/'+i;$('q').value='';redraw();peek();$('lib').scrollTop=0;flash(t,i);
+ msg(posName(t,i)+(t==='n'?SLOT_NAME[r]+'の機能を':'に')+'「'+f.name+'」'+(t==='n'?'にしました':'を置きました')+(vol?'。押すと再生 / 一時停止です':''));}
+function moveTo(from,t,i){if(noCfg())return;if(from.t!==t)return msg('キーとノブの間では動かせません',1);const a=cfg.pages[from.p],b=page(),x=getAt(a,t,from.i);if(!x||(a===b&&from.i===i))return;
+ if(grouped&&usesSvc(x,grouped)){const m=groupTo(a,t,grouped,from.i,i);edit(()=>moveGroup(a,b,t,m));const g=grouped;select(t,m.find(z=>z[0]===from.i)[1]);grouped=g;redraw();msg(m.length+'つをまとめて動かしました');return;}
+ let both=false;edit(()=>{both=swap({page:a,t,i:from.i},{page:b,t,i});});select(t,i);redraw();flash(t,i);msg(both?'入れ替えました':'動かしました');}
+function tapCell(t,i){if(arm)return put(arm,t,i,'');select(t,i);redraw();peek();}
+/* a click on a function: onto the selected place, or it waits for a place */
+function tapFn(id){const set=id.startsWith('set:');if(pick&&(!set||pick.t==='k'))return put(id,pick.t,pick.i,pick.t==='n'?slot:'');const same=arm===id;select();arm=same?'':id;redraw();}
+$('mainCfg').addEventListener('click',e=>{const b=e.target.closest('[data-fn],[data-cell]');if(!b)return;if(b.dataset.fn)tapFn(b.dataset.fn);else tapCell(b.dataset.cell[0],+b.dataset.cell.slice(1));});
+$('mainCfg').addEventListener('keydown',e=>{const c=e.target.closest&&e.target.closest('.cell');if(c&&(e.key==='Enter'||e.key===' ')){e.preventDefault();tapCell(c.dataset.cell[0],+c.dataset.cell.slice(1));const n=document.querySelector('.deck [data-cell='+c.dataset.cell+']');if(n)n.focus();}});
+/* what is under the pointer: {pg} a page, {t,i,slot} a place, null */
+function spot(e){const c=e&&e.closest('[data-pg],[data-slot],[data-cell]');if(!c||!$('mainCfg').contains(c))return null;if(c.dataset.pg!==undefined)return {pg:+c.dataset.pg,el:c};
+ return c.dataset.slot&&pick?{t:pick.t,i:pick.i,slot:pick.t==='n'?c.dataset.slot:'',el:c}:c.dataset.cell?{t:c.dataset.cell[0],i:+c.dataset.cell.slice(1),slot:''}:null;}
+/* where it would go: {at:[[t,i]..], say} or {no, at} */
+function aim(it,s){const here=[[s.t,s.i]];
+ if(it.fn&&it.fn.startsWith('set:')){const set=setById(it.fn);return s.t==='k'?{at:[...setKeys(set,s.i).map(i=>['k',i]),...setKnobs(set,s.i).map(i=>['n',i])]}:{no:'キーの上に置いてください',at:here};}
+ if(it.fn){const r=slotFor(fnById(it.fn),s.t,s.slot);return r.no?{no:r.no,at:here}:{at:here,say:s.t==='n'?posName('n',s.i)+SLOT_NAME[r]:''};}
+ if(it.t!==s.t)return {no:'キーとノブの間では動かせません',at:here};
+ return {at:grouped&&usesSvc(getAt(cfg.pages[it.p],it.t,it.i),grouped)?groupTo(cfg.pages[it.p],it.t,grouped,it.i,s.i).map(m=>[s.t,m[1]]):here};}
+let dragOver=-1,dragT=0;
+const unmark=()=>document.querySelectorAll('.drop,.no,.over').forEach(e=>e.classList.remove('drop','no','over'));
+ldDrag($('mainCfg'),{
+ source(e){const c=e.closest('[data-fn],.cell');if(!c||e.closest('.dials'))return null;if(c.dataset.fn)return {item:{fn:c.dataset.fn},el:c};const t=c.dataset.cell[0],i=+c.dataset.cell.slice(1);return getAt(page(),t,i)?{item:{p:pg,t,i},el:c}:null;},
+ start(it){const f=it.fn&&fnById(it.fn),x=it.fn?null:getAt(cfg.pages[it.p],it.t,it.i),name=f?f.name:it.fn?setById(it.fn).name:grouped&&usesSvc(x,grouped)?'まとめて動かす':placeName(x,it.t);
+  $('dev').className='dev d'+(f?f.t:it.fn?'k':it.t);const g=el('div',{className:'ghost'},f?chip(f.icon,catOf(f.cat,SVC)[1]):'',el('span',{},name,el('small')));if(navigator.vibrate)try{navigator.vibrate(12);}catch(e){}return it.ghost=g;},
+ over(it,e){unmark();const s=spot(e),small=it.ghost.querySelector('small');it.ghost.classList.remove('bad');small.textContent='';
+  if(!s||s.pg===undefined||s.pg!==dragOver){clearTimeout(dragT);dragOver=-1;}if(!s)return;
+  if(s.pg!==undefined){s.el.classList.add('over');small.textContent='ページ「'+cfg.pages[s.pg].name+'」を開く';if(dragOver!==s.pg){dragOver=s.pg;if(s.pg!==pg)dragT=setTimeout(()=>{pg=s.pg;select();drawPages();drawGrid();drawKnobs();},450);}return;}   /* resting on a page opens it */
+  const a=aim(it,s);if(a.no)it.ghost.classList.add('bad');small.textContent=a.no||a.say||'';if(s.el)s.el.classList.add('over');else for(const [t,i] of a.at)document.querySelectorAll('.deck [data-cell='+t+i+']').forEach(c=>c.classList.add(a.no?'no':'drop'));},
+ drop(it,e){const s=spot(e);if(!s)return;if(s.pg!==undefined)return msg('ページの名前の上で少し待つと、そのページが開きます。開いてから、キーかノブの上で離してください',1);if(it.fn)put(it.fn,s.t,s.i,s.slot);else moveTo(it,s.t,s.i);},
+ tap(it){if(it.fn)tapFn(it.fn);else tapCell(it.t,it.i);},
+ end(){clearTimeout(dragT);dragOver=-1;unmark();drawList();}});
+/* ---- the settings of the selected place ---- */
+/* what is on a place, in words: for messages and for the list of changes */
+function placeName(x,t){if(!x)return '空き';const l=t==='k'?fnKey(x,pageNames()):fnKnob(x,pageNames());return l.replace(/\n/g,'、')||x.label||'機能なし';}
+const openD={};
+const more=(id,title,...kids)=>{const d=el('details',{open:!!openD[id]},el('summary',{textContent:title}),el('div',{},...kids));d.ontoggle=()=>{openD[id]=d.open;};return d;};
+let forms=[], allFields=false;   /* forms: of the selected place, asked before a save for text that is not in the settings yet */
+/* the selected place while something in it is edited; pictures and the save bar follow, the form keeps its focus */
+function change(fn,tag){const p=page(),{t,i}=pick;edit(()=>{const x=getAt(p,t,i);if(x)fn(x);},tag&&tag+pg+t+i);drawGrid();drawKnobs();}
+/* a field that is left out when it has its usual value */
+const setF=(x,k,v,usual)=>{if(v===usual||v==='')delete x[k];else x[k]=v;};
+function slotRow(title,s,name,icon,color,o={}){const b=el('button',{type:'button',className:'f'+(name?'':' emp'),aria_expanded:swapping&&slot===s||(pick.t==='k'&&swapping),onclick(){if(pick.t==='n')slot=s;swapping=!!name;arm='';redraw();$('lib').scrollTop=0;if(innerWidth<=860)$('lib').scrollIntoView({block:'start'});}},
+  ...(name?[chip(icon,color),el('b',{textContent:name}),el('small',{textContent:'変える'})]:[el('span',{innerHTML:ico('plus',22),css:'display:grid'}),el('b',{textContent:'機能を選ぶ'})]));
+ return el('div',{className:'slot',data:{slot:s}},el('span',{textContent:title}),el('div',{},b,o.test?btn('試す',o.test,{title:'今の設定で、本体から 1 回動かします'}):'',o.clear?icoBtn('x','この機能を外す',o.clear):''),o.note?el('span',{className:'hint',textContent:o.note}):'');}
+/* one function with its own fields only */
+function slotForm(box,title,s,a,input,note){let form;const f=fnById(fnOfAction(a)),x=cur(),isK=pick.t==='k';
+ box.append(slotRow(title,s,a?(f?f.name:fnAct(a,pageNames())):'',f?f.icon:'dots',f?colorOf(f,SVC):'#d4d4d8',{note,test:a&&(()=>{const e=form.get(true).errors;if(e.length)return msg('試せません: '+e.map(z=>z.msg).join(' / '),1);const y=cur();testAction(isK?y.action:y[s]);}),clear:a&&!isK?()=>{edit(()=>clearSlot(page(),pick.t,pick.i,s));redraw();}:null}));
+ if(!a)return;const host=el('div');box.append(host);
+ form=afCreate(host,{pages:pageNames,input,plain:!allFields,change(r){if(r.errors.some(e=>e.build))return;change(y=>{if(r.action)y[isK?'action':s]=r.action;else delete y[isK?'action':s];},'act'+s);}});form.set(a);forms.push(form);
+ if(a.type==='mqtt'&&!(cfg.mqtt&&cfg.mqtt.uri))host.append(el('p',{className:'warn'},'つなぎ先がまだありません。',btn('「連携」で決める',()=>showTab('link','mqtt'))));}
+function drawIns(){const box=$('ins');forms=[];box.replaceChildren();if(!pick)return;const {t,i}=pick,x=cur(),isK=t==='k';
+ box.append(el('div',{className:'hd'},miniMap(t,i),el('h2',{textContent:page().name+' '+posName(t,i)}),icoBtn('x','閉じる',shut)));
+ if(isK)slotForm(box,'このキーを押すと','key',x&&x.action,'key');
+ else{const id=pairAt===pg+'/'+i?'turn:pair':fnOfTurn(x),f=fnById(id),multi=id==='dials',mode=x&&x.dial&&f&&modeFind(svcFind(x.dial.service),x.dial.modes[0].mode);
+  box.append(slotRow('このノブを回すと','turn',id?(f?f.name:x.dial?fnKnob({dial:x.dial},pageNames()):'右と左で別の操作をする'):'',f?f.icon:'dots',f?colorOf(f,SVC):'#d4d4d8',{clear:id?()=>{pairAt='';edit(()=>clearSlot(page(),t,i,'turn'));redraw();}:null,
+   note:multi?'回す機能が 2 つ以上あるので、押すと次の機能に切り替わります。':mode&&mode.kind==='select'?'回して候補を選び、押すと決まります。5 秒さわらないと取り消しです (長い名前は流し終わるまで待ちます)。':''}));
+  if(x&&!x.dial&&(x.cw||x.ccw)&&id!=='turn:pair')box.append(el('div',{className:'row'},...[['cw','右に回した時を試す'],['ccw','左に回した時を試す']].map(([k,n])=>x[k]?btn(n,()=>testAction(cur()[k]),{title:'今の設定で、本体から 1 回動かします'}):'')));
+  if(id==='turn:script')box.append(scriptTurn(x));
+  if(mode&&mode.params.length)box.append(modeForm(x.dial,mode));
+  if(id==='turn:pair'){slotForm(box,'右に回すと','cw',x&&x.cw,'rotate');slotForm(box,'左に回すと','ccw',x&&x.ccw,'rotate');}
+  slotForm(box,'このノブを押すと','press',x&&x.press,'press',multi&&x.press?'回す機能が 2 つ以上あるので、この機能は使われません。':mode&&mode.kind==='select'?'候補を選んでいない時に押すと動きます。':'');}
+ if(!x)return;
+ const auto=isK?!x.label&&!x.icon&&x.action&&x.action.type==='service':!!x.dial;   /* the device writes here by itself */
+ const bytes=el('span',{className:'hint'}),label=el('input',{value:x.label||'',oninput(){change(y=>setF(y,'label',label.value,''),'label');left();}}),font=el('div',{className:'hint'}),left=()=>{room(bytes,label.value,LABEL_MAX);font.replaceChildren(...(!hasFont&&/[^\x20-\x7e°•]/.test(label.value)?['日本語などは、文字の形のファイルを本体に入れるまで表示されません。',btn('ファイルを入れる',()=>showTab('dev','dev'))]:[]));};left();
+ const labelRow=el('div',{},el('label',{},'本体に出す文字 ',label,' ',bytes),font);
+ const svcId=[x.action,x.dial,x.cw,x.ccw,x.press].filter(a=>a&&a.service).map(a=>a.service)[0],svc=svcFind(svcId);
+ if(!auto)box.append(labelRow);
+ box.append(el('div',{className:'row',css:'margin:12px 0'},btn('写す',copyPlace),svc?btn(svc.name+' をまとめて動かす',()=>{grouped=grouped?'':svcId;redraw();},{aria_pressed:!!grouped}):'',btn('消す',()=>{edit(()=>putAt(page(),t,i));select(t,i);redraw();msg('消しました。「元に戻す」で戻せます');},{className:'bad'})));
+ if(grouped&&svcId===grouped)box.append(el('div',{className:'bk'},el('p',{className:'hint',textContent:'白い枠のどれかを引いて動かすと、並びのまま一緒に動きます。'+(cfg.pages.length>1?'別のページへ移すこともできます。':'')}),el('div',{className:'row'},...cfg.pages.map((p,n)=>n===pg?'':btn('「'+p.name+'」へ移す',()=>groupPage(n))))));
+ box.append(more('look','見た目を変える (アイコン、色、画像)',...lookFields(x,isK,auto?labelRow:'')),more('adv','くわしい設定',...advFields(x,isK)));}
+function copyPlace(){const {t,i}=pick,x=cur(),free=(t==='k'?[...Array(12).keys()]:[1,2,3,4,5,6]).find(n=>!getAt(page(),t,n));if(free===undefined)return msg('このページに空きがありません',1);edit(()=>putAt(page(),t,free,clone(x)));select(t,free);redraw();flash(t,free);msg('空いている'+posName(t,free)+'に写しました');}
+function groupPage(n){const a=page(),b=cfg.pages[n],g=grouped;let c=0;edit(()=>{for(const t of ['k','n']){const l=svcPlaces(a,t,g);c+=l.length;if(l.length)moveGroup(a,b,t,l.map(i=>[i,i]));}});goPage(n);grouped=g;redraw();msg(c+'つを「'+b.name+'」へ移しました');}
+/* the options of the only mode of a dial */
+function modeForm(d,md){const w=el('div',{className:'af plain'}),store={},err=el('div',{className:'fe'});md.params.forEach(p=>{const v=d.modes[0][p.name];if(v!==undefined){const s=pToForm(p,v);if(s!==null)store[p.name]=s;}});
+ const read=()=>{const errs=[],o={mode:md.id};for(const p of md.params){const v=pFromForm(p,store[p.name],errs);if(v!==undefined)o[p.name]=v;}const bad=errs.length;pChecks(md,o,errs);return {o,bad,errs};};
+ const upd=()=>{const r=read();err.textContent=r.errs.map(e=>e.msg).join(' / ');if(!r.bad)change(x=>{if(x.dial)x.dial.modes[0]=r.o;},'mode');};
+ md.params.forEach(p=>w.append(el('label',{},p.label+' ',svcInput(p,store,upd)),svcHint(p)&&p.type==='int'?el('div',{className:'hint',textContent:svcHint(p)}):''));w.append(err);forms.push({get:()=>{const r=read();return {errors:r.errs.slice(0,r.bad).map(e=>({...e,build:true}))};}});return w;}
+/* one name for both directions: the function gets 1 for right and -1 for left */
+function scriptTurn(x){const i=el('input',{value:x.cw.fn,placeholder:'on_dim',maxLength:SCRIPT_FN_MAX});i.oninput=()=>change(y=>{if(y.cw&&y.ccw)y.cw.fn=y.ccw.fn=i.value.trim();},'fn');return el('div',{className:'af plain'},el('label',{},'呼び出す機能の名前 (スクリプトの関数) ',i),el('div',{className:'hint',textContent:'右に回すと 1、左に回すと -1 を渡します。'}));}
+const picture=(name,on,fn)=>btn(name.replace(/\.rgb565$/,''),fn,{aria_pressed:on});
+function lookFields(x,isK,labelRow){const color=(name,k,usual)=>{const i=el('input',{type:'color',value:x[k]||(k==='icon_color'&&x.label_color)||usual});i.oninput=()=>change(y=>{setF(y,k,i.value,k==='icon_color'?y.label_color||'#ffffff':k==='bg'?'':usual);},k);return el('label',{},name+' ',i);};
+ const pickIcon=v=>{change(y=>{if(v){y.icon=v;if(!builtinName(v)&&!y.toggle)delete y.icon_color;}else delete y.icon;});drawIns();};
+ const grid=el('div',{className:'icons'},btn('なし',()=>pickIcon(''),{aria_pressed:!x.icon,css:'font-size:12px'}),...Object.keys(BUILTIN_ICONS).map(n=>el('button',{type:'button',title:n,aria_label:n,innerHTML:ico(n,22),aria_pressed:x.icon==='builtin:'+n,onclick(){change(y=>{y.icon='builtin:'+n;});[...grid.children].forEach(b=>b.setAttribute('aria-pressed',b===this));}})));
+ const own=isK?icons:sideIcons,gone=x.icon&&!knownIcon(x.icon)&&!own.includes(x.icon);
+ const file=el('input',{type:'file',accept:'image/*'}),name=el('input',{size:14,placeholder:'名前 (英数字 _ -)'});file.onchange=()=>{const f=file.files[0];if(f&&!name.value)name.value=f.name.replace(/\.[^.]*$/,'').replace(/[^A-Za-z0-9_-]+/g,'-').slice(0,32);};
+ const at=pg+pick.t+pick.i;   /* the upload takes a while: only the place that it was for gets the picture */
+ return [labelRow,el('div',{className:'row'},color('背景','bg','#000000'),color('文字','label_color','#ffffff'),color(isK?'アイコンと、オンの時':'アイコンと棒','icon_color','#ffffff')),el('h3',{textContent:'アイコン'}),grid,gone?el('p',{className:'warn',textContent:'今のアイコン「'+x.icon+'」は、この本体にありません。'}):'',
+  el('h3',{textContent:'自分の画像 ('+(isK?'90×90':'60×90')+' に縮めて入れます)'}),own.length?el('div',{className:'imgs'},...own.map(n=>picture(n,x.icon===n,()=>pickIcon(n)))):'',
+  el('div',{className:'row'},file,name,btn('画像を足して使う',async()=>{const n=await uploadIcon(file,name.value.trim(),isK?90:60);if(n&&pick&&at===pg+pick.t+pick.i)pickIcon(n);}))];}
+const choice=(value,list,fn)=>{const s=el('select',{onchange(){fn(s.value);}},...list.map(([v,n])=>new Option(n,v)));s.value=value;return s;};
+function advFields(x,isK){const size=isK?'medium':'small',r=[];
+ r.push(el('div',{className:'row'},el('label',{},'文字の大きさ ',choice(x.label_size||size,[['small','小'],['medium','中'],['large','大']],v=>change(y=>setF(y,'label_size',v,size)))),el('label',{},'文字の位置 ',choice(x.label_pos||'center',[['top','上'],['center','中央'],['bottom','下']],v=>change(y=>setF(y,'label_pos',v,'center')))),
+  isK?'':el('label',{},'量の出し方 ',choice(x.bar||'horizontal',[['horizontal','数字と横の棒'],['vertical','数字と縦の棒'],['none','数字だけ']],v=>change(y=>setF(y,'bar',v,'horizontal')))),isK||x.dial?'':el('label',{},'速く回した時 ',choice(x.repeat||'step',[['step','回した分だけ動かす (最大 10 回)'],['once','1 回だけ動かす']],v=>change(y=>setF(y,'repeat',v,'step'))))));
+ if(isK){const c=el('input',{type:'checkbox',checked:!!x.toggle});c.onchange=()=>change(y=>{if(c.checked)y.toggle=true;else delete y.toggle;});r.push(el('label',{},c,' オンとオフを本体に出す'),el('p',{className:'hint',innerHTML:'状態は Spotify の再生・シャッフル・リピート、パソコンの消音、またはスクリプトの <code>ld.key_state()</code> から届きます。オンの間は色で塗り、オンとオフの間は右上に点が付きます。届いていない間は、塗りも点も付きません。'}));}
+ else{const svcs=SVC.filter(s=>s.modes.length);if(svcs.length)r.push(el('h3',{textContent:'回す機能を 2 つ以上入れる'}),el('p',{className:'hint',textContent:'押すたびに、次の機能に切り替わります。並べた順に出ます。'}),dialEditor(x,svcs));
+  r.push(el('p',{className:'hint',innerHTML:'スクリプトから量を出す時は <code>ld.knob_value()</code> を使います (README)。'}));}
+ const all=el('input',{type:'checkbox',checked:allFields});all.onchange=()=>{allFields=all.checked;drawIns();};r.push(el('label',{},all,' 機能の種類と全部の項目を出す (JSON でも直せます)'));return r;}
+/* several modes in one dial */
+function dialEditor(x,svcs){const box=el('div');let m=x.dial?dialToForm(x.dial):{ok:true,m:{service:'',items:[]}};if(!m.ok){box.append(el('p',{className:'warn',textContent:'今の設定はここに出せません ('+m.reason+')。そのまま保ちます。'}));return box;}m=m.m;if(!m.service)m=dialEmpty(svcs[0].id);
+ const err=el('div',{className:'fe'}),upd=()=>{const r=dialBuild(m);err.textContent=r.errs.map(e=>e.msg).join(' / ');if(r.errs.length)return;edit(()=>{const y=clone(cur());if(!y.dial)for(const k of ['cw','ccw','repeat'])delete y[k];y.dial=r.d;putAt(page(),pick.t,pick.i,y);});pairAt='';redraw();};
+ const draw=()=>{const s=svcFind(m.service);box.replaceChildren(svcs.length>1?choice(m.service,svcs.map(v=>[v.id,v.name]),v=>{m=dialEmpty(v);draw();}):'',...m.items.map((it,i)=>{const md=modeFind(s,it.mode),c=el('input',{type:'checkbox',checked:it.on});c.onchange=()=>{it.on=c.checked;upd();};
+   const mv=d=>()=>{[m.items[i],m.items[i+d]]=[m.items[i+d],m.items[i]];if(it.on)upd();else draw();};
+   const w=el('div',{className:'row'},el('label',{},c,' '+md.label),icoBtn('up','上へ',mv(-1),{disabled:!i}),icoBtn('down','下へ',mv(1),{disabled:i===m.items.length-1}));
+   if(m.items.filter(z=>z.on).length>1)md.params.forEach(p=>w.append(el('label',{},p.label+' ',svcInput(p,it.params,()=>{const r=dialBuild(m);err.textContent=r.errs.map(e=>e.msg).join(' / ');if(!r.errs.length)change(y=>{y.dial=r.d;},'modes');}))));return w;}),err);};draw();return box;}
+/* ---- pictures of the user ---- */
+/* the file as RGB565 little-endian, w x 90, the whole picture on black */
+async function iconBytes(f,w){const bmp=await createImageBitmap(f),c=document.createElement('canvas');c.width=w;c.height=90;const x=c.getContext('2d',{willReadFrequently:true});
+ x.fillStyle='#000';x.fillRect(0,0,w,90);const s=Math.min(w/bmp.width,90/bmp.height),a=bmp.width*s,b=bmp.height*s;x.drawImage(bmp,(w-a)/2,(90-b)/2,a,b);
+ const d=x.getImageData(0,0,w,90).data,out=new Uint8Array(w*180);for(let i=0;i<w*90;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}return out;}
+/* the name on the device, or '' */
+async function uploadIcon(file,n,w){const f=file.files[0];if(!f){msg('画像を選んでください',1);return '';}if(!/^[A-Za-z0-9_-]{1,32}$/.test(n)){msg('画像の名前は、英数字と _ - だけです (32 文字まで)',1);return '';}
+ try{const all=(await api('/api/icons')).map(i=>i.name.toLowerCase()),base=n;for(let k=2;all.includes((n+'.rgb565').toLowerCase());k++)n=base.slice(0,31-String(k).length)+'-'+k;   /* never over another picture */
+ const other=n!==base;n+='.rgb565';
+ await api('/api/icons/'+n,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await iconBytes(f,w)});delete iconCache[n];delete sideCache[n];await loadIcons();msg(other?'同じ名前の画像があるので、「'+n.replace(/\.rgb565$/,'')+'」という名前で本体に入れました':'画像を本体に入れました');return n;}catch(e){msg('画像を入れられませんでした: '+e.message,1);return '';}}
 async function loadIcons(){try{const all=await api('/api/icons');icons=all.filter(i=>i.size===16200).map(i=>i.name);/* 10800-byte side-screen icons (60x90) are not key icons */sideIcons=all.filter(i=>i.size===10800).map(i=>i.name);}catch(e){icons=[];sideIcons=[];}
- iconOptions($('kicon'),sideIcons);iconOptions($('icon'),icons);}
-$('page').onchange=e=>{pg=+e.target.value;sel=-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();};
-$('pageBtnColor').oninput=e=>{cfg.pages[pg].button_color=e.target.value;drawBtnPreview();};
-$('pageBtnDefault').onclick=()=>{delete cfg.pages[pg].button_color;drawBtnPreview();};
-$('pageName').onchange=e=>{cfg.pages[pg].name=e.target.value;fillPages();drawGrid();drawKnobs();};
-const utf8len=v=>new TextEncoder().encode(v).length;
-const lbl=()=>{const n=utf8len($('label').value);$('lbytes').textContent='残り '+(47-n)+' バイト';$('lbytes').className=n>47?'err':'hint';};
-$('label').oninput=lbl;
-const klbl=()=>{const n=utf8len($('klabel').value);$('klbytes').textContent='残り '+(47-n)+' バイト';$('klbytes').className=n>47?'err':'hint';};
-$('klabel').oninput=klbl;
-$('bright').onchange=e=>{cfg.brightness=+e.target.value;};
+ $('iconList').replaceChildren(...(icons.length+sideIcons.length?[...icons,...sideIcons].map(n=>el('div',{className:'row',css:'margin:4px 0'},el('span',{textContent:n.replace(/\.rgb565$/,'')+(sideIcons.includes(n)?' (ノブ用)':'')}),btn('消す',()=>deleteIcon(n),{className:'bad'}))):['まだありません。キーかノブの「見た目を変える」で足せます。']));}
+async function deleteIcon(n){const used=[JSON.parse(kept),cfg].map(c=>c.pages.reduce((c,p)=>c+[...p.keys||[],...p.knobs||[]].filter(x=>x.icon===n).length,0)).reduce((a,b)=>Math.max(a,b));   /* on the device now, and in what is not saved yet */
+ if(!confirm('画像「'+n.replace(/\.rgb565$/,'')+'」を本体から消しますか?'+(used?'\n'+used+' か所で使っています。消すと、そこの絵がなくなります。':'')))return;
+ try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];delete sideCache[n];await loadIcons();msg('消しました');redraw();}catch(e){msg(e.message,1);}}
+async function testAction(a){const e=a?actCheck(a):[{msg:'機能がありません'}];if(e.length)return msg('試せません: '+e.map(x=>x.msg).join(' / '),1);
+ try{await api('/api/actions/test',{method:'POST',body:JSON.stringify(a)});msg('1 回動かしました');}catch(x){msg('動きませんでした: '+x.message,1);}}
+/* ---- settings of the whole device ---- */
+function fillDevice(){$('bright').value=cfg.brightness??6;$('brightN').textContent=$('bright').value;$('histKeep').value=cfg.history??10;$('mqtt').value=(cfg.mqtt&&cfg.mqtt.uri)||'';
+ $('hapOn').checked=!(cfg.haptic&&cfg.haptic.enabled===false);$('hapStr').value=(cfg.haptic&&cfg.haptic.strength)||'short';}
+$('bright').oninput=e=>{edit(()=>{cfg.brightness=+e.target.value;},'bright');$('brightN').textContent=e.target.value;};
 $('histKeep').onchange=e=>{if(e.target.value.trim()===''){e.target.value=cfg.history??10;return;}   /* empty is not 0: that would delete the history */
- const v=Math.max(0,Math.min(100,Math.round(+e.target.value)||0));e.target.value=v;cfg.history=v;};
-const setHap=()=>{cfg.haptic={enabled:$('hapOn').checked,strength:$('hapStr').value};};
+ const v=Math.max(0,Math.min(100,Math.round(+e.target.value)||0));e.target.value=v;edit(()=>{cfg.history=v;});};
+const setHap=()=>{edit(()=>{cfg.haptic={enabled:$('hapOn').checked,strength:$('hapStr').value};});};
 $('hapOn').onchange=setHap;$('hapStr').onchange=setHap;
-$('mqtt').onchange=e=>{cfg.mqtt={uri:e.target.value};};
-$('addPage').onclick=()=>{cfg.pages.push({name:'Page'+cfg.pages.length,keys:[],knobs:[]});pg=cfg.pages.length-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();};
-$('delPage').onclick=()=>{if(cfg.pages.length>1){cfg.pages.splice(pg,1);pg=0;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();}};
-$('apply').onclick=()=>{if(sel<0)return fail('done','先に、絵のキーを選んでください');const ar=afKey.get(true);
- if(ar.errors.length)return fail('done',afMsg('action',ar.errors));const a=ar.action;
- const k={index:sel,bg:$('bg').value};const l=$('label').value;
- if(utf8len(l)>47)return fail('done','ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)');
- if(l){k.label=l;
-  if($('lcolor').value!=='#ffffff')k.label_color=$('lcolor').value;if($('lsize').value!=='medium')k.label_size=$('lsize').value;if($('lpos').value!=='center')k.label_pos=$('lpos').value;}Object.assign(k,iconFields($('icon').value,$('icolor').value,k.label_color||'#ffffff',$('ktoggle').checked));if(a)k.action=a;
- const ks=cfg.pages[pg].keys=cfg.pages[pg].keys||[];const i=ks.findIndex(x=>x.index===sel);if(i>=0)ks[i]=k;else ks.push(k);
- msg('キーに反映 (未保存)');drawGrid();done('done','絵に反映しました。本体に書き込むには、下の「本体に保存」を押してください');};
-$('clear').onclick=()=>{if(sel<0)return;cfg.pages[pg].keys=(cfg.pages[pg].keys||[]).filter(k=>k.index!==sel);fillForm();drawGrid();};
-$('test').onclick=()=>afTest(afKey);
-/* ---- knob editor ---- */
-$('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
- for(const f of ['cw','ccw','press']){const r=afKnob[f].get(true);if(r.errors.length)return fail('kdone',afMsg(f,r.errors));if(r.action)k[f]=r.action;}
- if($('krepeat').value!=='step')k.repeat=$('krepeat').value;
- if(dialRaw)k.dial=dialRaw.d;
- else if(dialM.service){const r=dialBuild(dialM);if(r.errs.length)return fail('kdone','dial: '+r.errs.map(e=>e.msg).join(' / '));k.dial=r.d;}
- if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return fail('kdone','ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)');
-  if($('kbg').value!=='#000000')k.bg=$('kbg').value;
-  if(l)k.label=l;/* style fields are independent of the label (label_color also colours the value/bar) */
-  if($('klcolor').value!=='#ffffff')k.label_color=$('klcolor').value;if($('klsize').value!=='small')k.label_size=$('klsize').value;if($('klpos').value!=='center')k.label_pos=$('klpos').value;
-  if($('kbar').value!=='horizontal')k.bar=$('kbar').value;Object.assign(k,iconFields($('kicon').value,$('kicolor').value,k.label_color||'#ffffff'));}
- else{const o=knob(ksel);if(o)for(const f of ['bg','label','label_color','label_size','label_pos','bar','icon','icon_color'])if(o[f]!==undefined)k[f]=o[f];}/* keep display fields already in the config */
- const ks=cfg.pages[pg].knobs=cfg.pages[pg].knobs||[];const i=ks.findIndex(x=>x.index===ksel);if(i>=0)ks[i]=k;else ks.push(k);
- msg('ダイヤルに反映 (未保存)');drawKnobs();done('kdone','絵に反映しました。本体に書き込むには、下の「本体に保存」を押してください');};
-$('kclear').onclick=()=>{if(ksel<1)return;cfg.pages[pg].knobs=(cfg.pages[pg].knobs||[]).filter(k=>k.index!==ksel);fillKnob();drawKnobs();msg('ダイヤル削除 (未保存)');};
-document.querySelectorAll('.ktest').forEach(b=>b.onclick=()=>afTest(afKnob[b.dataset.t]));
-$('kupload').onclick=async()=>{const f=$('kfile').files[0];const n=$('kiconName').value.trim();
- if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
- try{const bmp=await createImageBitmap(f);const c=document.createElement('canvas');c.width=60;c.height=90;const x=c.getContext('2d');
-  x.fillStyle='#000';x.fillRect(0,0,60,90);const s=Math.min(60/bmp.width,90/bmp.height);const w=bmp.width*s,h=bmp.height*s;x.drawImage(bmp,(60-w)/2,(90-h)/2,w,h);
-  const d=x.getImageData(0,0,60,90).data;const out=new Uint8Array(10800);
-  for(let i=0;i<5400;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}
-  await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
-  delete sideCache[n+'.rgb565'];await loadIcons();setIcon($('kicon'),n+'.rgb565');msg('アップロード完了');drawKnobs();}
- catch(e){msg('アップロード失敗: '+e.message,1);}};
-$('kdelIcon').onclick=async()=>{const n=$('kicon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete sideCache[n];delete iconCache[n];$('kicon').value='';await loadIcons();msg('削除しました');drawKnobs();drawGrid();}catch(e){msg(e.message,1);}};
+$('mqtt').oninput=e=>{edit(()=>{cfg.mqtt={uri:e.target.value.trim()};},'mqtt');};
+/* ---- what is not on the device yet, and 本体に保存 (REQ-0071) ---- */
+const dirty=()=>!cfg.unloaded&&kept!=='null'&&canon({...JSON.parse(kept),active_page:0,saved_at:0})!==canon({...cfg,active_page:0,saved_at:0});
+let diffOpen=false;
+function drawSave(){const on=dirty(),l=on?changes(JSON.parse(kept),cfg,placeName):[];if(on&&!l.length)l.push('ほかの設定');
+ $('chg').textContent=on?'保存していない変更 '+l.length+'件':'変更はありません';$('chg').setAttribute('aria-expanded',on&&diffOpen);$('saveBar').className=on?'dirty':'';$('undo').disabled=!past.length;$('redo').disabled=!ahead.length;
+ $('diff').style.display=on&&diffOpen?'':'none';$('diff').replaceChildren(el('ul',{},...l.map(t=>el('li',{textContent:t}))));}
+$('chg').onclick=()=>{diffOpen=!diffOpen;drawSave();};$('undo').onclick=()=>step(past,ahead);$('redo').onclick=()=>step(ahead,past);
+window.addEventListener('beforeunload',e=>{if(!locked&&dirty()){e.preventDefault();e.returnValue='';}});
+/* the first thing that keeps the settings from being saved, shown where it is; true: there is one */
+/* the first field that is still empty, in the middle of what is visible */
+function toEmpty(){const i=[...$('ins').querySelectorAll('.af input,.af textarea')].find(x=>x.offsetParent&&x.type!=='checkbox'&&!x.value);if(i){i.scrollIntoView({block:'center'});i.focus({preventScroll:true});}}
+function stopSave(){const f=forms.map(z=>z.get(true)).find(r=>r.errors.some(e=>e.build));
+ if(f&&pick){msg(posName(pick.t,pick.i)+'の入力を直してください: '+f.errors.map(e=>e.msg).join(' / '),1);return true;}
+ const p=firstProblem(JSON.parse(kept),cfg,actCheck,d=>{const r=dialToForm(d);return r.ok?dialBuild(r.m).errs:[];});if(!p)return false;
+ if(!p.t){showTab('cfg');pageOpen=true;goPage(p.p);$('pageName').focus();msg('まだ保存していません。'+p.msg,1);return true;}
+ showTab('cfg');pg=p.p;select(p.t,p.i);drawPages();redraw();peek();forms.forEach(z=>z.get(true));toEmpty();msg('まだ保存していません。「'+page().name+'」の'+posName(p.t,p.i)+': '+p.msg,1);return true;}
 $('save').onclick=async()=>{if(cfg.unloaded)return msg('設定を読み込めていないので保存できません。画面を開き直してください',1);
- try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);
- const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});afterSave(r.saved_at);done('done','');done('kdone','');msg(r.changed===false?'変更がないので、書き込みませんでした':'保存しました'+noHist(r),r.history===false);}catch(e){msg('保存失敗: '+e.message,1);}};
-/* show cfg from the start: first page, nothing selected */
-function showCfg(){pg=0;sel=-1;ksel=0;fillPages();fillForm();fillKnob();drawGrid();drawKnobs();}
+ for(const p of cfg.pages)if(p.knobs)p.knobs=p.knobs.filter(k=>Object.keys(k).length>1);   /* 右と左で別の操作 without any function */
+ if(stopSave())return;
+ try{cfg.active_page=Math.min(cfg.active_page||0,cfg.pages.length-1);const sent=JSON.stringify(cfg);
+ const r=await api('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:sent});kept=sent;diffOpen=false;afterSave(r.saved_at);drawSave();msg(r.changed===false?'変更がないので、書き込みませんでした':'保存しました'+noHist(r),r.history===false);}catch(e){msg('保存できませんでした: '+e.message,1);}};
+/* until the settings are here (again): nothing to change, nothing to save */
+function noneYet(){cfg=blankCfg();showCfg();}
+/* show cfg from the start: first page, nothing selected, nothing to undo */
+function showCfg(){pg=0;forget();past=[];ahead=[];lastTag='';diffOpen=false;keep();FNS=fnList(SVC,MOD);showAll();}
+/* the picture as big as there is room for, at most as big as on the device */
+function fitDev(){   /* zoom does not change scrollWidth */
+ const w=$('mainCfg').querySelector('.left').clientWidth-24,d=$('dev');if(w<100)return;const full=d.scrollWidth;d.style.setProperty('--z',Math.min(1,w/full).toFixed(3));}
+new ResizeObserver(fitDev).observe($('mainCfg'));
 async function loadHist(){let l;try{l=await api('/api/config/history');}catch(e){return;}
  const box=$('hist');box.textContent=l.length?'':'(まだありません)';
  l.forEach(v=>{const r=document.createElement('div');r.className='row';r.style.margin='2px 0';const s=document.createElement('span');
   s.textContent=fmtTime(v.time)+' に保存した設定';
   const b=document.createElement('button');b.textContent='この設定に戻す';b.onclick=()=>restoreHist(v.id,s.textContent);r.append(s,b);box.appendChild(r);});}
 /* the device holds other settings now: what the page has must not be saved over them, even if reading them fails */
-async function reloadCfg(){cfg=blankCfg();try{cfg=await api('/api/config');}catch(e){showCfg();throw Object.assign(new Error('設定を戻しましたが、読み込めませんでした。画面を開き直してください'),{done:true});}}
+async function reloadCfg(){noneYet();try{cfg=await api('/api/config');}catch(e){showCfg();throw Object.assign(new Error('設定を戻しましたが、読み込めませんでした。画面を開き直してください'),{done:true});}}
 async function restoreHist(id,name){if(!confirm(name+'に戻しますか？\n今の設定は履歴に残ります。画面で編集中の内容は消えます。'))return;
- try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});await reloadCfg();showCfg();afterSave(r.saved_at);done('done','');done('kdone','');msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg((e.done?'':'戻せませんでした: ')+e.message,1);}}
-async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中。この画面の文字の大きさと折り返しは目安',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
+ try{const r=await api('/api/config/history/'+id+'/restore',{method:'POST'});await reloadCfg();showCfg();afterSave(r.saved_at);msg(r.changed===false?'今の設定と同じなので、書き込みませんでした':'設定を戻しました'+noHist(r),r.history===false);}catch(e){msg((e.done?'':'戻せませんでした: ')+e.message,1);}}
+let hasFont=true;   /* until the device says that there is none */
+async function fontInfo(){try{const i=await api('/api/fonts/label.ttf');hasFont=!!i.present;$('fontState').textContent=i.present?'(登録済み '+Math.round(i.size/1024)+'KB'+({loaded:', 使用中。この画面の文字の大きさと折り返しは目安',pending:', 反映待ち',failed:', 読み込み失敗: '+i.reason+' (内蔵フォントを使用。再アップロードで再試行)'}[i.state]||'')+')':'(未登録: 内蔵 Montserrat, ASCIIのみ)';}catch(e){}}
 $('fontUp').onclick=async()=>{const f=$('fontFile').files[0];if(!f)return msg('フォントファイルを選択',1);
  try{await api('/api/fonts/label.ttf',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await f.arrayBuffer()});msg('フォント登録 (画面を再描画)');fontInfo();setTimeout(fontInfo,2000);}catch(e){msg(e.message,1);}};
 $('fontDel').onclick=async()=>{try{await api('/api/fonts/label.ttf',{method:'DELETE'});msg('フォント削除');fontInfo();}catch(e){msg(e.message,1);}};
-// image -> 90x90 RGB565 little-endian
-$('upload').onclick=async()=>{const f=$('file').files[0];let n=$('iconName').value.trim();
- if(!f)return msg('画像を選択してください',1);if(!/^[A-Za-z0-9_-]{1,32}$/.test(n))return msg('名前は英数字/_/-のみ(32文字まで)',1);
- try{const bmp=await createImageBitmap(f);const c=document.createElement('canvas');c.width=c.height=90;const x=c.getContext('2d');
-  x.fillStyle='#000';x.fillRect(0,0,90,90);const s=Math.min(90/bmp.width,90/bmp.height);const w=bmp.width*s,h=bmp.height*s;x.drawImage(bmp,(90-w)/2,(90-h)/2,w,h);
-  const d=x.getImageData(0,0,90,90).data;const out=new Uint8Array(16200);
-  for(let i=0;i<8100;i++){const v=((d[i*4]&0xf8)<<8)|((d[i*4+1]&0xfc)<<3)|(d[i*4+2]>>3);out[i*2]=v&255;out[i*2+1]=v>>8;}
-  await api('/api/icons/'+n+'.rgb565',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out});
-  delete iconCache[n+'.rgb565'];await loadIcons();setIcon($('icon'),n+'.rgb565');msg('アップロード完了');drawGrid();}
- catch(e){msg('アップロード失敗: '+e.message,1);}};
-$('delIcon').onclick=async()=>{const n=$('icon').value;if(!n)return;if(builtinName(n))return msg('内蔵アイコンは削除できません',1);try{await api('/api/icons/'+n,{method:'DELETE'});delete iconCache[n];$('icon').value='';await loadIcons();msg('削除しました');drawGrid();}catch(e){msg(e.message,1);}};
 /* ---- services: schema (GET /api/services) drives the action forms, the dial editor and the 連携 tab ---- */
-async function svcLoad(){try{svcSet(await api('/api/services'));}catch(e){svcSet([]);}}
+let SVC_PC={paired:false};   /* GET /api/pc */
+async function svcLoad(){try{svcSet(named(await api('/api/services')));}catch(e){svcSet([]);}FNS=fnList(SVC,MOD);}
 const svcPost=(id,what,body)=>api('/api/services/'+id+'/'+what,Object.assign({method:'POST'},body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
 async function spLoad(){const box=$('svcList');
  try{await svcLoad();}catch(e){}
@@ -991,7 +1082,7 @@ async function spLoad(){const box=$('svcList');
 }
 /* PC app: state and unlink. The warning (REQ-0055) comes from the device, so it is also there after a reload of the page. */
 async function pcLoad(){const s=$('pcState'),w=$('pcWarn'),b=$('pcUnlink');let p;
- try{p=await api('/api/pc');}catch(e){s.textContent='PC アプリとの連携を確かめられませんでした: '+e.message;s.className='err';w.textContent='';b.style.display='none';return;}
+ try{p=SVC_PC=await api('/api/pc');}catch(e){s.textContent='PC アプリとの連携を確かめられませんでした: '+e.message;s.className='err';w.textContent='';b.style.display='none';return;}
  const m=pcMsg(p);s.textContent=m.text;s.className=m.ok?'ok':p.paired?'warn':'';w.textContent=p.warning||'';
  b.textContent=p.paired?'PC アプリとの連携を解除':'解除して登録を消す';b.style.display=p.paired||p.warning?'':'none';b.disabled=false;
  b.onclick=async()=>{if(!confirm(pcAsk(p)))return;b.disabled=true;
@@ -1108,7 +1199,7 @@ function pcMsg(p){if(p.state==='disabled')return{text:p.warning?'PC アプリと
 const pcAsk=p=>'この本体の SD カードから、PC アプリ'+(p.paired?'「'+(p.agent_name||p.agent_id||'名前なし')+'」':'')+'の登録を消します。\n\n・この本体のキーとダイヤルから、その PC を操作できなくなります\n・PC に入っているアプリと、この本体のキー設定は消えません\n・もう一度使うには、登録し直します\n\n解除しますか?';
 /* ==STORAGE-MSG-END== */
 const told={};
-async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');if(!s.authenticated){checkAuth();return;}/* the API may be open without a login, this page is not */const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kDisp').style.display=hasSide?'':'none';$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / page '+s.active_page;if(n===saves)showSaved(s.saved_at);
+async function pollState(){if(locked)return;const n=saves;try{const s=await api('/api/state');if(!s.authenticated){checkAuth();return;}/* the API may be open without a login, this page is not */const hs=s.loupedeck.connected&&s.loupedeck.side_screens===false?false:true;if(hs!==hasSide){hasSide=hs;$('kNoDisp').style.display=hasSide?'none':'';drawKnobs();}$('state').textContent=s.ip+' / '+(s.loupedeck.connected?(s.loupedeck.model+' fw'+s.loupedeck.firmware):'Loupedeck未接続')+' / ページ '+(s.active_page+1);if(n===saves)showSaved(s.saved_at);
  $('nvsWarn').textContent=nvsMsg(s.nvs);
  const m=storageMsg(s.storage||{});if(m&&(m.repeat||!told[m.id])){told[m.id]=1;msg(m.text,m.bad);}}catch(e){$('state').textContent='offline';}}
 /* ---- authentication: setup / login / logout / password / tokens (docs/AUTH.md) ---- */
@@ -1187,7 +1278,7 @@ function pwCheck(p){if(/[^\x21-\x7e]/.test(p))return 'パスワードは半角�
  if(p.length<12)return 'パスワードは12文字以上にしてください（現在 '+p.length+' 文字）';if(p.length>128)return 'パスワードは128文字以内にしてください';return '';}
 function clearSensitive(){   /* shown-once token, editor text and the loaded config must not outlive the session */
  $('newTokVal').textContent='';$('newTok').style.display='none';$('scrText').value='';scrClean='';scrLoaded=null;$('hist').textContent=$('crashes').textContent=$('savedAt').textContent=$('pcState').textContent=$('pcWarn').textContent='';bkClear();
- cfg=blankCfg();}
+ cfg=blankCfg();showCfg();}
 function showAuth(mode){authMode=mode;locked=true;document.body.classList.add('locked');
  clearSensitive();
  $('authPw').value='';$('authPw2').value='';$('authMsg').textContent='';
@@ -1310,8 +1401,8 @@ $('bkFile').onchange=async()=>{const f=$('bkFile').files[0];bkState=null;bkLogCl
  $('bkImpSecRow').style.display=sm.secrets==='none'?'none':'';$('bkImpPwRow').style.display=sm.secrets==='encrypted'?'':'none';$('bkImpPw').value='';
  };
 function fmtIso(t){const d=new Date(t);return isNaN(d)?t:d.toLocaleString('ja-JP');}
-async function bkRefreshUi(){await reloadCfg();Object.keys(iconCache).forEach(k=>delete iconCache[k]);Object.keys(sideCache).forEach(k=>delete sideCache[k]);
- pg=0;await svcLoad();await loadIcons();showCfg();afterSave(cfg.saved_at);}
+async function bkRefreshUi(){noneYet();await svcLoad();await loadIcons();await reloadCfg();Object.keys(iconCache).forEach(k=>delete iconCache[k]);Object.keys(sideCache).forEach(k=>delete sideCache[k]);
+ showCfg();msg('');afterSave(cfg.saved_at);}
 /* 1) validate everything without writing (config via the firmware, credentials via a dry run), 2) apply item by item and report each */
 async function bkApply(){if(!bkState||bkBusy)return;const r=bkState,sm=r.summary,b=r.bundle;bkLogClear();
  const wantSec=sm.secrets!=='none'&&$('bkImpSec').checked,pw=$('bkImpPw').value;
@@ -1382,10 +1473,10 @@ $('fmtRun').onclick=async()=>{if(bkBusy||$('fmtWord').value.trim()!=='全消去'
  bkHold(false);};
 /* 503 of the reload: also "busy" and "timed out". Only without the script engine there is nothing to stop, and then the list is 503 as well */
 async function scrOff(e){if(e.status!==503)return false;try{await api('/api/scripts');}catch(x){return x.status===503;}return false;}
-async function startApp(){msg('');const first=!appStarted;appStarted=true;showTab('cfg');
+async function startApp(){msg('');const first=!appStarted;appStarted=true;showTab('cfg');noneYet();await svcLoad();await loadIcons();
  /* also after a new login: showAuth() has emptied cfg, and saving that would replace the settings */
  try{cfg=await api('/api/config');}catch(e){msg('config取得失敗: '+e.message,1);}
- pg=0;await svcLoad();await loadIcons();showCfg();fontInfo();loadHist();pollState();if(first)setInterval(pollState,3000);}
+ showCfg();if(!cfg.unloaded)msg('');fontInfo();loadHist();pollState();if(first)setInterval(pollState,3000);}
 checkAuth();
 </script>
 </body>
