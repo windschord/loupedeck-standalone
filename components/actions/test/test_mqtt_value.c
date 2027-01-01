@@ -120,9 +120,10 @@ static void test_values(void)
 /* "a b c" = what is asked for, in this order */
 static bool asks(mqtt_values_t *t, const char *want)
 {
-    char topic[CONFIG_VALUE_TOPIC_LEN], all[64] = "";
+    char topic[CONFIG_VALUE_TOPIC_LEN], all[2048] = "";
     while (mqtt_values_ask_next(t, topic)) {
-        snprintf(all + strlen(all), sizeof(all) - strlen(all), "%s%s", all[0] ? " " : "", topic);
+        strcat(all, all[0] ? " " : "");
+        strcat(all, topic);
     }
     return !strcmp(all, want);
 }
