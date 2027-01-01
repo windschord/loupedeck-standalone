@@ -1,0 +1,204 @@
+{
+	"id":	"spotify",
+	"name":	"Spotify",
+	"auth":	"oauth_pkce",
+	"setup_help":	"",
+	"ops":	[{
+			"id":	"play_pause",
+			"label":	"再生 / 一時停止",
+			"inputs":	["key", "rotate", "press"],
+			"params":	[]
+		}, {
+			"id":	"play",
+			"label":	"再生",
+			"inputs":	["key", "rotate", "press"],
+			"params":	[]
+		}, {
+			"id":	"pause",
+			"label":	"一時停止",
+			"inputs":	["key", "rotate", "press"],
+			"params":	[]
+		}, {
+			"id":	"next",
+			"label":	"次の曲",
+			"inputs":	["key", "rotate", "press"],
+			"params":	[]
+		}, {
+			"id":	"prev",
+			"label":	"前の曲",
+			"inputs":	["key", "rotate", "press"],
+			"params":	[]
+		}, {
+			"id":	"volume_up",
+			"label":	"音量を上げる",
+			"inputs":	["key", "rotate", "press"],
+			"params":	[{
+					"name":	"step",
+					"label":	"音量の刻み (%)",
+					"type":	"int",
+					"required":	false,
+					"min":	1,
+					"max":	100,
+					"default":	5
+				}]
+		}, {
+			"id":	"volume_down",
+			"label":	"音量を下げる",
+			"inputs":	["key", "rotate", "press"],
+			"params":	[{
+					"name":	"step",
+					"label":	"音量の刻み (%)",
+					"type":	"int",
+					"required":	false,
+					"min":	1,
+					"max":	100,
+					"default":	5
+				}]
+		}, {
+			"id":	"volume_set",
+			"label":	"音量を指定",
+			"inputs":	["key", "press"],
+			"params":	[{
+					"name":	"value",
+					"label":	"音量 (%)",
+					"type":	"int",
+					"required":	true,
+					"min":	0,
+					"max":	100,
+					"default":	50
+				}]
+		}, {
+			"id":	"shuffle",
+			"label":	"シャッフル切替",
+			"inputs":	["key", "press"],
+			"params":	[]
+		}, {
+			"id":	"repeat",
+			"label":	"リピート切替",
+			"inputs":	["key", "press"],
+			"params":	[]
+		}, {
+			"id":	"play_track",
+			"label":	"曲を再生",
+			"inputs":	["key", "press"],
+			"params":	[{
+					"name":	"uri",
+					"label":	"曲の URI / URL",
+					"type":	"uri",
+					"required":	true,
+					"max_len":	200,
+					"hint":	"spotify:track:... または https://open.spotify.com/track/..."
+				}]
+		}, {
+			"id":	"play_playlist",
+			"label":	"プレイリスト / アルバムを再生",
+			"inputs":	["key", "press"],
+			"params":	[{
+					"name":	"uri",
+					"label":	"プレイリスト / アルバムの URI / URL",
+					"type":	"uri",
+					"required":	true,
+					"max_len":	200,
+					"hint":	"spotify:playlist:... または https://open.spotify.com/playlist/..."
+				}]
+		}, {
+			"id":	"transfer_device",
+			"label":	"再生デバイスを切替",
+			"inputs":	["key", "press"],
+			"params":	[{
+					"name":	"device",
+					"label":	"デバイス名 または ID",
+					"type":	"string",
+					"required":	true,
+					"max_len":	64,
+					"hint":	"例: Living Room"
+				}]
+		}, {
+			"id":	"now_playing",
+			"label":	"再生中のジャケット表示 (押すと再生 / 一時停止)",
+			"inputs":	["key"],
+			"params":	[{
+					"name":	"caption",
+					"label":	"ジャケットの下に出す文字",
+					"type":	"enum",
+					"required":	false,
+					"choices":	[{
+							"value":	"none",
+							"label":	"なし"
+						}, {
+							"value":	"title",
+							"label":	"曲名"
+						}, {
+							"value":	"artist",
+							"label":	"アーティスト"
+						}]
+				}]
+		}, {
+			"id":	"track_list_page",
+			"label":	"曲リストのページを開く",
+			"inputs":	["key", "press"],
+			"params":	[{
+					"name":	"uri",
+					"label":	"表示するプレイリスト / アルバム (空欄なら再生中のもの)",
+					"type":	"uri",
+					"required":	false,
+					"max_len":	200,
+					"hint":	"spotify:playlist:... または https://open.spotify.com/album/..."
+				}]
+		}],
+	"modes":	[{
+			"id":	"track",
+			"label":	"曲送り",
+			"kind":	"delta",
+			"params":	[]
+		}, {
+			"id":	"playlist",
+			"label":	"プレイリスト",
+			"kind":	"select",
+			"params":	[{
+					"name":	"uris",
+					"label":	"固定のプレイリスト (1 行 1 件、空欄なら自分のプレイリスト)",
+					"type":	"urilist",
+					"required":	false,
+					"max_len":	200,
+					"max_items":	8,
+					"hint":	"spotify:playlist:..."
+				}]
+		}, {
+			"id":	"song",
+			"label":	"プレイリストの曲",
+			"kind":	"select",
+			"params":	[]
+		}, {
+			"id":	"device",
+			"label":	"デバイス",
+			"kind":	"select",
+			"params":	[]
+		}, {
+			"id":	"volume",
+			"label":	"音量",
+			"kind":	"delta",
+			"params":	[{
+					"name":	"step",
+					"label":	"1 目盛りの音量 (%)",
+					"type":	"int",
+					"required":	false,
+					"min":	1,
+					"max":	25,
+					"default":	2
+				}]
+		}, {
+			"id":	"seek",
+			"label":	"シーク",
+			"kind":	"delta",
+			"params":	[{
+					"name":	"seconds",
+					"label":	"1 目盛りの秒数",
+					"type":	"int",
+					"required":	false,
+					"min":	1,
+					"max":	120,
+					"default":	10
+				}]
+		}]
+}

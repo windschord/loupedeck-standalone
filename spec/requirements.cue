@@ -642,7 +642,7 @@ requirements: [
 			{kind: "test", ref: "components/auth/test/test_auth_ops.c::test_operation_policy"},
 			{kind: "test", ref: "components/webui/test/test_webui_util.c::test_host_is_local"},
 			{kind: "review", ref: "scripts/check_auth_guards.sh が、認証をオフにできるハンドラを h_state と h_press だけに限ることを CI で確認する"},
-			{kind: "manual", ref: "実機で、アカウントタブの設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。認証なしの GET /api/state の応答に serial と note がなく、curl で Host ヘッダを evil.example に変えると 401 になることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する", method: "device"},
+			{kind: "manual", ref: "実機で、Web UI の「連携」の「ほかのアプリからの操作」で設定をオフにすると認証なしの curl で GET /api/state と、X-LD-Request を付けた POST /api/press が通り、GET /api/config と POST /api/actions/test は 401 のままであることを確認する。認証なしの GET /api/state の応答に serial と note がなく、curl で Host ヘッダを evil.example に変えると 401 になることを確認する。電源を入れ直してもオフのままで、オンに戻すとすぐに 401 になり、パスワードを初期化して設定し直した後はオンであることを確認する", method: "device"},
 		]
 	},
 	{
