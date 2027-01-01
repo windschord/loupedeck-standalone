@@ -1,4 +1,4 @@
-//! Windows Core Audio (WASAPI endpoint) mute probe.
+//! Windows Core Audio (WASAPI endpoint) mute and volume probes.
 //!
 //! SAFETY JUSTIFICATION: the `windows` crate exposes COM calls as `unsafe fn`
 //! because it cannot prove the call preconditions. Every call here is a plain
@@ -37,7 +37,8 @@ impl Drop for ComGuard {
     }
 }
 
-fn query(endpoint: Endpoint) -> windows::core::Result<bool> {
+/// The volume control of a default endpoint. Needs COM on this thread.
+fn endpoint_volume(endpoint: Endpoint) -> windows::core::Result<IAudioEndpointVolume> {
     let clsid: GUID = MMDeviceEnumerator;
     unsafe {
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&clsid, None, CLSCTX_ALL)?;
@@ -46,12 +47,28 @@ fn query(endpoint: Endpoint) -> windows::core::Result<bool> {
             Endpoint::Render => eRender,
         };
         let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole)?;
-        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
-        Ok(volume.GetMute()?.as_bool())
+        device.Activate(CLSCTX_ALL, None)
     }
 }
 
-pub fn is_muted(endpoint: Endpoint) -> Option<bool> {
+/// Run `read` on the endpoint's volume control. The control is released
+/// before COM is uninitialised.
+fn query<T>(
+    endpoint: Endpoint,
+    read: impl FnOnce(&IAudioEndpointVolume) -> windows::core::Result<T>,
+) -> Option<T> {
     let _com = ComGuard::new();
-    query(endpoint).ok()
+    let volume = endpoint_volume(endpoint).ok()?;
+    read(&volume).ok()
+}
+
+pub fn is_muted(endpoint: Endpoint) -> Option<bool> {
+    query(endpoint, |v| Ok(unsafe { v.GetMute() }?.as_bool()))
+}
+
+/// The master volume, the same scale as the volume slider of Windows.
+pub fn volume_scalars() -> Option<Vec<f32>> {
+    query(Endpoint::Render, |v| {
+        Ok(vec![unsafe { v.GetMasterVolumeLevelScalar() }?])
+    })
 }

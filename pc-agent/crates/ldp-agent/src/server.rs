@@ -136,6 +136,8 @@ async fn connection_inner(stream: TcpStream, core: &Arc<Core>, session: &mut Ses
     let mut deadline = Instant::now() + AUTH_TIMEOUT;
     let mut pair_extended = false;
     let mut synced = false;
+    // What this device was told last, by state key.
+    let mut told = HashMap::new();
     loop {
         enum Ev {
             Msg(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
@@ -178,11 +180,15 @@ async fn connection_inner(stream: TcpStream, core: &Arc<Core>, session: &mut Ses
                 }
                 if !synced && session.device().is_some() {
                     synced = true;
-                    // authenticated: send the current state (counter starts at 1)
-                    for (k, v) in core.state_snapshot() {
-                        if push_state(&mut ws, core, session, &k, &v).await.is_err() {
-                            return;
-                        }
+                    // authenticated: send the current state (counter starts at
+                    // 1). It contains the changes queued until now; they need
+                    // not follow it, or old volumes would show up again.
+                    events = core.subscribe();
+                    if push_snapshot(&mut ws, core, session, &mut told)
+                        .await
+                        .is_err()
+                    {
+                        break;
                     }
                 }
             }
@@ -197,6 +203,7 @@ async fn connection_inner(stream: TcpStream, core: &Arc<Core>, session: &mut Ses
                 if push_state(&mut ws, core, session, &k, &v).await.is_err() {
                     break; // send failed, or the device was unpaired
                 }
+                told.insert(k, v);
             }
             Ev::Ui(Ok(req)) => {
                 let Some(dev) = session.device().map(str::to_owned) else {
@@ -236,10 +243,39 @@ async fn connection_inner(stream: TcpStream, core: &Arc<Core>, session: &mut Ses
             }
             Ev::Ui(Err(broadcast::error::RecvError::Lagged(_))) => {}
             Ev::Ui(Err(_)) => break,
-            Ev::State(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            Ev::State(Err(broadcast::error::RecvError::Lagged(_))) => {
+                // The device reads slowly and changes were dropped. All states
+                // share the queue: a turning volume knob may have pushed out
+                // the last mute change, so send what differs.
+                events = core.subscribe();
+                if push_snapshot(&mut ws, core, session, &mut told)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
             Ev::State(Err(_)) => break,
         }
     }
+}
+
+/// Send the current value of every state that differs from what the device was
+/// told. An unchanged state is left out: its rules would draw over what
+/// `ui set` put on the same key meanwhile.
+async fn push_snapshot(
+    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+    core: &Arc<Core>,
+    session: &mut Session,
+    told: &mut HashMap<String, String>,
+) -> Result<(), ()> {
+    for (k, v) in core.state_snapshot() {
+        if told.get(&k) != Some(&v) {
+            push_state(ws, core, session, &k, &v).await?;
+            told.insert(k, v);
+        }
+    }
+    Ok(())
 }
 
 /// Send one `state` event followed by the display messages of the rules it
@@ -272,8 +308,14 @@ async fn push_state(
     Ok(())
 }
 
-/// Poll the mute probe every `interval` and publish changes. The probe runs
-/// on a blocking thread (it may spawn a process or call into the OS).
+/// A probe that takes longer has no answer: the state is unknown until it
+/// returns.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Poll one probe every `interval` and publish changes. The probe runs on a
+/// blocking thread (it may spawn a process or call into the OS). Run one
+/// poller per state: a probe that hangs then stops only its own state. It is
+/// waited for, not started again, so hanging probes do not pile up.
 pub async fn run_state_poller(
     core: Arc<Core>,
     mut poller: crate::state::StatePoller,
@@ -283,12 +325,22 @@ pub async fn run_state_poller(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let probe = poller.probe();
-        let Ok(cur) = tokio::task::spawn_blocking(move || probe.is_muted()).await else {
+        let read = poller.reader();
+        let mut probe = tokio::task::spawn_blocking(move || read());
+        let done = match tokio::time::timeout(PROBE_TIMEOUT, &mut probe).await {
+            Ok(done) => done,
+            Err(_) => {
+                if let Some((k, v)) = poller.observe(None) {
+                    core.publish_state(k, &v);
+                }
+                probe.await
+            }
+        };
+        let Ok(cur) = done else {
             continue;
         };
         if let Some((k, v)) = poller.observe(cur) {
-            core.publish_state(k, v);
+            core.publish_state(k, &v);
         }
     }
 }

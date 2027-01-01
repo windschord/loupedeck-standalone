@@ -7,7 +7,7 @@ use ldp_agent::config::Config;
 use ldp_agent::handler::Core;
 use ldp_agent::input::{InputBackend, InputError, KeyName};
 use ldp_agent::server;
-use ldp_agent::state::{MuteProbe, StatePoller};
+use ldp_agent::state::{MuteProbe, StatePoller, VolumeProbe};
 use ldp_agent::tokens::MemoryStore;
 use ldp_protocol::mac::{b64_decode, b64_encode};
 use ldp_protocol::pair;
@@ -259,6 +259,14 @@ impl MuteProbe for FakeProbe {
             1 => Some(false),
             _ => Some(true),
         }
+    }
+}
+
+/// Probe whose value the test sets; 255 = unknown.
+struct FakeVolume(Arc<std::sync::atomic::AtomicU8>);
+impl VolumeProbe for FakeVolume {
+    fn volume(&self) -> Option<u8> {
+        Some(self.0.load(std::sync::atomic::Ordering::SeqCst)).filter(|v| *v != 255)
     }
 }
 
@@ -542,5 +550,240 @@ async fn hello_replay_and_wrong_code() {
     .await;
     assert_eq!(r["ok"], false);
     assert!(r.get("data").is_none());
+    let _ = stop.send(true);
+}
+
+/// `state` events as `key=value`, other events by name.
+async fn next_event_text(ws: &mut Ws) -> String {
+    let e = next_event(ws).await;
+    match e["event"].as_str() {
+        Some("state") => format!(
+            "{}={}",
+            e["key"].as_str().unwrap(),
+            e["value"].as_str().unwrap()
+        ),
+        other => other.unwrap().to_owned(),
+    }
+}
+
+/// The volume reaches connected and late devices next to the mute state, and
+/// never touches the `mute` rules.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn volume_follows_the_pc_without_touching_mute_rules() {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    let rec = Rec::default();
+    let cfg = Config::parse(
+        "id = \"e2e\"\n[[rules]]\ntrigger = \"mute\"\ntarget = { kind = \"key\", id = 3 }\nlabel = \"MUTED\"\n",
+    )
+    .unwrap();
+    let core = Arc::new(Core::new(
+        cfg,
+        None,
+        Arc::new(MemoryStore::default()),
+        Executor::new(Box::new(rec.clone()), Box::new(rec.clone())),
+    ));
+    let (url, stop) = start(&core).await;
+    let mute = Arc::new(AtomicU8::new(2));
+    let volume = Arc::new(AtomicU8::new(40));
+    for poller in [
+        StatePoller::new(Arc::new(FakeProbe(mute.clone()))),
+        StatePoller::volume(Arc::new(FakeVolume(volume.clone()))),
+    ] {
+        tokio::spawn(server::run_state_poller(
+            core.clone(),
+            poller,
+            std::time::Duration::from_millis(20),
+        ));
+    }
+    while core.state_snapshot().len() < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    // the current state after the authentication
+    let (mut a, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let token = pair_over_ws(&mut a, &core, 2).await;
+    for want in ["mute=1", "ui", "volume=40"] {
+        assert_eq!(next_event_text(&mut a).await, want);
+    }
+    // changes on the PC: one signed event each and nothing else
+    volume.store(41, SeqCst);
+    let ev: Event = serde_json::from_value(next_event(&mut a).await).unwrap();
+    assert_eq!((ev.key.as_str(), ev.value.as_str()), ("volume", "41"));
+    assert_eq!(ev.n, 4);
+    assert!(ev.verify(&token, &[CONFIRM_NONCE; 16]));
+    // the output device disappears
+    volume.store(255, SeqCst);
+    assert_eq!(next_event_text(&mut a).await, "volume=");
+
+    // a late connector gets the current values
+    let (mut b, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let hello = msg(Some(&token), "h", 9, "hello", json!({}));
+    assert_eq!(rpc(&mut b, hello).await["ok"], true);
+    for want in ["mute=1", "ui", "volume="] {
+        assert_eq!(next_event_text(&mut b).await, want);
+    }
+
+    // the device is back with the volume it had; mute and its rule still work
+    volume.store(41, SeqCst);
+    for ws in [&mut a, &mut b] {
+        assert_eq!(next_event_text(ws).await, "volume=41");
+    }
+    mute.store(1, SeqCst);
+    for ws in [&mut a, &mut b] {
+        assert_eq!(next_event_text(ws).await, "mute=0");
+        assert_eq!(next_event_text(ws).await, "ui_clear");
+    }
+    let _ = stop.send(true);
+}
+
+/// Changes between connecting and authenticating are only in the snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn volume_changes_before_authentication_are_not_replayed() {
+    let core = test_core(&Rec::default());
+    let (url, stop) = start(&core).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    // an answer proves that the connection is served (subscribed)
+    assert_eq!(rpc(&mut ws, "garbage".into()).await["err"], "BAD_REQUEST");
+    for v in ["10", "20", "30"] {
+        core.publish_state("volume", v);
+    }
+    pair_over_ws(&mut ws, &core, 2).await;
+    assert_eq!(next_event_text(&mut ws).await, "volume=30");
+    core.publish_state("volume", "31");
+    assert_eq!(next_event_text(&mut ws).await, "volume=31");
+    let _ = stop.send(true);
+}
+
+/// A device that cannot keep up with a turning volume knob still learns the
+/// latest value of every state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mute_change_is_not_lost_in_a_flood_of_volume_changes() {
+    let core = test_core(&Rec::default());
+    let (url, stop) = start(&core).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    pair_over_ws(&mut ws, &core, 2).await;
+    for i in 0..4000 {
+        if i == 2000 {
+            core.publish_state("mute", "1");
+        }
+        core.publish_state("volume", &(i % 100).to_string());
+    }
+    core.publish_state("volume", "100");
+    let mut muted = false;
+    loop {
+        match next_event_text(&mut ws).await.as_str() {
+            "mute=1" => muted = true,
+            "volume=100" => break,
+            _ => {}
+        }
+    }
+    assert!(muted, "the mute change was lost");
+    let _ = stop.send(true);
+}
+
+/// Catching up after a flood does not repeat the rules of an unchanged state:
+/// they would draw over what `ui set` put on the same key meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flood_of_volume_changes_does_not_repeat_mute_rules() {
+    let rec = Rec::default();
+    let cfg = Config::parse(
+        "id = \"e2e\"\n[[rules]]\ntrigger = \"mute\"\ntarget = { kind = \"key\", id = 3 }\nlabel = \"MUTED\"\n",
+    )
+    .unwrap();
+    let core = Arc::new(Core::new(
+        cfg,
+        None,
+        Arc::new(MemoryStore::default()),
+        Executor::new(Box::new(rec.clone()), Box::new(rec.clone())),
+    ));
+    let (url, stop) = start(&core).await;
+    core.publish_state("mute", "1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    pair_over_ws(&mut ws, &core, 2).await;
+    for want in ["mute=1", "ui"] {
+        assert_eq!(next_event_text(&mut ws).await, want);
+    }
+    for i in 0..4000 {
+        core.publish_state("volume", &(i % 100).to_string());
+    }
+    core.publish_state("volume", "100");
+    loop {
+        let e = next_event_text(&mut ws).await;
+        if e == "volume=100" {
+            break;
+        }
+        assert!(e.starts_with("volume="), "{e}");
+    }
+    let _ = stop.send(true);
+}
+
+/// A known volume is taken back when the OS stops answering: the number on the
+/// device may be wrong by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn volume_is_unknown_while_the_probe_hangs() {
+    /// Answers with what the test sends, blocks until then.
+    struct Slow(Mutex<std::sync::mpsc::Receiver<u8>>);
+    impl VolumeProbe for Slow {
+        fn volume(&self) -> Option<u8> {
+            self.0.lock().unwrap().recv().ok()
+        }
+    }
+    let core = test_core(&Rec::default());
+    let (url, stop) = start(&core).await;
+    let (answer, rx) = std::sync::mpsc::channel();
+    tokio::spawn(server::run_state_poller(
+        core.clone(),
+        StatePoller::volume(Arc::new(Slow(Mutex::new(rx)))),
+        std::time::Duration::from_millis(20),
+    ));
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    pair_over_ws(&mut ws, &core, 2).await;
+    answer.send(40).unwrap();
+    assert_eq!(next_event_text(&mut ws).await, "volume=40");
+    assert_eq!(next_event_text(&mut ws).await, "volume=");
+    assert_eq!(core.state_snapshot(), [("volume".into(), "".into())]);
+    // it answers after all
+    answer.send(40).unwrap();
+    assert_eq!(next_event_text(&mut ws).await, "volume=40");
+    drop(answer);
+    let _ = stop.send(true);
+}
+
+/// An OS call that never returns must not stop the mute state or the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hanging_volume_probe_stops_only_the_volume() {
+    /// Blocks until the test drops the sender.
+    struct Hang(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl VolumeProbe for Hang {
+        fn volume(&self) -> Option<u8> {
+            let _ = self.0.lock().unwrap().recv();
+            None
+        }
+    }
+    let core = test_core(&Rec::default());
+    let (url, stop) = start(&core).await;
+    let mute = Arc::new(std::sync::atomic::AtomicU8::new(1));
+    let (release, hang) = std::sync::mpsc::channel();
+    for poller in [
+        StatePoller::volume(Arc::new(Hang(Mutex::new(hang)))),
+        StatePoller::new(Arc::new(FakeProbe(mute.clone()))),
+    ] {
+        tokio::spawn(server::run_state_poller(
+            core.clone(),
+            poller,
+            std::time::Duration::from_millis(20),
+        ));
+    }
+    while core.state_snapshot().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let token = pair_over_ws(&mut ws, &core, 2).await;
+    assert_eq!(next_event_text(&mut ws).await, "mute=0");
+    mute.store(2, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(next_event_text(&mut ws).await, "mute=1");
+    let r = rpc(&mut ws, msg(Some(&token), "g", 3, "ping", json!({}))).await;
+    assert_eq!(r["ok"], true);
+    drop(release);
     let _ = stop.send(true);
 }
