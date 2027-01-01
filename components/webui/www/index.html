@@ -659,7 +659,7 @@ function pChecks(md,o,errs){for(const p of md.params)pCheck(p,o[p.name],(f,msg)=
 /* ==ACTFORM-PURE-END== */
 /* the fixed playlists of a knob: added by link, in the order in which the knob shows them. The page asks nobody outside for a name. */
 function linkList(p,store,changed){const box=el('div',{className:'links'}),max=p.max_items,get=()=>(store[p.name]||'').split('\n').map(x=>x.trim()).filter(x=>x),add=el('input',{type:'url',placeholder:'共有リンクを貼る',aria_label:'プレイリストの共有リンク'}),err=el('p',{className:'err',role:'alert'});
- const set=l=>{store[p.name]=l.join('\n');draw();changed();},put=()=>{const r=addLinks(get(),add.value,max);err.textContent=r.err;if(r.err)return;add.value='';set(r.list);};
+ const set=l=>{store[p.name]=l.join('\n');draw();lastTag='';changed();lastTag='';/* each button is a step of its own to undo, not one like the letters of a text */},put=()=>{const r=addLinks(get(),add.value,max);err.textContent=r.err;if(r.err)return;add.value='';set(r.list);};
  const swapAt=(l,i,j)=>{const m=[...l];[m[i],m[j]]=[m[j],m[i]];return m;};add.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();put();}};
  const list=el('ul',{className:'pl'}),say=el('p',{className:'hint'}),plus=btn('足す',put,{className:'go'}),clear=btn('全部外す',()=>set([]));
  function draw(){const l=get();list.replaceChildren(...l.map((u,i)=>{const x=spotifyList(u);return el('li',{},el('b',{textContent:i+1}),el('div',{},x?x.kind+' ':'リンク ',el('span',{className:'hint',textContent:x?'…'+x.uri.slice(-6):u}),x?el('a',{href:x.url,target:'_blank',rel:'noopener noreferrer',textContent:'Spotify で開いて確かめる'}):''),
