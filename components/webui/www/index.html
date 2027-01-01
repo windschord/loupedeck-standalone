@@ -740,6 +740,9 @@ $('test').onclick=()=>afTest(afKey);
 $('kapply').onclick=()=>{if(ksel<1)return;const k={index:ksel};
  for(const f of ['cw','ccw','press']){const r=afKnob[f].get(true);if(r.errors.length)return msg(afMsg(f,r.errors),1);if(r.action)k[f]=r.action;}
  if($('krepeat').value!=='step')k.repeat=$('krepeat').value;
+ {const o=knob(ksel);if(o&&o.value!==undefined){   /* knobs[].value has no field here: keep it. The device refuses it together with a dial */
+  if(dialRaw||dialM.service)return msg('このダイヤルは MQTT で届く値 (value) を出しています。サービスのダイヤルにする時は、先に「ダイヤル削除」で消してください (このダイヤルの設定が全部消えます)',1);
+  k.value=o.value;}}
  if(dialRaw)k.dial=dialRaw.d;
  else if(dialM.service){const r=dialBuild(dialM);if(r.errs.length)return msg('dial: '+r.errs.map(e=>e.msg).join(' / '),1);k.dial=r.d;}
  if(hasSide){const l=$('klabel').value;if(utf8len(l)>47)return msg('ラベルは UTF-8 で 47 バイトまでです ('+utf8len(l)+' バイト)',1);

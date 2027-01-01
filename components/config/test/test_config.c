@@ -101,6 +101,74 @@ static void test_builtin_icon_refs(void)
     cJSON_Delete(k);
 }
 
+/* REQ-0065: a knob that shows a value which arrives by MQTT */
+static void test_knob_value(void)
+{
+    char s[400];
+    static const char *const good[] = {
+        "{'type':'mqtt','topic':'home/light/level'}",
+        "{'type':'mqtt','topic':'zigbee2mqtt/lamp','field':'brightness','min':0,'max':254,'percent':true}",
+        "{'type':'mqtt','topic':'t','min':-20.5}",
+        "{'type':'mqtt','topic':'t','later':1}",
+    };
+    static const char *const bad[] = {
+        "1", "[]", "{}", "{'type':'http','topic':'t'}", "{'topic':'t'}", "{'type':'mqtt'}", "{'type':'mqtt','topic':''}", "{'type':'mqtt','topic':5}",
+        "{'type':'mqtt','topic':'home/+/level'}", "{'type':'mqtt','topic':'home/#'}", "{'type':'mqtt','topic':'a\\nb'}",
+        "{'type':'mqtt','topic':'t','field':''}", "{'type':'mqtt','topic':'t','field':1}", "{'type':'mqtt','topic':'t','field':'a\\u0001'}",
+        "{'type':'mqtt','topic':'t','min':'0'}", "{'type':'mqtt','topic':'t','max':true}", "{'type':'mqtt','topic':'t','min':100}",
+        "{'type':'mqtt','topic':'t','min':5,'max':5}", "{'type':'mqtt','topic':'t','max':-1}", "{'type':'mqtt','topic':'t','percent':1}",
+    };
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]) + sizeof(bad) / sizeof(bad[0]); i++) {
+        const bool ok = i < sizeof(good) / sizeof(good[0]);
+        snprintf(s, sizeof(s), "'value':%s", ok ? good[i] : bad[i - sizeof(good) / sizeof(good[0])]);
+        for (char *p = s; *p; p++) {
+            *p = *p == '\'' ? '"' : *p;
+        }
+        CHECK(page_ok("knobs", s) == ok, "%s", s);
+        char k[440];
+        snprintf(k, sizeof(k), "{%s}", s);
+        cJSON *j = cJSON_Parse(k);
+        config_knob_source_t src;
+        CHECK(j && config_knob_source_from_json(j, &src) == ok, "read: %s", s);
+        cJSON_Delete(j);
+    }
+    for (int n = 47; n <= 128; n += n == 47 ? 1 : n == 48 ? 79 : 1) {   /* 47, 48, 127, 128 */
+        char name[129] = { 0 };
+        memset(name, 'a', (size_t)n);
+        snprintf(s, sizeof(s), "\"value\":{\"type\":\"mqtt\",\"topic\":\"%s\"}", name);
+        CHECK(page_ok("knobs", s) == (n <= 127), "topic of %d bytes", n);
+        snprintf(s, sizeof(s), "\"value\":{\"type\":\"mqtt\",\"topic\":\"t\",\"field\":\"%s\"}", name);
+        CHECK(page_ok("knobs", s) == (n <= 47), "field of %d bytes", n);
+    }
+    char err[160];
+    cJSON *j = cJSON_Parse("{\"pages\":[{\"name\":\"P\",\"knobs\":[{\"index\":0,\"value\":{\"type\":\"mqtt\",\"topic\":\"t\"}}]}]}");
+    CHECK(config_validate(j, err, sizeof(err)) != ESP_OK && strstr(err, "knob index 1..6"), "no side screen: %s", err);
+    cJSON_Delete(j);
+    config_set_action_validator(NULL);
+    CHECK(!page_ok("knobs", "\"dial\":{\"type\":\"service_dial\"},\"value\":{\"type\":\"mqtt\",\"topic\":\"t\"}"), "a dial has its own value");
+
+    config_knob_source_t src;
+    CHECK(!config_knob_source_from_json(NULL, &src), "no entry");
+    j = cJSON_Parse("{\"index\":1,\"label\":\"Temp\",\"value\":{\"type\":\"mqtt\",\"topic\":\"room/temp\"}}");
+    CHECK(config_knob_source_from_json(j, &src) && !strcmp(src.topic, "room/temp") && !src.field[0] && src.vmin == 0 && src.vmax == 100 && !src.percent, "defaults");
+    config_knob_disp_t d;
+    config_knob_disp_init(&d);
+    config_knob_from_json(j, &d);
+    CHECK(d.present && !d.has_value, "no number before a value arrived");
+    config_knob_source_show(&src, 21.5, &d);
+    CHECK(d.present && d.has_value && d.value == 21.5 && d.vmin == 0 && d.vmax == 100, "as it arrived");
+    cJSON_Delete(j);
+    j = cJSON_Parse("{\"index\":1,\"value\":{\"type\":\"mqtt\",\"topic\":\"t\",\"field\":\"brightness\",\"min\":4,\"max\":254,\"percent\":true}}");
+    CHECK(config_knob_source_from_json(j, &src) && !strcmp(src.field, "brightness") && src.vmin == 4 && src.vmax == 254 && src.percent, "all fields");
+    static const struct { double in, out; } P[] = { { 4, 0 }, { 254, 100 }, { 129, 50 }, { 5, 0 }, { 6, 1 }, { 253, 100 }, { 0, 0 }, { -1e300, 0 }, { 1e300, 100 } };
+    for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) {
+        config_knob_disp_init(&d);
+        config_knob_source_show(&src, P[i].in, &d);
+        CHECK(d.present && d.has_value && d.value == P[i].out && d.vmin == 0 && d.vmax == 100, "%g -> %g", P[i].in, d.value);
+    }
+    cJSON_Delete(j);
+}
+
 static void test_key_state(void)
 {
     config_key_t k;
@@ -856,6 +924,7 @@ int main(void)
     test_icon_names();
     test_builtin_icon_refs();
     test_key_state();
+    test_knob_value();
     test_default_config();
     test_script_names();
     test_label_enums();

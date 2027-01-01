@@ -22,6 +22,18 @@ void config_set_action_validator(config_action_validator_t fn)
 
 /* ---------------------------------------------------------------- helpers */
 
+static const char *value_problem(const cJSON *v);
+
+static bool no_control(const char *s)
+{
+    for (; *s; s++) {
+        if ((unsigned char)*s < 0x20 || *s == 0x7f) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool config_parse_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b)
 {
     if (!s || s[0] != '#' || strlen(s) != 7) {
@@ -419,6 +431,12 @@ esp_err_t config_validate(const cJSON *root, char *err, size_t err_len)
                     return ESP_ERR_INVALID_ARG;
                 }
             }
+            const cJSON *val = cJSON_GetObjectItem(k, "value");
+            const char *why = !val ? NULL : idx < 1 ? "needs a knob index 1..6" : dial ? "cannot be used together with dial" : value_problem(val);
+            if (why) {
+                SET_ERR("%s[index %d]: value %s", what, idx, why);
+                return ESP_ERR_INVALID_ARG;
+            }
             static const char *const acts[] = { "cw", "ccw", "press" };
             for (size_t i = 0; i < 3; i++) {
                 if (validate_action_opt(cJSON_GetObjectItem(k, acts[i]), what, err, err_len) != ESP_OK) {
@@ -700,6 +718,68 @@ void config_key_text(config_key_t *out, const char *label, uint8_t size, uint16_
     out->label_size = size;
     out->label_pos = CONFIG_LABEL_CENTER;
     snprintf(out->label, sizeof(out->label), "%s", label);
+}
+
+/* "min" / "max" of a value, 0 / 100 when left out */
+static bool value_range(const cJSON *v, double *vmin, double *vmax)
+{
+    const cJSON *lo = cJSON_GetObjectItem(v, "min"), *hi = cJSON_GetObjectItem(v, "max");
+    *vmin = lo ? lo->valuedouble : 0;
+    *vmax = hi ? hi->valuedouble : 100;
+    return (!lo || cJSON_IsNumber(lo)) && (!hi || cJSON_IsNumber(hi)) && config_knob_value_valid(0, *vmin, *vmax);
+}
+
+/* What is wrong with knobs[].value (REQ-0065), NULL = nothing */
+static const char *value_problem(const cJSON *v)
+{
+    const cJSON *type = cJSON_GetObjectItem(v, "type"), *topic = cJSON_GetObjectItem(v, "topic"), *field = cJSON_GetObjectItem(v, "field"),
+                *percent = cJSON_GetObjectItem(v, "percent");
+    double lo, hi;
+    if (!cJSON_IsObject(v) || !cJSON_IsString(type) || strcmp(type->valuestring, "mqtt") != 0) {
+        return "must be an object with type \"mqtt\"";
+    }
+    /* a filter with + or # would mix the values of several devices */
+    if (!cJSON_IsString(topic) || !topic->valuestring[0] || strlen(topic->valuestring) >= CONFIG_VALUE_TOPIC_LEN || strpbrk(topic->valuestring, "+#") ||
+        !no_control(topic->valuestring)) {
+        return "topic must be 1..127 bytes without + and #";
+    }
+    if (field && (!cJSON_IsString(field) || !field->valuestring[0] || strlen(field->valuestring) >= CONFIG_VALUE_FIELD_LEN || !no_control(field->valuestring))) {
+        return "field must be 1..47 bytes";
+    }
+    if (!value_range(v, &lo, &hi)) {
+        return "min / max must be numbers with min < max (0 / 100 when left out)";
+    }
+    if (percent && !cJSON_IsBool(percent)) {
+        return "percent must be boolean";
+    }
+    return NULL;
+}
+
+bool config_knob_source_from_json(const cJSON *knob, config_knob_source_t *out)
+{
+    const cJSON *v = cJSON_GetObjectItem(knob, "value"), *field = cJSON_GetObjectItem(v, "field");
+    if (!v || value_problem(v)) {
+        return false;
+    }
+    copy_str(out->topic, cJSON_GetObjectItem(v, "topic")->valuestring, sizeof(out->topic));
+    copy_str(out->field, field ? field->valuestring : "", sizeof(out->field));
+    value_range(v, &out->vmin, &out->vmax);
+    out->percent = cJSON_IsTrue(cJSON_GetObjectItem(v, "percent"));
+    return true;
+}
+
+void config_knob_source_show(const config_knob_source_t *src, double value, config_knob_disp_t *out)
+{
+    out->present = out->has_value = true;
+    out->value = value;
+    out->vmin = src->vmin;
+    out->vmax = src->vmax;
+    if (src->percent) {
+        const double p = (value - src->vmin) / (src->vmax - src->vmin) * 100;
+        out->value = p <= 0 ? 0 : p >= 100 ? 100 : (double)(int)(p + 0.5);
+        out->vmin = 0;
+        out->vmax = 100;
+    }
 }
 
 void config_knob_disp_init(config_knob_disp_t *out)

@@ -327,6 +327,11 @@ static void on_config_event(void *arg, esp_event_base_t base, int32_t id, void *
     ui_notify(id == CONFIG_EVT_RELOADED ? (UI_REDRAW | UI_MQTT) : UI_REDRAW);
 }
 
+static void on_mqtt_value(void)
+{
+    ui_notify(UI_REDRAW);
+}
+
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg; (void)base; (void)data;
@@ -495,6 +500,18 @@ static int run_step(uint16_t *buf)
     return busy * 2 > RUN_FRAME_MS ? busy : RUN_FRAME_MS - busy;
 }
 
+/* REQ-0065: the knob shows a value that arrives by MQTT, while it is known */
+static bool show_mqtt_value(int knob_id, config_knob_disp_t *d)
+{
+    config_knob_source_t src;
+    double v;
+    if (!config_get_knob_source(-1, knob_id, &src) || !actions_mqtt_value(src.topic, src.field, &v)) {
+        return false;
+    }
+    config_knob_source_show(&src, v, d);
+    return true;
+}
+
 /* REQ-0012: redraw only the keys that changed */
 static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
 {
@@ -634,7 +651,12 @@ static void redraw_all(uint16_t *buf, uint16_t *img, bool force)
             char own[sizeof(d.label)];
             strlcpy(own, d.label, sizeof(own));
             d.row = (uint8_t)((id - LD_KNOB_ID_FIRST) % 3);
+            /* a value or a text of the user's script stays */
+            const bool from_mqtt = !d.has_value && !strcmp(d.label, d.base_label) && show_mqtt_value(id, &d);
             pclink_apply_side(id, &d, pc_scratch);
+            if (from_mqtt && (d.image565 || strcmp(own, d.label))) {
+                d.has_value = false;    /* what the PC shows here is not hidden behind the number */
+            }
             static char run_text[SVC_TEXT_MAX];
             bool candidate = false;   /* also beside a picture of the user's, where d.choosing is not set */
             if (!strcmp(own, d.label)) {
@@ -779,6 +801,9 @@ static void ui_task(void *arg)
         if (bits & UI_MQTT) {
             char uri[128];
             config_mqtt_uri(uri, sizeof(uri));
+            if (actions_mqtt_watch_config() != ESP_OK) {
+                ESP_LOGE(TAG, "no memory for the MQTT values");
+            }
             actions_mqtt_set_uri(uri);
         }
         if ((bits & UI_AUTH) && setup_pending() != s_setup_shown) {
@@ -856,6 +881,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(render_init());
     ESP_ERROR_CHECK(actions_init());
+    actions_mqtt_on_value(on_mqtt_value);
     /* Scripting is optional: if it cannot start (queue / task / memory), the device I/O, actions, config and the Web UI
      * still come up; script_* then report "unavailable". It replaces the "script" action stub; main.be is loaded after
      * config_init(). */

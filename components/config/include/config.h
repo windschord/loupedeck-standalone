@@ -55,6 +55,7 @@ extern "C" {
 #define CONFIG_MAX_BYTES     (32 * 1024)          /* without the members that the firmware sets itself: "format", "saved_at", "history" */
 #define CONFIG_MAX_FILE_BYTES (CONFIG_MAX_BYTES + 128) /* with them: a config.json, a version or the body of a request */
 #define CONFIG_MAX_PAGES     16
+#define CONFIG_KNOB_SLOTS    6           /* knobs with a side screen: ids 1..6 */
 #define CONFIG_BUTTON_COUNT  8    /* round buttons under the screen = page selectors */
 #define CONFIG_MAX_KEY_INDEX 14   /* Live S has 15 keys; Live uses 0..11 */
 #define CONFIG_ICON_BYTES    (90 * 90 * 2)
@@ -299,6 +300,21 @@ uint32_t config_generation(void);
 /** Ask the UI task to redraw keys whose signature changed (no force). Non-blocking: ESP_ERR_TIMEOUT when the event
  *  queue is full -- the caller must keep its "needs redraw" state and ask again. */
 esp_err_t config_request_redraw(void);
+#define CONFIG_VALUE_TOPIC_LEN 128          /* with the NUL */
+#define CONFIG_VALUE_FIELD_LEN 48
+/** Where the number of a side screen comes from (knobs[].value, REQ-0065) */
+typedef struct {
+    char topic[CONFIG_VALUE_TOPIC_LEN];     /* MQTT topic the present value arrives on */
+    char field[CONFIG_VALUE_FIELD_LEN];     /* its name in a JSON message; "" = the message is the number */
+    double vmin, vmax;
+    bool percent;                           /* show the place between vmin and vmax as 0..100 */
+} config_knob_source_t;
+/** Read `value` of a (validated) knob entry; false = none. */
+bool config_knob_source_from_json(const cJSON *knob, config_knob_source_t *out);
+/** Put a value that arrived into what the side screen shows. */
+void config_knob_source_show(const config_knob_source_t *src, double value, config_knob_disp_t *out);
+/** Of knob `knob_id` (1..6) on `page` (< 0: active). */
+bool config_get_knob_source(int page, int knob_id, config_knob_source_t *out);
 /** Side screen of knob `knob_id` (1..6) on `page` (< 0: active): configured fields + overlay. Returns .present. */
 bool config_get_knob_display(int page, int knob_id, config_knob_disp_t *out);
 /** Copy the name of page idx; false if out of range. */
