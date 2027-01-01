@@ -1,9 +1,9 @@
-// Tests for www/place.js (REQ-0070, REQ-0071): what can be assigned, where it may go, and what putting, moving and taking away does to the settings.
+// Tests for www/place.js (REQ-0070, REQ-0071, REQ-0072): what can be assigned, where it may go, and what putting, moving and taking away does to the settings.
 // The services are those of the firmware (browser/services.json). Usage: node test_place.js
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const read = p => fs.readFileSync(path.join(__dirname, p), 'utf8');
-const names = ['LOOK', 'named', 'fnList', 'setsOf', 'fnOfAction', 'fnOfTurn', 'slotFor', 'placeFn', 'placeSet', 'setKeys', 'setKnobs', 'clearSlot', 'swap', 'svcPlaces', 'groupTo', 'moveGroup', 'changes', 'firstProblem', 'getAt', 'posName', 'canon', 'catOf', 'NAME_MAX', 'LABEL_MAX', 'bytesOf'];
+const names = ['LOOK', 'named', 'fnList', 'setsOf', 'fnOfAction', 'fnOfTurn', 'slotFor', 'placeFn', 'placeSet', 'setKeys', 'setKnobs', 'clearSlot', 'swap', 'svcPlaces', 'groupTo', 'moveGroup', 'changes', 'firstProblem', 'getAt', 'posName', 'canon', 'catOf', 'NAME_MAX', 'LABEL_MAX', 'bytesOf', 'spotifyList', 'addLinks', 'playlistKnobs'];
 const P = new Function(read('../www/place.js') + ';return {' + names.join() + '};')();
 const html = read('../www/index.html'), icons = new Function(read('../www/icons.js') + ';return BUILTIN_ICONS;')();
 const A = new Function(/\/\* ==ACTFORM-PURE-BEGIN== \*\/([\s\S]*?)\/\* ==ACTFORM-PURE-END== \*\//.exec(html)[1] + ';return {svcSet,actCheck,actToForm,actBuild,dialToForm,dialBuild,keysOf,keysText};')();
@@ -101,5 +101,15 @@ t('shortcuts as text', () => {
   for (const k of [['cmd', 'c'], ['ctrl', 'shift', 'tab'], ['cmd', '+'], ['+'], []]) assert.deepStrictEqual(A.keysOf(A.keysText(k)), k); assert.deepStrictEqual(A.keysOf('ctrl+shift+m'), ['ctrl', 'shift', 'm']); assert.deepStrictEqual(A.keysOf('cmd++'), ['cmd', '+']); assert.deepStrictEqual(A.keysOf(' ctrl + '), ['ctrl'], 'not finished yet');
   const c = read('../../pclink/pl_proto.c'), list = /static const char \*const names\[\] = \{([\s\S]*?)\};/.exec(c.slice(c.indexOf('static bool hotkey_name_ok')))[1].match(/"([^"]+)"/g).map(x => x.slice(1, -1));
   const ok = k => !A.actCheck({ type: 'pc', cmd: 'hotkey', keys: [k] }).length; for (const k of [...list, 'F12', 'f1', 'm', '/', 'あ']) assert(ok(k), k); for (const k of ['f13', 'f0', 'escape', '', 'ab']) assert(!ok(k), k); assert(A.actCheck({ type: 'pc', cmd: 'hotkey', keys: Array(7).fill('a') }).length);
+});
+t('share links of playlists and albums', () => {
+  const id = '37i9dQZF1DXcBWIGoYBM5M', uri = 'spotify:playlist:' + id;
+  for (const x of ['https://open.spotify.com/playlist/' + id + '?si=abc', 'https://open.spotify.com/intl-ja/playlist/' + id, 'open.spotify.com/embed/playlist/' + id + '/', 'http://open.spotify.com/user/me/playlist/' + id + '#x', uri, 'spotify:user:me:playlist:' + id, ' ' + uri + '\n']) assert.strictEqual((P.spotifyList(x) || {}).uri, uri, x);
+  assert.strictEqual(P.spotifyList('https://open.spotify.com/album/' + id).kind, 'アルバム');
+  for (const x of ['', 'https://open.spotify.com/track/' + id, 'https://open.spotify.com.evil.example/playlist/' + id, 'https://evil.example/open.spotify.com/playlist/' + id, uri + 'x', 'javascript:alert(1)', 'https://open.spotify.com/user/a?b=/playlist/' + id, 'https://spotify.link/abc']) assert.strictEqual(P.spotifyList(x), null, x);
+  const a = P.addLinks([], uri + ' https://open.spotify.com/album/' + id, 8); assert.deepStrictEqual(a, { list: [uri, 'spotify:album:' + id], err: '' });
+  for (const [l, text, max] of [[a.list, 'open.spotify.com/playlist/' + id, 8], [a.list, 'nope', 8], [a.list, '  ', 8], [a.list, 'spotify:playlist:' + 'a'.repeat(22), 2]]) { const r = P.addLinks(l, text, max); assert(r.err); assert.deepStrictEqual(r.list, l, 'as it was'); }
+  const m = { mode: 'playlist' }, cfg = { pages: [page(), page([], [{ index: 5, dial: { service: 'spotify', modes: [{ mode: 'volume' }, m] } }, { index: 6, press: sp('next') }])] }; assert.deepStrictEqual(P.playlistKnobs(cfg), [{ p: 1, i: 5, mode: m }]); assert.strictEqual(P.playlistKnobs(cfg)[0].mode, m);
+  assert.deepStrictEqual(P.playlistKnobs({ pages: [{ name: 'x' }] }), []);
 });
 console.log('test_place: ' + n + ' groups OK');

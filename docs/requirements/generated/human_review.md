@@ -75,3 +75,4 @@
 | 検証手段の確認 | REQ-0070 | review(.github/workflows/webui-browser.yml が、本物の Chrome と Safari で components/webui/test/browser/test_place_ui.js を動かし、一覧からキーとノブへマウスで引いて置けること、置けない所で何も変わらないこと、押すだけでも置けることを CI で確認する) 形だけでなく、要求を確かめる手段になっているか |
 | 未確認 | REQ-0070 | acceptance(実機の Web UI を Mac の Safari と Chrome で開き、「次の曲」を空のキーへ、「音量」をノブへ引いて離し、「本体に保存」を押す。スマートフォンで、空のキーの「＋」を押して機能を選ぶ, device) 未確認 |
 | 検証手段の確認 | REQ-0071 | review(.github/workflows/webui-browser.yml が、本物の Chrome と Safari で、置いても本体への書き込みが起きないこと、元に戻せること、足りない項目がある時に保存せずその場所を開くこと、直すと保存できることを CI で確認する) 形だけでなく、要求を確かめる手段になっているか |
+| 検証手段の確認 | REQ-0072 | review(.github/workflows/webui-browser.yml が、本物の Chrome と Safari で components/webui/test/browser/test_playlists.js を動かし、リンクを貼って足す、並べ替える、外す、保存することを CI で確認する) 形だけでなく、要求を確かめる手段になっているか |

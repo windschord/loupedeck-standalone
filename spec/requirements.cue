@@ -1456,4 +1456,27 @@ requirements: [
 			ref:  ".github/workflows/webui-browser.yml が、本物の Chrome と Safari で、置いても本体への書き込みが起きないこと、元に戻せること、足りない項目がある時に保存せずその場所を開くこと、直すと保存できることを CI で確認する"
 		}]
 	},
+	{
+		id:         "REQ-0072"
+		title:      "固定のプレイリストを共有リンクで登録する"
+		statement:  "Web UI で、利用者が Spotify のプレイリストかアルバムの共有リンクを貼った時、システムは、それをプレイリストを選ぶノブの一覧に足し、並べ替えと取り外しができるようにしなければならない。リンクの形が違う時は、足さずに理由を示さなければならない。登録は、ノブの設定と Spotify の連携の画面の両方から、できなければならない"
+		type:       "functional"
+		status:     "active"
+		priority:   "should"
+		stories:    ["US-009"]
+		depends_on: ["REQ-0045"]
+		rationale: {
+			why:        "Spotify の決まりで、Spotify が作ったプレイリストは一覧にも検索にも出せないので、利用者が渡せるのは共有リンクだけになる。何を貼ればよいか、貼った後にノブがどう変わるかは、画面だけで分かるべき"
+			source:     "2026-12-31 の所有者の決定（固定のプレイリストのリンクを貼る所が分かりにくいので、設定画面の見直しに入れる）、Spotify の開発者向けの文書（2024-11-27 の変更: 新しいアプリでは、Spotify が作ったプレイリストを読めない）"
+			decided_at: "2026-12-31"
+			tradeoff:   "リンクを足すと、そのノブには足したものだけが出て、自分のプレイリストは出なくなる。画面には名前と絵が出ないので、リンクを開いて確かめる"
+		}
+		verification: [{
+			kind: "test"
+			ref:  "components/webui/test/test_place.js"
+		}, {
+			kind: "review"
+			ref:  ".github/workflows/webui-browser.yml が、本物の Chrome と Safari で components/webui/test/browser/test_playlists.js を動かし、リンクを貼って足す、並べ替える、外す、保存することを CI で確認する"
+		}]
+	},
 ]

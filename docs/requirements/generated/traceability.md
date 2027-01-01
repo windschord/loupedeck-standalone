@@ -85,6 +85,7 @@
 | US-009 | REQ-0061 | システムは、Spotify の再生の状態を、それを表示している間だけ、再生中は5秒、再生していない間は30秒より短い間隔で繰り返し聞いてはならない。ただし、利用者の操作の後と、状態を表示するページに変わった後の15秒は、再生していなくても5秒の間隔で聞いてよく、操作の直後には1回足して聞いてよい。Spotify が待つ時間を指定した時は、その時間が過ぎるまで、利用者の操作による要求のほかは送ってはならない | test:components/spotify/test/test_spotify_view_core.c::test_poll, review:components/spotify/spotify.c で、Spotify への要求がどれも api か fetch_cover を通り、トークンの更新と oEmbed を含む 429 の答えのたびに back_off を呼び、poll_once、lists_work、songs_work、covers_work が、その時刻まで要求を送らないことを、コードで確認する |
 | US-009 | REQ-0062 | Spotify に操作の相手になる機器（音を出すスマホ、PC、スピーカー）がないと分かっている間、システムは、相手がなければ働かないキーと、音量・曲送り・シークのノブを、使えないと分かる暗い表示にし、理由を短い文字で添えなければならない。操作の相手を選ぶキーとノブは、暗くしてはならない。相手がなくて操作が失敗した時は、失敗したことだけでなく、その理由を表示しなければならない。相手があるかどうか分からない間は、暗くしてはならない | test:components/spotify/test/test_spotify_view_core.c::test_needs_device, review:components/spotify/spotify.c の no_device が、状態を読めていない時と古い時に偽になることを、コードで確認する, acceptance:実機で、Spotify をどの機器でも開いていない状態にして、Music のページを見る。音量のノブを回し、シャッフルのキーを押す。次に、スマホで Spotify を開いて、Player のノブで選ぶ |
 | US-009 | REQ-0063 | 利用者がアイコンもラベルも設定していないサービスのキーと、アイコンを設定していないサービスのノブに、システムは、役割を表す内蔵アイコンを、利用者が内蔵アイコンを設定したキーとノブと同じ大きさと位置で表示しなければならない。オンとオフがある役割のキーでは、今の状態を REQ-0042 と同じ形で表示しなければならない。曲のキーにジャケットを出せない時は、ジャケットと同じ場所に同じ大きさの代わりの絵を表示し、曲名と重ねてはならない。使えないキーは、アイコンの有無にかかわらず、同じ暗い表示でなければならない | test:components/spotify/test/test_spotify_view_core.c::test_icons, review:components/render/render.c の render_key_face が、サービスのアイコンを、設定した内蔵アイコンと同じ draw_icon_key で描くことを、コードで確認する, acceptance:実機で、ラベルもアイコンもない Spotify のキー（再生、シャッフル、曲の一覧）と、アイコンのない音量のノブを設定し、最初から入っている設定のページと見比べる。シャッフルを切り替え、曲の一覧を開く |
+| US-009 | REQ-0072 | Web UI で、利用者が Spotify のプレイリストかアルバムの共有リンクを貼った時、システムは、それをプレイリストを選ぶノブの一覧に足し、並べ替えと取り外しができるようにしなければならない。リンクの形が違う時は、足さずに理由を示さなければならない。登録は、ノブの設定と Spotify の連携の画面の両方から、できなければならない | test:components/webui/test/test_place.js, review:.github/workflows/webui-browser.yml が、本物の Chrome と Safari で components/webui/test/browser/test_playlists.js を動かし、リンクを貼って足す、並べ替える、外す、保存することを CI で確認する |
 
 ## ストーリー未紐付けの有効要求
 
@@ -92,4 +93,4 @@
 
 ## カバレッジ
 
-- 検証手段が定義された有効要求: 62/62（100%）
+- 検証手段が定義された有効要求: 63/63（100%）
