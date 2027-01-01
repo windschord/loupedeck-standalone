@@ -1,0 +1,11 @@
+name: scratch-shots
+on: { push: { branches: ['scratch/**'] } }
+permissions: { contents: read }
+jobs:
+  shots:
+    strategy: { fail-fast: false, matrix: { include: [{ os: ubuntu-latest, b: chrome }, { os: macos-latest, b: safari }] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: if [ "${{ matrix.b }}" = safari ]; then sudo safaridriver --enable; else sudo apt-get install -y -q fonts-noto-cjk >/dev/null; fi; LOG_SHOTS=1 node components/webui/test/browser/run.js ${{ matrix.b }} shots
