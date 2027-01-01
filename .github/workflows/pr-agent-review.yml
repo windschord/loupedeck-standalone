@@ -1,0 +1,62 @@
+# PR-Agent(OSS) + OpenRouter による自動レビュー（/review だけ）
+# 配置: .github/workflows/pr-agent-review.yml（設定はリポジトリ直下の .pr_agent.toml）
+# 対象は windschord が作った、このリポジトリ内のブランチのPR（下書きを含む）。fork のPRは対象外。
+# push のたびには動かさない。見直してほしいときは、PRに「/review」とコメントする。
+name: pr-agent-review
+
+on:
+  pull_request: # pull_request_target は使わない
+    # ready_for_review: 下書きの間に push した分を、最後に見直す（差分が前回と同じなら skip_unchanged_diff で飛ばす）
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created] # このイベントは、デフォルトブランチにあるワークフローだけが動く
+
+permissions: {}
+
+jobs:
+  review:
+    # コメントは、PR（通常の Issue でない）で、PR作成者と投稿者の両方が windschord の「/review」だけ
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.user.login == 'windschord' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       github.event.issue.user.login == 'windschord' &&
+       github.event.comment.user.login == 'windschord' &&
+       startsWith(github.event.comment.body, '/review'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # .pr_agent.toml と CLAUDE.md を API で読む
+      pull-requests: write # レビューと行コメント
+      issues: write # PRへの通常コメントと、コメントへのリアクション
+    # job 単位に置く（条件外のコメントが、待っているレビューを取り消さないように）
+    concurrency:
+      group: pr-agent-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      # issue_comment のイベントには head のリポジトリが入らないので、API で確かめる
+      - name: fork のPRでないことを確かめる
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.repo.full_name')
+          [ "$head" = "$GITHUB_REPOSITORY" ] || { echo "::error::fork のPRは対象外です"; exit 1; }
+
+      # PRのコードは checkout しない（PR-Agent は差分を API で読む）。
+      # イメージは digest で固定する（0.51.0-github_action）。uses: The-PR-Agent/pr-agent@<SHA> にしないのは、
+      # その action.yaml が可変タグ pragent/pr-agent:github_action を使うため。
+      # 更新するときは、新しい版の digest を Docker Hub で確かめて書き換える。
+      - name: PR-Agent
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          # .pr_agent.toml が読めなくても /describe（PR本文の書き換え）が動かないように、ここで指定する
+          GITHUB_ACTION_CONFIG__AUTO_DESCRIBE: "false"
+          GITHUB_ACTION_CONFIG__AUTO_IMPROVE: "false"
+          GITHUB_ACTION_CONFIG__AUTO_REVIEW: "true"
+          # 導入前の試行だけで使う（.pr_agent.toml を読むブランチ）。main に入れるときは入れない。
+          PR_AGENT_CONFIG_BRANCH: "test/pr-agent-base"

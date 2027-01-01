@@ -1,0 +1,57 @@
+# PR-Agent 0.51.0 の設定。ワークフローは .github/workflows/pr-agent-review.yml
+# このファイルはデフォルトブランチ(main)のものが読まれる。PRで変えても、そのPRには効かない。
+
+[config]
+model = "openrouter/deepseek/deepseek-v4.1-flash"
+fallback_models = ["openrouter/openai/gpt-6-luna"] # 指定しないと直接 OpenAI の gpt-6-luna になる
+# 上の主モデルは PR-Agent の一覧に無いので、入力トークンの上限をここで与える。
+# 全モデル共通の値。費用を抑えるため、モデルの公称値(約1M)より小さくしている。
+custom_model_max_tokens = 128000
+max_model_tokens = 128000
+ai_timeout = 240
+retry_same_model_on_timeout = false # 時間切れは同じモデルでやり直さず、fallback へ
+
+response_language = "ja-JP"
+repo_context_files = ["CLAUDE.md"] # デフォルトブランチのものを読ませる
+publish_output_progress = false
+skip_unchanged_diff = false # 試行用: 同じ差分でも、再実行すればもう一度見る。main に入れるときは true にする
+persistent_inline_comments = true # 前に出した行コメントと同じものは出さない
+
+[pr_reviewer]
+inline_key_issues = true
+num_max_findings = 5
+require_estimate_effort_to_review = false
+require_ticket_analysis_review = false
+require_tests_review = true
+require_security_review = true
+# ラベルは付けない（release-please のラベルがあるPRに触れないため）
+enable_review_labels_effort = false
+enable_review_labels_security = false
+extra_instructions = """
+ESP32-P4 / ESP-IDF(C)のファームウェアと、その Web UI(JavaScript)のレビューです。
+重視すること:
+- 失敗の経路: 途中の失敗、時間切れ、取り消し、2回目の実行、再起動で何が残るか。「読めない」を「無い」「成功」と扱っていないか。
+- 競合状態: FreeRTOS の排他・タスク間通信・タイムアウト・キャンセル、確かめてから使うまでの間に変わる値。複数の画面からの操作。
+- NVS・SD・ファイルの書き込みと消去の失敗経路、データ消失。
+- ヒープとスタック: 確保の失敗、解放漏れ、解放後の使用、境界超え。
+- JavaScript: 非同期の順序、fetch の失敗と再試行、画面を閉じた・再読込した場合。
+指摘は、起きる条件と結果を具体的に示せるものだけにしてください。好み、書式、命名、コメントの書き方は指摘しないでください。
+"""
+
+[ignore]
+# 指定すると既定値を置き換えるので、既定の vendor/** も残す
+glob = ["vendor/**", "docs/requirements/requirements.yaml", "docs/requirements/generated/**"]
+
+[openrouter]
+# 提供元を限る場合だけ指定する（OpenRouter の提供元の slug。全モデルに効くので、3モデルすべての提供元を入れる）
+# provider_only = []
+
+# 大きいPRだけ Kimi にする例。[model_routing] は「上から順に、条件に収まる最初の規則のモデルを使い、
+# どれにも収まらなければ [config].model を使う」ので、次のように主モデルと規則を入れ替える。
+#   1. [config] の model を "openrouter/moonshotai/kimi-k3.1-pro" に変える
+#   2. 下の4行のコメントを外す（小さいPRは DeepSeek。fallback はどちらも gpt-6-luna）
+# [model_routing]
+# enable = true
+# rules = [
+#   { model = "openrouter/deepseek/deepseek-v4.1-flash", max_files = 20, max_patch_chars = 60000 },
+# ]
