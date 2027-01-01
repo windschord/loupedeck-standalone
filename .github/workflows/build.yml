@@ -82,6 +82,11 @@ jobs:
             build/*.elf
             build/bootloader/bootloader.bin
             build/partition_table/partition-table.bin
+      - name: Build with flash encryption (does it fit? Last, because it shares dependencies.lock; the result is not kept and must not be flashed)
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          scripts/build_flash_encryption.sh /tmp/flashenc
 
   host-tests:
     runs-on: ubuntu-latest
