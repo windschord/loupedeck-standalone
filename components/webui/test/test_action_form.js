@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const html = fs.readFileSync(path.join(__dirname, '..', 'www', 'index.html'), 'utf8');
 const m = html.match(/\/\* ==ACTFORM-PURE-BEGIN== \*\/([\s\S]*?)\/\* ==ACTFORM-PURE-END== \*\//);
 assert(m, 'pure block not found');
-const F = new Function(m[1] + '\nreturn {actToForm,actBuild,actCheck,actEmpty,svcSet,dialToForm,dialBuild,dialEmpty};')();
+const F = new Function(m[1] + '\nreturn {actToForm,actBuild,actCheck,actEmpty,svcSet,dialToForm,dialBuild,dialEmpty,fnAct,fnKey,fnKnob};')();
 const rt = a => { const r = F.actToForm(a); assert(r.ok, JSON.stringify(a)); const b = F.actBuild(r.m); assert.deepStrictEqual(b.errs, []); return b.a; };
 let n = 0; const t = (name, fn) => { fn(); n++; };
 
@@ -132,5 +132,49 @@ t('dial model <-> JSON', () => {
   assert.deepStrictEqual(F.dialBuild(e).errs.map(x => x.f), ['volume.step']);
   assert.deepStrictEqual(F.dialBuild({ service: '', items: [] }), { d: undefined, errs: [] });
   assert.strictEqual(F.dialBuild({ service: 'zz', items: [] }).errs.length, 1);
+});
+t('what the preview says about a key / knob (REQ-0054)', () => {
+  const P = ['Home', 'Music'], act = a => F.fnAct(a, P);
+  assert.strictEqual(act({ type: 'service', service: 'sp', op: 'next' }), 'Sp: 次');
+  assert.strictEqual(act({ type: 'page', page: 1 }), 'ページ: Music');
+  assert.strictEqual(act({ type: 'page', page: 0 }), 'ページ: Home');
+  assert.strictEqual(act({ type: 'page', page: 7 }), 'ページ: 7');
+  assert.strictEqual(act({ type: 'page', page: 'X' }), 'ページ: X');
+  assert.strictEqual(act({ type: 'page', delta: 1 }) + act({ type: 'page', delta: -1 }), '次のページ前のページ');
+  assert.strictEqual(act({ type: 'script', fn: 'f' }), 'スクリプト: f');
+  assert.strictEqual(act({ type: 'mqtt', topic: 'home/lamp' }), 'MQTT: home/lamp');
+  assert.strictEqual(act({ type: 'wol', mac: 'aa:bb:cc:dd:ee:ff' }), 'PCの起動 (WoL)');
+  assert.strictEqual(act({ type: 'pc', cmd: 'hotkey', keys: ['ctrl', 'm'] }), 'PC: ctrl+m');
+  assert.strictEqual(act({ type: 'pc', cmd: 'run', id: 'x' }), 'PC: 実行 x');
+  assert.strictEqual(act({ type: 'pc', cmd: 'media', action: 'mute' }), 'PC: ミュート');
+  assert.strictEqual(act({ type: 'pc', cmd: 'media', action: 'stop' }) + act({ type: 'pc', cmd: 'constructor' }), 'PC: stopPC: constructor');
+  assert.strictEqual([2, -3, 0].map(delta => act({ type: 'page', delta })).join(), '2ページ先,3ページ前,ページ移動 (設定なし)');
+  assert.strictEqual(F.fnAct({ type: 'page', page: 0 }, ['']), 'ページ: 0');
+  /* what may be secret is not on the screen */
+  for (const a of [{ type: 'http', url: 'http://user:geheim@host.local:80/a?token=geheim' }, { type: 'pc', cmd: 'text', text: 'geheim' }, { type: 'pc', cmd: 'launch', open: 'https://x/geheim' }])
+    assert(!act(a).includes('geheim'), act(a));
+  assert.strictEqual(act({ type: 'http', url: 'http://user:geheim@host.local:80/a' }), 'HTTP: host.local');
+  assert.strictEqual(act({ type: 'http', method: 'POST', url: 'x' }), 'HTTP: POST');
+  /* never empty for something that is assigned, also when the page does not know it */
+  for (const a of [{ type: 'new' }, {}, 'x', { type: 'service' }, { type: 'service', service: 'zz', op: 'q' }, { type: 'pc' }, { type: 'pc', cmd: 'new' }, { type: 'mqtt' }, { type: 'script' }, { type: 'http' }])
+    assert(act(a).trim() && !act(a).includes('undefined'), JSON.stringify(a));
+  assert.strictEqual(act({ type: 'service', service: 'zz', op: 'q' }), 'zz: q');
+  assert.strictEqual(F.fnKey(undefined, P) + F.fnKey({ index: 0, label: 'x' }, P), '');
+  assert.strictEqual(F.fnKey({ index: 0, action: { type: 'page', page: 1 } }, P), 'ページ: Music');
+  /* knobs */
+  const kn = k => F.fnKnob(k, P), nx = { type: 'page', delta: 1 }, pv = { type: 'page', delta: -1 };
+  assert.strictEqual(kn(undefined) + kn({ index: 1, label: 'x' }), '');
+  assert.strictEqual(kn({ dial: { type: 'service_dial', service: 'sp', modes: [{ mode: 'pl' }] } }), 'Sp: ' + SCHEMA[0].modes.find(m => m.id === 'pl').label);
+  assert.strictEqual(kn({ dial: { type: 'service_dial', service: 'sp', modes: [{ mode: 'pl' }, { mode: 'track' }] }, cw: nx }).split('・').length, 2);
+  assert.strictEqual(kn({ dial: { service: 'zz', modes: [{ mode: 'q' }, 5] } }), 'zz: q・?');
+  assert(kn({ dial: {} }).trim());
+  assert.strictEqual(kn({ cw: nx, ccw: pv, press: { type: 'script', fn: 'f' } }), '右 次のページ\n左 前のページ\n押す スクリプト: f');
+  const me = action => ({ type: 'pc', cmd: 'media', action });   /* a knob of the default configuration */
+  assert.strictEqual(kn({ cw: me('vol_up'), ccw: me('vol_down'), press: me('mute') }), 'PC\n右 音量を上げる\n左 音量を下げる\n押す ミュート');
+  const mq = payload => ({ type: 'mqtt', topic: 't', payload });
+  assert.strictEqual(kn({ cw: mq('+5'), ccw: mq('-5') }), 'MQTT\n右 t\n左 t', 'different actions are not one, also when they read the same');
+  assert.strictEqual(kn({ cw: mq('a'), ccw: mq('a'), press: nx }), '回す MQTT: t\n押す 次のページ');
+  assert.strictEqual(kn({ cw: nx, ccw: nx }), '回す 次のページ');
+  assert.strictEqual(kn({ cw: nx }) + '|' + kn({ ccw: pv }) + '|' + kn({ press: nx }), '右 次のページ|左 前のページ|押す 次のページ');
 });
 console.log('test_action_form: ' + n + ' groups OK');
